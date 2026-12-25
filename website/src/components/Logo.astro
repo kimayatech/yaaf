@@ -1,0 +1,11 @@
+---
+// Inlined so the logo takes the page's colours without a second request.
+import light from "../../../brand/logo-light.svg?raw";
+import dark from "../../../brand/logo-dark.svg?raw";
+const { tone = "light", height = 30 } = Astro.props as { tone?: "light" | "dark"; height?: number };
+---
+<span class="logo" style={`height:${height}px`} set:html={tone === "dark" ? dark : light} />
+<style>
+  .logo { display: inline-flex; }
+  .logo :global(svg) { height: 100%; width: auto; }
+</style>

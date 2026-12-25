@@ -1,0 +1,74 @@
+sandbox:
+  namespace: yaaf-sandboxes
+  runtimeClassName: gvisor
+  warmPoolSize: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 2Gi
+  images:
+    claude: ghcr.io/kimayatech/yaaf-worker-claude:0.2.0-alpha.1
+    openai: ghcr.io/kimayatech/yaaf-worker-openai:0.2.0-alpha.1
+    pi: ghcr.io/kimayatech/yaaf-worker-pi:0.2.0-alpha.1
+    python: ghcr.io/kimayatech/yaaf-worker-python:0.2.0-alpha.1
+    antigravity: ghcr.io/kimayatech/yaaf-worker-antigravity:0.2.0-alpha.1
+  # Sandbox pods reach the LLM and MCP proxies of the agent plane that started
+  # them. Those proxies run inside the control-plane pods (embedded agent
+  # plane) or inside BYOC data-plane pods. The chart pins them to these ports
+  # (YAAF_LLM_PROXY_PORT / YAAF_MCP_PROXY_PORT on the control plane; a BYOC
+  # data plane on gke-gvisor binds the same defaults), and the sandbox
+  # NetworkPolicy admits only these ports on the pods selected below.
+  proxyPorts:
+    llm: 8091
+    mcp: 8092
+  proxyEgress:
+    proxyNamespace: yaaf-system
+    podSelector:
+      matchExpressions:
+        - key: app.kubernetes.io/component
+          operator: In
+          values: [control-plane, data-plane]
+    # Extra TCP ports to admit on those pods, for example a separately
+    # deployed MCP proxy service. Leave empty normally.
+    ports: []
+
+controlPlane:
+  replicas: 2
+  # How long running turns may take to finish when a pod stops. The pod gets 15
+  # seconds more than this before Kubernetes kills it.
+  shutdownGraceSeconds: 20
+  image: ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.1
+  servicePort: 8080
+  # Require an API key or SSO session on every request (YAAF_ENFORCE_AUTH=1).
+  enforceAuth: true
+  # Agent plane driver for the embedded data plane: process, docker or
+  # gke-gvisor. With gke-gvisor the control plane launches sandbox pods in
+  # sandbox.namespace, advertises its pod IP to them and is bound to the
+  # sandbox-manager Role. Both yaaf-controlplane and yaaf-dataplane images
+  # ship kubectl for gke-gvisor pod orchestration.
+  driver: process
+  # Existing Secret with the keys database-url, redis-addr, vault-secret and,
+  # when auth is enforced or more than one replica can run, jwt-secret (a long
+  # random value shared by every replica so end-user tokens verify anywhere).
+  secretName: yaaf-secrets
+  jwtSecretKey: jwt-secret
+  serviceAccount:
+    # Create the yaaf-controlplane ServiceAccount. Set false to use one you
+    # manage yourself under the same name.
+    create: true
+    name: yaaf-controlplane
+    annotations: {}
+  # requests.cpu is required for the HorizontalPodAutoscaler's CPU target.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+  autoscaling:
+    enabled: true
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70

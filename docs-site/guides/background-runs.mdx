@@ -1,0 +1,127 @@
+# Background runs and schedules
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+Use a background run when nobody is watching the conversation: summarizing yesterday's tickets, answering a queue, or a report every Monday.
+
+## Start a run
+
+<Tabs syncKey="language">
+<TabItem label="curl">
+
+```bash
+curl -X POST "$YAAF_URL/v1/agents/$AGENT_ID/runs" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"prompt": "Summarize yesterday'\''s tickets", "environment": "prod"}'
+```
+
+</TabItem>
+<TabItem label="TypeScript">
+
+```ts
+import { YaafClient } from "@yaaf-ai/react";
+
+const yaaf = new YaafClient(process.env.YAAF_URL, process.env.YAAF_API_KEY);
+const run = await yaaf.createRun("agt_...", "Summarize yesterday's tickets", {
+  environment: "prod",
+});
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+from yaaf_ai import YaafClient
+
+client = YaafClient("https://agents.example.com", api_key="yaaf_...")
+run = client.create_run("agt_...", "Summarize yesterday's tickets", environment="prod")
+```
+
+</TabItem>
+</Tabs>
+
+The call returns at once with a run id. Send a `threadId` to continue an earlier conversation, or an `endUserId` to act for a user.
+
+## Get the result
+
+- Subscribe a webhook to `run.completed` and `run.failed`. We recommend this one. yaaf signs each delivery and retries failures. [Events and webhooks](../../docs/events.md#webhooks) shows how to check the signature.
+- Poll `GET /v1/runs/{runId}` until `status` is `completed` or `failed`. In Python, `client.wait_for_run(run["id"])` does this for you.
+- Stream `GET /v1/threads/{threadId}/stream`, which sends each event as it happens.
+
+To create the webhook:
+
+<Tabs syncKey="language">
+<TabItem label="curl">
+
+```bash
+curl -X POST "$YAAF_URL/v1/webhooks" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com/yaaf", "events": ["run.completed", "run.failed", "approval.required"]}'
+```
+
+</TabItem>
+<TabItem label="TypeScript">
+
+```ts
+const { webhook, secret } = await yaaf.createWebhook({
+  url: "https://example.com/yaaf",
+  events: ["run.completed", "run.failed", "approval.required"],
+});
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+hook = client.create_webhook(
+    "https://example.com/yaaf",
+    events=["run.completed", "run.failed", "approval.required"],
+)
+secret = hook["secret"]
+```
+
+</TabItem>
+</Tabs>
+
+Creating a webhook needs an admin key. The response contains the signing secret, which is shown once, so store it.
+
+## Run on a schedule
+
+<Tabs syncKey="language">
+<TabItem label="curl">
+
+```bash
+curl -X POST "$YAAF_URL/v1/schedules" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "agentId": "agt_...",
+    "name": "Monday report",
+    "cronExpr": "0 9 * * 1",
+    "prompt": "Write the weekly report",
+    "environment": "prod"
+  }'
+```
+
+</TabItem>
+<TabItem label="TypeScript">
+
+```ts
+await yaaf.createSchedule({
+  agentId: "agt_...",
+  name: "Monday report",
+  cronExpr: "0 9 * * 1",
+  prompt: "Write the weekly report",
+  environment: "prod",
+});
+```
+
+</TabItem>
+</Tabs>
+
+`cronExpr` is a five-field cron expression **in UTC**, or a shortcut such as `@hourly`, `@daily` or `@every 15m`. You can also add schedules on an agent's **Deploy** tab.
+
+`PATCH /v1/schedules/{scheduleId}` with `{"enabled": false}` pauses one. `GET /v1/jobs` shows the jobs that schedules started, including failed attempts.
+
+## Plan for approvals
+
+If a scheduled agent calls a tool that needs approval, the run waits, then fails when `sandboxTimeoutSec` runs out. Either subscribe to `approval.required` and answer in time, or give the agent only tools it may use alone. See [Tool rules and approvals](tool-rules.mdx).

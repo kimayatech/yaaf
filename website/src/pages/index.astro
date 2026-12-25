@@ -1,0 +1,246 @@
+---
+import { Image } from "astro:assets";
+import Page from "../layouts/Page.astro";
+import HarnessLanes from "../components/HarnessLanes.astro";
+import SwapDemo from "../components/SwapDemo.astro";
+import Snippet from "../components/Snippet.astro";
+import approval from "../assets/studio-approval.webp";
+import embedded from "../assets/embedded-chat.webp";
+import deploy from "../assets/studio-deploy.webp";
+import { APP, DOCKER_RUN, NPM_PACKAGE, REPO, docs, href } from "../lib/site";
+
+const included = ["Prompting", "Tool formats", "Context handling", "Caching"];
+
+const kept = ["Threads", "MCP tools", "Memory", "Tool rules", "User accounts", "Chat UI"];
+
+const rules = [
+  ["allow", "docs__search", "Runs. Nothing to configure."],
+  ["warn", "crm__export_*", "Runs, and leaves a warning in the trace."],
+  ["approve", "github__create_*", "Waits for a person, who can edit the arguments first."],
+  ["block", "github__delete_*", "Never runs, on any harness."],
+];
+
+const places = [
+  ["On your laptop", "One container holds the API, Studio and the workers. Without Postgres, state goes to a local folder."],
+  ["In your cluster", "Add Postgres and Redis for several replicas, and run each turn in its own gVisor-sandboxed pod."],
+  ["In someone else’s network", "A separate agent plane dials out to your control plane, so it needs no inbound ports."],
+];
+
+const server = `// Your server: the API key stays here
+const { token } = await fetch(\`\${YAAF_URL}/v1/auth/end-user-token\`, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "X-Yaaf-API-Key": process.env.YAAF_API_KEY,
+  },
+  body: JSON.stringify({ endUserId: user.id, agentIds: [AGENT_ID] }),
+}).then((r) => r.json());`;
+
+const client = `import { YaafChat } from "@yaaf-ai/react";
+import "@yaaf-ai/react/styles.css";
+
+<YaafChat
+  baseUrl={session.baseUrl}
+  token={session.token}
+  threadId={session.threadId}
+  theme="light"
+  agentName="Acme assistant"
+/>`;
+---
+<Page title="yaaf: the best harness for each model" description="Stop reinventing the harness for each model. yaaf is an open source, self-hosted agent platform that runs each model on the best harness for it, with one set of tools, threads, approvals and chat UI.">
+  <section class="hero on-color">
+    <svg class="giant" viewBox="0 0 64 64" aria-hidden="true"><path class="arm" d="M7 8H22L30 24L22.5 39Z" /><path class="stem" d="M42 8H57L31 60H16Z" /></svg>
+    <div class="pitch">
+      <h1><span>Stop reinventing the harness.</span> <span>Use the best one for each model.</span></h1>
+      <p>A harness is the loop that turns a model into an agent, and model makers already ship good ones. yaaf is the open source platform that runs them all, on your own servers.</p>
+      <div class="actions">
+        <a class="button" href={APP}>Get started</a>
+        <a class="button plain" href={REPO}>View on GitHub</a>
+      </div>
+      <p class="ease">Or <a href={docs("/getting-started/")}>run it yourself</a> with one Docker command. No model key needed.</p>
+    </div>
+    <HarnessLanes />
+  </section>
+
+  <section class="band">
+    <div class="intro">
+      <h2>The best harness for a model is usually its own</h2>
+      <p class="lead">Model makers tune their harness for their own models. Write one loop for every model and you give that up, then rebuild it each time a new model ships. yaaf starts the right harness for each turn and speaks one protocol to all of them.</p>
+    </div>
+    <div class="layers">
+      <div>
+        <h3>Comes with the harness</h3>
+        <ul>{included.map((item) => <li>{item}</li>)}</ul>
+      </div>
+      <div class="keep">
+        <h3>Comes with yaaf</h3>
+        <ul>{kept.map((item) => <li>{item}</li>)}</ul>
+      </div>
+    </div>
+    <p class="after"><a href={docs("/guides/harnesses/")}>Compare harnesses</a></p>
+  </section>
+
+  <section class="band on-color switch">
+    <div class="stack">
+      <h2><span>Switch the model.</span> <span>Keep the agent.</span></h2>
+      <p>Pick another model and its harness comes with it. The thread, tools, memory and chat UI stay where they are, even in the middle of a conversation.</p>
+      <a class="button plain" href={docs("/guides/harnesses/")}>How switching works</a>
+    </div>
+    <SwapDemo />
+  </section>
+
+  <section class="band embed">
+    <div class="intro">
+      <h2>Put it in your product</h2>
+      <p class="lead">A harness runs the agent, but your product also needs threads, user sign-in, approvals, file uploads and a chat UI. yaaf comes with those.</p>
+    </div>
+    <figure class="shot chat">
+      <Image src={embedded} alt="An example product, Acme, with a list of incidents. Its built-in assistant wants to file a GitHub issue and shows the user a card with the issue’s title and Approve and Reject buttons." widths={[640, 1200, 2000, 2480]} sizes="(max-width: 1240px) 100vw, 1200px" />
+      <figcaption>The yaaf chat inside an example app, in the app’s own colour. The assistant asks before it files an issue.</figcaption>
+    </figure>
+    <div class="split">
+      <div class="stack">
+        <p class="lead">Your page renders the chat. Your server mints a token for the signed-in user, so your API key never reaches the browser.</p>
+        <p class="lead">When a tool needs the user’s own account, the chat asks them to connect it, and the same turn continues.</p>
+        <p class="lead">If you don’t use React, one script tag adds a floating chat. The same agents also answer in Slack and Microsoft Teams.</p>
+        <a class="button" href={docs("/guides/embed/")}>Embed an agent</a>
+      </div>
+      <div class="snippets">
+        <Snippet title="Assistant.tsx" lang="tsx" code={client} />
+        <Snippet title="server.ts" lang="ts" code={server} />
+      </div>
+    </div>
+  </section>
+
+  <section class="band rules-band">
+    <div class="intro">
+      <h2>Decide what an agent may do, tool by tool</h2>
+      <p class="lead">Rules match tool names and apply before the call leaves yaaf, whichever model asked. An agent can be stricter than its workspace’s rules, but never looser.</p>
+    </div>
+    <ul class="rules">
+      {rules.map(([action, pattern, effect]) => (
+        <li class={action}><strong>{action}</strong><code>{pattern}</code><span>{effect}</span></li>
+      ))}
+    </ul>
+    <figure class="shot">
+      <Image src={approval} alt="yaaf Studio: a conversation paused on a “Human Approval Required” card for github:create_issue, with the tool arguments, Approve and Reject buttons, and the run’s trace beside it." widths={[640, 1200, 2000, 2720]} sizes="(max-width: 1240px) 100vw, 1200px" />
+      <figcaption>A run waiting for approval in Studio. The same card appears in your embedded chat, and as buttons in Slack and Teams.</figcaption>
+    </figure>
+  </section>
+
+  <section class="band dark keys">
+    <div class="split">
+      <div class="stack">
+        <h2>The agent never holds your keys</h2>
+        <p class="lead">Each worker gets a session token that only works against two local proxies. They add the real model key or the user’s own OAuth token on the way out, so no prompt can talk the agent into revealing them.</p>
+        <a href={href("/security")}>How yaaf handles credentials</a>
+      </div>
+      <ol class="flow">
+        <li><strong>Worker</strong><span>Runs the harness. Holds a session token, not your keys.</span></li>
+        <li class="gate"><strong>yaaf’s proxies</strong><span>Check the tool rules, then add the credential.</span></li>
+        <li><strong>Models and tools</strong><span>See a normal, authenticated request.</span></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="intro">
+      <h2>Release agents the way you release code</h2>
+      <p class="lead">Every publish makes a version. Test it on dev, compare it with an eval, then promote it to prod. Rolling back points prod at an older version.</p>
+    </div>
+    <figure class="shot">
+      <Image src={deploy} alt="yaaf Studio’s Deploy tab: version 3 on dev, version 2 on prod, a Promote v3 to prod button, and the deployment history with release notes." widths={[640, 1200, 2000, 2720]} sizes="(max-width: 1240px) 100vw, 1200px" />
+    </figure>
+    <dl class="facts">
+      <div><dt>Evals</dt><dd>Run one test set against versions, harnesses or models. Compare pass rate, latency and cost, and fail a CI job on the result.</dd></div>
+      <div><dt>Traces</dt><dd>See every tool call, approval and token count for a run, or send traces to your own OpenTelemetry collector.</dd></div>
+      <div><dt>Limits</dt><dd>Cap runs per user, and stop new runs when a workspace reaches its monthly budget.</dd></div>
+      <div><dt>Teams</dt><dd>Sign in with OIDC or SAML, provision members with SCIM, give each one a role, and check who changed what in the audit log.</dd></div>
+    </dl>
+  </section>
+
+  <section class="band places-band">
+    <h2>Where you can run it</h2>
+    <dl class="places">{places.map(([name, text]) => <div><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
+    <a href={docs("/self-hosting/")}>Self-hosting guide</a>
+  </section>
+
+  <section class="band on-color start">
+    <div class="split">
+      <div class="stack">
+        <h2>Try it without a model key</h2>
+        <p>Start the container, open <code>127.0.0.1:8080</code> and create an agent on the demo harness. Connect a real model when you’re ready.</p>
+        <a class="button" href={docs("/getting-started/")}>Read the guide</a>
+      </div>
+      <div class="snippets">
+        <Snippet title="Run yaaf" lang="bash" code={DOCKER_RUN} />
+        <Snippet title="Add the chat to your app" lang="bash" code={`npm install ${NPM_PACKAGE}`} />
+        <p class="alpha"><strong>yaaf is in alpha.</strong> The API may still change between releases, so pin your version.</p>
+      </div>
+    </div>
+  </section>
+</Page>
+<style>
+  .hero { position: relative; isolation: isolate; overflow: hidden; background: var(--indigo); color: #fff; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 4vw, 64px); align-items: center; padding: clamp(48px, 5.5vw, 84px) var(--gutter); }
+  .giant { position: absolute; z-index: -1; height: 172%; right: 26%; top: -30%; }
+  .giant .stem { fill: #463dd6; }
+  .giant .arm { fill: var(--openai); opacity: 0.22; }
+  .pitch { display: grid; gap: 22px; }
+  .pitch h1 { font-size: clamp(38px, 3.9vw, 56px); line-height: 1.02; letter-spacing: -0.04em; }
+  .pitch h1 span, .switch h2 span { display: block; }
+  .pitch h1 span + span { color: var(--indigo-soft); }
+  .pitch p { font-size: 19px; color: #eceeff; text-wrap: balance; }
+  @media (max-width: 1020px) { .hero { grid-template-columns: minmax(0, 1fr); } .giant { right: -6%; height: 110%; top: -18%; } .pitch { max-width: 620px; } }
+
+  .pitch .ease { font-size: 16px; color: var(--indigo-soft); }
+  .ease a { color: #fff; }
+
+  .layers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-radius: 12px; overflow: hidden; }
+  .layers > div { padding: clamp(24px, 3vw, 40px); background: var(--tint); }
+  .layers h3 { margin-bottom: 18px; font-size: 22px; }
+  .layers ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; font-size: 18px; font-weight: 600; }
+  .layers .keep { background: var(--indigo); color: #fff; }
+  @media (max-width: 820px) { .layers { grid-template-columns: minmax(0, 1fr); } }
+  .after { margin-top: 24px; }
+  .switch { background: var(--indigo); color: #fff; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7.4fr); gap: clamp(32px, 4vw, 56px); align-items: center; }
+  .switch p { font-size: 19px; color: #eceeff; }
+  @media (max-width: 1020px) { .switch { grid-template-columns: minmax(0, 1fr); } }
+  .embed { background: var(--tint); }
+  .snippets { display: grid; gap: 16px; }
+
+  .rules { list-style: none; padding: 0; display: grid; gap: 6px; margin-bottom: clamp(40px, 5vw, 64px); }
+  .rules li { display: grid; grid-template-columns: 130px minmax(0, 260px) minmax(0, 1fr); gap: 8px 24px; align-items: center; padding: 16px 24px; border-radius: 8px; background: var(--row); }
+  .rules strong { font-size: 20px; letter-spacing: -0.01em; }
+  .rules code { font-size: 15px; }
+  .allow { --row: #f1f1f8; }
+  .warn { --row: #dfe3ff; }
+  .approve { --row: #b9c2fd; }
+  .block { --row: var(--ink); color: #fff; }
+  @media (max-width: 720px) { .rules li { grid-template-columns: 90px minmax(0, 1fr); padding: 16px 18px; } .rules span { grid-column: 1 / -1; } }
+
+  .shot img { border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 30px 60px -30px rgb(23 21 59 / 0.35); width: 100%; }
+  /* A whole console is unreadable at phone width, so show the part that matters. */
+  @media (max-width: 640px) { .shot img { height: 340px; object-fit: cover; object-position: 34% 0; } }
+  .chat { margin-bottom: clamp(40px, 5vw, 64px); }
+  @media (max-width: 640px) { .chat img { object-position: 100% 0; } }
+  .shot figcaption { margin-top: 16px; font-size: 15px; color: var(--muted); max-width: 70ch; }
+
+  .flow { list-style: none; padding: 0; display: grid; gap: 34px; }
+  .flow li { position: relative; display: grid; gap: 2px; padding: 20px 26px; border-radius: 10px; box-shadow: inset 0 0 0 1.5px #57539a; color: #c5c3dd; }
+  .flow strong { color: #fff; font-size: 20px; }
+  .flow .gate { background: var(--indigo); box-shadow: none; color: #eceeff; }
+  .flow li:not(:last-child)::after { content: ""; position: absolute; left: 34px; top: calc(100% + 7px); width: 14px; height: 20px; background: #a5b4fc; clip-path: polygon(35% 0, 65% 0, 65% 55%, 100% 55%, 50% 100%, 0 55%, 35% 55%); }
+
+  .facts, .places { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px clamp(28px, 4vw, 56px); }
+  .facts { margin-top: 44px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  dt { font-weight: 650; font-size: 20px; margin-bottom: 6px; letter-spacing: -0.01em; }
+  dd { color: var(--muted); }
+  .places-band { background: var(--tint); display: grid; gap: 40px; justify-items: start; }
+  @media (max-width: 760px) { .facts, .places { grid-template-columns: minmax(0, 1fr); } }
+
+  .start { background: var(--indigo); color: #fff; }
+  .start .stack p, .alpha { color: #eceeff; }
+  .start .stack p { font-size: 19px; }
+  .alpha { font-size: 16px; }
+  .alpha a { color: #fff; }
+</style>

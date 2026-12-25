@@ -1,0 +1,34 @@
+---
+// The hero's picture: every model runs on its own harness, inside one platform.
+const lanes = [
+  ["Claude", "Claude Agent SDK", "var(--claude)"],
+  ["GPT", "OpenAI Agents SDK", "var(--openai)"],
+  ["Gemini", "Antigravity SDK", "var(--google)"],
+  ["Open models", "Pi", "var(--pi)"],
+];
+---
+<div class="lanes">
+  <table>
+    <thead><tr><th scope="col">Model</th><th scope="col">Harness</th></tr></thead>
+    <tbody>
+      {lanes.map(([model, harness, color]) => (
+        <tr style={`--c:${color}`}><th scope="row">{model}</th><td>{harness}</td></tr>
+      ))}
+    </tbody>
+  </table>
+  <p><strong>yaaf</strong><span>One agent, one API and one chat UI for all of them</span></p>
+</div>
+<style>
+  .lanes { border-radius: 12px; overflow: hidden; background: #fff; color: var(--ink); box-shadow: 0 24px 60px -18px rgb(16 14 43 / 0.55); }
+  table { font-size: clamp(17px, 1.6vw, 21px); }
+  tr { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); }
+  tbody tr { border-top: 1px solid var(--line); }
+  th, td { border: 0; padding: 20px clamp(16px, 2vw, 28px); }
+  thead th { padding-block: 14px; }
+  tbody th { color: var(--ink); font-size: inherit; font-weight: 500; }
+  td { position: relative; font-weight: 650; padding-left: 58px; background: color-mix(in oklab, var(--c) 26%, #fff); }
+  thead th:last-child { padding-left: 58px; }
+  td::before { content: ""; position: absolute; left: 24px; top: 50%; translate: 0 -50%; width: 17px; height: 28px; background: color-mix(in oklab, var(--c), #4338ca 14%); clip-path: polygon(0 0, 55% 0, 100% 50%, 70% 100%); }
+  p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 22px clamp(16px, 2vw, 28px); background: var(--ink); color: #c5c3dd; font-size: 17px; }
+  p strong { color: #fff; font-size: 21px; }
+</style>

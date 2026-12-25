@@ -1,0 +1,135 @@
+{{- $name := include "yaaf-dataplane.fullname" . -}}
+{{- $sandboxed := include "yaaf-dataplane.sandboxed" . -}}
+{{- $tag := include "yaaf-dataplane.tag" . -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "yaaf-dataplane.labels" . | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: {{ eq $sandboxed "true" }}
+{{- if not .Values.controlPlane.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "yaaf-dataplane.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  cluster-token: {{ required "controlPlane.clusterToken or controlPlane.existingSecret is required" .Values.controlPlane.clusterToken | quote }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "yaaf-dataplane.labels" . | nindent 4 }}
+spec:
+  # A cluster ID has one connected agent plane at a time.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "yaaf-dataplane.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "yaaf-dataplane.labels" . | nindent 8 }}
+      {{- if not .Values.controlPlane.existingSecret }}
+      annotations:
+        # Restarts the pod when the join token changes.
+        yaaf.dev/cluster-token-sha256: {{ .Values.controlPlane.clusterToken | sha256sum }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dataplane
+          image: {{ printf "%s/yaaf-dataplane:%s" .Values.image.registry $tag | quote }}
+          args:
+            - -control-plane
+            - {{ required "controlPlane.url is required" .Values.controlPlane.url | quote }}
+            - -cluster-id
+            - {{ include "yaaf-dataplane.clusterId" . | quote }}
+            - -cluster-name
+            - {{ .Values.cluster.name | default .Values.cluster.id | quote }}
+            - -region
+            - {{ .Values.cluster.region | quote }}
+            - -driver
+            - {{ .Values.cluster.driver | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          {{- with .Values.providerKeysSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+                optional: true
+          {{- end }}
+          env:
+            - name: YAAF_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.controlPlane.existingSecret | default $name }}
+                  key: cluster-token
+            {{- if $sandboxed }}
+            # Sandbox pods reach this pod's LLM and MCP proxies on its IP, on
+            # the fixed ports that the NetworkPolicy admits.
+            - name: YAAF_PROXY_ADVERTISE_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: YAAF_LLM_PROXY_PORT
+              value: {{ .Values.sandbox.proxyPorts.llm | quote }}
+            - name: YAAF_MCP_PROXY_PORT
+              value: {{ .Values.sandbox.proxyPorts.mcp | quote }}
+            - name: YAAF_SANDBOX_NAMESPACE
+              value: {{ include "yaaf-dataplane.sandboxNamespace" . | quote }}
+            - name: YAAF_SANDBOX_RUNTIME_CLASS
+              value: {{ include "yaaf-dataplane.runtimeClass" . | quote }}
+            - name: YAAF_SANDBOX_WARM_POOL_SIZE
+              value: {{ .Values.sandbox.warmPoolSize | quote }}
+            {{- range $h := list "claude" "openai" "pi" "python" "antigravity" }}
+            - name: YAAF_SANDBOX_IMAGE_{{ upper $h }}
+              value: {{ index $.Values.sandbox.images $h | default (printf "%s/yaaf-worker-%s:%s" $.Values.image.registry $h $tag) | quote }}
+            {{- end }}
+            {{- end }}
+          {{- if $sandboxed }}
+          ports:
+            - name: llm-proxy
+              containerPort: {{ .Values.sandbox.proxyPorts.llm }}
+            - name: mcp-proxy
+              containerPort: {{ .Values.sandbox.proxyPorts.mcp }}
+          readinessProbe:
+            tcpSocket:
+              port: mcp-proxy
+            periodSeconds: 5
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          {{- toYaml .Values.dataVolume | nindent 10 }}

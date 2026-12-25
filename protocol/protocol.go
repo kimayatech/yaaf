@@ -1,0 +1,103 @@
+package protocol
+
+import (
+	"time"
+
+	"github.com/kimayatech/yaaf/spec"
+)
+
+// Worker command types (Control/Data Plane -> Harness Worker over NDJSON / gRPC).
+const (
+	CmdStartRun         = "start_run"
+	CmdApprovalDecision = "approval_decision"
+	CmdAuthCompleted    = "auth_completed"
+	CmdCancelRun        = "cancel_run"
+)
+
+// Canonical event types (Harness Worker -> Data Plane -> Control Plane -> Clients).
+const (
+	EventRunStarted       = "run.started"
+	EventHandoffApplied   = "handoff.applied"
+	EventMessageDelta     = "message.delta"
+	EventMessageCompleted = "message.completed"
+	EventReasoningDelta   = "reasoning.delta"
+	EventToolCallStarted  = "tool.call.started"
+	EventToolCallResult   = "tool.call.result"
+	EventApprovalRequired = "interrupt.approval_required"
+	EventApprovalResolved = "interrupt.approval_resolved"
+	EventAuthRequired     = "interrupt.auth_required"
+	EventAuthResolved     = "interrupt.auth_resolved"
+	EventPolicyWarning    = "policy.warning"
+	EventPolicyBlocked    = "policy.blocked"
+	EventArtifactCreated  = "artifact.created"
+	EventSubagentSpawned  = "subagent.spawned"
+	EventSubagentEvent    = "subagent.event"
+	EventUsageMetrics     = "usage.metrics"
+	EventRunCompleted     = "run.completed"
+	EventRunFailed        = "run.failed"
+)
+
+// WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.
+type WorkerCommand struct {
+	Type             string               `json:"type"`
+	StartRun         *StartRunCommand     `json:"startRun,omitempty"`
+	ApprovalDecision *ApprovalDecisionCmd `json:"approvalDecision,omitempty"`
+	AuthCompleted    *AuthCompletedCmd    `json:"authCompleted,omitempty"`
+	CancelRun        *CancelRunCmd        `json:"cancelRun,omitempty"`
+}
+
+type CanonicalMessage struct {
+	Role    string `json:"role"` // user | assistant | tool
+	Content string `json:"content"`
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+type HandoffContext struct {
+	FromHarness string             `json:"fromHarness,omitempty"`
+	Summary     string             `json:"summary,omitempty"`
+	Messages    []CanonicalMessage `json:"messages,omitempty"`
+}
+
+type StartRunCommand struct {
+	RunID             string            `json:"runId"`
+	ThreadID          string            `json:"threadId"`
+	EndUserID         string            `json:"endUserId"`
+	Agent             spec.AgentSpec    `json:"agent"`
+	Prompt            string            `json:"prompt"`
+	Handoff           *HandoffContext   `json:"handoff,omitempty"`
+	NativeStatePath   string            `json:"nativeStatePath,omitempty"`
+	WorkspaceDir      string            `json:"workspaceDir"`
+	MCPProxyURL       string            `json:"mcpProxyUrl"`
+	SessionToken      string            `json:"sessionToken"`
+	RequiredApprovals []string          `json:"requiredApprovals,omitempty"`
+	ProviderEnv       map[string]string `json:"providerEnv,omitempty"`
+}
+
+type ApprovalDecisionCmd struct {
+	CallID   string `json:"callId"`
+	Approved bool   `json:"approved"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type AuthCompletedCmd struct {
+	Provider string `json:"provider"`
+}
+
+type CancelRunCmd struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+// CanonicalEvent is emitted by workers and persisted/streamed by the Control Plane.
+type CanonicalEvent struct {
+	ID        string         `json:"id,omitempty"`
+	Seq       int64          `json:"seq,omitempty"`
+	RunID     string         `json:"runId"`
+	ThreadID  string         `json:"threadId"`
+	AgentID   string         `json:"agentId,omitempty"`
+	Harness   string         `json:"harness,omitempty"`
+	Model     string         `json:"model,omitempty"`
+	Type      string         `json:"type"`
+	Timestamp time.Time      `json:"timestamp"`
+	Payload   map[string]any `json:"payload,omitempty"`
+}

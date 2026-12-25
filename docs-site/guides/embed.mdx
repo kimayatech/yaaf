@@ -1,0 +1,130 @@
+# Embed an agent
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+Your server mints a short-lived token for the signed-in user, and your page shows the chat with it. Your yaaf API key stays on the server.
+
+![An example app with a list of incidents and the yaaf chat beside it, waiting for the user to approve a new GitHub issue.](../../website/src/assets/embedded-chat.webp)
+
+## Before you start
+
+- Create an agent and note its id, which starts with `agt_`.
+- Promote a version to `prod` on the agent's **Deploy** tab. End users run `prod`.
+- Create an API key in Studio with the `developer` role.
+
+## 1. Mint a token on your server
+
+<Tabs syncKey="language">
+<TabItem label="TypeScript">
+
+```ts
+// POST /api/assistant-session, behind your own sign-in
+const yaaf = process.env.YAAF_URL;
+
+const { token } = await fetch(`${yaaf}/v1/auth/end-user-token`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "X-Yaaf-API-Key": process.env.YAAF_API_KEY! },
+  body: JSON.stringify({ endUserId: user.id, agentIds: [AGENT_ID] }),
+}).then((r) => r.json());
+
+const thread = await fetch(`${yaaf}/v1/threads`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+  body: JSON.stringify({ agentId: AGENT_ID }),
+}).then((r) => r.json());
+
+return { baseUrl: yaaf, token, threadId: thread.id };
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+# POST /api/assistant-session, behind your own sign-in
+from yaaf_ai import YaafClient
+
+server = YaafClient(YAAF_URL, api_key=YAAF_API_KEY)
+token = server.mint_end_user_token(user.id, agent_ids=[AGENT_ID])["token"]
+
+# Start the thread as the user, so it belongs to them.
+thread = YaafClient(YAAF_URL, token=token).create_thread(AGENT_ID)
+
+return {"baseUrl": YAAF_URL, "token": token, "threadId": thread["id"]}
+```
+
+</TabItem>
+</Tabs>
+
+Take `user.id` from your own session, never from the request body. It decides whose threads, memory and connected accounts the agent can use.
+
+The token lasts an hour and works only for the agents in `agentIds`. To let a user pick up where they left off, save the thread id and reuse it.
+
+## 2. Show the chat
+
+<Tabs syncKey="ui">
+<TabItem label="React">
+
+```bash
+npm install @yaaf-ai/react@next
+```
+
+```tsx
+import { YaafChat } from "@yaaf-ai/react";
+import "@yaaf-ai/react/styles.css";
+
+export function Assistant({ session }) {
+  return (
+    <div style={{ height: 600 }}>
+      <YaafChat
+        baseUrl={session.baseUrl}
+        token={session.token}
+        threadId={session.threadId}
+        theme="light"
+        agentName="Acme assistant"
+        suggestedPrompts={["What can you help with?"]}
+        tokens={{ "--yaaf-accent": "#0f766e" }}
+      />
+    </div>
+  );
+}
+```
+
+Fetch a new token before the hour is up and pass it in. The chat reconnects and keeps the conversation on screen. The [React reference](../../ui-kit/README.md) lists every prop, and hooks for building your own interface.
+
+</TabItem>
+<TabItem label="Script tag">
+
+The control plane serves a floating chat widget:
+
+```html
+<script
+  src="https://agents.example.com/yaaf-widget.js"
+  data-yaaf-auto="true"
+  data-base-url="https://agents.example.com"
+  data-agent-id="agt_..."
+  data-token="END_USER_JWT"
+  data-title="Assistant"
+  data-position="bottom-right"
+></script>
+```
+
+Your server fills in `data-token` when it renders the page.
+
+</TabItem>
+</Tabs>
+
+## Try the dev version first
+
+Add `"environment": "dev"` when you mint the token, and that session runs your `dev` version instead.
+
+## If something doesn't work
+
+| You see | Likely cause |
+| --- | --- |
+| 409 when sending a message | Nothing is promoted to `prod`, or the agent is archived. |
+| 401 | The token expired, or it was signed before a restart. Set `YAAF_JWT_SECRET` so tokens survive restarts. |
+| 402 | The workspace reached its monthly budget. |
+| 429 | The user reached a run limit. Wait for the seconds in `Retry-After`. |
+| Requests refused from your site while authentication is off | List your site's origin in `YAAF_ALLOWED_ORIGINS`. |
+
+For a complete app to copy from, see [`examples/embed-quickstart`](../../examples/embed-quickstart).

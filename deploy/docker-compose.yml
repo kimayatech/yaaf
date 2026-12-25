@@ -1,0 +1,73 @@
+services:
+  # yaaf itself: control plane, Studio and the embedded agent plane.
+  # docker compose -f deploy/docker-compose.yml up --build
+  yaaf:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.controlplane
+    image: ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.1
+    ports:
+      - "127.0.0.1:8080:8080" # loopback only until you enable YAAF_ENFORCE_AUTH
+    environment:
+      YAAF_DATABASE_URL: postgres://yaaf:yaaf_dev_password@postgres:5432/yaaf?sslmode=disable
+      # Set these before you store real keys or expose the port:
+      # YAAF_ENFORCE_AUTH: "1"
+      # YAAF_ADMIN_API_KEY: change-me
+      # YAAF_VAULT_SECRET: change-me-to-a-long-random-value
+      # YAAF_JWT_SECRET: change-me-too
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - yaaf_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The backing services are published on loopback only, for running the
+  # control plane on the host during development; other machines can't reach
+  # them. Inside compose, yaaf reaches them by service name.
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: yaaf
+      POSTGRES_PASSWORD: yaaf_dev_password
+      POSTGRES_DB: yaaf
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - yaaf_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yaaf"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # yaaf's Redis client does not authenticate, so Redis is not published at
+  # all: services in this file reach it at redis:6379. To use it from the host
+  # (YAAF_REDIS_ADDR=127.0.0.1:6379), add a loopback-only port mapping:
+  #   ports: ["127.0.0.1:6379:6379"]
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: yaaf
+      MINIO_ROOT_PASSWORD: yaaf_dev_password
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - yaaf_minio:/data
+
+volumes:
+  yaaf_data:
+  yaaf_pgdata:
+  yaaf_minio:

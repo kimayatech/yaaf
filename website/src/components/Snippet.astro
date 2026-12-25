@@ -1,0 +1,17 @@
+---
+import { Code } from "astro:components";
+interface Props { code: string; lang: "bash" | "tsx" | "ts" | "json"; title: string }
+const { code, lang, title } = Astro.props;
+---
+<figure class="snippet">
+  <figcaption>{title}<button type="button" data-copy={code}>Copy</button></figcaption>
+  <Code code={code} lang={lang} theme="github-dark-default" />
+</figure>
+<style>
+  .snippet { border-radius: 10px; overflow: hidden; background: #100e2b; color: #fff; width: 100%; }
+  figcaption { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 4px 20px; font-size: 14px; color: #c5c3dd; border-bottom: 1px solid #2b2856; }
+  button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: #fff; font: 600 14px var(--sans); cursor: pointer; }
+  button:hover { background: #2b2856; }
+  button:focus-visible { outline-color: #fff; outline-offset: -3px; }
+  .snippet :global(pre) { padding: 18px 20px; line-height: 1.65; background: none !important; overflow-x: auto; }
+</style>

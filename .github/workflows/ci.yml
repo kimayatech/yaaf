@@ -1,0 +1,308 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-and-ts:
+    name: Build and test (Go + TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # For the tests that run several control-plane instances.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: yaaf
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install npm dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build workers, @yaaf-ai/react and Studio
+        run: npm run build
+      - name: Build the embed example
+        run: npm run build:examples
+      - name: Typecheck Studio
+        run: npm --workspace=@yaaf-ai/studio run typecheck
+      - name: Worker unit tests
+        run: npm run test:workers
+      - name: Check Python workers compile & pass ADK tests
+        run: |
+          python -m py_compile workers/worker-python/worker.py workers/worker-antigravity/worker.py
+          python workers/worker-python/test_worker_adk.py
+      - name: Test the Gemini worker with Google's Antigravity SDK
+        run: |
+          make antigravity
+          workers/worker-antigravity/.venv/bin/python workers/worker-antigravity/test_worker_antigravity.py
+      - name: Python client tests
+        working-directory: clients/python
+        run: python -m unittest discover -s tests
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
+          if [ -n "$unformatted" ]; then echo "Run gofmt -w on:"; echo "$unformatted"; exit 1; fi
+      - name: go vet
+        run: go vet ./...
+      - name: go build
+        run: make build-go
+      - name: go test (race)
+        env:
+          # Leaked e2e temp dirs (something still writing after its test
+          # ended) fail the run instead of only being logged.
+          YAAF_E2E_STRICT_CLEANUP: "1"
+          YAAF_REQUIRE_ANTIGRAVITY: "1"
+          YAAF_TEST_DATABASE_URL: postgres://postgres:yaaf@127.0.0.1:5432/postgres?sslmode=disable
+          YAAF_TEST_REDIS_ADDR: 127.0.0.1:6379
+        run: go test -race -count=1 ./...
+
+  browser:
+    name: Browser end-to-end (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run browser specs
+        env:
+          YAAF_VISUAL: "0"
+        run: npm run test:browser
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: playwright-results
+          path: e2e/browser/test-results
+          retention-days: 7
+
+  visual:
+    name: Visual snapshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx --workspace=@yaaf-ai/e2e-browser playwright test tests/yaaf-studio-visual.spec.ts
+      # On a mismatch, keep the rendered pictures and diffs for review.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: visual-results
+          path: |
+            e2e/browser/test-results
+            e2e/browser/tests/yaaf-studio-visual.spec.ts-snapshots
+          retention-days: 7
+
+  sites:
+    name: Website and docs site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            website/package-lock.json
+            docs-site/package-lock.json
+      # Also fails on a broken link or anchor in either site.
+      - run: make site
+      - run: npm --prefix website run check && npm --prefix docs-site run check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: site
+          path: website/dist
+          retention-days: 7
+
+  helm:
+    name: Helm chart lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - run: helm lint deploy/helm/yaaf
+      - run: helm template yaaf deploy/helm/yaaf > /dev/null
+      - name: Render single-replica, no-auth and gke-gvisor variants
+        run: |
+          helm template yaaf deploy/helm/yaaf --set controlPlane.enforceAuth=false \
+            --set controlPlane.replicas=1 --set controlPlane.autoscaling.enabled=false > /dev/null
+          helm template yaaf deploy/helm/yaaf --set controlPlane.driver=gke-gvisor > /dev/null
+      - run: helm lint deploy/helm/yaaf-dataplane --set cluster.id=ci,controlPlane.url=https://cp.example.com,controlPlane.clusterToken=t
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Render what Fleet deploys install
+        run: YAAF_REQUIRE_HELM=1 go test -run TestFleetDeploy ./control-plane/fleet
+
+  images:
+    name: Container images build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build all-in-one control plane image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/Dockerfile.controlplane
+          push: false
+          load: true
+          tags: yaaf:ci
+      - name: Smoke-test the image
+        run: |
+          docker run -d --name yaaf -p 8080:8080 yaaf:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/v1/models | head -c 400; echo
+          test "$(docker exec yaaf id -u)" = "10001"
+          docker exec yaaf workers/worker-antigravity/.venv/bin/python -c "import google.antigravity"
+          docker logs yaaf | tail -20
+      - name: Build data plane image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/Dockerfile.dataplane
+          push: false
+          load: true
+          tags: yaaf-dataplane:ci
+      - name: Smoke-test the data plane image
+        run: |
+          # The data plane dials the control plane started above (auth is not
+          # enforced there, so a local cluster may join without a token).
+          docker run -d --name yaaf-dataplane --network host yaaf-dataplane:ci \
+            -control-plane http://127.0.0.1:8080 -cluster-id ci-smoke
+          for i in $(seq 1 30); do
+            docker logs yaaf-dataplane 2>&1 | grep -q 'connected outbound' && break
+            sleep 1
+          done
+          docker logs yaaf-dataplane 2>&1 | tail -20
+          docker logs yaaf-dataplane 2>&1 | grep -q 'connected outbound'
+          if docker logs yaaf-dataplane 2>&1 | grep -qi 'permission denied'; then
+            echo "data plane hit a permission error"; exit 1
+          fi
+          test "$(docker inspect -f '{{.State.Running}}' yaaf-dataplane)" = "true"
+          test "$(docker exec yaaf-dataplane id -u)" = "10001"
+          docker exec yaaf-dataplane test -d /data/workspaces
+          docker exec yaaf-dataplane workers/worker-antigravity/.venv/bin/python -c "import google.antigravity"
+          curl -fsS http://127.0.0.1:8080/v1/fleet/clusters | grep -q ci-smoke
+      - name: Free disk space for the Kubernetes node
+        run: |
+          # The image builds leave under 100 MB free. Drop their cache and SDKs
+          # that this job doesn't use.
+          docker buildx prune -af > /dev/null
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+      - name: Deploy an agent plane to Kubernetes through Fleet
+        run: |
+          # The control plane container runs Helm against a kind cluster, as it
+          # does for a kubeconfig pasted into Studio.
+          docker tag yaaf-dataplane:ci ghcr.io/kimayatech/yaaf-dataplane:ci
+          kind create cluster --name fleet --wait 120s
+          kind load docker-image ghcr.io/kimayatech/yaaf-dataplane:ci --name fleet
+          docker network connect kind yaaf
+          cp_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' yaaf)
+          jq -n --arg kc "$(kind get kubeconfig --name fleet --internal)" --arg url "http://$cp_ip:8080" \
+            '{name: "ci-kind", target: "kubernetes", mode: "control-plane", imageTag: "ci", kubeconfig: $kc, controlPlaneUrl: $url}' \
+            | curl -fsS -H 'Content-Type: application/json' -d @- http://127.0.0.1:8080/v1/fleet/clusters > /dev/null
+          status() { curl -fsS http://127.0.0.1:8080/v1/fleet/clusters | jq -r '.clusters[] | select(.id == "ci-kind") | .status'; }
+          for i in $(seq 1 90); do [ "$(status)" = online ] && break; sleep 2; done
+          if [ "$(status)" != online ]; then
+            curl -fsS http://127.0.0.1:8080/v1/fleet/deployments | jq .
+            kubectl --context kind-fleet get pods,events -A
+            kubectl --context kind-fleet -n yaaf logs deploy/yaaf-dataplane-ci-kind || true
+            exit 1
+          fi
+          # No second control plane, and only its own sandbox namespace to manage.
+          test "$(kubectl --context kind-fleet get deployments -A -l app.kubernetes.io/part-of=yaaf -o name)" = deployment.apps/yaaf-dataplane-ci-kind
+          can() { kubectl --context kind-fleet auth can-i "$@" --as system:serviceaccount:yaaf:yaaf-dataplane-ci-kind || true; }
+          for r in pods pods/attach pods/exec; do test "$(can create $r -n yaaf-sandboxes-ci-kind)" = yes; done
+          test "$(can create pods -n yaaf)" = no
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Run the Python harnesses with the docker driver
+        run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run TestE2E_DockerDriver ./e2e
+
+  worker-images:
+    name: Sandbox worker images build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build isolated Claude sandbox worker image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/Dockerfile.worker
+          build-args: HARNESS=claude
+          push: false
+          load: true
+          tags: yaaf-worker-claude:ci
+      - name: Smoke-test Claude worker image
+        run: test "$(docker run --rm --entrypoint id yaaf-worker-claude:ci -u)" = "10001"
+      - name: Build isolated Antigravity SDK sandbox worker image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/Dockerfile.worker
+          build-args: HARNESS=antigravity
+          push: false
+          load: true
+          tags: yaaf-worker-antigravity:ci
+      - name: Smoke-test Antigravity SDK worker image
+        run: |
+          test "$(docker run --rm --entrypoint id yaaf-worker-antigravity:ci -u)" = "10001"
+          docker run --rm --entrypoint python3 yaaf-worker-antigravity:ci -c "import google.antigravity; print('ok')"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Run Google's Antigravity SDK with the docker driver
+        env:
+          YAAF_DOCKER_E2E: "1"
+          YAAF_SANDBOX_IMAGE_ANTIGRAVITY: yaaf-worker-antigravity:ci
+        run: go test -count=1 -v -run TestE2E_DockerDriver ./e2e

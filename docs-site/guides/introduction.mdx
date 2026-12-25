@@ -1,0 +1,40 @@
+# yaaf documentation
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+yaaf is an open source agent platform you host yourself. You describe an agent once. yaaf runs it on the best harness for the model you pick, such as the Claude Agent SDK for Claude, and keeps its tools, conversations, approvals and chat UI the same when you pick another.
+
+<CardGrid>
+  <LinkCard title="Get started" href="../../docs/getting-started.md" description="From an empty terminal to an agent in your own app. No model key needed." />
+  <LinkCard title="Embed an agent" href="embed.mdx" description="Add the chat to your product with React or a script tag." />
+  <LinkCard title="Learn the concepts" href="concepts.md" description="Agents, versions, threads, runs and harnesses in five minutes." />
+  <LinkCard title="Host it for a team" href="../../docs/self-hosting.md" description="Sign-in, storage, isolation and Kubernetes." />
+</CardGrid>
+
+## Build an agent
+
+<CardGrid>
+  <LinkCard title="Harnesses and models" href="harnesses.md" description="Choose who runs the agent, and switch in the middle of a thread." />
+  <LinkCard title="Tools" href="tools.md" description="Connect MCP servers, and turn on memory, files and delegation." />
+  <LinkCard title="Tool rules and approvals" href="tool-rules.mdx" description="Allow, warn, ask a person or block, by tool name." />
+  <LinkCard title="Evals" href="evals.md" description="Compare versions, harnesses and models before you promote." />
+</CardGrid>
+
+## Reach your users
+
+<CardGrid>
+  <LinkCard title="Users' own accounts" href="user-accounts.md" description="Act as the signed-in user, with accounts they connect in the chat." />
+  <LinkCard title="Slack and Teams" href="channels.md" description="Answer where people already talk, with approvals as buttons." />
+  <LinkCard title="Background runs" href="background-runs.mdx" description="Start work from your backend or on a schedule." />
+</CardGrid>
+
+## Look something up
+
+<CardGrid>
+  <LinkCard title="Agent spec" href="../../docs/agent-spec.md" description="Every field of an agent." />
+  <LinkCard title="HTTP API" href="../../docs/openapi.yaml" description="Every endpoint, with example requests." />
+  <LinkCard title="React components" href="../../ui-kit/README.md" description="Props, hooks and the TypeScript client." />
+  <LinkCard title="Command line" href="cli.md" description="Commands and flags of the yaaf CLI." />
+</CardGrid>
+
+yaaf is in alpha. The API, the agent spec and stored data may change between releases, so pin your version.

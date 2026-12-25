@@ -1,0 +1,92 @@
+# syntax=docker/dockerfile:1
+# Apache 2.0 Per-Harness Isolated Sandbox Worker Image
+# Built once per harness (claude | openai | pi | python | antigravity) for GKE + gVisor and Kubernetes
+# sandbox pods. Runs as non-root UID 10001 with read-only rootfs compatibility (HOME=/tmp,
+# writable /workspace and /tmp mounted as emptyDir). Zero secrets enter this image.
+ARG HARNESS=claude
+
+FROM node:22-slim AS ts-builder
+WORKDIR /src
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY workers/ workers/
+COPY ui-kit/package.json ui-kit/package.json
+COPY studio/package.json studio/package.json
+COPY e2e/browser/package.json e2e/browser/package.json
+COPY examples/embed-quickstart/package.json examples/embed-quickstart/package.json
+RUN npm ci --ignore-scripts --no-audit --no-fund
+RUN npm run build:workers
+
+FROM node:22-slim AS worker-claude
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates bash git \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
+ && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
+WORKDIR /yaaf
+COPY --from=ts-builder /src/node_modules /yaaf/node_modules
+COPY --from=ts-builder /src/workers/worker-sdk /yaaf/workers/worker-sdk
+COPY --from=ts-builder /src/workers/worker-claude /yaaf/workers/worker-claude
+ENV HOME=/tmp NODE_ENV=production
+USER 10001:10001
+WORKDIR /workspace
+ENTRYPOINT ["node", "/yaaf/workers/worker-claude/dist/index.js"]
+
+FROM node:22-slim AS worker-openai
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
+ && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
+WORKDIR /yaaf
+COPY --from=ts-builder /src/node_modules /yaaf/node_modules
+COPY --from=ts-builder /src/workers/worker-sdk /yaaf/workers/worker-sdk
+COPY --from=ts-builder /src/workers/worker-openai /yaaf/workers/worker-openai
+ENV HOME=/tmp NODE_ENV=production
+USER 10001:10001
+WORKDIR /workspace
+ENTRYPOINT ["node", "/yaaf/workers/worker-openai/dist/index.js"]
+
+FROM node:22-slim AS worker-pi
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
+ && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
+WORKDIR /yaaf
+COPY --from=ts-builder /src/node_modules /yaaf/node_modules
+COPY --from=ts-builder /src/workers/worker-sdk /yaaf/workers/worker-sdk
+COPY --from=ts-builder /src/workers/worker-pi /yaaf/workers/worker-pi
+ENV HOME=/tmp NODE_ENV=production
+USER 10001:10001
+WORKDIR /workspace
+ENTRYPOINT ["node", "/yaaf/workers/worker-pi/dist/index.js"]
+
+FROM python:3.12-slim AS worker-python
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
+ && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
+WORKDIR /yaaf
+COPY workers/worker-python /yaaf/workers/worker-python
+ENV HOME=/tmp PYTHONUNBUFFERED=1
+USER 10001:10001
+WORKDIR /workspace
+ENTRYPOINT ["python3", "/yaaf/workers/worker-python/worker.py"]
+
+FROM python:3.12-slim AS worker-antigravity
+COPY workers/worker-antigravity/requirements.txt /tmp/requirements.txt
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir -r /tmp/requirements.txt \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
+ && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
+WORKDIR /yaaf
+COPY workers/worker-antigravity /yaaf/workers/worker-antigravity
+ENV HOME=/tmp PYTHONUNBUFFERED=1
+USER 10001:10001
+WORKDIR /workspace
+ENTRYPOINT ["python3", "/yaaf/workers/worker-antigravity/worker.py"]
+
+FROM worker-${HARNESS} AS final

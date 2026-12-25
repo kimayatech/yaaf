@@ -1,0 +1,31 @@
+// Every page of the docs site except the API reference, which is generated from
+// docs/openapi.yaml. `label` replaces the title in the sidebar. `source` is relative to the repository root. The build
+// fails if a file in docs-site/guides is missing here.
+export const PAGES = [
+  { source: "docs-site/guides/introduction.mdx", slug: "index", label: "Introduction", description: "What yaaf is, how its pieces fit together and where to start." },
+  { source: "docs/getting-started.md", slug: "getting-started", description: "Run yaaf, create an agent and embed it in your app." },
+  { source: "docs-site/guides/concepts.md", slug: "concepts", description: "Agents, versions, environments, threads, runs, harnesses and workspaces." },
+
+  { source: "docs-site/guides/harnesses.md", slug: "guides/harnesses", description: "Choose a harness and model, and switch between them on the same thread." },
+  { source: "docs-site/guides/tools.md", slug: "guides/tools", description: "Connect MCP servers and turn on memory, files and delegation." },
+  { source: "docs-site/guides/tool-rules.mdx", slug: "guides/tool-rules", description: "Allow, warn, ask for approval or block, by tool name." },
+  { source: "docs-site/guides/user-accounts.md", slug: "guides/user-accounts", description: "Let an agent act with each end user's own OAuth account." },
+  { source: "docs-site/guides/evals.md", slug: "guides/evals", description: "Compare versions, harnesses and models on a test set before you promote." },
+
+  { source: "docs-site/guides/embed.mdx", slug: "guides/embed", description: "Add an agent chat to your product with React or a script tag." },
+  { source: "docs-site/guides/channels.md", slug: "guides/channels", description: "Answer in Slack and Microsoft Teams." },
+  { source: "docs-site/guides/background-runs.mdx", slug: "guides/background-runs", description: "Start runs from your backend or on a schedule, and get results by webhook." },
+
+  { source: "docs/self-hosting.md", slug: "self-hosting", label: "Self-hosting", description: "Authentication, storage, runtime drivers, clusters, Kubernetes and upgrades." },
+  { source: "docs/vertex-ai.md", slug: "vertex-ai", label: "Vertex AI", description: "Set up Google Cloud to run agents on Vertex AI Agent Engine and call Gemini through Vertex AI." },
+  { source: "docs/architecture.md", slug: "architecture", label: "Architecture", description: "How the control plane, agent plane and harness workers fit together." },
+
+  { source: "docs/agent-spec.md", slug: "reference/agent-spec", label: "Agent spec", description: "Every field of an agent." },
+  { source: "docs/events.md", slug: "reference/events", label: "Events and webhooks", description: "The event stream, its payloads and signed webhooks." },
+  { source: "docs-site/guides/cli.md", slug: "reference/cli", description: "Commands and flags of the yaaf command line tool." },
+  { source: "ui-kit/README.md", slug: "reference/react", description: "Components, hooks and the TypeScript client in @yaaf-ai/react." },
+  { source: "clients/python/README.md", slug: "reference/python", label: "Python client", description: "The dependency-free Python client." },
+];
+
+/** Sources published on the site at a fixed address without being a Markdown page. */
+export const OTHER = { "docs/openapi.yaml": "api" };

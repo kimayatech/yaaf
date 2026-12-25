@@ -1,0 +1,117 @@
+# Events
+
+Every harness (Claude Agent SDK, OpenAI Agents SDK, Pi, Gemini) reports what it
+does as the same canonical events, defined in `protocol/protocol.go`. You read
+them three ways:
+
+- live, from `GET /v1/threads/{threadId}/stream` (Server-Sent Events);
+- after the fact, from `GET /v1/threads/{threadId}/events?afterSeq=N` or
+  `GET /v1/runs/{runId}/events`;
+- as summaries, from [webhooks](#webhooks).
+
+## Envelope
+
+```json
+{
+  "id": "evt_…",
+  "seq": 42,
+  "runId": "run_…",
+  "threadId": "thr_…",
+  "agentId": "agt_…",
+  "harness": "claude-agent-sdk",
+  "model": "claude-sonnet-5-5",
+  "type": "message.delta",
+  "timestamp": "2026-12-16T10:00:00Z",
+  "payload": { "delta": "Hello" }
+}
+```
+
+`seq` increases within a thread. The SSE stream sends it as the event id, so a
+reconnecting client resumes with `Last-Event-ID` (or `?afterSeq=`) and misses
+nothing.
+
+## Event types
+
+| Type | When | Payload |
+| --- | --- | --- |
+| `run.started` | A run begins | `prompt`, `harness`, `model`; `switched` and `fromHarness` when the harness changed since the last turn |
+| `handoff.applied` | The thread switched harness and history was carried over | `fromHarness`, `toHarness`, `messageCount` |
+| `message.delta` | Streamed assistant text | `delta` |
+| `reasoning.delta` | Streamed reasoning, where the harness exposes it | `delta` |
+| `message.completed` | The assistant message is complete | `text` |
+| `tool.call.started` | A tool call begins | `callId`, `toolName`, `args` |
+| `tool.call.result` | A tool call returned | `callId`, `toolName`, `output`, `isError` |
+| `interrupt.approval_required` | A tool call waits for a person | `callId`, `toolName`, `args`, `reason` |
+| `interrupt.approval_resolved` | The approval was answered | `callId`, `toolName`, `approved`, `reason` |
+| `interrupt.auth_required` | A tool needs the end user to connect an account | `provider`, `toolName`, `connectUrl`, `scopes` |
+| `interrupt.auth_resolved` | The account was connected | `provider` |
+| `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
+| `policy.blocked` | Policy stopped a tool call | `toolName`, `action`, `reason`, `source`, `pattern`, `args` |
+| `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
+| `usage.metrics` | Token counts for the run | `inputTokens`, `outputTokens` |
+| `run.completed` | The run finished | `finalText` |
+| `run.failed` | The run failed | `error` |
+
+Resolve an approval with `POST /v1/runs/{runId}/approvals/{callId}` and body
+`{"approved": true}`.
+
+## Compatibility
+
+The event stream is versioned with the API (`/v1`). Within v1:
+
+- Existing types keep their meaning, and existing payload fields keep their
+  name and type.
+- New event types and new payload fields may be added at any time. Clients
+  must ignore types and fields they don't know.
+- Harness-specific details appear only as extra payload fields; nothing a
+  client needs to render a conversation is harness-specific.
+
+A change that breaks these rules ships as a new API version, with the old one
+kept for at least one minor release.
+
+## Webhooks
+
+Webhooks deliver summaries of the events an application usually reacts to
+without holding a stream open. Subscribe with `POST /v1/webhooks` (see
+`docs/openapi.yaml`); the response contains the signing secret once.
+
+| Webhook event | Fired when | `data` |
+| --- | --- | --- |
+| `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
+| `run.failed` | A run failed | as above, with `error` |
+| `approval.required` | A tool call waits for approval | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `args` |
+| `approval.resolved` | An approval was answered (API, Studio, Slack or Teams) or timed out | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `approved`, `reason` |
+| `member.signed_up` | Someone signed in for the first time, by [open signup](self-hosting.md#open-signup) or from an allowed domain. Only the operator workspace can subscribe | `memberId`, `email`, `name`, `workspaceId`, `workspaceName`, `orgId`, `role`, `source` (`signup` or `sso`), `signedUpAt` |
+
+Each delivery is a `POST` with:
+
+- body `{"id", "type", "createdAt", "tenantId", "data"}`;
+- `X-Yaaf-Event`: the event type;
+- `X-Yaaf-Delivery`: the delivery id, the same as the body's `id`;
+- `X-Yaaf-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is
+  HMAC-SHA256 of `"<t>.<raw body>"` keyed by the secret.
+
+Verify the signature over the raw body before parsing it, and reject old
+timestamps (five minutes is a good window). Failed deliveries (network errors,
+5xx, 408 and 429) are retried after 1, 5 and 30 seconds, so delivery is at
+least once: de-duplicate on `X-Yaaf-Delivery`. Approval events use an id
+derived from the run and call, so a repeat of the same approval has the same id.
+
+```js
+import crypto from "node:crypto";
+
+function verifyYaafSignature(rawBody, header, secret) {
+  if (!header || !secret) return false;
+  const parts = Object.fromEntries(header.split(",").map((p) => p.trim().split("=")));
+  // Reject a missing or non-numeric timestamp: NaN would pass the age check.
+  if (!/^\d+$/.test(parts.t ?? "")) return false;
+  if (Math.abs(Date.now() / 1000 - Number(parts.t)) > 300) return false;
+  const expected = Buffer.from(crypto.createHmac("sha256", secret).update(`${parts.t}.${rawBody}`).digest("hex"));
+  const got = Buffer.from(parts.v1 ?? "");
+  return got.length === expected.length && crypto.timingSafeEqual(got, expected);
+}
+```
+
+Webhook URLs must be public: private, loopback and link-local addresses are
+refused unless the control plane runs with `YAAF_ALLOW_PRIVATE_WEBHOOKS=1` (local
+development only).

@@ -1,0 +1,18 @@
+---
+import light from "../../../brand/logo-light.svg?raw";
+import dark from "../../../brand/logo-dark.svg?raw";
+import { BASE, WEBSITE } from "../../site.mjs";
+---
+<span class="title">
+  <a class="logo" href={WEBSITE} aria-label="yaaf home">
+    <span class="light:sl-hidden" set:html={dark} /><span class="dark:sl-hidden" set:html={light} />
+  </a>
+  <a class="docs" href={`${BASE}/`}>Docs</a>
+</span>
+<style>
+  .title { display: flex; align-items: center; gap: 12px; }
+  .title a { text-decoration: none; }
+  .logo :global(svg) { display: block; height: 30px; width: auto; }
+  .docs { color: var(--sl-color-gray-2); font-weight: 550; font-size: 17px; padding-top: 3px; }
+  .docs:hover { color: var(--sl-color-white); }
+</style>

@@ -1,0 +1,80 @@
+# Tools
+
+Agents get tools in two ways: from MCP servers you connect, and from a few that yaaf provides. Every harness sees them the same way, so you don't adapt tools per model.
+
+## Connect an MCP server
+
+Add a remote server to the agent's spec:
+
+```json
+{
+  "tools": {
+    "mcpServers": [
+      {
+        "name": "github",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "auth": { "type": "end-user-oauth", "provider": "github", "scopes": ["repo"] }
+      }
+    ]
+  }
+}
+```
+
+yaaf supports MCP over streamable HTTP. Each tool's name is prefixed with the server's, so `create_issue` becomes `github__create_issue`.
+
+To share a server between agents, an admin adds it to the catalog under **Integrations** in Studio. yaaf connects, lists the server's tools, and by default gives access only to the agents you pick.
+
+### Authentication
+
+| `auth.type` | What yaaf sends |
+| --- | --- |
+| `none` | Nothing |
+| `end-user-oauth` | The end user's own token. The first call asks them to [connect their account](user-accounts.md). |
+| `workspace-secret` | A secret from the vault. Catalog servers only. |
+
+The credential is added by yaaf's proxy after the call leaves the worker. The model and the harness never see it.
+
+### Expose fewer tools
+
+```json
+{
+  "name": "github",
+  "url": "https://api.githubcopilot.com/mcp/",
+  "allowedTools": ["list_*", "get_*", "create_issue"],
+  "blockedTools": ["get_secret*"]
+}
+```
+
+A tool that's filtered out isn't shown to the model at all. To show a tool but control its use, write a [tool rule](tool-rules.mdx).
+
+### Servers on a private network
+
+A server that an agent defines itself must have a public address. Put an internal server in the workspace catalog instead, where an admin vouches for it.
+
+## Built-in tools
+
+### Memory
+
+```json
+{ "tools": { "builtIn": { "memory": true } } }
+```
+
+Adds `memory_store` and `memory_search`. Memories belong to an end user and last across threads and harnesses. Search matches on wording by default. For semantic search, point `YAAF_EMBEDDING_URL`, `YAAF_EMBEDDING_API_KEY` and `YAAF_EMBEDDING_MODEL` at an OpenAI-compatible embeddings endpoint, and use Postgres with `pgvector`.
+
+### Files
+
+```json
+{ "tools": { "builtIn": { "workspace": { "enabled": true } } } }
+```
+
+Gives the agent a folder that lasts as long as the thread, with tools to read, write and list files. Users can upload files into it from the chat (up to 5 MB each) and download what the agent creates.
+
+Setting `"bash": true` also allows shell commands. It needs a driver that isolates runs, `docker` or `gke-gvisor`. See [runtime drivers](../../docs/self-hosting.md#runtime-drivers).
+
+### Other agents
+
+```json
+{ "tools": { "builtIn": { "delegateAgents": ["agt_billing", "agt_research"] } } }
+```
+
+Adds `delegate_to_agent`, which hands a task to one of the listed agents in the same workspace and returns its answer. Delegation can go three levels deep.

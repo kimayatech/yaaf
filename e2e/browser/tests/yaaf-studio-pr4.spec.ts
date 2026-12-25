@@ -1,0 +1,103 @@
+import { expect, test } from "@playwright/test";
+import { createAgent, deleteAgent, getAgent, uniqueName } from "./studio-helpers";
+
+test("Antigravity SDK harness, multi-agent delegation, and schedules UI work end to end", async ({ page, request }) => {
+  const parent = await createAgent(request, uniqueName("e2e-pr4-parent"));
+  const helper = await createAgent(request, uniqueName("e2e-pr4-helper"));
+  try {
+    // 1. Agent Build: select antigravity-sdk harness, opt in to delegating to helper, publish.
+    await page.goto(`/agents/${parent.id}/build`);
+    await expect(page.getByTestId("harness-select")).toBeVisible();
+    await page.getByTestId("harness-select").selectOption("antigravity-sdk");
+    await expect(page.getByTestId("model-input")).toHaveValue("gemini-4-neon");
+    const chosenModel = "gemini-4-neon";
+
+    const delegation = page.getByTestId("delegation-section");
+    await expect(delegation).toBeVisible();
+    await page.getByTestId(`delegate-agent-toggle-${helper.id}`).click();
+
+    await page.getByTestId("draft-bar-publish").click();
+    await expect(page.getByTestId("publish-dialog")).toBeVisible();
+    await page.getByTestId("publish-confirm").click();
+    await expect(page.getByTestId("publish-dialog")).toBeHidden();
+
+    // Confirm persisted spec on the server.
+    const updated = await getAgent(request, parent.id);
+    const latest = updated.versions[String(updated.latestVersion)];
+    expect(latest.runtime.harness).toBe("antigravity-sdk");
+    expect(latest.runtime.model).toBe(chosenModel);
+    expect(latest.tools?.builtIn?.delegateAgents).toContain(helper.id);
+
+    // 2. Agent Deploy: create a recurring cron schedule, verify it renders, then delete it.
+    await page.goto(`/agents/${parent.id}/deploy`);
+    const schedSection = page.getByTestId("schedules-section");
+    await expect(schedSection).toBeVisible();
+
+    await page.getByTestId("new-schedule-btn").click();
+    await expect(page.getByTestId("new-schedule-dialog")).toBeVisible();
+    await page.getByTestId("schedule-name-input").fill("Hourly status digest");
+    await page.getByTestId("schedule-cron-input").fill("0 * * * *");
+    await page.getByTestId("schedule-prompt-input").fill("Summarize current cluster health.");
+    await page.getByTestId("save-schedule-btn").click();
+    await expect(page.getByTestId("new-schedule-dialog")).toBeHidden();
+
+    await expect(schedSection).toContainText("Hourly status digest");
+    await expect(schedSection).toContainText("0 * * * *");
+
+    // Delete the schedule and verify it is removed.
+    await schedSection.locator("[data-testid^='delete-schedule-']").first().click();
+    await expect(schedSection).not.toContainText("Hourly status digest");
+  } finally {
+    await deleteAgent(request, parent.id);
+    await deleteAgent(request, helper.id);
+  }
+});
+
+test("OAuth starter templates, floating widget embed snippet, vault key rotation, and channel security controls", async ({
+  page,
+  request,
+}) => {
+  // 1. Starter OAuth templates auto-fill the registration dialog.
+  await page.goto("/integrations?tab=oauth");
+  await page.getByTestId("add-oauth-provider-btn").click();
+  await expect(page.getByTestId("oauth-starter-templates")).toBeVisible();
+  await page.getByTestId("oauth-template-github").click();
+  await expect(page.locator("#oauth-auth-url")).toHaveValue("https://github.com/login/oauth/authorize");
+  await expect(page.locator("#oauth-token-url")).toHaveValue("https://github.com/login/oauth/access_token");
+  await page.keyboard.press("Escape");
+
+  // 2. Developers -> Embed shows the floating widget <script> snippet and /yaaf-widget.js is served.
+  await page.goto("/developers?tab=embed");
+  const widgetSnippet = page.getByTestId("embed-widget-snippet");
+  await expect(widgetSnippet).toBeVisible();
+  await expect(widgetSnippet).toContainText("/yaaf-widget.js");
+  await expect(widgetSnippet).toContainText('data-yaaf-auto="true"');
+
+  const widgetRes = await request.get("/yaaf-widget.js");
+  expect(widgetRes.ok()).toBeTruthy();
+  const widgetBody = await widgetRes.text();
+  expect(widgetBody).toContain("YaafWidget");
+
+  // 3. Settings -> Operator admin Vault Key Rotation rotates from v1 to v2.
+  await page.goto("/settings");
+  await expect(page.getByTestId("vault-rotate-card")).toBeVisible();
+  await page.getByTestId("vault-key-version-input").fill("v2");
+  await page.getByTestId("vault-rotate-btn").click();
+  await expect(page.getByTestId("vault-rotate-result")).toContainText("Rotated to v2");
+
+  // 4. Channels -> Slack Socket Mode toggle reveals App-level token input.
+  await page.goto("/channels/slack/setup");
+  await page.getByTestId("wizard-next").click();
+  await page.getByTestId("wizard-next").click();
+  await expect(page.locator("#slack-socket-mode")).toBeVisible();
+  await expect(page.getByTestId("slack-app-token-input")).toHaveCount(0);
+  await page.locator("#slack-socket-mode").click();
+  await expect(page.getByTestId("slack-app-token-input")).toBeVisible();
+
+  // 5. Channels -> Teams RS256 JWKS verification switch and OpenID metadata URL input render.
+  await page.goto("/channels/teams/setup");
+  await page.getByTestId("wizard-next").click();
+  await page.getByTestId("wizard-next").click();
+  await expect(page.locator("#teams-rs256")).toBeVisible();
+  await expect(page.getByTestId("teams-openid-url-input")).toBeVisible();
+});

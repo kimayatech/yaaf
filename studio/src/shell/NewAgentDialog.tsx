@@ -1,0 +1,467 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyAction, ToolPolicyRule } from "@yaaf-ai/react";
+import { Bot, Github, Headphones, Plug, Shield } from "lucide-react";
+import { useCreateAgent, useGrantMCPServerAccess, useMCPServers, useToolGovernance, useWorkspace } from "../api/hooks";
+import { useCan } from "../auth";
+import { PolicyActionBadge, ToolPolicyEditor } from "../components/app/ToolPolicyEditor";
+import { Badge, Card, CardBody, CardHeader, Checkbox, Combobox, Field, Input, KeyValue, Select, Textarea, Wizard, cn, useToast } from "../ui";
+import { useWizardClose } from "../lib/useWizardClose";
+import { HARNESS_DEFAULT_MODEL } from "../lib/format";
+import { ClusterSelect } from "../components/app/ClusterSelect";
+import { ProviderSetupNotice, useHarnessOptions } from "../components/app/ProviderSetup";
+
+type TemplateId = "blank" | "support" | "github";
+
+const TEMPLATES: { id: TemplateId; title: string; description: string; icon: React.ReactNode }[] = [
+  { id: "blank", title: "Blank agent", description: "Instructions, a model and built-in memory. No MCP servers.", icon: <Bot /> },
+  { id: "support", title: "Support assistant", description: "Answers questions, remembers context, asks before acting.", icon: <Headphones /> },
+  { id: "github", title: "GitHub operations", description: "Starts with approval and block rules for GitHub tools.", icon: <Github /> },
+];
+
+const GITHUB_STARTER_RULES: ToolPolicyRule[] = [
+  { id: "starter_gh_create", pattern: "github:create_issue", action: "approve", reason: "Confirm before creating GitHub issues", scope: "agent", enabled: true },
+  { id: "starter_gh_delete", pattern: "github:delete_*", action: "block", reason: "Prevent destructive GitHub actions", scope: "agent", enabled: true },
+];
+
+function buildSpec(opts: {
+  template: TemplateId;
+  name: string;
+  description: string;
+  harness: HarnessName;
+  model: string;
+  clusterId: string;
+  selectedServers: MCPServerRecord[];
+  toolRules: ToolPolicyRule[];
+  defaultAction: ToolPolicyAction;
+}): AgentSpec {
+  const { template, name, description, harness, model, clusterId, selectedServers, toolRules, defaultAction } = opts;
+  const mcpServers: MCPServerSpec[] = selectedServers.map((s) => ({
+    id: s.id,
+    name: s.name,
+    transport: s.transport || "streamable-http",
+    url: s.url,
+    auth: structuredClone(s.auth),
+  }));
+
+  const base: AgentSpec = {
+    metadata: { name, description },
+    instructions: { system: `You are ${name}, a helpful assistant.` },
+    // Unset means the built-in cluster.
+    runtime: { harness, model, ...(clusterId === "local" ? {} : { clusterId }) },
+    tools: {
+      mcpServers,
+      builtIn: { memory: true, workspace: { enabled: true, persistence: "thread" } },
+    },
+    policies: {
+      approvals: { requireApprovalFor: [] },
+      toolRules,
+      defaultAction,
+    },
+    channels: { web: true },
+  };
+  if (template === "support") {
+    base.instructions.system = `You are ${name}. Answer customer questions clearly and concisely. Remember useful facts about the user with the memory tool. Ask before taking any action on their behalf.`;
+  }
+  if (template === "github") {
+    base.instructions.system = `You are ${name}. Help users manage GitHub repositories, issues and pull requests.`;
+  }
+  return base;
+}
+
+const Ctx = createContext<(() => void) | null>(null);
+
+/** Opens the "New agent" wizard from anywhere (Agents page, Home, command palette). */
+export function useNewAgent(): () => void {
+  const open = useContext(Ctx);
+  if (!open) throw new Error("useNewAgent must be used inside <NewAgentProvider>");
+  return open;
+}
+
+export const NewAgentProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const navigate = useNavigate();
+  const open = useCallback(() => void navigate({ to: "/agents/new" }), [navigate]);
+  return <Ctx.Provider value={open}>{children}</Ctx.Provider>;
+};
+
+const STEPS = [
+  { id: "template", title: "Start from", hint: "A template or a blank agent" },
+  { id: "basics", title: "Basics", hint: "Name, harness and model" },
+  { id: "tools", title: "MCP servers", hint: "Which tools it can reach" },
+  { id: "policies", title: "Tool policies", hint: "Allow, warn, approve or block" },
+  { id: "review", title: "Review", hint: "Check and create" },
+];
+
+const DESCRIPTIONS: Record<string, string> = {
+  template: "Templates fill in instructions and starter rules. You can change everything later.",
+  basics: "The harness is the agent runtime; the model is what it calls. Both can change per version.",
+  tools: "New agents reach no MCP server until you opt them in here or in the agent's settings.",
+  policies: "Rules run on every tool call. Workspace rules apply first, then these.",
+  review: "Version 1 deploys to dev. End users and channels use prod, so promote it when it's ready.",
+};
+
+/** Full-page "New agent" wizard at /agents/new. */
+export const NewAgentPage: React.FC = () => {
+  const ws = useWorkspace();
+  const can = useCan();
+  const isAdmin = can("admin");
+  const mcpCatalog = useMCPServers();
+  const wsGov = useToolGovernance();
+  const create = useCreateAgent();
+  const grantMCP = useGrantMCPServerAccess();
+  const navigate = useNavigate();
+  const toast = useToast();
+
+  const [template, setTemplate] = useState<TemplateId>("blank");
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [harness, setHarness] = useState<HarnessName>((ws.data?.defaultHarness as HarnessName) || "claude-agent-sdk");
+  const [model, setModel] = useState(ws.data?.defaultModel || HARNESS_DEFAULT_MODEL[harness]);
+  // On a direct visit the workspace may load after mount: apply its defaults
+  // once, unless the harness, model or "Use demo" was already picked by hand.
+  const harnessTouched = useRef(false);
+  const [clusterId, setClusterId] = useState(ws.data?.defaultClusterId || "local");
+  const clusterTouched = useRef(false);
+  const harnessOpts = useHarnessOptions(clusterId);
+  const seeded = useRef(Boolean(ws.data));
+  useEffect(() => {
+    if (seeded.current || !ws.data) return;
+    seeded.current = true;
+    if (!clusterTouched.current) setClusterId(ws.data.defaultClusterId || "local");
+    if (harnessTouched.current) return;
+    const h = (ws.data.defaultHarness as HarnessName) || "claude-agent-sdk";
+    setHarness(h);
+    setModel(ws.data.defaultModel || HARNESS_DEFAULT_MODEL[h]);
+  }, [ws.data]);
+  const [selectedMcpIds, setSelectedMcpIds] = useState<string[]>([]);
+  const [toolRules, setToolRules] = useState<ToolPolicyRule[]>([]);
+  const [defaultAction, setDefaultAction] = useState<ToolPolicyAction>("allow");
+
+  const enabledServers = useMemo(() => (mcpCatalog.data ?? []).filter((s) => s.enabled), [mcpCatalog.data]);
+  const selectedServers = useMemo(
+    () => enabledServers.filter((s) => selectedMcpIds.includes(s.id)),
+    [enabledServers, selectedMcpIds],
+  );
+  const discoveredSuggestions = useMemo(() => {
+    const out: string[] = [];
+    for (const s of selectedServers) {
+      for (const t of s.discoveredTools ?? []) {
+        out.push(`${s.name}:${t.name}`);
+      }
+    }
+    return out;
+  }, [selectedServers]);
+
+  const selectTemplate = (next: TemplateId) => {
+    setTemplate(next);
+    if (next === "github") {
+      if (toolRules.length === 0) setToolRules(structuredClone(GITHUB_STARTER_RULES));
+      const gh = enabledServers.find((s) => s.name.toLowerCase() === "github");
+      if (gh && (gh.accessMode === "all" || isAdmin) && !selectedMcpIds.includes(gh.id)) {
+        setSelectedMcpIds((prev) => [...prev, gh.id]);
+      }
+    }
+  };
+
+  const toggleMcp = (id: string, checked: boolean) => {
+    setSelectedMcpIds((prev) => (checked ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)));
+  };
+
+  const nameError = name && !/^[a-z0-9][a-z0-9-]*$/.test(name) ? "Use lowercase letters, numbers and dashes." : "";
+
+  const close = useWizardClose("/agents");
+  const [step, setStep] = useState(0);
+  const [visited, setVisited] = useState<number[]>([0]);
+
+  const nameValid = Boolean(name) && !nameError;
+  const canContinue = step === 1 ? nameValid : step === STEPS.length - 1 ? nameValid : true;
+  // Once it has a valid name every step is optional, so any step (Review included) can be opened.
+  const reachable = nameValid ? STEPS.length - 1 : Math.min(Math.max(...visited, step), 1);
+  const goTo = (i: number) => {
+    setStep(i);
+    setVisited((v) => (v.includes(i) ? v : [...v, i]));
+  };
+  const dirty = Boolean(name || description || selectedMcpIds.length || toolRules.length || template !== "blank");
+
+  const finish = async () => {
+    if (!nameValid) return;
+    try {
+      const rec = await create.mutateAsync(
+        buildSpec({
+          template,
+          name,
+          description,
+          harness,
+          model,
+          clusterId,
+          selectedServers,
+          toolRules,
+          defaultAction,
+        }),
+      );
+      // Opt the new agent into any selected opt-in MCP servers when created by an admin.
+      if (isAdmin) {
+        for (const s of selectedServers) {
+          if (s.accessMode !== "all") {
+            await grantMCP.mutateAsync({ id: s.id, agentId: rec.id }).catch(() => undefined);
+          }
+        }
+      }
+      toast({ title: `Created ${name}`, description: "Version 1 is live in dev. Promote it to prod when it is ready.", tone: "success" });
+      void navigate({ to: "/agents/$agentId/build", params: { agentId: rec.id }, replace: true });
+    } catch (err) {
+      toast({ title: "Couldn't create agent", description: String((err as Error).message), tone: "danger" });
+    }
+  };
+
+  const templateTitle = TEMPLATES.find((t) => t.id === template)?.title ?? template;
+  const summary: [React.ReactNode, React.ReactNode][] = [
+    ["Template", templateTitle],
+    ["Name", name ? <span className="font-mono">{name}</span> : <span className="text-fg-muted">Not set</span>],
+    ["Harness", harnessOpts.label(harness)],
+    ["Model", <span className="font-mono">{model}</span>],
+    ["Cluster", clusterId === "local" ? "Built-in" : (harnessOpts.cluster?.name ?? clusterId)],
+    ["MCP servers", selectedServers.length ? selectedServers.map((s) => s.name).join(", ") : "None"],
+    ["Tool rules", `${toolRules.length} rule${toolRules.length === 1 ? "" : "s"}, unmatched: ${defaultAction}`],
+  ];
+
+  return (
+    <Wizard
+      title="New agent"
+      steps={STEPS}
+      step={step}
+      onStepChange={goTo}
+      reachable={reachable}
+      completed={visited.filter((i) => i !== 1 || nameValid)}
+      allowed={can("developer")}
+      deniedMessage="Creating agents needs the Developer role."
+      canContinue={canContinue}
+      onClose={close}
+      dirty={dirty}
+      finishLabel="Create agent"
+      onFinish={() => void finish()}
+      finishing={create.isPending || grantMCP.isPending}
+      finishTestId="create-agent-confirm"
+      description={DESCRIPTIONS[STEPS[step].id]}
+      data-testid="new-agent-wizard"
+      aside={
+        step < STEPS.length - 1 ? (
+          <Card>
+            <CardHeader title="Summary" />
+            <CardBody>
+              <KeyValue items={summary} />
+            </CardBody>
+          </Card>
+        ) : undefined
+      }
+    >
+      {step === 0 && (
+          <fieldset className="grid gap-3 sm:grid-cols-3" data-testid="new-agent-templates">
+            <legend className="sr-only">Template</legend>
+            {TEMPLATES.map((t) => (
+              <label
+                key={t.id}
+                data-testid={`new-agent-template-${t.id}`}
+                className={cn(
+                  "flex cursor-pointer flex-col gap-2 rounded-lg border p-4 transition-colors",
+                  template === t.id ? "border-accent bg-accent-subtle" : "border-line hover:border-line-strong",
+                )}
+              >
+                <input
+                  type="radio"
+                  name="template"
+                  value={t.id}
+                  checked={template === t.id}
+                  onChange={() => selectTemplate(t.id)}
+                  className="sr-only"
+                />
+                <span className="text-fg-secondary [&_svg]:size-4">{t.icon}</span>
+                <span className="text-[13px] font-medium text-fg">{t.title}</span>
+                <span className="text-xs text-fg-muted">{t.description}</span>
+              </label>
+            ))}
+          </fieldset>
+      )}
+      {step === 1 && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Name" htmlFor="new-agent-name" error={nameError} hint="Lowercase letters, numbers and dashes.">
+              <Input
+                id="new-agent-name"
+                data-testid="new-agent-name"
+                autoFocus
+                value={name}
+                placeholder="support-copilot"
+                onChange={(e) => setName(e.target.value.trim().toLowerCase())}
+                aria-invalid={Boolean(nameError) || undefined}
+              />
+            </Field>
+            <Field label="Harness" htmlFor="new-agent-harness">
+              <Select
+                id="new-agent-harness"
+                value={harness}
+                onChange={(e) => {
+                  const h = e.target.value as HarnessName;
+                  harnessTouched.current = true;
+                  setHarness(h);
+                  setModel(harnessOpts.defaultModel(h));
+                }}
+              >
+                {harnessOpts.harnesses.map((v) => (
+                  <option key={v} value={v}>
+                    {harnessOpts.label(v)}
+                    {harnessOpts.ready(v) === false ? " (no API key)" : ""}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Description" htmlFor="new-agent-desc">
+              <Textarea
+                id="new-agent-desc"
+                rows={2}
+                className="min-h-0"
+                value={description}
+                placeholder="What does this agent own?"
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </Field>
+            <Field label="Model" htmlFor="new-agent-model">
+              <Combobox
+                id="new-agent-model"
+                value={model}
+                onChange={(m) => {
+                  harnessTouched.current = true;
+                  setModel(m);
+                }}
+                options={harnessOpts.models(harness).map((m) => ({ value: m }))}
+                allowCustom
+                mono
+              />
+            </Field>
+            <Field label="Cluster" htmlFor="new-agent-cluster" hint="Where its runs execute.">
+              <ClusterSelect
+                id="new-agent-cluster"
+                data-testid="new-agent-cluster"
+                value={clusterId}
+                onChange={(id) => {
+                  clusterTouched.current = true;
+                  setClusterId(id);
+                }}
+              />
+            </Field>
+          </div>
+          <ProviderSetupNotice
+            harness={harness}
+            clusterId={clusterId}
+            onUseDemo={() => {
+              harnessTouched.current = true;
+              setHarness("demo");
+              setModel("demo");
+            }}
+          />
+        </>
+      )}
+      {step === 2 && (
+          <section className="flex flex-col gap-2" data-testid="new-agent-mcp-section">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+                <Plug className="size-3.5 text-fg-muted" />
+                MCP server access (opt-in)
+              </span>
+              <span className="text-[11px] text-fg-muted">New agents can't use MCP servers until you opt them in</span>
+            </div>
+            {enabledServers.length === 0 ? (
+              <div className="rounded-sm border border-dashed border-line px-3 py-3 text-xs text-fg-muted">
+                No workspace MCP servers connected yet. Connect MCP servers in Integrations first.
+              </div>
+            ) : (
+              <ul className="flex flex-col divide-y divide-line-subtle rounded-sm border border-line bg-surface">
+                {enabledServers.map((s) => {
+                  const checked = selectedMcpIds.includes(s.id);
+                  const requiresAdminOptIn = s.accessMode !== "all" && !isAdmin;
+                  return (
+                    <li key={s.id} className="flex items-center gap-3 px-3 py-2 text-xs">
+                      <Checkbox
+                        id={`new-agent-mcp-${s.id}`}
+                        data-testid={`new-agent-mcp-${s.name}`}
+                        checked={checked}
+                        disabled={requiresAdminOptIn}
+                        onCheckedChange={(v) => toggleMcp(s.id, v === true)}
+                      />
+                      <label
+                        htmlFor={`new-agent-mcp-${s.id}`}
+                        className={cn("flex min-w-0 flex-1 flex-col", requiresAdminOptIn ? "cursor-not-allowed opacity-60" : "cursor-pointer")}
+                      >
+                        <span className="flex flex-wrap items-center gap-1.5 font-mono font-medium text-fg">
+                          {s.name}
+                          <Badge tone={s.accessMode === "all" ? "outline" : "info"}>
+                            {s.accessMode === "all" ? "All agents" : "Opt-in"}
+                          </Badge>
+                          {requiresAdminOptIn && <Badge tone="warning">Needs an admin to opt in</Badge>}
+                        </span>
+                        <span className="truncate text-[11px] text-fg-muted">
+                          {s.description || s.url}
+                          {s.discoveredTools?.length ? ` · ${s.discoveredTools.length} tools` : ""}
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+      )}
+      {step === 3 && (
+          <section className="flex flex-col gap-3" data-testid="new-agent-policies-section">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+                <Shield className="size-3.5 text-fg-muted" />
+                Tool rules (allow, warn, approve or block)
+              </span>
+              <Select
+                aria-label="Default tool action"
+                data-testid="new-agent-default-action"
+                className="w-52"
+                value={defaultAction}
+                onChange={(e) => setDefaultAction(e.target.value as ToolPolicyAction)}
+              >
+                <option value="allow">Allow unmatched tools</option>
+                <option value="warn">Warn on unmatched tools</option>
+                <option value="approve">Ask for approval on unmatched tools</option>
+                <option value="block">Block unmatched tools</option>
+              </Select>
+            </div>
+
+            {(wsGov.data?.rules?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-sm border border-line-subtle bg-subtle px-2.5 py-2 text-xs">
+                <span className="text-fg-muted">Workspace rules:</span>
+                {wsGov.data!.rules
+                  .filter((r) => r.enabled !== false)
+                  .map((r, i) => (
+                    <span key={r.id ?? i} className="inline-flex items-center gap-1 rounded-xs border border-line bg-surface px-1.5 py-0.5">
+                      <PolicyActionBadge action={r.action} />
+                      <span className="font-mono text-[11px] text-fg">{r.pattern}</span>
+                    </span>
+                  ))}
+              </div>
+            )}
+
+            <ToolPolicyEditor
+              rules={toolRules}
+              scope="agent"
+              suggestions={discoveredSuggestions}
+              testIdPrefix="new-agent-policy"
+              onChange={setToolRules}
+            />
+          </section>
+      )}
+      {step === 4 && (
+        <Card data-testid="new-agent-review">
+          <CardBody>
+            <KeyValue items={summary} />
+          </CardBody>
+        </Card>
+      )}
+    </Wizard>
+  );
+};

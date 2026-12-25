@@ -1,0 +1,48 @@
+# Connect users' accounts
+
+Some tools should act as the person in the conversation: their inbox, their repositories, their calendar. With `end-user-oauth`, each user connects their own account the first time an agent needs it.
+
+## What the user sees
+
+1. The agent calls a tool that needs the user's account.
+2. The run pauses, and the chat shows a prompt to connect.
+3. The user signs in with the provider in a new window.
+4. The window closes, and the same run continues.
+
+The next time, the call goes straight through.
+
+![The connect prompt in the chat, asking the user to connect their GitHub account.](../src/assets/connect-account.webp)
+
+## Set up a provider
+
+Register an OAuth app with the provider first. Use this as the callback URL:
+
+```text
+https://<your yaaf address>/v1/oauth/callback
+```
+
+Then add the app in Studio under **Integrations**. Templates for common providers, including GitHub, Google, Slack, Linear, Notion and Jira, fill in the URLs, so you only need the client ID and secret. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
+
+The control plane has to know its public address to build the callback URL. Set `YAAF_PUBLIC_URL`, for example `https://agents.example.com`.
+
+## Use it in an agent
+
+```json
+{
+  "name": "github",
+  "url": "https://api.githubcopilot.com/mcp/",
+  "auth": { "type": "end-user-oauth", "provider": "github", "scopes": ["repo"] }
+}
+```
+
+`provider` is the name you gave the OAuth app. Ask for the narrowest scopes that work.
+
+## Where tokens go
+
+yaaf encrypts each user's tokens and ties them to the end-user id your server supplied. The tool proxy adds the token to the outgoing request. It never enters the worker, the prompt or the trace.
+
+Because tokens are tied to that id, use a stable one from your own user table, and mint tokens only after you've checked who is signed in.
+
+## If you build your own chat
+
+Listen for `interrupt.auth_required` on the [event stream](../../docs/events.md) and open its `connectUrl`. The run continues by itself once the user finishes, and you'll see `interrupt.auth_resolved`.

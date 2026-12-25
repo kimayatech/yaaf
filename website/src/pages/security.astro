@@ -1,0 +1,47 @@
+---
+import Page from "../layouts/Page.astro";
+import { REPO, docs } from "../lib/site";
+const drivers = [
+  ["process", "A child process next to the control plane", "None. Shell access is off by default. Use it for agents you trust."],
+  ["docker", "A container per turn", "Container isolation."],
+  ["gke-gvisor", "A Kubernetes pod per turn", "gVisor sandbox behind a Kubernetes network policy."],
+  ["kubernetes", "The same pods, without gVisor", "Container isolation behind a Kubernetes network policy."],
+];
+---
+<Page title="Security in yaaf" description="How yaaf keeps model keys and OAuth tokens away from agents, checks every tool call, and isolates each run.">
+  <section class="head on-color">
+    <h1>What an agent can reach, and what it can’t</h1>
+    <p>Treat a model’s output as untrusted input. yaaf puts the credentials and the rules outside the process the model controls.</p>
+  </section>
+  <section class="band">
+    <div class="prose">
+      <h2 class="first">Credentials stay outside the worker</h2>
+      <p>Each turn runs in a worker, around the model’s harness. The worker gets a session token that only works against two local proxies: one for model calls, one for tools. The proxies add the real key or OAuth token to the outgoing request.</p>
+      <p>There’s one exception, and you have to turn it on: Vertex AI authentication for the Antigravity harness gives the worker Google credentials.</p>
+      <h2>Users connect their own accounts</h2>
+      <p>When a tool needs a user’s own account, the run pauses and the chat shows a connect prompt. The user signs in, and the same turn continues. yaaf stores their tokens encrypted with AES-256-GCM, under a secret you set or a key in a cloud KMS.</p>
+      <h2>Every tool call is checked</h2>
+      <p>The tool proxy applies your rules before a call goes out: allow, warn, ask a person, or block. The strictest matching rule wins, and an agent can’t relax a workspace rule. Decisions appear in the run’s trace. <a href={docs("/guides/tool-rules/")}>Write tool rules</a></p>
+      <h2>You choose the isolation</h2>
+      <p>A driver decides where workers run. The default is meant for local use and trusted agents.</p>
+    </div>
+    <table class="cards drivers">
+      <thead><tr><th>Driver</th><th>Where a turn runs</th><th>Isolation</th></tr></thead>
+      <tbody>{drivers.map(([a, b, c]) => <tr><td><code>{a}</code></td><td>{b}</td><td>{c}</td></tr>)}</tbody>
+    </table>
+    <div class="prose">
+      <h2>Before you expose an instance</h2>
+      <p>A new instance runs in local mode, where anyone who can reach the port is an admin. Turn on authentication and set the vault and signing secrets before you put it on a network. Studio supports OIDC and SAML sign-in, SCIM provisioning, three roles and an audit log.</p>
+      <p><a href={docs("/self-hosting/#before-you-expose-it")}>Checklist for self-hosting</a></p>
+      <h2>Report a vulnerability</h2>
+      <p>Please don’t open a public issue. Follow the <a href={`${REPO}/security/policy`}>security policy</a> instead.</p>
+    </div>
+  </section>
+</Page>
+<style>
+  .head { background: var(--indigo); color: #fff; padding: clamp(56px, 8vw, 112px) var(--gutter); display: grid; gap: 20px; }
+  .head h1 { font-size: clamp(36px, 5vw, 60px); max-width: 17ch; }
+  .head p { font-size: 20px; max-width: 58ch; color: #eceeff; }
+  .first { margin-top: 0; }
+  .drivers { margin-top: 32px; }
+</style>

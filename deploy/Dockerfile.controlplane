@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1
+# yaaf all-in-one image: control plane, Studio, and the embedded agent plane
+# with every harness worker (Claude Agent SDK, OpenAI Agents SDK, Pi, and
+# Google's Antigravity SDK), so the default `process` driver works out of the box. Runs
+# as a non-root user. The control plane hides its memory and environment from
+# workers (no-dump), and file tools are confined to each run's workspace.
+FROM golang:1.27-alpine AS go-builder
+ARG VERSION=dev
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY spec/ spec/
+COPY protocol/ protocol/
+COPY runtime/ runtime/
+COPY control-plane/ control-plane/
+COPY cli/ cli/
+RUN CGO_ENABLED=0 go build -buildvcs=false -o /out/yaaf-controlplane ./control-plane/cmd/yaaf-controlplane \
+ && CGO_ENABLED=0 go build -buildvcs=false -ldflags "-X main.version=${VERSION}" -o /out/yaaf ./cli/cmd/yaaf
+
+FROM node:22-slim AS node-builder
+WORKDIR /src
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY workers/ workers/
+COPY ui-kit/ ui-kit/
+COPY studio/ studio/
+COPY e2e/browser/package.json e2e/browser/package.json
+COPY examples/embed-quickstart/package.json examples/embed-quickstart/package.json
+RUN npm ci --ignore-scripts --no-audit --no-fund
+RUN npm run build
+
+# Google's Antigravity SDK, for Gemini. Same base image and path as the final
+# stage, because a virtual environment only works with the Python that made it.
+FROM node:22-slim AS antigravity-builder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY workers/worker-antigravity/requirements.txt /tmp/requirements.txt
+RUN python3 -m venv /yaaf/workers/worker-antigravity/.venv \
+ && /yaaf/workers/worker-antigravity/.venv/bin/python -m pip install --no-cache-dir --disable-pip-version-check -r /tmp/requirements.txt
+
+FROM node:22-slim
+ARG TARGETARCH=amd64
+ARG KUBECTL_VERSION=v1.32.2
+ARG HELM_VERSION=v3.19.0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 ca-certificates tini curl \
+ && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" -o /usr/local/bin/kubectl \
+ && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl.sha256" -o /tmp/kubectl.sha256 \
+ && echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum -c - \
+ && rm -f /tmp/kubectl.sha256 \
+ && chmod +x /usr/local/bin/kubectl \
+ && cd /tmp \
+ && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-${TARGETARCH}.tar.gz" \
+ && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-${TARGETARCH}.tar.gz.sha256sum" | sha256sum -c - \
+ && tar -xzf "helm-${HELM_VERSION}-linux-${TARGETARCH}.tar.gz" -C /usr/local/bin --strip-components=1 "linux-${TARGETARCH}/helm" \
+ && rm -f helm-*.tar.gz \
+ && apt-get purge -y --auto-remove curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
+ && mkdir -p /data && chown yaaf:yaaf /data
+WORKDIR /yaaf
+COPY LICENSE LICENSING.md control-plane/LICENSE-BSL /yaaf/
+COPY --from=go-builder /out/yaaf-controlplane /out/yaaf /usr/local/bin/
+COPY --from=node-builder /src/node_modules /yaaf/node_modules
+COPY --from=node-builder /src/workers /yaaf/workers
+COPY --from=antigravity-builder /yaaf/workers/worker-antigravity/.venv /yaaf/workers/worker-antigravity/.venv
+COPY --from=node-builder /src/studio/dist /yaaf/studio/dist
+# Installed into other clusters by Fleet's control-plane deploys.
+COPY deploy/helm/yaaf-dataplane /yaaf/deploy/helm/yaaf-dataplane
+ENV YAAF_ADDR=:8080 \
+    YAAF_DATA_DIR=/data \
+    YAAF_REPO_ROOT=/yaaf \
+    YAAF_STUDIO_DIR=/yaaf/studio/dist \
+    HOME=/home/yaaf
+USER 10001
+VOLUME ["/data"]
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s CMD node -e "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+ENTRYPOINT ["/usr/bin/tini", "--", "yaaf-controlplane"]

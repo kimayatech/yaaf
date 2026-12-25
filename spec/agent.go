@@ -1,0 +1,242 @@
+package spec
+
+import (
+	"fmt"
+	"strings"
+)
+
+const (
+	APIVersionV1Alpha1 = "yaaf.dev/v1alpha1"
+	KindAgent          = "Agent"
+
+	HarnessClaudeAgentSDK = "claude-agent-sdk"
+	HarnessOpenAIAgents   = "openai-agents-sdk"
+	HarnessPi             = "pi"
+	HarnessGoogleADK      = "google-adk"
+	HarnessAntigravitySDK = "antigravity-sdk"
+	// HarnessDemo is a built-in, keyless harness that replies with scripted
+	// text so yaaf can be tried before any model provider is configured.
+	HarnessDemo = "demo"
+)
+
+// SupportedHarnesses lists the native agent harnesses wrapped by yaaf (TS & Python workers).
+var SupportedHarnesses = map[string]bool{
+	HarnessClaudeAgentSDK: true,
+	HarnessOpenAIAgents:   true,
+	HarnessPi:             true,
+	HarnessGoogleADK:      true,
+	HarnessAntigravitySDK: true,
+	HarnessDemo:           true,
+}
+
+type AgentSpec struct {
+	APIVersion   string           `json:"apiVersion"`
+	Kind         string           `json:"kind"`
+	Metadata     AgentMetadata    `json:"metadata"`
+	Instructions InstructionsSpec `json:"instructions"`
+	Runtime      RuntimeSpec      `json:"runtime"`
+	Tools        ToolsSpec        `json:"tools"`
+	Policies     PoliciesSpec     `json:"policies"`
+	Channels     ChannelsSpec     `json:"channels"`
+}
+
+type AgentMetadata struct {
+	ID          string            `json:"id,omitempty"`
+	Name        string            `json:"name"`
+	Version     int               `json:"version,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+}
+
+type InstructionsSpec struct {
+	System string     `json:"system"`
+	Skills []SkillRef `json:"skills,omitempty"`
+}
+
+type SkillRef struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content,omitempty"`
+	Source      string `json:"source,omitempty"`
+}
+
+type HarnessBinding struct {
+	Harness         string `json:"harness"`
+	Model           string `json:"model"`
+	ProviderBaseURL string `json:"providerBaseUrl,omitempty"`
+}
+
+type RuntimeSpec struct {
+	Harness          string                    `json:"harness"`
+	Model            string                    `json:"model"`
+	ProviderBaseURL  string                    `json:"providerBaseUrl,omitempty"`
+	ClusterID        string                    `json:"clusterId,omitempty"` // optional BYOC Data Plane cluster target
+	Fallback         *HarnessBinding           `json:"fallback,omitempty"`
+	HarnessOverrides map[string]map[string]any `json:"harnessOverrides,omitempty"`
+}
+
+type ToolsSpec struct {
+	MCPServers []MCPServerSpec  `json:"mcpServers,omitempty"`
+	BuiltIn    BuiltInToolsSpec `json:"builtIn"`
+}
+
+type MCPServerSpec struct {
+	ID           string      `json:"id,omitempty"` // optional workspace catalog MCP server ID
+	Name         string      `json:"name"`
+	Transport    string      `json:"transport,omitempty"` // streamable-http | managed-mcp
+	URL          string      `json:"url"`
+	Auth         MCPAuthSpec `json:"auth"`
+	AllowedTools []string    `json:"allowedTools,omitempty"`
+	BlockedTools []string    `json:"blockedTools,omitempty"`
+}
+
+type MCPAuthSpec struct {
+	Type      string   `json:"type"` // none | end-user-oauth | workspace-secret
+	Provider  string   `json:"provider,omitempty"`
+	Scopes    []string `json:"scopes,omitempty"`
+	SecretRef string   `json:"secretRef,omitempty"`
+}
+
+type BuiltInToolsSpec struct {
+	Memory         bool            `json:"memory"`
+	Workspace      WorkspacePolicy `json:"workspace"`
+	DelegateAgents []string        `json:"delegateAgents,omitempty"` // opt-in allowlist of agent IDs this agent may delegate to
+}
+
+type WorkspacePolicy struct {
+	Enabled     bool   `json:"enabled"`
+	Persistence string `json:"persistence,omitempty"` // none | thread | user
+	Bash        bool   `json:"bash,omitempty"`
+}
+
+type PoliciesSpec struct {
+	Approvals     ApprovalPolicy   `json:"approvals"`
+	Budgets       BudgetPolicy     `json:"budgets"`
+	ToolRules     []ToolPolicyRule `json:"toolRules,omitempty"`
+	AllowedTools  []string         `json:"allowedTools,omitempty"`
+	BlockedTools  []string         `json:"blockedTools,omitempty"`
+	DefaultAction string           `json:"defaultAction,omitempty"` // allow | warn | approve | block
+	// WorkspaceDefaultAction is set by the control plane at run time from
+	// workspace governance. It is a floor: agent allow rules cannot drop
+	// below it. Values in a stored agent spec are ignored.
+	WorkspaceDefaultAction string `json:"workspaceDefaultAction,omitempty"`
+}
+
+// IsReservedSecretRef reports vault names that hold platform credentials
+// (model-provider keys "__llm:*", cluster credentials "__cluster:*"). They are
+// never usable as MCP server secrets.
+func IsReservedSecretRef(ref string) bool {
+	return strings.HasPrefix(strings.TrimSpace(ref), "__")
+}
+
+// ValidMCPServerName rejects names that would make tool names ambiguous
+// ("server__tool", "server:tool") or collide with built-in tool prefixes.
+func ValidMCPServerName(name string) error {
+	n := strings.TrimSpace(name)
+	l := strings.ToLower(n)
+	switch {
+	case n == "":
+		return fmt.Errorf("name is required")
+	case strings.Contains(n, "__"), strings.Contains(n, ":"):
+		return fmt.Errorf("MCP server name %q must not contain \"__\" or \":\" (they separate server and tool names). Rename the server, e.g. to %q", n, strings.NewReplacer("__", "-", ":", "-").Replace(n))
+	case strings.HasPrefix(l, "workspace_"), strings.HasPrefix(l, "memory_"), strings.HasPrefix(l, "delegate_"), l == "workspace", l == "memory", l == "delegate", l == "yaaf":
+		return fmt.Errorf("MCP server name %q is reserved for yaaf's built-in tools (workspace, memory, delegate). Rename the server, e.g. to %q", n, "mcp-"+n)
+	}
+	return nil
+}
+
+type ApprovalPolicy struct {
+	RequireApprovalFor []string `json:"requireApprovalFor,omitempty"`
+}
+
+type BudgetPolicy struct {
+	MaxTurnsPerRun    int `json:"maxTurnsPerRun,omitempty"`
+	SandboxTimeoutSec int `json:"sandboxTimeoutSec,omitempty"`
+}
+
+type ChannelsSpec struct {
+	Web   bool `json:"web"`
+	Slack bool `json:"slack"`
+	Teams bool `json:"teams"`
+}
+
+// ApplyDefaults fills safe defaults for omitted fields.
+func (a *AgentSpec) ApplyDefaults() {
+	if a.APIVersion == "" {
+		a.APIVersion = APIVersionV1Alpha1
+	}
+	if a.Kind == "" {
+		a.Kind = KindAgent
+	}
+	if a.Policies.Budgets.MaxTurnsPerRun <= 0 {
+		a.Policies.Budgets.MaxTurnsPerRun = 15
+	}
+	if a.Policies.Budgets.SandboxTimeoutSec <= 0 {
+		a.Policies.Budgets.SandboxTimeoutSec = 120
+	}
+	if a.Tools.BuiltIn.Workspace.Enabled && a.Tools.BuiltIn.Workspace.Persistence == "" {
+		a.Tools.BuiltIn.Workspace.Persistence = "thread"
+	}
+	for i := range a.Tools.MCPServers {
+		if a.Tools.MCPServers[i].Transport == "" {
+			a.Tools.MCPServers[i].Transport = "streamable-http"
+		}
+		if a.Tools.MCPServers[i].Auth.Type == "" {
+			a.Tools.MCPServers[i].Auth.Type = "none"
+		}
+	}
+}
+
+// Validate verifies the portable AgentSpec is well-formed.
+func (a *AgentSpec) Validate() error {
+	a.ApplyDefaults()
+	if strings.TrimSpace(a.Metadata.Name) == "" {
+		return fmt.Errorf("metadata.name is required")
+	}
+	if !SupportedHarnesses[a.Runtime.Harness] {
+		return fmt.Errorf("unsupported runtime.harness %q (supported: claude-agent-sdk, openai-agents-sdk, pi, google-adk, antigravity-sdk, demo)", a.Runtime.Harness)
+	}
+	if strings.TrimSpace(a.Runtime.Model) == "" {
+		return fmt.Errorf("runtime.model is required")
+	}
+	if a.Runtime.Fallback != nil {
+		if !SupportedHarnesses[a.Runtime.Fallback.Harness] {
+			return fmt.Errorf("unsupported runtime.fallback.harness %q", a.Runtime.Fallback.Harness)
+		}
+		if strings.TrimSpace(a.Runtime.Fallback.Model) == "" {
+			return fmt.Errorf("runtime.fallback.model is required")
+		}
+	}
+	for _, srv := range a.Tools.MCPServers {
+		if err := ValidMCPServerName(srv.Name); err != nil {
+			return fmt.Errorf("mcpServers[]: %w", err)
+		}
+		if srv.Auth.Type == "workspace-secret" && IsReservedSecretRef(srv.Auth.SecretRef) {
+			return fmt.Errorf("mcpServers[%s].auth.secretRef %q is reserved", srv.Name, srv.Auth.SecretRef)
+		}
+		if strings.TrimSpace(srv.URL) == "" {
+			return fmt.Errorf("mcpServers[%s].url is required", srv.Name)
+		}
+		switch srv.Auth.Type {
+		case "none", "workspace-secret":
+		case "end-user-oauth":
+			if strings.TrimSpace(srv.Auth.Provider) == "" {
+				return fmt.Errorf("mcpServers[%s].auth.provider is required for end-user-oauth", srv.Name)
+			}
+		default:
+			return fmt.Errorf("mcpServers[%s].auth.type %q is invalid", srv.Name, srv.Auth.Type)
+		}
+	}
+	if err := ValidateToolRules(a.Policies.ToolRules); err != nil {
+		return err
+	}
+	if a.Policies.DefaultAction != "" && !ValidPolicyAction(a.Policies.DefaultAction) {
+		return fmt.Errorf("policies.defaultAction %q is invalid", a.Policies.DefaultAction)
+	}
+	return nil
+}
+
+// RequiresApproval returns true if the given tool name resolves to an approval policy decision.
+func (a *AgentSpec) RequiresApproval(toolName string) bool {
+	return EvaluateToolPolicy(toolName, nil, *a, a.Policies.DefaultAction).Action == PolicyActionApprove
+}

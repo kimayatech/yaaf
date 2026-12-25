@@ -1,0 +1,411 @@
+/* ============================================================================
+ * yaaf design tokens
+ *
+ * Shared by yaaf Studio and the embeddable @yaaf-ai/react kit.
+ *
+ * Three layers:
+ *   1. Static tokens (type, spacing, radii, motion): identical in every theme.
+ *   2. Primitives: the raw palette (--yaaf-slate-500, --yaaf-indigo-600, ...).
+ *      Only semantic tokens reference these; components never do.
+ *   3. Semantic colour tokens: what components use. A theme is a swap of the
+ *      semantic layer onto different primitives.
+ *
+ * Scoping (0.2): nothing is declared on :root. Tokens apply to
+ *   - .yaaf-root            the kit's own root element (dark by default, as in 0.1)
+ *   - [data-yaaf-theme]     any element carrying the attribute ("dark", "light"
+ *                           or "system"). Put it on <html> to use the tokens
+ *                           app-wide, which is what yaaf Studio does.
+ * color-scheme is set only on those elements, never on a host's :root unless
+ * the host itself opts in by putting data-yaaf-theme on <html>.
+ *
+ * 0.1 compatibility: semantic tokens that were renamed in 0.2 fall back to the
+ * 0.1 name first, e.g. --yaaf-accent: var(--yaaf-accent-rose, <default>). A
+ * host that still sets --yaaf-accent-rose (inherited, on .yaaf-root, or via the
+ * YaafChat `tokens` prop) therefore still re-themes the kit. The 0.1 names are
+ * also readable inside .yaaf-root (section 4). They will be removed in 0.3.
+ * ============================================================================ */
+
+/* ---------------------------------------------------------------------------
+ * 1 + 2. Static tokens and primitives
+ * ------------------------------------------------------------------------- */
+.yaaf-root,
+[data-yaaf-theme] {
+  --yaaf-font-sans: "Inter Variable", "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --yaaf-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Headings. Falls back to the 0.1 --yaaf-font-display override if a host sets it. */
+  --yaaf-font-heading: var(--yaaf-font-display, var(--yaaf-font-sans));
+
+  /* Type scale (px): 12 / 13 / 14 / 16 / 20 / 24 / 30 */
+  --yaaf-text-xs: 0.75rem;
+  --yaaf-text-sm: 0.8125rem;
+  --yaaf-text-base: 0.875rem;
+  --yaaf-text-md: 1rem;
+  --yaaf-text-lg: 1.25rem;
+  --yaaf-text-xl: 1.5rem;
+  --yaaf-text-2xl: 1.875rem;
+
+  --yaaf-weight-regular: 400;
+  --yaaf-weight-medium: 500;
+  --yaaf-weight-semibold: 600;
+
+  --yaaf-leading-tight: 1.25;
+  --yaaf-leading-normal: 1.5;
+
+  /* Spacing: 4px grid */
+  --yaaf-space-0-5: 2px;
+  --yaaf-space-1: 4px;
+  --yaaf-space-1-5: 6px;
+  --yaaf-space-2: 8px;
+  --yaaf-space-3: 12px;
+  --yaaf-space-4: 16px;
+  --yaaf-space-5: 20px;
+  --yaaf-space-6: 24px;
+  --yaaf-space-8: 32px;
+  --yaaf-space-10: 40px;
+  --yaaf-space-12: 48px;
+
+  /* Radii */
+  --yaaf-radius-xs: 4px;
+  --yaaf-radius-sm: 6px;
+  --yaaf-radius-md: 8px;
+  --yaaf-radius-lg: 12px;
+  --yaaf-radius-pill: 9999px;
+
+  /* Control heights */
+  --yaaf-control-sm: 28px;
+  --yaaf-control-md: 32px;
+  --yaaf-control-lg: 36px;
+
+  /* Focus ring geometry (colour is the semantic --yaaf-focus-ring) */
+  --yaaf-focus-width: 2px;
+  --yaaf-focus-offset: 2px;
+
+  /* Motion */
+  --yaaf-duration-fast: 120ms;
+  --yaaf-duration-base: 180ms;
+  --yaaf-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Layering */
+  --yaaf-z-dropdown: 40;
+  --yaaf-z-modal: 50;
+  --yaaf-z-toast: 60;
+  --yaaf-z-tooltip: 70;
+
+  /* -- Primitives: raw palette. Referenced by semantic tokens only. ------- */
+  --yaaf-white: #ffffff;
+
+  /* Slate (neutrals). 75/350/425/450/525/550/950/975 are yaaf-specific steps chosen for contrast. */
+  --yaaf-slate-50: #f8fafc;
+  --yaaf-slate-75: #eef2f6;
+  --yaaf-slate-100: #f1f5f9;
+  --yaaf-slate-200: #e2e8f0;
+  --yaaf-slate-300: #cbd5e1;
+  --yaaf-slate-350: #a3b0c2;
+  --yaaf-slate-400: #94a3b8;
+  --yaaf-slate-425: #8794a9;
+  --yaaf-slate-450: #828da0;
+  --yaaf-slate-500: #64748b;
+  --yaaf-slate-525: #5e6b7e;
+  --yaaf-slate-550: #556274;
+  --yaaf-slate-600: #475569;
+  --yaaf-slate-700: #334155;
+  --yaaf-slate-800: #1e293b;
+  --yaaf-slate-900: #0f172a;
+  --yaaf-slate-950: #0b1120;
+  --yaaf-slate-975: #020617;
+
+  /* Indigo (brand accent) */
+  --yaaf-indigo-50: #eef2ff;
+  --yaaf-indigo-300: #a5b4fc;
+  --yaaf-indigo-400: #818cf8;
+  --yaaf-indigo-500: #6366f1;
+  --yaaf-indigo-600: #4f46e5;
+  --yaaf-indigo-700: #4338ca;
+  --yaaf-indigo-950: #1e1b4b;
+  --yaaf-indigo-975: #0b0b1a;
+
+  /* Status hues */
+  --yaaf-emerald-50: #ecfdf5;
+  --yaaf-emerald-400: #34d399;
+  --yaaf-emerald-700: #047857;
+  --yaaf-amber-50: #fffbeb;
+  --yaaf-amber-400: #fbbf24;
+  --yaaf-amber-700: #b45309;
+  --yaaf-red-50: #fef2f2;
+  --yaaf-red-300: #fca5a5;
+  --yaaf-red-400: #f87171;
+  --yaaf-red-600: #dc2626;
+  --yaaf-red-700: #b91c1c;
+  --yaaf-red-800: #991b1b;
+  --yaaf-sky-50: #f0f9ff;
+  --yaaf-sky-400: #38bdf8;
+  --yaaf-sky-700: #0369a1;
+
+  /* Data / harness hues */
+  --yaaf-orange-50: #fff7ed;
+  --yaaf-orange-400: #fb923c;
+  --yaaf-orange-700: #c2410c;
+  --yaaf-teal-50: #f0fdfa;
+  --yaaf-teal-300: #5eead4;
+  --yaaf-teal-700: #0f766e;
+  --yaaf-violet-50: #f5f3ff;
+  --yaaf-violet-400: #a78bfa;
+  --yaaf-violet-600: #7c3aed;
+  --yaaf-blue-50: #eff6ff;
+  --yaaf-blue-400: #60a5fa;
+  --yaaf-blue-600: #2563eb;
+
+  /* Translucent primitives (-aNN = NN% alpha of the named primitive) */
+  --yaaf-white-a88: rgba(255, 255, 255, 0.88);
+  --yaaf-slate-400-a12: rgba(148, 163, 184, 0.12);
+  --yaaf-slate-400-a20: rgba(148, 163, 184, 0.2);
+  --yaaf-slate-400-a36: rgba(148, 163, 184, 0.36);
+  --yaaf-slate-900-a40: rgba(15, 23, 42, 0.4);
+  --yaaf-slate-900-a86: rgba(15, 23, 42, 0.86);
+  --yaaf-slate-975-a60: rgba(2, 6, 23, 0.6);
+  --yaaf-emerald-400-a12: rgba(52, 211, 153, 0.12);
+  --yaaf-amber-400-a12: rgba(251, 191, 36, 0.12);
+  --yaaf-red-400-a12: rgba(248, 113, 113, 0.12);
+  --yaaf-sky-400-a12: rgba(56, 189, 248, 0.12);
+  --yaaf-orange-400-a13: rgba(251, 146, 60, 0.13);
+  --yaaf-teal-300-a12: rgba(94, 234, 212, 0.12);
+  --yaaf-violet-400-a13: rgba(167, 139, 250, 0.13);
+  --yaaf-blue-400-a13: rgba(96, 165, 250, 0.13);
+}
+
+/* ---------------------------------------------------------------------------
+ * 3a. Semantic colour tokens: dark
+ * Default for a bare .yaaf-root (as in 0.1), and what "system" uses unless the
+ * OS prefers light (3c).
+ * ------------------------------------------------------------------------- */
+.yaaf-root,
+[data-yaaf-theme="dark"],
+[data-yaaf-theme="system"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --yaaf-bg-canvas: var(--yaaf-slate-950);
+  --yaaf-bg-surface: var(--yaaf-slate-900);
+  --yaaf-bg-subtle: var(--yaaf-bg-elevated, var(--yaaf-slate-800));
+  --yaaf-bg-muted: var(--yaaf-bg-overlay, var(--yaaf-slate-700));
+  --yaaf-bg-inverse: var(--yaaf-slate-50);
+  --yaaf-bg-glass: var(--yaaf-slate-900-a86);
+
+  /* Borders. border-input is the boundary of a control (input, select,
+   * checkbox, radio): >= 3:1 against the surface. */
+  --yaaf-border-subtle: var(--yaaf-slate-400-a12);
+  --yaaf-border-default: var(--yaaf-slate-400-a20);
+  --yaaf-border-strong: var(--yaaf-slate-400-a36);
+  --yaaf-border-input: var(--yaaf-slate-500);
+
+  /* Text. muted passes 4.5:1 on every surface including bg-muted. subtle is the
+   * quietest readable text (>= 4.5:1 on canvas, surface and bg-subtle; not for
+   * bg-muted). disabled is for disabled controls only, never for content. */
+  --yaaf-text-primary: var(--yaaf-slate-100);
+  --yaaf-text-secondary: var(--yaaf-slate-300);
+  --yaaf-text-muted: var(--yaaf-slate-350);
+  --yaaf-text-subtle: var(--yaaf-slate-425);
+  --yaaf-text-disabled: var(--yaaf-slate-500);
+  --yaaf-text-inverse: var(--yaaf-slate-900);
+
+  /* Brand accent */
+  --yaaf-accent: var(--yaaf-accent-rose, var(--yaaf-accent-violet, var(--yaaf-indigo-400)));
+  --yaaf-accent-hover: var(--yaaf-indigo-300);
+  --yaaf-accent-subtle: var(--yaaf-accent-rose-soft, var(--yaaf-accent-violet-soft, var(--yaaf-indigo-950)));
+  --yaaf-accent-text: var(--yaaf-indigo-300);
+  --yaaf-accent-on: var(--yaaf-accent-rose-ink, var(--yaaf-indigo-975));
+  --yaaf-focus-ring: var(--yaaf-accent-violet, var(--yaaf-indigo-400));
+
+  /* Status */
+  --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-emerald-400));
+  --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-emerald-400-a12));
+  --yaaf-success-on: var(--yaaf-accent-jade-ink, var(--yaaf-slate-900));
+  --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-amber-400));
+  --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-amber-400-a12));
+  --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-red-400));
+  --yaaf-danger-hover: var(--yaaf-red-300);
+  --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-red-400-a12));
+  /* Filled danger controls (destructive buttons): background, hover, text on it.
+   * --yaaf-danger is a text/icon colour and is too light to carry white text in dark. */
+  --yaaf-danger-solid: var(--yaaf-red-700);
+  --yaaf-danger-solid-hover: var(--yaaf-red-600);
+  --yaaf-danger-on: var(--yaaf-white);
+  --yaaf-info: var(--yaaf-sky-400);
+  --yaaf-info-subtle: var(--yaaf-sky-400-a12);
+
+  /* Data / harness colours (badges and charts only) */
+  --yaaf-harness-claude: var(--yaaf-orange-400);
+  --yaaf-harness-claude-soft: var(--yaaf-orange-400-a13);
+  --yaaf-harness-openai: var(--yaaf-teal-300);
+  --yaaf-harness-openai-soft: var(--yaaf-teal-300-a12);
+  --yaaf-harness-pi: var(--yaaf-violet-400);
+  --yaaf-harness-pi-soft: var(--yaaf-violet-400-a13);
+  --yaaf-harness-adk: var(--yaaf-blue-400);
+  --yaaf-harness-adk-soft: var(--yaaf-blue-400-a13);
+
+  /* Elevation: two shadows. sm = resting raised surfaces (cards, buttons);
+   * overlay = anything floating (popovers, menus, dialogs, toasts).
+   * --yaaf-shadow-popover is kept as an alias of overlay for compatibility. */
+  --yaaf-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --yaaf-shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(148, 163, 184, 0.12);
+  --yaaf-shadow-popover: var(--yaaf-shadow-overlay);
+  --yaaf-scrim: var(--yaaf-slate-975-a60);
+}
+
+/* ---------------------------------------------------------------------------
+ * 3b. Semantic colour tokens: light (opt-in)
+ * Repeated for "system" under prefers-color-scheme: light in 3c. Keep in sync.
+ * ------------------------------------------------------------------------- */
+[data-yaaf-theme="light"] {
+  color-scheme: light;
+
+  --yaaf-bg-canvas: var(--yaaf-slate-50);
+  --yaaf-bg-surface: var(--yaaf-white);
+  --yaaf-bg-subtle: var(--yaaf-bg-elevated, var(--yaaf-slate-100));
+  --yaaf-bg-muted: var(--yaaf-bg-overlay, var(--yaaf-slate-200));
+  --yaaf-bg-inverse: var(--yaaf-slate-900);
+  --yaaf-bg-glass: var(--yaaf-white-a88);
+
+  --yaaf-border-subtle: var(--yaaf-slate-75);
+  --yaaf-border-default: var(--yaaf-slate-200);
+  --yaaf-border-strong: var(--yaaf-slate-300);
+  --yaaf-border-input: var(--yaaf-slate-450);
+
+  --yaaf-text-primary: var(--yaaf-slate-900);
+  --yaaf-text-secondary: var(--yaaf-slate-600);
+  --yaaf-text-muted: var(--yaaf-slate-550);
+  --yaaf-text-subtle: var(--yaaf-slate-525);
+  --yaaf-text-disabled: var(--yaaf-slate-400);
+  --yaaf-text-inverse: var(--yaaf-white);
+
+  --yaaf-accent: var(--yaaf-accent-rose, var(--yaaf-accent-violet, var(--yaaf-indigo-600)));
+  --yaaf-accent-hover: var(--yaaf-indigo-700);
+  --yaaf-accent-subtle: var(--yaaf-accent-rose-soft, var(--yaaf-accent-violet-soft, var(--yaaf-indigo-50)));
+  --yaaf-accent-text: var(--yaaf-indigo-700);
+  --yaaf-accent-on: var(--yaaf-accent-rose-ink, var(--yaaf-white));
+  --yaaf-focus-ring: var(--yaaf-accent-violet, var(--yaaf-indigo-500));
+
+  --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-emerald-700));
+  --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-emerald-50));
+  --yaaf-success-on: var(--yaaf-accent-jade-ink, var(--yaaf-white));
+  --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-amber-700));
+  --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-amber-50));
+  --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-red-700));
+  --yaaf-danger-hover: var(--yaaf-red-800);
+  --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-red-50));
+  --yaaf-danger-solid: var(--yaaf-red-600);
+  --yaaf-danger-solid-hover: var(--yaaf-red-700);
+  --yaaf-danger-on: var(--yaaf-white);
+  --yaaf-info: var(--yaaf-sky-700);
+  --yaaf-info-subtle: var(--yaaf-sky-50);
+
+  --yaaf-harness-claude: var(--yaaf-orange-700);
+  --yaaf-harness-claude-soft: var(--yaaf-orange-50);
+  --yaaf-harness-openai: var(--yaaf-teal-700);
+  --yaaf-harness-openai-soft: var(--yaaf-teal-50);
+  --yaaf-harness-pi: var(--yaaf-violet-600);
+  --yaaf-harness-pi-soft: var(--yaaf-violet-50);
+  --yaaf-harness-adk: var(--yaaf-blue-600);
+  --yaaf-harness-adk-soft: var(--yaaf-blue-50);
+
+  --yaaf-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --yaaf-shadow-overlay: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
+  --yaaf-shadow-popover: var(--yaaf-shadow-overlay);
+  --yaaf-scrim: var(--yaaf-slate-900-a40);
+}
+
+/* ---------------------------------------------------------------------------
+ * 3c. "system": follow the OS / browser colour preference.
+ * Dark values come from 3a; light values are a copy of 3b.
+ * ------------------------------------------------------------------------- */
+[data-yaaf-theme="system"] {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: light) {
+  [data-yaaf-theme="system"] {
+    --yaaf-bg-canvas: var(--yaaf-slate-50);
+    --yaaf-bg-surface: var(--yaaf-white);
+    --yaaf-bg-subtle: var(--yaaf-bg-elevated, var(--yaaf-slate-100));
+    --yaaf-bg-muted: var(--yaaf-bg-overlay, var(--yaaf-slate-200));
+    --yaaf-bg-inverse: var(--yaaf-slate-900);
+    --yaaf-bg-glass: var(--yaaf-white-a88);
+
+    --yaaf-border-subtle: var(--yaaf-slate-75);
+    --yaaf-border-default: var(--yaaf-slate-200);
+    --yaaf-border-strong: var(--yaaf-slate-300);
+    --yaaf-border-input: var(--yaaf-slate-450);
+
+    --yaaf-text-primary: var(--yaaf-slate-900);
+    --yaaf-text-secondary: var(--yaaf-slate-600);
+    --yaaf-text-muted: var(--yaaf-slate-550);
+    --yaaf-text-subtle: var(--yaaf-slate-525);
+    --yaaf-text-disabled: var(--yaaf-slate-400);
+    --yaaf-text-inverse: var(--yaaf-white);
+
+    --yaaf-accent: var(--yaaf-accent-rose, var(--yaaf-accent-violet, var(--yaaf-indigo-600)));
+    --yaaf-accent-hover: var(--yaaf-indigo-700);
+    --yaaf-accent-subtle: var(--yaaf-accent-rose-soft, var(--yaaf-accent-violet-soft, var(--yaaf-indigo-50)));
+    --yaaf-accent-text: var(--yaaf-indigo-700);
+    --yaaf-accent-on: var(--yaaf-accent-rose-ink, var(--yaaf-white));
+    --yaaf-focus-ring: var(--yaaf-accent-violet, var(--yaaf-indigo-500));
+
+    --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-emerald-700));
+    --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-emerald-50));
+    --yaaf-success-on: var(--yaaf-accent-jade-ink, var(--yaaf-white));
+    --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-amber-700));
+    --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-amber-50));
+    --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-red-700));
+    --yaaf-danger-hover: var(--yaaf-red-800);
+    --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-red-50));
+    --yaaf-danger-solid: var(--yaaf-red-600);
+    --yaaf-danger-solid-hover: var(--yaaf-red-700);
+    --yaaf-danger-on: var(--yaaf-white);
+    --yaaf-info: var(--yaaf-sky-700);
+    --yaaf-info-subtle: var(--yaaf-sky-50);
+
+    --yaaf-harness-claude: var(--yaaf-orange-700);
+    --yaaf-harness-claude-soft: var(--yaaf-orange-50);
+    --yaaf-harness-openai: var(--yaaf-teal-700);
+    --yaaf-harness-openai-soft: var(--yaaf-teal-50);
+    --yaaf-harness-pi: var(--yaaf-violet-600);
+    --yaaf-harness-pi-soft: var(--yaaf-violet-50);
+    --yaaf-harness-adk: var(--yaaf-blue-600);
+    --yaaf-harness-adk-soft: var(--yaaf-blue-50);
+
+    --yaaf-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+    --yaaf-shadow-overlay: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
+    --yaaf-shadow-popover: var(--yaaf-shadow-overlay);
+    --yaaf-scrim: var(--yaaf-slate-900-a40);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 4. Deprecated 0.1 names, readable (remove in 0.3)
+ *
+ * The kit never declares the 0.1 names on a theme element: there they are
+ * inputs (section 3 falls back to them), and declaring both directions on one
+ * element would be a custom-property cycle. They are declared instead on
+ * descendants of .yaaf-root that are not theme roots themselves, so host CSS
+ * inside the kit that still reads var(--yaaf-accent-rose) etc. keeps
+ * resolving, to the value that already includes any host override.
+ * Zero specificity, so any host rule wins.
+ * ------------------------------------------------------------------------- */
+:where(.yaaf-root :not([data-yaaf-theme])) {
+  --yaaf-bg-elevated: var(--yaaf-bg-subtle);
+  --yaaf-bg-overlay: var(--yaaf-bg-muted);
+  --yaaf-accent-rose: var(--yaaf-accent);
+  --yaaf-accent-rose-ink: var(--yaaf-accent-on);
+  --yaaf-accent-rose-soft: var(--yaaf-accent-subtle);
+  --yaaf-accent-violet: var(--yaaf-accent);
+  --yaaf-accent-violet-soft: var(--yaaf-accent-subtle);
+  --yaaf-accent-jade: var(--yaaf-success);
+  --yaaf-accent-jade-ink: var(--yaaf-success-on);
+  --yaaf-accent-jade-soft: var(--yaaf-success-subtle);
+  --yaaf-accent-amber: var(--yaaf-warning);
+  --yaaf-accent-amber-soft: var(--yaaf-warning-subtle);
+  --yaaf-accent-coral: var(--yaaf-danger);
+  --yaaf-accent-coral-soft: var(--yaaf-danger-subtle);
+  --yaaf-font-display: var(--yaaf-font-heading);
+}

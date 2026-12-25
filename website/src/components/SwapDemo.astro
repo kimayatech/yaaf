@@ -1,0 +1,96 @@
+---
+// A working picture of a switch: pick who answers next and the agent, the thread
+// and everything around it stay put. The conversation is a scripted example.
+export const HARNESSES = [
+  { id: "claude-agent-sdk", name: "Claude", model: "claude-sonnet-5-5", color: "var(--claude)" },
+  { id: "openai-agents-sdk", name: "OpenAI", model: "gpt-6.2-sol", color: "var(--openai)" },
+  { id: "antigravity-sdk", name: "Gemini", model: "gemini-4-neon", color: "var(--google)" },
+  { id: "pi", name: "Open models", model: "your-local-model", color: "var(--pi)" },
+];
+const start = HARNESSES[1];
+---
+<div class="demo" data-swap style={`--arm:${start.color}`}>
+  <fieldset>
+    <legend>Who answers next?</legend>
+    <div class="choices">
+      {HARNESSES.map((h) => (
+        <label style={`--c:${h.color}`}>
+          <input type="radio" name="harness" value={h.id} data-model={h.model} data-color={h.color} checked={h === start} />
+          <span>{h.name}</span>
+        </label>
+      ))}
+    </div>
+  </fieldset>
+  <div class="panels">
+    <div class="spec" aria-live="polite">
+      <p class="file">agent.json</p>
+<pre>{`"instructions": {
+  "system": "Help with billing."
+},
+`}<b>{`"runtime": {
+  "harness": "`}<i data-harness>{start.id}</i>{`",
+  "model": "`}<i data-model>{start.model}</i>{`"
+},`}</b>{`
+"tools": {
+  "mcpServers": [
+    { "name": "billing", … }
+  ],
+  "builtIn": { "memory": true }
+}`}</pre>
+    </div>
+    <div class="thread">
+      <p class="user">Which invoices are overdue?</p>
+      <div class="reply" style="--c:var(--claude)">
+        <p class="who">claude-agent-sdk</p>
+        <p>Three, worth $4,120. The oldest is Northwind’s, 41 days late.</p>
+      </div>
+      <p class="user">Draft a reminder for the oldest.</p>
+      <div class="reply" data-reply>
+        <p class="who"><span data-harness>{start.id}</span><span data-handoff> picked up the thread</span></p>
+        <p>Here’s one for Northwind: “Invoice 1042 is now 41 days past due. Could you confirm a payment date this week?”</p>
+      </div>
+    </div>
+  </div>
+  <p class="note">Example conversation</p>
+</div>
+<script>
+  const demo = document.querySelector<HTMLElement>("[data-swap]")!;
+  const apply = (input: HTMLInputElement) => {
+    demo.style.setProperty("--arm", input.dataset.color!);
+    demo.querySelectorAll("[data-harness]").forEach((el) => (el.textContent = input.value));
+    demo.querySelector("i[data-model]")!.textContent = input.dataset.model!;
+    demo.querySelector<HTMLElement>("[data-handoff]")!.hidden = input.value === "claude-agent-sdk";
+  };
+  demo.addEventListener("change", (event) => apply(event.target as HTMLInputElement));
+  // A reload or Back can restore an earlier choice.
+  const chosen = demo.querySelector<HTMLInputElement>("input:checked");
+  if (chosen) apply(chosen);
+</script>
+<style>
+  .demo { color: var(--ink); }
+  fieldset { border: 0; margin: 0; padding: 0; }
+  legend { color: #fff; font-weight: 600; padding: 0; margin-bottom: 10px; }
+  .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  label { position: relative; cursor: pointer; }
+  input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; width: 100%; height: 100%; }
+  label span { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 0 16px; border-radius: 8px; background: var(--indigo-deep); color: #fff; font-weight: 600; font-size: 16px; }
+  label span::before { content: ""; width: 9px; height: 16px; background: var(--c); clip-path: polygon(0 0, 55% 0, 100% 50%, 70% 100%); }
+  label:hover span { background: #372fae; }
+  input:checked + span { background: #fff; color: var(--ink); }
+  input:checked + span::before { background: var(--ink); }
+  input:focus-visible + span { outline: 3px solid #fff; outline-offset: 3px; }
+  .panels { display: grid; grid-template-columns: minmax(0, 0.86fr) minmax(0, 1fr); background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 24px 60px -18px rgb(16 14 43 / 0.55); }
+  .spec { background: #100e2b; color: #aaa7c8; padding: 20px 0 22px; }
+  .file { font-size: 14px; padding: 0 20px 14px; color: #fff; font-weight: 600; }
+  .spec pre { padding: 0 20px; font-size: 13px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .spec b { display: block; font-weight: 500; color: #fff; background: #2b2768; margin: 0 -20px; padding: 6px 20px; }
+  .spec i { font-style: normal; color: var(--arm); }
+  .thread { padding: 22px; display: grid; gap: 14px; align-content: center; font-size: 15.5px; line-height: 1.5; }
+  .user { justify-self: end; background: var(--tint); padding: 9px 14px; border-radius: 12px 12px 3px 12px; max-width: 88%; }
+  .reply { --c: var(--arm); display: grid; gap: 4px; }
+  .who { display: flex; flex-wrap: wrap; align-items: center; gap: 0 7px; font-size: 13px; color: var(--muted); }
+  .who::before { content: ""; width: 9px; height: 15px; background: color-mix(in oklab, var(--c), #4338ca 12%); clip-path: polygon(0 0, 55% 0, 100% 50%, 70% 100%); }
+  .note { margin-top: 12px; color: var(--indigo-soft); font-size: 14px; }
+  @media (max-width: 620px) { .panels { grid-template-columns: minmax(0, 1fr); } .thread { padding: 20px; } }
+  @media (prefers-reduced-motion: no-preference) { label span { transition: background-color 0.15s; } }
+</style>

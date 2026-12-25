@@ -1,0 +1,421 @@
+{
+  "$id": "https://yaaf.dev/schemas/agent-spec.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A portable agent definition that runs on any yaaf harness. Generated from spec/schemadoc.go; do not edit by hand.",
+  "properties": {
+    "apiVersion": {
+      "default": "yaaf.dev/v1alpha1",
+      "description": "Spec version.",
+      "enum": [
+        "yaaf.dev/v1alpha1"
+      ],
+      "type": "string"
+    },
+    "channels": {
+      "description": "Where the agent may be reached. Channel routing is configured in Studio (Channels). Reserved: accepted and stored, not acted on yet.",
+      "properties": {
+        "slack": {
+          "description": "Slack.",
+          "type": "boolean"
+        },
+        "teams": {
+          "description": "Microsoft Teams.",
+          "type": "boolean"
+        },
+        "web": {
+          "description": "Web and API.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "instructions": {
+      "description": "What the agent is told.",
+      "properties": {
+        "skills": {
+          "description": "Reusable instruction blocks appended to the system prompt.",
+          "items": {
+            "properties": {
+              "content": {
+                "description": "The skill's instructions.",
+                "type": "string"
+              },
+              "description": {
+                "description": "Short summary, used when `content` is empty.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Skill name.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Where the skill came from (free text, for your records).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "system": {
+          "description": "System prompt, given to every harness in its native form.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "kind": {
+      "default": "Agent",
+      "description": "Always `Agent`.",
+      "enum": [
+        "Agent"
+      ],
+      "type": "string"
+    },
+    "metadata": {
+      "description": "Identity of the agent.",
+      "properties": {
+        "description": {
+          "description": "Free text shown in Studio.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Agent id. Optional on create: without one the control plane assigns an `agt_` id. Only the operator workspace may choose one (409 if it is already taken); tenant workspaces get a 400 and must omit it.",
+          "type": "string"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Key/value labels. `tenantId` is set by the control plane for multi-workspace installs.",
+          "type": "object"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Set by the control plane: each publish creates the next version.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "policies": {
+      "description": "Governance for tool calls and spend.",
+      "properties": {
+        "allowedTools": {
+          "description": "If set, only tools matching these patterns can run.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "approvals": {
+          "description": "Human-in-the-loop approvals.",
+          "properties": {
+            "requireApprovalFor": {
+              "description": "Tool patterns that pause for approval. Prefer `toolRules` with action `approve`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "blockedTools": {
+          "description": "Tools matching these patterns never run.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "budgets": {
+          "description": "Limits per run.",
+          "properties": {
+            "maxTurnsPerRun": {
+              "default": 15,
+              "description": "Maximum model turns in one run.",
+              "type": "integer"
+            },
+            "sandboxTimeoutSec": {
+              "default": 120,
+              "description": "Wall-clock limit for one run's sandbox, in seconds.",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "defaultAction": {
+          "default": "allow",
+          "description": "Action for tools no rule matches. The workspace default applies if it is stricter.",
+          "enum": [
+            "allow",
+            "warn",
+            "approve",
+            "block"
+          ],
+          "type": "string"
+        },
+        "toolRules": {
+          "description": "Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift.",
+          "items": {
+            "properties": {
+              "action": {
+                "description": "What happens when the rule matches.",
+                "enum": [
+                  "allow",
+                  "warn",
+                  "approve",
+                  "block"
+                ],
+                "type": "string"
+              },
+              "enabled": {
+                "default": true,
+                "description": "Set false to keep a rule without applying it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "Rule id.",
+                "type": "string"
+              },
+              "pattern": {
+                "description": "Tool name pattern with `*` and `?`, e.g. `github__delete_*` or `github:*`.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Shown to the user and in the trace.",
+                "type": "string"
+              },
+              "scope": {
+                "description": "Set by the control plane (`workspace` or `agent`). Values in a stored spec are ignored.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "pattern"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "workspaceDefaultAction": {
+          "description": "Set by the control plane at run time. Values in a stored spec are ignored.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "runtime": {
+      "description": "Which native harness and model run the agent.",
+      "properties": {
+        "clusterId": {
+          "description": "Run on a connected BYOC cluster instead of the control plane's embedded agent plane.",
+          "type": "string"
+        },
+        "fallback": {
+          "description": "A second harness and model to use when the first fails. Reserved: accepted and stored, not acted on yet.",
+          "properties": {
+            "harness": {
+              "description": "Fallback harness.",
+              "enum": [
+                "claude-agent-sdk",
+                "openai-agents-sdk",
+                "pi",
+                "antigravity-sdk",
+                "google-adk",
+                "demo"
+              ],
+              "type": "string"
+            },
+            "model": {
+              "description": "Fallback model.",
+              "type": "string"
+            },
+            "providerBaseUrl": {
+              "description": "Fallback endpoint.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "harness",
+            "model"
+          ],
+          "type": "object"
+        },
+        "harness": {
+          "description": "The agent harness. For Gemini, use `antigravity-sdk`, which runs Google's Antigravity SDK with a Gemini API key or Vertex AI; `google-adk` runs Gemini on yaaf's own loop. `demo` needs no model key and replies with scripted text.",
+          "enum": [
+            "claude-agent-sdk",
+            "openai-agents-sdk",
+            "pi",
+            "antigravity-sdk",
+            "google-adk",
+            "demo"
+          ],
+          "type": "string"
+        },
+        "harnessOverrides": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "description": "Per-harness native options, keyed by harness name. Only `antigravity-sdk` reads them today (Vertex AI settings).",
+          "type": "object"
+        },
+        "model": {
+          "description": "Model id for the harness's provider, e.g. `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`. `GET /v1/models` lists suggestions.",
+          "type": "string"
+        },
+        "providerBaseUrl": {
+          "description": "Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "harness",
+        "model"
+      ],
+      "type": "object"
+    },
+    "tools": {
+      "description": "Tools the agent can call.",
+      "properties": {
+        "builtIn": {
+          "description": "yaaf's built-in tools.",
+          "properties": {
+            "delegateAgents": {
+              "description": "Ids of the agents in the same workspace that this agent may call with the built-in `delegate_to_agent` MCP tool. It can't call any others.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "memory": {
+              "description": "Long-term memory per end user (`memory_store`, `memory_search`).",
+              "type": "boolean"
+            },
+            "workspace": {
+              "description": "A file workspace for the run, confined to the thread's workspace directory (`claude-agent-sdk` uses its own file tools; other harnesses get yaaf's workspace tools).",
+              "properties": {
+                "bash": {
+                  "description": "Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. `claude-agent-sdk` and `antigravity-sdk` only; `antigravity-sdk` leaves it off when the agent has tool rules.",
+                  "type": "boolean"
+                },
+                "enabled": {
+                  "description": "Give the agent file tools (read, write, edit, search), confined to the workspace directory.",
+                  "type": "boolean"
+                },
+                "persistence": {
+                  "description": "How long files live. Today the workspace is always kept per thread. Reserved: accepted and stored, not acted on yet.",
+                  "enum": [
+                    "none",
+                    "thread",
+                    "user"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "mcpServers": {
+          "description": "Remote MCP servers. Servers from the workspace catalog use the catalog's URL and credentials.",
+          "items": {
+            "properties": {
+              "allowedTools": {
+                "description": "Only these of the server's tools are exposed (patterns allowed).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "auth": {
+                "description": "How yaaf authenticates to the server. Credentials never reach the sandbox.",
+                "properties": {
+                  "provider": {
+                    "description": "OAuth provider name, for `end-user-oauth`.",
+                    "type": "string"
+                  },
+                  "scopes": {
+                    "description": "OAuth scopes to request.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "secretRef": {
+                    "description": "Vault secret name, for `workspace-secret`. Names starting with `__` are reserved.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "default": "none",
+                    "description": "`end-user-oauth` asks each end user to connect their account; `workspace-secret` uses a vault secret (catalog servers only).",
+                    "enum": [
+                      "none",
+                      "end-user-oauth",
+                      "workspace-secret"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "blockedTools": {
+                "description": "These of the server's tools are never exposed.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "Catalog server id, when the server comes from the workspace MCP catalog.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Server name, used to prefix its tools (`name__tool`). Must not contain `__` or `:`, or start with `workspace_` or `memory_`.",
+                "type": "string"
+              },
+              "transport": {
+                "default": "streamable-http",
+                "description": "Transport.",
+                "enum": [
+                  "streamable-http",
+                  "managed-mcp"
+                ],
+                "type": "string"
+              },
+              "url": {
+                "description": "Server URL.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "url"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "metadata",
+    "runtime"
+  ],
+  "title": "yaaf Agent Spec",
+  "type": "object"
+}

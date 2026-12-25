@@ -1,0 +1,59 @@
+{
+  "name": "@yaaf-ai/react",
+  "version": "0.2.0-alpha.1",
+  "description": "React chat components and a typed client for yaaf, the open source, model-agnostic agent platform.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kimayatech/yaaf.git",
+    "directory": "ui-kit"
+  },
+  "keywords": [
+    "agents",
+    "chat",
+    "react",
+    "llm",
+    "claude",
+    "openai",
+    "gemini"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./dist/styles/yaaf.css",
+    "./tokens.css": "./dist/styles/tokens.css",
+    "./components.css": "./dist/styles/components.css",
+    "./widget.js": "./dist/widget.iife.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "sideEffects": [
+    "*.css"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs');fs.mkdirSync('dist/styles',{recursive:true});for(const f of ['yaaf.css','tokens.css','components.css'])fs.copyFileSync('src/styles/'+f,'dist/styles/'+f);\" && node scripts/build-widget.mjs"
+  },
+  "peerDependencies": {
+    "react": "^18.2.0 || ^19.0.0",
+    "react-dom": "^18.2.0 || ^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

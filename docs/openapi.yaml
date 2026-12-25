@@ -1,0 +1,1007 @@
+openapi: 3.1.0
+info:
+  title: yaaf control plane API
+  version: "1"
+  summary: Run agents on native harnesses (Claude Agent SDK, OpenAI Agents SDK, Pi, Antigravity SDK) behind one API.
+  description: |
+    The endpoints an application needs to embed yaaf agents: manage agents and
+    their environments, start runs, chat on threads, stream events, resolve
+    approvals, mint end-user tokens and subscribe to webhooks.
+
+    Authentication:
+    - Server-side code sends a workspace API key in `X-Yaaf-API-Key` (or
+      `Authorization: Bearer <key>`). Create keys in Studio under Settings, API keys.
+    - Browser code sends an end-user JWT minted by your server with
+      `POST /v1/auth/end-user-token`, in `Authorization: Bearer <jwt>`. End users
+      can reach only their own threads and always run the environment in their
+      token (prod by default).
+    - With auth not enforced (local development) every request acts as the
+      local admin.
+
+    Errors are JSON: `{"error": "message"}`. The canonical event stream is
+    described in docs/events.md; Studio-only administration endpoints (members,
+    SSO, SCIM, fleet) are not listed here.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local development
+security:
+  - apiKey: []
+  - bearer: []
+tags:
+  - name: Agents
+  - name: Runs
+  - name: Threads
+  - name: End users
+  - name: Webhooks
+  - name: Evals
+  - name: Schedules & Jobs
+  - name: Security
+  - name: Workspace
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [Workspace]
+      summary: Health and readiness
+      security: []
+      responses:
+        "200": { description: Control plane is up, content: { application/json: { schema: { type: object } } } }
+  /v1/healthz:
+    get:
+      operationId: getHealthV1
+      tags: [Workspace]
+      summary: Health and readiness (proxy-safe alias for /healthz, e.g. on Cloud Run)
+      security: []
+      responses:
+        "200": { description: Control plane is up, content: { application/json: { schema: { type: object } } } }
+  /v1/models:
+    get:
+      operationId: listModels
+      tags: [Workspace]
+      summary: Harnesses and models this deployment can run, with provider readiness
+      description: |
+        Operator workspace only: needs a key or session of a member of the
+        operator workspace (viewer or above). Tenant workspace keys get 403 and
+        end-user JWTs get 401.
+      responses:
+        "200": { description: Catalog, content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { description: The caller is not a member of the operator workspace, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/agents:
+    get:
+      operationId: listAgents
+      tags: [Agents]
+      summary: List agents
+      responses:
+        "200":
+          description: Agents visible to the caller
+          content:
+            application/json:
+              schema: { type: object, properties: { agents: { type: array, items: { $ref: "#/components/schemas/AgentRecord" } } } }
+    post:
+      operationId: createAgent
+      tags: [Agents]
+      summary: Create an agent (version 1, deployed to dev)
+      description: >-
+        Without metadata.id the control plane assigns an `agt_` id. Only callers in the
+        operator workspace may choose metadata.id; agent ids are global, so a tenant
+        workspace that sets one gets a 400 and should omit it.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AgentSpec" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/AgentRecord" } } } }
+        "400": { description: "Invalid spec, or metadata.id set by a caller outside the operator workspace", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: metadata.id is already taken; publish new versions with PUT, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/agents/{agentId}:
+    parameters: [{ $ref: "#/components/parameters/agentId" }]
+    get:
+      operationId: getAgent
+      tags: [Agents]
+      summary: Get an agent with all versions
+      responses:
+        "200": { description: Agent, content: { application/json: { schema: { $ref: "#/components/schemas/AgentRecord" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: publishAgent
+      tags: [Agents]
+      summary: Publish a new version (moves dev to it; prod is unchanged)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AgentSpec" } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/AgentRecord" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteAgent
+      tags: [Agents]
+      summary: Delete an agent
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { type: object } } } }
+  /v1/agents/{agentId}/versions:
+    parameters: [{ $ref: "#/components/parameters/agentId" }]
+    get:
+      operationId: listAgentVersions
+      tags: [Agents]
+      summary: Version history and current environments
+      responses:
+        "200": { description: Versions, content: { application/json: { schema: { type: object } } } }
+  /v1/agents/{agentId}/promote:
+    parameters: [{ $ref: "#/components/parameters/agentId" }]
+    post:
+      operationId: promoteAgent
+      tags: [Agents]
+      summary: Point an environment (dev or prod) at a version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment, version]
+              properties:
+                environment: { $ref: "#/components/schemas/Environment" }
+                version: { type: integer, minimum: 1 }
+                note: { type: string }
+      responses:
+        "200": { description: Promoted, content: { application/json: { schema: { $ref: "#/components/schemas/AgentRecord" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/agents/{agentId}/archive:
+    parameters: [{ $ref: "#/components/parameters/agentId" }]
+    post:
+      operationId: archiveAgent
+      tags: [Agents]
+      summary: Archive or restore an agent
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { archived: { type: boolean } } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/AgentRecord" } } } }
+  /v1/agents/{agentId}/runs:
+    parameters: [{ $ref: "#/components/parameters/agentId" }]
+    post:
+      operationId: startRun
+      tags: [Runs]
+      summary: Start a background run
+      description: |
+        Starts a run on a new or existing thread and returns at once. Poll
+        `GET /v1/runs/{runId}`, stream the thread, or subscribe a webhook.
+        With an end-user JWT the run uses the token's environment and counts
+        against the workspace's end-user limits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt: { type: string }
+                threadId: { type: string, description: Continue this thread instead of starting one }
+                endUserId: { type: string, description: Ignored with an end-user JWT (the token's subject is used) }
+                environment: { $ref: "#/components/schemas/Environment" }
+                webhookUrl: { type: string, format: uri, description: "Deprecated: one-off unsigned callback. Prefer /v1/webhooks." }
+      responses:
+        "202": { description: Run started, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { description: Agent archived, or nothing deployed to the environment, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "402": { $ref: "#/components/responses/BudgetReached" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Restarting" }
+  /v1/runs:
+    get:
+      operationId: listRuns
+      tags: [Runs]
+      summary: List runs
+      parameters:
+        - { name: agentId, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [running, completed, failed] } }
+        - { name: threadId, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: Runs, content: { application/json: { schema: { type: object, properties: { runs: { type: array, items: { $ref: "#/components/schemas/Run" } }, total: { type: integer } } } } } }
+  /v1/runs/{runId}:
+    parameters: [{ $ref: "#/components/parameters/runId" }]
+    get:
+      operationId: getRun
+      tags: [Runs]
+      summary: Get a run
+      responses:
+        "200": { description: Run, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/runs/{runId}/events:
+    parameters: [{ $ref: "#/components/parameters/runId" }]
+    get:
+      operationId: listRunEvents
+      tags: [Runs]
+      summary: Events of one run
+      responses:
+        "200": { description: Events, content: { application/json: { schema: { type: object, properties: { events: { type: array, items: { $ref: "#/components/schemas/Event" } } } } } } }
+  /v1/runs/{runId}/approvals/{callId}:
+    parameters:
+      - { $ref: "#/components/parameters/runId" }
+      - { name: callId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: resolveApproval
+      tags: [Runs]
+      summary: Approve or deny a pending tool call (optionally with edited arguments)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approved]
+              properties:
+                approved: { type: boolean }
+                reason: { type: string }
+                editedArgs: { type: object, description: Optional edited JSON arguments to use instead of the original tool input }
+      responses:
+        "200": { description: Resolved, content: { application/json: { schema: { type: object } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/threads:
+    get:
+      operationId: listThreads
+      tags: [Threads]
+      summary: List threads
+      description: |
+        Needs a workspace API key or session (viewer or above) and lists the
+        threads of the workspaces the caller can see. End-user JWTs are not
+        accepted here (401); end users open their own threads by id.
+      responses:
+        "200": { description: Threads, content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createThread
+      tags: [Threads]
+      summary: Create a thread
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentId]
+              properties:
+                agentId: { type: string }
+                endUserId: { type: string, description: Ignored with an end-user JWT }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Thread" } } } }
+  /v1/threads/{threadId}:
+    parameters: [{ $ref: "#/components/parameters/threadId" }]
+    get:
+      operationId: getThread
+      tags: [Threads]
+      summary: Get a thread and its messages
+      responses:
+        "200": { description: Thread, content: { application/json: { schema: { $ref: "#/components/schemas/Thread" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/threads/{threadId}/messages:
+    parameters: [{ $ref: "#/components/parameters/threadId" }]
+    post:
+      operationId: sendMessage
+      tags: [Threads]
+      summary: Send a message (starts a run)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+                environment: { $ref: "#/components/schemas/Environment" }
+                harness: { type: string, description: Developer-only override for testing }
+                model: { type: string, description: Developer-only override for testing }
+      responses:
+        "202":
+          description: Run started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runId: { type: string }
+                  threadId: { type: string }
+                  harness: { type: string }
+                  model: { type: string }
+                  version: { type: integer }
+        "409": { description: Nothing deployed to the environment, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "402": { $ref: "#/components/responses/BudgetReached" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Restarting" }
+  /v1/threads/{threadId}/events:
+    parameters: [{ $ref: "#/components/parameters/threadId" }]
+    get:
+      operationId: listThreadEvents
+      tags: [Threads]
+      summary: Events of a thread after a sequence number
+      parameters:
+        - { name: afterSeq, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: Events, content: { application/json: { schema: { type: object, properties: { events: { type: array, items: { $ref: "#/components/schemas/Event" } } } } } } }
+  /v1/threads/{threadId}/stream:
+    parameters: [{ $ref: "#/components/parameters/threadId" }]
+    get:
+      operationId: streamThread
+      tags: [Threads]
+      summary: Live event stream (Server-Sent Events)
+      description: |
+        Each SSE message carries one Event as JSON. Browsers, which can't set
+        headers on EventSource, may pass the end-user JWT as `access_token`.
+        Reconnect with `Last-Event-ID` (or `afterSeq`) to resume without gaps.
+      parameters:
+        - { name: afterSeq, in: query, schema: { type: integer } }
+        - { name: access_token, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Event stream, content: { text/event-stream: { schema: { type: string } } } }
+  /v1/threads/{threadId}/attachments:
+    parameters: [{ $ref: "#/components/parameters/threadId" }]
+    post:
+      operationId: uploadAttachment
+      tags: [Threads]
+      summary: Upload a file attachment into the thread workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                contentType: { type: string }
+                contentBase64: { type: string, description: Base64-encoded binary content }
+                content: { type: string, description: Plain-text content when contentBase64 is omitted }
+      responses:
+        "201": { description: Uploaded, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/threads/{threadId}/artifacts:
+    parameters: [{ $ref: "#/components/parameters/threadId" }]
+    get:
+      operationId: listArtifacts
+      tags: [Threads]
+      summary: List downloadable artifacts created on a thread
+      responses:
+        "200": { description: Artifacts, content: { application/json: { schema: { type: object, properties: { artifacts: { type: array, items: { type: object } } } } } } }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/threads/{threadId}/artifacts/{artifactName}:
+    parameters:
+      - { $ref: "#/components/parameters/threadId" }
+      - { name: artifactName, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: downloadArtifact
+      tags: [Threads]
+      summary: Download a thread artifact by path/name
+      responses:
+        "200": { description: Artifact bytes, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/auth/end-user-token:
+    post:
+      operationId: mintEndUserToken
+      tags: [End users]
+      summary: Mint an end-user JWT (call from your server)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endUserId]
+              properties:
+                endUserId: { type: string, description: Your application's user id }
+                agentIds: { type: array, items: { type: string }, description: Agents the token may use (empty means all) }
+                environment: { $ref: "#/components/schemas/Environment" }
+      responses:
+        "200":
+          description: Token, valid for an hour
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  expiresIn: { type: integer }
+                  environment: { $ref: "#/components/schemas/Environment" }
+  /v1/webhooks:
+    get:
+      operationId: listWebhooks
+      tags: [Webhooks]
+      summary: List webhook subscriptions
+      responses:
+        "200":
+          description: Subscriptions and the events they can ask for
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhooks: { type: array, items: { $ref: "#/components/schemas/Webhook" } }
+                  events: { type: array, items: { type: string } }
+    post:
+      operationId: createWebhook
+      tags: [Webhooks]
+      summary: Subscribe a URL to run and approval events
+      description: |
+        Returns the signing secret once. Each delivery is a POST with JSON body
+        WebhookEvent and headers `X-Yaaf-Event`, `X-Yaaf-Delivery` (unique id,
+        for de-duplication) and `X-Yaaf-Signature: t=<unix>,v1=<hex>`, where
+        v1 is HMAC-SHA256 of `<unix>.<raw body>` keyed by the secret. Failed
+        deliveries are retried after 1s, 5s and 30s.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, format: uri }
+                events: { type: array, items: { $ref: "#/components/schemas/WebhookEventType" }, description: Defaults to run.completed and run.failed }
+                description: { type: string }
+                tenantId: { type: string, description: Operators only; empty receives every tenant's events }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhook: { $ref: "#/components/schemas/Webhook" }
+                  secret: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/webhooks/{webhookId}:
+    parameters: [{ name: webhookId, in: path, required: true, schema: { type: string } }]
+    delete:
+      operationId: deleteWebhook
+      tags: [Webhooks]
+      summary: Delete a subscription and its secret
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/webhooks/{webhookId}/test:
+    parameters: [{ name: webhookId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: testWebhook
+      tags: [Webhooks]
+      summary: Send a signed webhook.test event now
+      responses:
+        "200": { description: Delivery result, content: { application/json: { schema: { type: object, properties: { delivered: { type: boolean }, status: { type: integer }, error: { type: string } } } } } }
+  /v1/evals:
+    get:
+      operationId: listEvals
+      tags: [Evals]
+      summary: List evals (without per-case results)
+      parameters:
+        - { name: agentId, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Evals, content: { application/json: { schema: { type: object, properties: { evals: { type: array, items: { $ref: "#/components/schemas/Eval" } } } } } } }
+    post:
+      operationId: createEval
+      tags: [Evals]
+      summary: Run a test set against one or more targets
+      description: |
+        Each case runs on a fresh thread for each target (at most 4 targets
+        and 100 cases, 4 runs at a time). Poll `GET /v1/evals/{evalId}`
+        until `status` is `completed`. Runs count toward usage and budgets.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentId, cases]
+              properties:
+                agentId: { type: string }
+                name: { type: string }
+                cases: { type: array, items: { $ref: "#/components/schemas/EvalCase" } }
+                targets: { type: array, items: { $ref: "#/components/schemas/EvalTarget" }, description: Defaults to the latest version }
+      responses:
+        "202": { description: Started, content: { application/json: { schema: { $ref: "#/components/schemas/Eval" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/BudgetReached" }
+        "404": { description: The agent does not exist or is not visible to the caller, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: The agent is archived; restore it before running, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { description: The workspace already has the maximum number of evals running; retry when one finishes, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/evals/{evalId}:
+    parameters: [{ name: evalId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getEval
+      tags: [Evals]
+      summary: Get an eval with results and per-target summary
+      responses:
+        "200": { description: Eval, content: { application/json: { schema: { $ref: "#/components/schemas/Eval" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/spend:
+    get:
+      operationId: getSpend
+      tags: [Workspace]
+      summary: The selected workspace's monthly budget and estimated spend this month
+      responses:
+        "200":
+          description: Spend
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenantId: { type: string }
+                  monthStart: { type: string, format: date-time }
+                  monthlyBudgetUsd: { type: number, description: 0 means no budget }
+                  spentThisMonthUsd: { type: number }
+  /v1/workspace:
+    get:
+      operationId: getWorkspace
+      tags: [Workspace]
+      summary: Workspace settings
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } } }
+    put:
+      operationId: updateWorkspace
+      tags: [Workspace]
+      summary: Update workspace settings, including end-user run limits
+      description: |
+        Admins of the workspace. Limits saved on the
+        operator workspace apply to every tenant; to give one tenant its own
+        limits, send `X-Yaaf-Workspace: <tenantId>`. Fields left out of
+        the body keep their stored values.
+      parameters:
+        - { name: X-Yaaf-Workspace, in: header, schema: { type: string }, description: Tenant workspace to update }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } } }
+        "400": { description: Invalid settings (for example a negative retentionDays) }
+        "404": { description: The selected workspace does not exist }
+  /v1/me:
+    get:
+      operationId: getMe
+      tags: [Workspace]
+      summary: Who is calling, in which workspace, with which role
+      responses:
+        "200":
+          description: The caller. `principal.role` is the role held in the selected workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  principal:
+                    type: object
+                    properties:
+                      tenantId: { type: string }
+                      subject: { type: string }
+                      role: { $ref: "#/components/schemas/Role" }
+                  name: { type: string }
+                  email: { type: string }
+                  authMethod: { type: string, enum: [local, session, api-key] }
+                  isOperator: { type: boolean, description: The caller belongs to the operator workspace }
+                  isOrgAdmin: { type: boolean, description: The caller administers the selected workspace's organization }
+                  invitations: { type: array, items: { $ref: "#/components/schemas/Invitation" } }
+                  orgId: { type: string }
+                  workspace: { $ref: "#/components/schemas/Workspace" }
+                  sso:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      protocol: { type: string }
+                      displayName: { type: string }
+                      enforceSso: { type: boolean }
+                      openSignup: { type: boolean, description: Anyone can sign up for their own organization }
+                  environment: { type: string }
+        "401": { description: Not signed in, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/invitations:
+    get:
+      operationId: listInvitations
+      tags: [Workspace]
+      summary: Workspaces the signed-in person has been invited to
+      description: For Studio sessions only; API keys get a 403.
+      responses:
+        "200": { description: Invitations, content: { application/json: { schema: { type: object, properties: { invitations: { type: array, items: { $ref: "#/components/schemas/Invitation" } } } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/invitations/{invitationId}/accept:
+    parameters: [{ name: invitationId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: acceptInvitation
+      tags: [Workspace]
+      summary: Join the workspace
+      responses:
+        "200": { description: Joined, content: { application/json: { schema: { $ref: "#/components/schemas/InvitationAnswer" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/invitations/{invitationId}/decline:
+    parameters: [{ name: invitationId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: declineInvitation
+      tags: [Workspace]
+      summary: Turn the invitation down
+      responses:
+        "200": { description: Declined, content: { application/json: { schema: { $ref: "#/components/schemas/InvitationAnswer" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/schedules:
+    get:
+      operationId: listSchedules
+      tags: [Schedules & Jobs]
+      summary: List recurring cron schedules
+      parameters:
+        - { name: agentId, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Schedules, content: { application/json: { schema: { type: object, properties: { schedules: { type: array, items: { $ref: "#/components/schemas/Schedule" } } } } } } }
+    post:
+      operationId: createSchedule
+      tags: [Schedules & Jobs]
+      summary: Create a recurring cron schedule for an agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentId, cronExpr, prompt]
+              properties:
+                agentId: { type: string }
+                name: { type: string }
+                cronExpr: { type: string, description: Standard 5-field UTC cron expression }
+                prompt: { type: string }
+                endUserId: { type: string }
+                environment: { $ref: "#/components/schemas/Environment" }
+                webhookUrl: { type: string, format: uri }
+                enabled: { type: boolean }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Schedule" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/schedules/{scheduleId}:
+    parameters: [{ name: scheduleId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getSchedule
+      tags: [Schedules & Jobs]
+      summary: Get a schedule
+      responses:
+        "200": { description: Schedule, content: { application/json: { schema: { $ref: "#/components/schemas/Schedule" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateSchedule
+      tags: [Schedules & Jobs]
+      summary: Enable or pause a schedule
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [enabled], properties: { enabled: { type: boolean } } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Schedule" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteSchedule
+      tags: [Schedules & Jobs]
+      summary: Delete a schedule
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { type: object } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/jobs:
+    get:
+      operationId: listJobs
+      tags: [Schedules & Jobs]
+      summary: List durable background jobs
+      responses:
+        "200": { description: Jobs, content: { application/json: { schema: { type: object, properties: { jobs: { type: array, items: { $ref: "#/components/schemas/BackgroundJob" } } } } } } }
+  /v1/jobs/{jobId}:
+    parameters: [{ name: jobId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getJob
+      tags: [Schedules & Jobs]
+      summary: Get a background job status
+      responses:
+        "200": { description: Job, content: { application/json: { schema: { $ref: "#/components/schemas/BackgroundJob" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/oauth/templates:
+    get:
+      operationId: listOAuthTemplates
+      tags: [Security]
+      summary: List built-in starter OAuth provider templates (GitHub, Google, Slack, Linear, Notion, Jira)
+      responses:
+        "200": { description: Templates, content: { application/json: { schema: { type: object, properties: { templates: { type: array, items: { $ref: "#/components/schemas/OAuthTemplate" } } } } } } }
+  /v1/vault/rotate:
+    post:
+      operationId: rotateVault
+      tags: [Security]
+      summary: Re-encrypt stored vault secrets and OAuth tokens onto a configured key version
+      description: Operator admins only. Provision the target key in YAAF_VAULT_KEYS on every replica before calling.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keyVersion]
+              properties:
+                keyVersion: { type: string }
+      responses:
+        "200": { description: Rotated, content: { application/json: { schema: { type: object, properties: { rotated: { type: boolean }, keyVersion: { type: string }, secretsRotated: { type: integer }, tokensRotated: { type: integer }, note: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    apiKey: { type: apiKey, in: header, name: X-Yaaf-API-Key }
+    bearer: { type: http, scheme: bearer, description: API key or end-user JWT }
+  parameters:
+    agentId: { name: agentId, in: path, required: true, schema: { type: string } }
+    runId: { name: runId, in: path, required: true, schema: { type: string } }
+    threadId: { name: threadId, in: path, required: true, schema: { type: string } }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    BudgetReached:
+      description: The workspace's monthly budget is spent
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    RateLimited:
+      description: The end user is over a workspace run limit, or a customer workspace has too many turns waiting on the shared cluster; retry after the Retry-After header's seconds
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Restarting:
+      description: This server instance is shutting down; retry after the Retry-After header's seconds
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string } }
+    Role:
+      type: string
+      enum: [viewer, developer, admin]
+    Invitation:
+      type: object
+      properties:
+        id: { type: string }
+        workspaceId: { type: string }
+        workspaceName: { type: string }
+        orgName: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        invitedBy: { type: string }
+        createdAt: { type: string, format: date-time }
+    InvitationAnswer:
+      type: object
+      properties:
+        status: { type: string, enum: [accepted, declined] }
+        workspaceId: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+    Environment:
+      type: string
+      enum: [dev, prod]
+    AgentSpec:
+      type: object
+      description: The agent spec. Full reference in docs/agent-spec.md; JSON Schema in spec/schema.json.
+      required: [metadata, runtime]
+      properties:
+        metadata: { type: object, properties: { id: { type: string }, name: { type: string }, version: { type: integer } } }
+        instructions: { type: object, properties: { system: { type: string } } }
+        runtime:
+          type: object
+          properties:
+            harness:
+              type: string
+              enum: [claude-agent-sdk, openai-agents-sdk, pi, antigravity-sdk, google-adk, demo]
+            model: { type: string }
+        tools: { type: object }
+        policies: { type: object }
+    AgentRecord:
+      type: object
+      properties:
+        id: { type: string }
+        latestVersion: { type: integer }
+        environments: { type: object, additionalProperties: { type: integer }, description: "Environment to version, for example {\"dev\": 3, \"prod\": 2}" }
+        versions: { type: object, additionalProperties: { $ref: "#/components/schemas/AgentSpec" } }
+        archived: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Run:
+      type: object
+      properties:
+        id: { type: string }
+        threadId: { type: string }
+        agentId: { type: string }
+        tenantId: { type: string }
+        version: { type: integer }
+        endUserId: { type: string }
+        harness: { type: string }
+        model: { type: string }
+        status: { type: string, enum: [running, completed, failed] }
+        finalText: { type: string }
+        error: { type: string }
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        costUsd: { type: number }
+        durationMs: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Thread:
+      type: object
+      properties:
+        id: { type: string }
+        agentId: { type: string }
+        endUserId: { type: string }
+        messages:
+          type: array
+          items: { type: object, properties: { role: { type: string, enum: [user, assistant, tool] }, content: { type: string }, harness: { type: string }, model: { type: string } } }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Event:
+      type: object
+      description: A canonical event. Types and payloads are listed in docs/events.md.
+      properties:
+        id: { type: string }
+        seq: { type: integer }
+        runId: { type: string }
+        threadId: { type: string }
+        agentId: { type: string }
+        harness: { type: string }
+        model: { type: string }
+        type: { type: string }
+        timestamp: { type: string, format: date-time }
+        payload: { type: object }
+    WebhookEventType:
+      type: string
+      enum: [run.completed, run.failed, approval.required, approval.resolved, member.signed_up, "*"]
+    Webhook:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        url: { type: string }
+        events: { type: array, items: { $ref: "#/components/schemas/WebhookEventType" } }
+        description: { type: string }
+        enabled: { type: boolean }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+    WebhookEvent:
+      type: object
+      properties:
+        id: { type: string, description: Same as the X-Yaaf-Delivery header }
+        type: { type: string }
+        createdAt: { type: string, format: date-time }
+        tenantId: { type: string }
+        data: { type: object }
+    Workspace:
+      type: object
+      properties:
+        id: { type: string }
+        orgId: { type: string, description: "Organization ID owning this workspace." }
+        name: { type: string }
+        defaultHarness: { type: string }
+        defaultModel: { type: string }
+        defaultClusterId: { type: string, description: "Where Studio points new agents: `local` for the embedded agent plane, or a cluster id. Absent until someone chooses. Agents created through the API or CLI set `runtime.clusterId` themselves." }
+        nameConfirmed: { type: boolean, readOnly: true, description: An admin has saved the name at least once. }
+        retentionDays: { type: integer, minimum: 0, description: Days run data is kept; 0 keeps it forever. Omit it to leave it unchanged. }
+        endUserLimits:
+          type: object
+          description: Runs one end user may start. 0 means no limit. Counted per control-plane replica.
+          properties:
+            runsPerMinute: { type: integer, minimum: 0 }
+            runsPerDay: { type: integer, minimum: 0 }
+        monthlyBudgetUsd:
+          type: number
+          minimum: 0
+          description: Stops new runs once this month's estimated spend reaches it. 0 removes it. Counted across replicas with Postgres persistence, otherwise per replica.
+    EvalCase:
+      type: object
+      required: [input]
+      properties:
+        name: { type: string }
+        input: { type: string }
+        expect:
+          type: object
+          properties:
+            contains: { type: array, items: { type: string } }
+            notContains: { type: array, items: { type: string } }
+            regex: { type: string }
+            maxLatencyMs: { type: integer }
+    EvalTarget:
+      type: object
+      description: A version or environment (not both), optionally with another harness or model
+      properties:
+        label: { type: string }
+        version: { type: integer }
+        environment: { $ref: "#/components/schemas/Environment" }
+        harness: { type: string }
+        model: { type: string }
+    Eval:
+      type: object
+      properties:
+        id: { type: string }
+        agentId: { type: string }
+        tenantId: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [running, completed, failed] }
+        error: { type: string, description: Why the eval failed (set when status is failed) }
+        cases: { type: array, items: { $ref: "#/components/schemas/EvalCase" } }
+        targets: { type: array, items: { $ref: "#/components/schemas/EvalTarget" } }
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              target: { type: integer }
+              case: { type: integer }
+              runId: { type: string }
+              status: { type: string, enum: [passed, failed, error] }
+              failures: { type: array, items: { type: string } }
+              output: { type: string }
+              latencyMs: { type: integer }
+              inputTokens: { type: integer }
+              outputTokens: { type: integer }
+              costUsd: { type: number }
+        summary:
+          type: array
+          items:
+            type: object
+            properties:
+              target: { type: integer }
+              label: { type: string }
+              harness: { type: string }
+              model: { type: string }
+              version: { type: integer }
+              passed: { type: integer }
+              failed: { type: integer }
+              errors: { type: integer }
+              passRate: { type: number }
+              avgLatencyMs: { type: integer }
+              p95LatencyMs: { type: integer }
+              inputTokens: { type: integer }
+              outputTokens: { type: integer }
+              costUsd: { type: number }
+        createdBy: { type: string, description: Subject of the member or key that started the eval }
+        createdAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+    Schedule:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        agentId: { type: string }
+        name: { type: string }
+        cronExpr: { type: string }
+        prompt: { type: string }
+        endUserId: { type: string }
+        environment: { type: string }
+        webhookUrl: { type: string }
+        enabled: { type: boolean }
+        lastRunAt: { type: string, format: date-time }
+        lastJobId: { type: string }
+        nextRunAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    BackgroundJob:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        agentId: { type: string }
+        threadId: { type: string }
+        endUserId: { type: string }
+        environment: { type: string }
+        webhookUrl: { type: string }
+        scheduleId: { type: string }
+        prompt: { type: string }
+        status: { type: string, enum: [queued, running, completed, dead_letter] }
+        attempts: { type: integer }
+        maxAttempts: { type: integer }
+        runAfter: { type: string, format: date-time }
+        lastError: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    OAuthTemplate:
+      type: object
+      properties:
+        name: { type: string }
+        displayName: { type: string }
+        category: { type: string }
+        authUrl: { type: string }
+        tokenUrl: { type: string }
+        defaultScopes: { type: array, items: { type: string } }
+        docsUrl: { type: string }
+        notes: { type: string }

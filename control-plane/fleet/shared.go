@@ -1,0 +1,793 @@
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/broker"
+	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+)
+
+// Several control-plane instances share one fleet. An agent plane's stream ends at one of
+// them, a run on it is started by another, and the agent plane's requests about that run
+// reach any of them. So:
+//
+//   - What must outlive an instance is in the StateStore: clusters as they were deployed
+//     or last connected, whether they drain, and deployments with their logs.
+//   - What is true only while an instance lives is announced through Redis: the streams it
+//     holds and the runs it started. The others pass commands and events to it.
+
+// StateStore keeps records that every instance can read. enterprise.Persistence is one.
+type StateStore interface {
+	SaveState(kind, id string, data []byte) error
+	DeleteState(kind, id string) error
+	GetState(kind, id string) ([]byte, bool, error)
+	ListState(kind string) (map[string][]byte, error)
+}
+
+const (
+	stateCluster    = "fleet_cluster"
+	stateVertex     = "fleet_vertex" // what Fleet shows of a Vertex cluster; the vault has the rest
+	stateDeployment = "fleet_deployment"
+
+	streamList = "yaaf:cluster-streams" // "<cluster>|<stream>" -> streamInfo
+	runList    = "yaaf:cluster-runs"    // run -> runInfo
+
+	callDispatch = "cluster-dispatch"
+	callRun      = "cluster-run"
+)
+
+var (
+	// clusterSyncTTL is how long an instance may show what it last read.
+	clusterSyncTTL = time.Second
+	// reconnectWait is how long a new run waits for an agent plane whose stream just
+	// ended, for example because the instance that held it was replaced.
+	reconnectWait = 15 * time.Second
+	// approvalGrace is how long an approval outlives the request that waits for it,
+	// so the agent plane can ask again through another instance.
+	approvalGrace = 10 * time.Second
+	// maxDeploymentAge is when a deployment still marked as running was interrupted.
+	maxDeploymentAge = time.Hour
+)
+
+type streamInfo struct {
+	Instance    string    `json:"instance"`
+	ConnectedAt time.Time `json:"connectedAt"`
+}
+
+// runInfo says who runs what where. It holds ids only.
+type runInfo struct {
+	Instance  string `json:"instance"`
+	ClusterID string `json:"clusterId"`
+	TenantID  string `json:"tenantId"`
+	EndUserID string `json:"endUserId"`
+	ThreadID  string `json:"threadId"`
+	AgentID   string `json:"agentId"`
+}
+
+// AttachState makes st the source of truth for clusters and deployments. Call it before
+// serving requests.
+func (m *Manager) AttachState(st StateStore) {
+	m.mu.Lock()
+	m.state = st
+	m.mu.Unlock()
+}
+
+// AttachPeers connects this instance's fleet with the other instances'.
+func (m *Manager) AttachPeers(p *broker.Peers) {
+	m.mu.Lock()
+	m.peers = p
+	m.mu.Unlock()
+	p.Handle(callDispatch, m.answerDispatch)
+	p.Handle(callRun, m.answerRunCall)
+}
+
+func (m *Manager) shared() (StateStore, *broker.Peers) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.state, m.peers
+}
+
+/* ---- Clusters ---- */
+
+func saveJSON(st StateStore, kind, id string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return st.SaveState(kind, id, b)
+}
+
+// saveCluster records a cluster as it is without a stream.
+func (m *Manager) saveCluster(info ClusterInfo) error {
+	st, _ := m.shared()
+	if st == nil {
+		return nil
+	}
+	if info.Mode == "byoc" && (info.Status == "online" || info.Status == "draining") {
+		info.Status = "offline"
+	}
+	return saveJSON(st, stateCluster, info.ID, info)
+}
+
+// changeCluster applies change to a cluster's record, if it has one.
+func (m *Manager) changeCluster(id string, change func(*ClusterInfo)) error {
+	st, _ := m.shared()
+	if st == nil {
+		return nil
+	}
+	raw, ok, err := st.GetState(stateCluster, id)
+	if err != nil || !ok {
+		return err
+	}
+	var info ClusterInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return err
+	}
+	change(&info)
+	return m.saveCluster(info)
+}
+
+// syncClusters brings m.clusters up to date with the other instances.
+func (m *Manager) syncClusters(force bool) {
+	m.mu.Lock()
+	st, peers := m.state, m.peers
+	if st == nil || (!force && time.Since(m.clustersSynced) < clusterSyncTTL) {
+		m.mu.Unlock()
+		return
+	}
+	started := time.Now()
+	m.clustersSynced = started
+	m.mu.Unlock()
+
+	records, err := st.ListState(stateCluster)
+	if err != nil {
+		log.Printf("fleet: list clusters: %v", err)
+		return
+	}
+	live := map[string]streamInfo{}
+	if peers != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		streams, err := m.announcedStreams(ctx, peers, "")
+		cancel()
+		if err != nil {
+			log.Printf("fleet: list connected clusters: %v", err)
+			return // what we knew is a better guess than "offline"
+		}
+		for _, s := range streams {
+			if s.ConnectedAt.After(live[s.cluster].ConnectedAt) {
+				live[s.cluster] = s.streamInfo
+			}
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, raw := range records {
+		var info ClusterInfo
+		if json.Unmarshal(raw, &info) != nil {
+			continue
+		}
+		if id == "local" {
+			if m.localInfo != nil && !m.localChanged.After(started) {
+				m.setLocalDrainingLocked(info.Draining)
+			}
+			continue
+		}
+		rc, known := m.clusters[id]
+		if known && (rc.vertex || rc.changed.After(started)) {
+			continue
+		}
+		if !known {
+			rc = &remoteCluster{}
+			m.clusters[id] = rc
+		}
+		if s, connected := live[id]; rc.stream != nil && rc.stream.open() {
+			info.Status, info.ConnectedAt, info.LastSeenAt = "online", rc.stream.connectedAt, rc.info.LastSeenAt
+		} else if connected {
+			info.Status, info.ConnectedAt, info.LastSeenAt = "online", s.ConnectedAt, time.Now().UTC()
+		}
+		if info.Draining && info.Status == "online" {
+			info.Status = "draining"
+		}
+		rc.info = info
+	}
+	for id, rc := range m.clusters {
+		if _, ok := records[id]; !ok && !rc.vertex && !rc.changed.After(started) {
+			delete(m.clusters, id)
+		}
+	}
+}
+
+func (m *Manager) setLocalDrainingLocked(draining bool) {
+	m.localInfo.Draining = draining
+	m.localInfo.Status = "online"
+	if draining {
+		m.localInfo.Status = "draining"
+	}
+}
+
+// lockDeploys keeps two deployments, on any instance, from passing the same checks at once.
+func (m *Manager) lockDeploys() (unlock func(), err error) {
+	m.deployMu.Lock()
+	_, peers := m.shared()
+	if peers == nil {
+		return m.deployMu.Unlock, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for {
+		release, ok, err := peers.TakeSlot(ctx, "yaaf:fleet-deploy", 1)
+		if ok {
+			return func() { release(); m.deployMu.Unlock() }, nil
+		}
+		if err == nil {
+			select {
+			case <-time.After(100 * time.Millisecond):
+				continue
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		}
+		m.deployMu.Unlock()
+		return nil, fmt.Errorf("%w: another deployment is being registered: %v", ErrTokenStore, err)
+	}
+}
+
+// PurgeTenant forgets what is stored about a deleted workspace's deployments.
+func (m *Manager) PurgeTenant(tenantID string) error {
+	t := normalizeFleetTenant(tenantID)
+	for _, j := range m.ListDeployments() {
+		if normalizeFleetTenant(j.TenantID) != t {
+			continue
+		}
+		if err := m.deleteDeployment(j.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+/* ---- Deployments ---- */
+
+// deploymentLocked returns the job to change, loading it when another instance started it.
+func (m *Manager) changeDeployment(id string, change func(*DeploymentJob)) {
+	m.mu.Lock()
+	job, ok := m.deployments[id]
+	st := m.state
+	if !ok && st != nil {
+		m.mu.Unlock()
+		raw, found, err := st.GetState(stateDeployment, id)
+		var stored DeploymentJob
+		m.mu.Lock()
+		if err == nil && found && json.Unmarshal(raw, &stored) == nil {
+			if job, ok = m.deployments[id]; !ok {
+				job, ok = &stored, true
+				m.deployments[id] = job
+			}
+		}
+	}
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	change(job)
+	job.UpdatedAt = time.Now().UTC()
+	snapshot := cloneDeployment(job)
+	m.mu.Unlock()
+	if st != nil {
+		if err := saveJSON(st, stateDeployment, id, snapshot); err != nil {
+			log.Printf("fleet: save deployment %s: %v", id, err)
+		}
+	}
+}
+
+func (m *Manager) deleteDeployment(id string) error {
+	st, _ := m.shared()
+	if st != nil {
+		if err := st.DeleteState(stateDeployment, id); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	delete(m.deployments, id)
+	m.mu.Unlock()
+	return nil
+}
+
+// allDeployments merges the stored deployments with the ones running here, whose record
+// may be behind.
+func (m *Manager) allDeployments() map[string]DeploymentJob {
+	out := map[string]DeploymentJob{}
+	st, _ := m.shared()
+	stored := false
+	if st != nil {
+		raw, err := st.ListState(stateDeployment)
+		if err != nil {
+			log.Printf("fleet: list deployments: %v", err)
+		}
+		stored = err == nil
+		for id, b := range raw {
+			var j DeploymentJob
+			if json.Unmarshal(b, &j) == nil {
+				if j.Status == "running" && time.Since(j.CreatedAt) > maxDeploymentAge {
+					j.Status, j.Error = "failed", "the control plane stopped during this deployment; delete the cluster and deploy it again"
+				}
+				out[id] = j
+			}
+		}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for id, j := range m.deployments {
+		if j.Status == "running" || !stored {
+			out[id] = cloneDeployment(j)
+		}
+	}
+	return out
+}
+
+/* ---- Streams ---- */
+
+// clusterStream is an agent plane's open connection to this instance.
+type clusterStream struct {
+	id          string
+	connectedAt time.Time
+	cmds        chan streamCommand
+	gone        chan struct{} // closed when the connection ends
+}
+
+type streamCommand struct {
+	cmd  DispatchRunCommand
+	sent chan error
+}
+
+func (s *clusterStream) open() bool {
+	select {
+	case <-s.gone:
+		return false
+	default:
+		return true
+	}
+}
+
+var (
+	errNotConnected = errors.New("not connected")
+	errStreamFull   = errors.New("command queue full")
+)
+
+// send writes a command to the agent plane. errNotConnected means it can't have arrived.
+func (s *clusterStream) send(ctx context.Context, cmd DispatchRunCommand) error {
+	c := streamCommand{cmd: cmd, sent: make(chan error, 1)}
+	full := time.NewTimer(10 * time.Second)
+	defer full.Stop()
+	select {
+	case s.cmds <- c:
+	case <-s.gone:
+		return errNotConnected
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-full.C:
+		return errStreamFull
+	}
+	select {
+	case err := <-c.sent:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type announcedStream struct {
+	streamInfo
+	cluster, id string
+}
+
+// announcedStreams lists the connections of a cluster ("" for all) to any instance.
+func (m *Manager) announcedStreams(ctx context.Context, peers *broker.Peers, cluster string) ([]announcedStream, error) {
+	raw, err := peers.Announced(ctx, streamList)
+	if err != nil {
+		return nil, err
+	}
+	var out []announcedStream
+	for key, v := range raw {
+		i := strings.LastIndex(key, "|")
+		if i < 0 || (cluster != "" && key[:i] != cluster) {
+			continue
+		}
+		s := announcedStream{cluster: key[:i], id: key[i+1:]}
+		if json.Unmarshal([]byte(v), &s.streamInfo) == nil {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// CloseStreams makes connected agent planes move to another instance, because this one is
+// shutting down. Runs keep going. Without other instances it does nothing.
+func (m *Manager) CloseStreams() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.peers == nil || m.closing {
+		return
+	}
+	m.closing = true
+	close(m.closed)
+}
+
+type dispatchCall struct {
+	ClusterID string             `json:"clusterId"`
+	StreamID  string             `json:"streamId"`
+	Command   DispatchRunCommand `json:"command"`
+}
+
+type dispatchAnswer struct {
+	NotConnected bool   `json:"notConnected,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// deliver sends a command over the cluster's newest connection, wherever that is.
+func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRunCommand) error {
+	_, peers := m.shared()
+	deadline := time.Now()
+	if peers != nil {
+		deadline = deadline.Add(reconnectWait)
+	}
+	offline := fmt.Errorf("byoc cluster %q is not connected", clusterID)
+	tried := map[string]bool{} // connections that turned out to be gone
+	for {
+		m.mu.RLock()
+		var local *clusterStream
+		if rc := m.clusters[clusterID]; rc != nil && rc.stream != nil && rc.stream.open() {
+			local = rc.stream
+		}
+		m.mu.RUnlock()
+		var best announcedStream
+		if local != nil {
+			best = announcedStream{streamInfo{ConnectedAt: local.connectedAt}, clusterID, local.id}
+		}
+		if peers != nil {
+			streams, err := m.announcedStreams(ctx, peers, clusterID)
+			if err != nil && local == nil {
+				return fmt.Errorf("find the connection of cluster %q: %w", clusterID, err)
+			}
+			for _, s := range streams {
+				if !tried[s.id] && s.ConnectedAt.After(best.ConnectedAt) {
+					best = s
+				}
+			}
+		}
+		err := errNotConnected
+		switch {
+		case best.id == "" || tried[best.id]:
+		case local != nil && best.id == local.id:
+			err = local.send(ctx, cmd)
+		case best.Instance == peers.ID: // ended, and about to be taken off the list
+		default:
+			err = m.dispatchOnPeer(ctx, peers, best, cmd)
+		}
+		if errors.Is(err, errStreamFull) {
+			return fmt.Errorf("byoc cluster %q command queue full", clusterID)
+		}
+		if !errors.Is(err, errNotConnected) {
+			return err
+		}
+		if best.id != "" {
+			tried[best.id] = true
+		}
+		if !time.Now().Before(deadline) {
+			return offline
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func (m *Manager) dispatchOnPeer(ctx context.Context, peers *broker.Peers, s announcedStream, cmd DispatchRunCommand) error {
+	payload, err := json.Marshal(dispatchCall{ClusterID: s.cluster, StreamID: s.id, Command: cmd})
+	if err != nil {
+		return err
+	}
+	raw, err := peers.Call(ctx, s.Instance, callDispatch, payload)
+	if errors.Is(err, broker.ErrPeerGone) {
+		return errNotConnected // agent planes ignore a run they already have
+	}
+	if err != nil {
+		return err
+	}
+	var ans dispatchAnswer
+	if err := json.Unmarshal(raw, &ans); err != nil {
+		return err
+	}
+	if ans.NotConnected {
+		return errNotConnected
+	}
+	if ans.Error != "" {
+		return errors.New(ans.Error)
+	}
+	return nil
+}
+
+func (m *Manager) answerDispatch(ctx context.Context, payload []byte) ([]byte, error) {
+	var call dispatchCall
+	if err := json.Unmarshal(payload, &call); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	var stream *clusterStream
+	if rc := m.clusters[call.ClusterID]; rc != nil && rc.stream != nil && rc.stream.id == call.StreamID {
+		stream = rc.stream
+	}
+	m.mu.RUnlock()
+	err := errNotConnected
+	if stream != nil {
+		err = stream.send(ctx, call.Command)
+	}
+	ans := dispatchAnswer{NotConnected: errors.Is(err, errNotConnected)}
+	if err != nil {
+		ans.Error = err.Error()
+	}
+	return json.Marshal(ans)
+}
+
+/* ---- Runs ---- */
+
+type activeRemoteRun struct {
+	runInfo
+	onEvent func(protocol.CanonicalEvent)
+	doneCh  chan error
+	ctx     context.Context // ends with the run
+
+	mu        sync.Mutex
+	seen      map[string]bool // event ids, because an agent plane may repeat a request
+	approvals map[string]*sharedApproval
+}
+
+// findRun returns a run in progress and, when it belongs to this instance, the run itself.
+func (m *Manager) findRun(ctx context.Context, runID string) (runInfo, *activeRemoteRun, bool, error) {
+	m.mu.RLock()
+	ar, ok := m.activeRuns[runID]
+	peers := m.peers
+	m.mu.RUnlock()
+	if ok {
+		return ar.runInfo, ar, true, nil
+	}
+	if peers == nil || runID == "" {
+		return runInfo{}, nil, false, nil
+	}
+	found, err := peers.Announced(ctx, runList, runID)
+	if err != nil {
+		return runInfo{}, nil, false, err
+	}
+	var info runInfo
+	raw, ok := found[runID]
+	if !ok || json.Unmarshal([]byte(raw), &info) != nil || info.Instance == peers.ID {
+		return runInfo{}, nil, false, nil
+	}
+	return info, nil, true, nil
+}
+
+// remoteRuns lists the runs in progress on connected clusters, on all instances.
+func (m *Manager) remoteRuns(ctx context.Context) []runInfo {
+	m.mu.RLock()
+	out := make([]runInfo, 0, len(m.activeRuns))
+	for _, ar := range m.activeRuns {
+		out = append(out, ar.runInfo)
+	}
+	peers := m.peers
+	m.mu.RUnlock()
+	if peers == nil {
+		return out
+	}
+	all, err := peers.Announced(ctx, runList)
+	if err != nil {
+		log.Printf("fleet: list runs: %v", err)
+	}
+	for _, raw := range all {
+		var info runInfo
+		if json.Unmarshal([]byte(raw), &info) == nil && info.Instance != peers.ID {
+			out = append(out, info)
+		}
+	}
+	return out
+}
+
+// runCall is an agent plane's request about a run. One field besides RunID is set.
+type runCall struct {
+	RunID    string                   `json:"runId"`
+	EventID  string                   `json:"eventId,omitempty"`
+	Event    *protocol.CanonicalEvent `json:"event,omitempty"`
+	Done     *runDone                 `json:"done,omitempty"`
+	Approval *approvalCall            `json:"approval,omitempty"`
+}
+
+type runDone struct {
+	Error string `json:"error,omitempty"`
+}
+
+type approvalCall struct {
+	RunID    string         `json:"runId"`
+	CallID   string         `json:"callId"`
+	ToolName string         `json:"toolName"`
+	Args     map[string]any `json:"args"`
+}
+
+type runAnswer struct {
+	Ended    bool            `json:"ended,omitempty"` // the run is over
+	Approval *approvalAnswer `json:"approval,omitempty"`
+}
+
+type approvalAnswer struct {
+	Approved   bool           `json:"approved"`
+	Reason     string         `json:"reason"`
+	EditedArgs map[string]any `json:"editedArgs,omitempty"`
+	Error      string         `json:"error,omitempty"`
+}
+
+// callRun handles a request about a run on the instance that started it. It answers w and
+// returns false when that failed. The caller must have checked that the cluster has the run.
+func (m *Manager) callRun(w http.ResponseWriter, r *http.Request, owner string, call runCall) (runAnswer, bool) {
+	m.mu.RLock()
+	ar := m.activeRuns[call.RunID]
+	peers := m.peers
+	m.mu.RUnlock()
+	var ans runAnswer
+	switch {
+	case ar != nil:
+		ans = m.applyRunCall(r.Context(), ar, call)
+	case peers == nil || owner == peers.ID:
+		ans.Ended = true
+	default:
+		payload, err := json.Marshal(call)
+		var raw []byte
+		if err == nil {
+			raw, err = peers.Call(r.Context(), owner, callRun, payload)
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &ans)
+		}
+		if errors.Is(err, broker.ErrPeerGone) {
+			ans.Ended = true
+		} else if err != nil {
+			if r.Context().Err() == nil {
+				log.Printf("fleet: run %s: %v", call.RunID, err)
+			}
+			http.Error(w, "the server instance with this run can't be reached; try again", http.StatusServiceUnavailable)
+			return ans, false
+		}
+	}
+	if ans.Ended {
+		http.Error(w, "the run has ended", http.StatusGone)
+		return ans, false
+	}
+	return ans, true
+}
+
+func (m *Manager) answerRunCall(ctx context.Context, payload []byte) ([]byte, error) {
+	var call runCall
+	if err := json.Unmarshal(payload, &call); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	ar := m.activeRuns[call.RunID]
+	m.mu.RUnlock()
+	if ar == nil {
+		return json.Marshal(runAnswer{Ended: true})
+	}
+	return json.Marshal(m.applyRunCall(ctx, ar, call))
+}
+
+func (m *Manager) applyRunCall(ctx context.Context, ar *activeRemoteRun, call runCall) runAnswer {
+	switch {
+	case call.Event != nil:
+		if ar.firstTime(call.EventID) && ar.onEvent != nil {
+			ar.onEvent(*call.Event)
+		}
+	case call.Done != nil:
+		var err error
+		if call.Done.Error != "" {
+			err = errors.New(call.Done.Error)
+		}
+		select {
+		case ar.doneCh <- err:
+		default:
+		}
+	case call.Approval != nil:
+		ans := m.awaitApproval(ctx, ar, *call.Approval)
+		return runAnswer{Approval: &ans}
+	}
+	return runAnswer{}
+}
+
+func (ar *activeRemoteRun) firstTime(eventID string) bool {
+	if eventID == "" {
+		return true // an agent plane from before events had ids
+	}
+	ar.mu.Lock()
+	defer ar.mu.Unlock()
+	if ar.seen[eventID] {
+		return false
+	}
+	ar.seen[eventID] = true
+	return true
+}
+
+// sharedApproval is an approval that requests, the first one and repeated ones, wait for.
+type sharedApproval struct {
+	done    chan struct{}
+	answer  approvalAnswer
+	cancel  context.CancelFunc
+	waiters int
+}
+
+func (m *Manager) awaitApproval(ctx context.Context, ar *activeRemoteRun, req approvalCall) approvalAnswer {
+	ar.mu.Lock()
+	a, ok := ar.approvals[req.CallID]
+	if !ok {
+		actx, cancel := context.WithCancel(ar.ctx)
+		a = &sharedApproval{done: make(chan struct{}), cancel: cancel}
+		ar.approvals[req.CallID] = a
+		go func() {
+			defer cancel()
+			a.answer = m.askApproval(actx, req)
+			close(a.done)
+		}()
+	}
+	a.waiters++
+	ar.mu.Unlock()
+
+	select {
+	case <-a.done:
+		return a.answer
+	case <-ctx.Done():
+	}
+	giveUp := func() {
+		ar.mu.Lock()
+		defer ar.mu.Unlock()
+		if a.waiters == 0 && ar.approvals[req.CallID] == a {
+			delete(ar.approvals, req.CallID)
+			a.cancel()
+		}
+	}
+	ar.mu.Lock()
+	a.waiters--
+	ar.mu.Unlock()
+	if _, peers := m.shared(); peers == nil {
+		giveUp()
+	} else {
+		time.AfterFunc(approvalGrace, giveUp)
+	}
+	return approvalAnswer{Error: ctx.Err().Error()}
+}
+
+func (m *Manager) askApproval(ctx context.Context, req approvalCall) (ans approvalAnswer) {
+	var err error
+	// Pass a human's edited arguments through to the data plane: without this the
+	// remote cluster would run the original arguments while the audit log records the
+	// edited ones.
+	if eb, ok := m.approvalBroker.(mcpproxy.EditedApprovalBroker); ok {
+		ans.Approved, ans.Reason, ans.EditedArgs, err = eb.RequestApprovalWithEdits(ctx, req.RunID, req.CallID, req.ToolName, req.Args)
+	} else {
+		ans.Approved, ans.Reason, err = m.approvalBroker.RequestApproval(ctx, req.RunID, req.CallID, req.ToolName, req.Args)
+	}
+	if err != nil {
+		ans.Error = err.Error()
+	}
+	return ans
+}
+
+func sortDeployments(jobs []DeploymentJob) {
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CreatedAt.After(jobs[j].CreatedAt) })
+}

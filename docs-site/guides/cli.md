@@ -1,0 +1,83 @@
+# Command line
+
+The `yaaf` command runs yaaf locally and manages agents on any control plane. Download it from the [releases page](https://github.com/kimayatech/yaaf/releases), or build it from a checkout with `make build`.
+
+## Connect to a control plane
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `YAAF_URL` | `http://127.0.0.1:8080` | The control plane to talk to |
+| `YAAF_API_KEY` | none | An API key, needed when authentication is on |
+
+## Local commands
+
+| Command | What it does |
+| --- | --- |
+| `yaaf dev` | Starts a control plane and Studio on your machine. Needs a [source checkout](../../docs/getting-started.md) for the workers. |
+| `yaaf init [name]` | Writes a starter `agent.json`. |
+| `yaaf validate <file>` | Checks an agent file against the spec. |
+| `yaaf version` | Prints the version. |
+
+`yaaf init` takes `-harness` (`demo` by default), `-model`, `-o` for the file name, and `-force` to overwrite.
+
+## Agents
+
+### yaaf push
+
+```bash
+yaaf push agent.json
+```
+
+Creates the agent, or publishes a new version of it to `dev`.
+
+### yaaf promote
+
+```bash
+yaaf promote agt_... -note "Shorter answers"
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-version` | The version in `dev` | Version to promote. Use an older one to roll back. |
+| `-env` | `prod` | Environment to move: `dev` or `prod` |
+| `-note` | none | Release note, shown in Studio |
+
+### yaaf agents
+
+Lists agents and the version in each environment.
+
+### yaaf chat
+
+```bash
+yaaf chat agt_... "Where is my order?"
+```
+
+Streams the reply. Leave out the message for an interactive chat.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-env` | The latest version | Run `dev` or `prod` instead |
+| `-thread` | A new thread | Continue this thread |
+
+### yaaf logs
+
+```bash
+yaaf logs agt_... -status failed
+```
+
+Shows recent runs with status, tokens and cost. Leave out the id for all agents. `-n` sets how many (20 by default), and `-status` takes `running`, `completed` or `failed`.
+
+### yaaf eval
+
+```bash
+yaaf eval agt_... cases.json -target env:prod -target env:dev -min-pass 0.9
+```
+
+Runs an [eval](evals.md) and exits with an error if a target does badly.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-target` | The latest version | What to test. Repeat it to compare. Join parts with `+`: `env:prod`, `version:3`, `harness:<name>`, `model:<id>`. |
+| `-min-pass` | `1.0` | Lowest acceptable pass rate, from 0 to 1 |
+| `-name` | none | A name for the eval |
+| `-timeout` | `30m` | How long to wait |

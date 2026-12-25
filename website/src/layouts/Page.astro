@@ -1,0 +1,108 @@
+---
+import "../styles/site.css";
+import Logo from "../components/Logo.astro";
+import { APP, REPO, docs, href } from "../lib/site";
+interface Props { title: string; description: string }
+const { title, description } = Astro.props;
+const canonical = Astro.site && new URL(Astro.url.pathname, Astro.site).href;
+const card = Astro.site && new URL(href("/brand/social-card.png"), Astro.site).href;
+const nav = [
+  ["Docs", docs("/")],
+  ["Security", href("/security")],
+  ["Open source", href("/open-source")],
+  ["GitHub", REPO],
+];
+const here = Astro.url.pathname.replace(/\/$/, "");
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#4f46e5" />
+    <link rel="icon" href={href("/brand/icon.svg")} type="image/svg+xml" />
+    <link rel="apple-touch-icon" href={href("/brand/icon-180.png")} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {canonical && <link rel="canonical" href={canonical} />}
+    {canonical && <meta property="og:url" content={canonical} />}
+    {card && <meta property="og:image" content={card} />}
+    {card && <meta name="twitter:card" content="summary_large_image" />}
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <a class="home" href={href("/")} aria-label="yaaf home"><Logo height={34} /></a>
+      <nav aria-label="Main">
+        {nav.map(([label, to]) => <a href={to} aria-current={here && to === here ? "page" : undefined}>{label}</a>)}
+        <a class="cta" href={APP}>Get started</a>
+      </nav>
+    </header>
+    <main id="main"><slot /></main>
+      <footer class="dark">
+        <div class="foot">
+          <div class="about">
+            <Logo tone="dark" height={44} />
+            <p>Yet another agent framework, built around the harnesses model makers already ship.</p>
+          </div>
+          <nav aria-label="Documentation">
+            <h2>Documentation</h2>
+            <a href={docs("/getting-started/")}>Getting started</a>
+            <a href={docs("/guides/embed/")}>Embed an agent</a>
+            <a href={docs("/reference/agent-spec/")}>Agent spec</a>
+            <a href={docs("/api/")}>API reference</a>
+          </nav>
+          <nav aria-label="Project">
+            <h2>Project</h2>
+            <a href={REPO}>GitHub</a>
+            <a href={`${REPO}/releases`}>Releases</a>
+            <a href={href("/open-source")}>Licenses</a>
+            <a href={`${REPO}/security/policy`}>Report a vulnerability</a>
+          </nav>
+        </div>
+        <p class="legal">© 2026 Kimaya Technology Solutions OPC Pvt Ltd and yaaf contributors. Product names belong to their owners; yaaf is not affiliated with them.</p>
+      </footer>
+    <script>
+      for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+        button.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(button.dataset.copy ?? "");
+            button.textContent = "Copied";
+          } catch {
+            button.textContent = "Select and copy";
+          }
+          setTimeout(() => (button.textContent = "Copy"), 1800);
+        });
+      }
+    </script>
+  </body>
+</html>
+<style>
+  header { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 8px 24px; padding: 14px var(--gutter); background: #fff; }
+  .home { display: flex; padding: 5px 0; }
+  header nav { display: flex; gap: clamp(14px, 3vw, 32px); }
+  header nav a { color: var(--ink); text-decoration: none; font-weight: 550; font-size: 16px; padding: 10px 0; white-space: nowrap; }
+  header nav a:hover, header nav a[aria-current] { color: var(--indigo); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+  header nav { align-items: center; }
+  header nav a.cta { background: var(--indigo); color: #fff; padding: 9px 16px; border-radius: 8px; }
+  header nav a.cta:hover { background: var(--indigo-deep); color: #fff; text-decoration: none; }
+  @media (max-width: 640px) {
+    header nav a.cta { display: none; }
+    header { position: static; flex-direction: column; align-items: flex-start; padding-block: 12px 4px; gap: 0; }
+    header nav { width: 100%; justify-content: space-between; }
+    header nav a { font-size: 15px; }
+  }
+  footer { padding: 64px var(--gutter) 32px; }
+  .foot { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 40px; }
+  .about { display: grid; gap: 18px; align-content: start; color: #c5c3dd; }
+  .about p { max-width: 34ch; }
+  footer nav { display: grid; align-content: start; }
+  footer h2 { font-size: 15px; letter-spacing: 0; margin-bottom: 8px; }
+  footer nav a { padding: 8px 0; text-decoration: none; font-size: 16px; }
+  footer nav a:hover { text-decoration: underline; }
+  .legal { margin-top: 56px; font-size: 14px; color: #aaa7c8; max-width: 90ch; }
+  @media (max-width: 720px) { .foot { grid-template-columns: 1fr 1fr; } .about { grid-column: 1 / -1; } }
+</style>

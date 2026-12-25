@@ -1,0 +1,50 @@
+{
+  "apiVersion": "yaaf.dev/v1alpha1",
+  "kind": "Agent",
+  "metadata": {
+    "name": "ops-copilot",
+    "description": "Portable multi-harness operations agent"
+  },
+  "instructions": {
+    "system": "You are a reliable operations copilot. Use memory and workspace tools to keep state across harness switches.",
+    "skills": [
+      {
+        "name": "incident-triage",
+        "description": "Standard incident triage checklist",
+        "content": "# Incident Triage\n1. Check recent repos and alerts.\n2. Ask for human approval before opening production issues."
+      }
+    ]
+  },
+  "runtime": {
+    "harness": "claude-agent-sdk",
+    "model": "claude-sonnet-4-6",
+    "fallback": {
+      "harness": "openai-agents-sdk",
+      "model": "gpt-4.1"
+    }
+  },
+  "tools": {
+    "builtIn": {
+      "memory": true,
+      "workspace": {
+        "enabled": true,
+        "persistence": "thread",
+        "bash": false
+      }
+    }
+  },
+  "policies": {
+    "approvals": {
+      "requireApprovalFor": ["github:create_issue"]
+    },
+    "budgets": {
+      "maxTurnsPerRun": 15,
+      "sandboxTimeoutSec": 120
+    }
+  },
+  "channels": {
+    "web": true,
+    "slack": true,
+    "teams": true
+  }
+}

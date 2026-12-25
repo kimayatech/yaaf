@@ -1,0 +1,29 @@
+/** Bump WHATS_NEW_ID when the list changes so the unread dot shows again. */
+export const WHATS_NEW_ID = "2026-12";
+
+export const WHATS_NEW: { title: string; body: string }[] = [
+  {
+    title: "Your draft is safe when someone else publishes",
+    body: "If a newer version is published while you have unsaved changes, Studio keeps your draft and lets you choose to keep editing or load the new version.",
+  },
+  {
+    title: "Test your draft before publishing",
+    body: "The test panel runs your unsaved harness and model, and shows whether you're testing the draft or a published version. Conversations start when you send the first message.",
+  },
+  {
+    title: "Safer production deploys",
+    body: "Promotions need a release note, and production asks you to type the agent's name to confirm.",
+  },
+  {
+    title: "Readable diffs",
+    body: "Publishing and deploying show which fields changed, with a text diff of the instructions. Every version has its own link.",
+  },
+  {
+    title: "Run waterfall",
+    body: "Run details show a timeline of model output, tool calls and approvals.",
+  },
+  {
+    title: "Grid view, filters and exports",
+    body: "Filter agents by harness and environment, switch to a grid, and export usage as CSV.",
+  },
+];

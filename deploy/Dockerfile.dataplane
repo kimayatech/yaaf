@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1
+# Apache 2.0 Standalone BYOC Agent/Data Plane Image
+# Connects outbound-only to Control Plane Fleet Manager; zero inbound ports required.
+# Runs as the non-root user 10001 (with a real HOME) and keeps workspaces and
+# snapshots in /data, a volume that user owns.
+FROM golang:1.27-alpine AS go-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY spec/ spec/
+COPY protocol/ protocol/
+COPY runtime/ runtime/
+RUN CGO_ENABLED=0 go build -buildvcs=false -o /out/yaaf-dataplane ./runtime/cmd/yaaf-dataplane \
+ && CGO_ENABLED=0 go build -buildvcs=false -o /out/yaaf-engine-worker ./runtime/cmd/yaaf-engine-worker
+
+FROM node:22-slim AS workers-builder
+WORKDIR /src
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY workers/ workers/
+COPY ui-kit/package.json ui-kit/package.json
+COPY studio/package.json studio/package.json
+COPY e2e/browser/package.json e2e/browser/package.json
+COPY examples/embed-quickstart/package.json examples/embed-quickstart/package.json
+RUN npm ci --ignore-scripts --no-audit --no-fund
+RUN npm run build:workers
+
+# Google's Antigravity SDK, for Gemini. Same base image and path as the final
+# stage, because a virtual environment only works with the Python that made it.
+FROM node:22-slim AS antigravity-builder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY workers/worker-antigravity/requirements.txt /tmp/requirements.txt
+RUN python3 -m venv /yaaf/workers/worker-antigravity/.venv \
+ && /yaaf/workers/worker-antigravity/.venv/bin/python -m pip install --no-cache-dir --disable-pip-version-check -r /tmp/requirements.txt
+
+# The harness workers for Vertex AI Agent Engine (--target agent-engine), which
+# sends each turn over HTTP on port 8080. See deploy/vertex-agent-engine.
+FROM node:22-slim AS agent-engine
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 ca-certificates tini \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf
+WORKDIR /yaaf
+COPY --from=go-builder /out/yaaf-engine-worker /usr/local/bin/yaaf-engine-worker
+COPY --from=workers-builder /src/node_modules /yaaf/node_modules
+COPY --from=workers-builder /src/workers /yaaf/workers
+COPY --from=antigravity-builder /yaaf/workers/worker-antigravity/.venv /yaaf/workers/worker-antigravity/.venv
+ENV HOME=/home/yaaf NODE_ENV=production
+USER 10001
+EXPOSE 8080
+ENTRYPOINT ["/usr/bin/tini", "--", "yaaf-engine-worker"]
+
+FROM node:22-slim
+ARG TARGETARCH=amd64
+ARG KUBECTL_VERSION=v1.32.2
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 ca-certificates tini curl \
+ && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" -o /usr/local/bin/kubectl \
+ && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl.sha256" -o /tmp/kubectl.sha256 \
+ && echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum -c - \
+ && rm -f /tmp/kubectl.sha256 \
+ && chmod +x /usr/local/bin/kubectl \
+ && apt-get purge -y --auto-remove curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
+ && mkdir -p /data && chown yaaf:yaaf /data
+WORKDIR /yaaf
+COPY --from=go-builder /out/yaaf-dataplane /usr/local/bin/yaaf-dataplane
+COPY --from=workers-builder /src/node_modules /yaaf/node_modules
+COPY --from=workers-builder /src/workers /yaaf/workers
+COPY --from=antigravity-builder /yaaf/workers/worker-antigravity/.venv /yaaf/workers/worker-antigravity/.venv
+ENV HOME=/home/yaaf
+USER 10001
+VOLUME ["/data"]
+# yaaf-dataplane has no data-dir environment variable, so the data dir is a
+# flag here. Arguments given to `docker run` are appended (for example
+# -control-plane, -cluster-id, -driver); a later -data-dir overrides this one.
+ENTRYPOINT ["/usr/bin/tini", "--", "yaaf-dataplane", "-repo-root", "/yaaf", "-data-dir", "/data"]

@@ -1,0 +1,97 @@
+# Tool rules and approvals
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+A tool rule matches tool names and says what happens when an agent calls one. yaaf checks rules in its own proxy, outside the worker, so they hold whichever harness or model made the call.
+
+```json
+{
+  "policies": {
+    "toolRules": [
+      { "pattern": "github__delete_*", "action": "block", "reason": "Never delete from a chat" },
+      { "pattern": "github__create_*", "action": "approve" },
+      { "pattern": "crm__export_*", "action": "warn" }
+    ],
+    "defaultAction": "allow"
+  }
+}
+```
+
+## Actions
+
+| Action | What happens |
+| --- | --- |
+| `allow` | The call runs. |
+| `warn` | The call runs, and the trace gets a `policy.warning` event. |
+| `approve` | The run pauses until someone approves or rejects the call. |
+| `block` | The call doesn't run. The agent is told why, and the trace gets a `policy.blocked` event. |
+
+## Patterns
+
+`*` matches any number of characters and `?` matches one. `github__create_*` and `github:create_*` mean the same thing. Built-in tools match as `workspace:*` and `memory:*`.
+
+Order doesn't matter. When several rules match, the strictest wins: `block`, then `approve`, then `warn`, then `allow`. So an `allow` rule can't make an exception to a broader `block`.
+
+To permit only a known set of tools, list them in `policies.allowedTools`. Anything else is blocked.
+
+## Workspace rules
+
+Admins can set rules for every agent under **Integrations** in Studio. An agent can be stricter than the workspace but never looser. Admins can also turn off custom MCP servers there, so agents may only use the catalog.
+
+To check what a rule set does before you rely on it, use the simulator on the same page, or the API:
+
+```bash
+curl -X POST "$YAAF_URL/v1/governance/tool-policies/simulate" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"toolName": "github__delete_repo", "agentId": "agt_..."}'
+```
+
+## Approvals
+
+When a call needs approval, the run pauses and an approval card appears wherever the conversation is: in Studio, in your embedded chat, or as buttons in Slack and Teams. In Studio and the embedded chat, the person can edit the arguments before approving.
+
+![A conversation in Studio, paused on an approval card. It shows the tool, its arguments, and Approve and Reject buttons.](../../website/src/assets/studio-approval.webp)
+
+### Who can approve
+
+An end user can approve calls in their own thread, as can a developer or admin in the workspace. In Slack, anyone who can press the button can. Approval is a confirmation step, not a permission check: if a user must never do something, use `block`.
+
+### How long an approval waits
+
+The wait counts toward the run's `sandboxTimeoutSec`, which is 120 seconds by default. Raise it if a person may need longer:
+
+```json
+{ "policies": { "budgets": { "sandboxTimeoutSec": 900 } } }
+```
+
+### Approve from your own code
+
+Subscribe a [webhook](../../docs/events.md#webhooks) to `approval.required`, then answer with the run and call ids it contains:
+
+<Tabs syncKey="language">
+<TabItem label="curl">
+
+```bash
+curl -X POST "$YAAF_URL/v1/runs/$RUN_ID/approvals/$CALL_ID" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"approved": true, "reason": "Checked by the on-call engineer"}'
+```
+
+</TabItem>
+<TabItem label="TypeScript">
+
+```ts
+await yaaf.resolveApproval(runId, callId, true, "Checked by the on-call engineer");
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+client.resolve_approval(run_id, call_id, True, reason="Checked by the on-call engineer")
+```
+
+</TabItem>
+</Tabs>
+
+To replace the tool's arguments, add `editedArgs` (the fifth argument in TypeScript). Decisions made through the API and Studio are recorded in the audit log.

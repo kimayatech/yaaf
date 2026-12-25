@@ -1,0 +1,59 @@
+{{- $cp := .Values.controlPlane -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yaaf-dataplane
+  namespace: yaaf-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: yaaf-sandbox-manager
+  namespace: {{ .Values.sandbox.namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/attach", "pods/exec", "pods/log"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: yaaf-dataplane-sandbox-manager
+  namespace: {{ .Values.sandbox.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: yaaf-dataplane
+    namespace: yaaf-system
+  {{- if eq $cp.driver "gke-gvisor" }}
+  # The embedded agent plane launches sandbox pods with the gke-gvisor driver.
+  - kind: ServiceAccount
+    name: {{ $cp.serviceAccount.name }}
+    namespace: yaaf-system
+  {{- end }}
+roleRef:
+  kind: Role
+  name: yaaf-sandbox-manager
+  apiGroup: rbac.authorization.k8s.io
+{{- if $cp.autoscaling.enabled }}
+{{- $_ := required "controlPlane.resources.requests.cpu is required when controlPlane.autoscaling.enabled (the HPA scales on CPU utilisation of the request)" (dig "requests" "cpu" "" ($cp.resources | default dict)) }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: yaaf-controlplane-hpa
+  namespace: yaaf-system
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: yaaf-controlplane
+  minReplicas: {{ $cp.replicas }}
+  maxReplicas: {{ $cp.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $cp.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}

@@ -1,0 +1,2016 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/broker"
+	"github.com/kimayatech/yaaf/control-plane/channels"
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/fleet"
+	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/control-plane/vault"
+	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/dataplane"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+type RunRecord struct {
+	ID           string  `json:"id"`
+	ThreadID     string  `json:"threadId"`
+	AgentID      string  `json:"agentId"`
+	TenantID     string  `json:"tenantId,omitempty"`
+	Version      int     `json:"version,omitempty"`
+	EndUserID    string  `json:"endUserId,omitempty"`
+	Harness      string  `json:"harness"`
+	Model        string  `json:"model"`
+	ClusterID    string  `json:"clusterId,omitempty"`
+	Prompt       string  `json:"prompt,omitempty"`
+	Status       string  `json:"status"` // running | completed | failed
+	FinalText    string  `json:"finalText,omitempty"`
+	Error        string  `json:"error,omitempty"`
+	WebhookURL   string  `json:"webhookUrl,omitempty"`
+	InputTokens  int64   `json:"inputTokens"`
+	OutputTokens int64   `json:"outputTokens"`
+	CostUSD      float64 `json:"costUsd"`
+	DurationMs   int64   `json:"durationMs"`
+	// IsEval marks runs started by an eval. It is set only by the eval
+	// runner, never from a request, so an end-user id cannot fake it.
+	IsEval    bool      `json:"isEval,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type Server struct {
+	Store      store.Repository
+	Vault      *vault.Vault
+	Broker     *broker.Broker
+	DataPlane  *dataplane.AgentPlane
+	Channels   *channels.Gateway
+	Fleet      *fleet.Manager
+	Governance *enterprise.Governance
+	Jobs       *jobs.Queue
+	Scheduler  *jobs.Scheduler
+	JWTSecret  []byte
+	OIDC       *enterprise.OIDCClient
+	SAML       *enterprise.SAMLProvider
+	mux        *http.ServeMux
+
+	// TrustProxyHeaders makes request origin and scheme come from X-Forwarded-Proto and
+	// X-Forwarded-Host. Turn it on only behind a proxy that sets them (YAAF_TRUST_PROXY_HEADERS).
+	TrustProxyHeaders bool
+	// AllowedOrigins lists origins (scheme://host[:port]) whose pages may use the API
+	// without a credential while authentication is off, besides this server's own and
+	// loopback ones. Their hosts are also accepted as the request Host
+	// (YAAF_ALLOWED_ORIGINS and the public URL).
+	AllowedOrigins []string
+	// AllowPrivateWebhooks lets run webhooks target private and loopback addresses, for
+	// local development and tests (YAAF_ALLOW_PRIVATE_WEBHOOKS).
+	AllowPrivateWebhooks bool
+	// AllowPrivateProbes lets MCP server and model provider connection tests
+	// reach private and loopback addresses, for local MCP servers and model
+	// endpoints in development and tests (YAAF_ALLOW_PRIVATE_PROBES). A
+	// provider's built-in default URL (such as Pi's local endpoint) is always
+	// allowed.
+	AllowPrivateProbes bool
+
+	// AllowProcessOpenSignup permits open signup while agents run as plain local
+	// processes, which gives strangers a shell on this host
+	// (YAAF_ALLOW_PROCESS_OPEN_SIGNUP).
+	AllowProcessOpenSignup bool
+
+	// MaxWorkspacesPerOrg and MaxClustersPerOrg cap what a customer organization can
+	// create; 0 is unlimited, and the operator's own organization is never limited
+	// (YAAF_MAX_WORKSPACES_PER_ORG, YAAF_MAX_CLUSTERS_PER_ORG).
+	MaxWorkspacesPerOrg int
+	MaxClustersPerOrg   int
+
+	// MaxTurnsPerWorkspace caps the turns each customer workspace runs at once on the
+	// built-in cluster; 0 is unlimited (YAAF_MAX_TURNS_PER_WORKSPACE).
+	MaxTurnsPerWorkspace int
+	// MaxSchedulesPerWorkspace and MinScheduleInterval limit customer workspaces'
+	// schedules; 0 is unlimited (YAAF_MAX_SCHEDULES_PER_WORKSPACE, YAAF_MIN_SCHEDULE_INTERVAL).
+	MaxSchedulesPerWorkspace int
+	MinScheduleInterval      time.Duration
+
+	background atomic.Int32 // see inBackground
+	turns      *turnSlots
+	life       *lifecycle
+	wake       *waker   // nil unless EnableWake was called
+	files      sync.Map // thread id -> *openFiles
+
+	// Environment names this deployment (YAAF_ENVIRONMENT, e.g. "production"). Studio
+	// shows it in its header.
+	Environment string
+
+	runsMu sync.RWMutex
+	runs   map[string]*RunRecord
+
+	// delegationChains maps a delegated child thread ID to the agent IDs
+	// above it (root first). A child's own delegate_to_agent call arrives as a
+	// new MCP request, so depth and cycles are tracked here, not in a context.
+	delegationChains sync.Map
+
+	limiter *endUserLimiter
+
+	// OTel, when set, receives a trace per finished run.
+	OTel *OTelExporter
+
+	webhookMu       sync.Mutex
+	webhookPoolOnce sync.Once
+	webhookPool     *webhookPool
+	webhookClients  map[bool]*http.Client
+	probeClients    map[bool]*http.Client
+	channelsMu      sync.Mutex // one RestoreChannels at a time
+}
+
+func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.AgentPlane, jwtSecret string) *Server {
+	if jwtSecret == "" {
+		// No shared secret configured: use a random per-process one, so end-user
+		// tokens can't be forged with a well-known default. Set YAAF_JWT_SECRET to
+		// keep tokens valid across restarts and replicas.
+		b := make([]byte, 32)
+		_, _ = rand.Read(b)
+		jwtSecret = hex.EncodeToString(b)
+	}
+	fl := fleet.NewManager("", st, v, br)
+	if dp != nil {
+		fl.RegisterEmbeddedLocal(dp.DriverName())
+	}
+	s := &Server{
+		Store:      st,
+		Vault:      v,
+		Broker:     br,
+		DataPlane:  dp,
+		Fleet:      fl,
+		Governance: enterprise.NewGovernance(),
+		JWTSecret:  []byte(jwtSecret),
+		OIDC:       enterprise.NewOIDCClient(),
+		mux:        http.NewServeMux(),
+		runs:       make(map[string]*RunRecord),
+		limiter:    newEndUserLimiter(),
+		turns:      newTurnSlots(),
+		life:       newLifecycle(),
+
+		MaxTurnsPerWorkspace:     defaultMaxTurnsPerWorkspace,
+		MaxSchedulesPerWorkspace: 10,
+		MinScheduleInterval:      15 * time.Minute,
+	}
+	s.SAML = enterprise.NewSAMLProvider()
+	s.SAML.Keys = s.Governance.SAMLKeyPair
+	s.Channels = channels.NewGateway(st, br, s)
+	s.Jobs = jobs.NewQueue(s.executeBackgroundJob, 500*time.Millisecond)
+	s.Scheduler = jobs.NewScheduler(func(sc jobs.Schedule) (string, error) {
+		job := jobs.Job{
+			TenantID:    sc.TenantID,
+			AgentID:     sc.AgentID,
+			EndUserID:   sc.EndUserID,
+			Prompt:      sc.Prompt,
+			Environment: sc.Environment,
+			WebhookURL:  sc.WebhookURL,
+			ScheduleID:  sc.ID,
+		}
+		defer func() { s.stayAwake() }()
+		if sc.FireAt.IsZero() {
+			return s.Jobs.Enqueue(job).ID, nil
+		}
+		// One job per slot, however many replicas fire it.
+		job.ID = jobs.SlotJobID(sc.ID, sc.FireAt)
+		if _, _, err := s.Jobs.EnqueueOnce(job); err != nil {
+			return "", err
+		}
+		return job.ID, nil
+	})
+	if peers := s.peers(); peers != nil && dp != nil {
+		dp.SetSessionSharer(peerSharer{peers})
+		peers.Handle(forwardedToolCall, dp.AnswerForwarded)
+	}
+	if peers := s.peers(); peers != nil {
+		fl.AttachPeers(peers)
+		peers.Handle(forwardedFiles, s.answerFiles)
+	}
+	if br != nil {
+		br.OnApprovalRequested = s.onApprovalRequested
+		br.OnApprovalResolved = s.onApprovalResolved
+	}
+	// Clusters may connect without a token only in local development. With
+	// auth enforced they need YAAF_CLUSTER_TOKEN or their scoped join token.
+	fl.AllowUnauthenticated = func() bool { return !s.Governance.AuthEnforced() }
+	// The cloud-deploy endpoint preflight goes to a URL the admin typed: use
+	// the guarded probe client, which refuses private addresses (unless
+	// AllowPrivateProbes) and doesn't follow redirects.
+	fl.EndpointClient = func() *http.Client { return s.probeClient(false) }
+	if dp != nil && v != nil {
+		fl.WorkerProxyURL = func() string {
+			if u := strings.TrimSpace(os.Getenv("YAAF_WORKER_PROXY_URL")); u != "" {
+				return u
+			}
+			return v.PublicBaseURL() + dataplane.WorkerProxyPath
+		}
+	}
+	if dp != nil {
+		dp.SetModelProviderResolver(s)
+		dp.SetDelegationBroker(s)
+	}
+	if br != nil {
+		s.limiter.counter = func() distributedCounter {
+			rc := br.RedisClient()
+			if rc == nil {
+				return nil
+			}
+			return rc
+		}
+	}
+	s.MaxWorkspacesPerOrg = DefaultMaxWorkspacesPerOrg
+	s.MaxClustersPerOrg = DefaultMaxClustersPerOrg
+	s.routes()
+	return s
+}
+
+// Defaults for the per-organization limits. Anyone can create an organization when
+// open signup is on.
+const (
+	DefaultMaxWorkspacesPerOrg = 10
+	DefaultMaxClustersPerOrg   = 10
+)
+
+// OpenSignupError explains why open signup must not be on here, or returns nil. Agents
+// under the process driver run as this server's own user, with no sandbox to contain
+// them if another safeguard fails.
+func (s *Server) OpenSignupError() error {
+	if s.DataPlane == nil || s.AllowProcessOpenSignup || !s.DataPlane.RunsOnHost() {
+		return nil
+	}
+	return errors.New("open signup needs a sandboxed agent plane: with the process driver, the agents of anyone who signs up would run on this server with nothing to contain them. Use -driver vertex-agent-engine, gke-gvisor, kubernetes or docker, or set YAAF_ALLOW_PROCESS_OPEN_SIGNUP=1 if you accept that")
+}
+
+// hostTurnError refuses a customer workspace's turn that would run a worker as a plain
+// process of this server. OpenSignupError guards the signup setting; this covers
+// customers who signed up earlier, under another driver or before signup was turned off.
+// Without authentication there are no customers: everyone is an admin of this server.
+func (s *Server) hostTurnError(sp spec.AgentSpec) error {
+	if s.DataPlane == nil || s.AllowProcessOpenSignup || !s.DataPlane.RunsOnHost() || !s.Governance.AuthEnforced() ||
+		sp.Runtime.Harness == spec.HarnessDemo || s.inOperatorOrg(runTenant(sp)) {
+		return nil
+	}
+	return errors.New("this server can't run customers' agents: its built-in cluster has no sandbox. Connect a cluster of your own under Fleet and select it for this agent, or ask the operator to run the built-in cluster on a sandboxed driver")
+}
+
+// inOperatorOrg reports whether a workspace belongs to the operator's own organization.
+// A workspace without a record, such as a deleted one, doesn't.
+func (s *Server) inOperatorOrg(tenant string) bool {
+	if tenant == defaultTenant {
+		return true
+	}
+	ws, ok := s.Governance.WorkspaceByID(tenant)
+	if !ok && s.Governance.Reload() == nil { // another instance may have just created it
+		ws, ok = s.Governance.WorkspaceByID(tenant)
+	}
+	return ok && (ws.OrgID == "" || ws.OrgID == enterprise.DefaultOrgID || ws.OrgID == s.Governance.Workspace().OrgID)
+}
+
+func (s *Server) Handler() http.Handler {
+	return withCORS(s.withLocalBrowserGuard(s.withCSRF(s.mux)))
+}
+
+// withCSRF refuses state-changing requests that ride only on the browser session
+// cookie and come from another origin. Requests with an API key or bearer token
+// aren't affected: browsers never attach those on their own. The SameSite=Lax cookie
+// already blocks cross-site posts; this also covers sibling subdomains and old
+// browsers.
+func (s *Server) withCSRF(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Yaaf-API-Key") != "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == enterprise.SAMLACSPath {
+			// The IdP posts here cross-site. The response is signed and must answer a
+			// login this browser started; Finish checks the browser binding.
+			next.ServeHTTP(w, r)
+			return
+		}
+		if c, err := r.Cookie(enterprise.SessionCookieName); err != nil || c.Value == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			// No Origin (some same-origin requests): require a JSON body type, which a
+			// cross-site form can't send without a CORS preflight.
+			ct, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+			if strings.TrimSpace(ct) == "application/json" || r.ContentLength == 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeErr(w, http.StatusForbidden, "cross-site request refused")
+			return
+		}
+		if origin != s.requestOrigin(r) {
+			writeErr(w, http.StatusForbidden, "cross-site request refused")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("/healthz", s.handleHealth)
+	s.mux.HandleFunc("/v1/healthz", s.handleHealth)
+	s.mux.HandleFunc(WakePath, s.handleWake)
+	if s.DataPlane != nil {
+		// Authenticated by each run's session token, not by a member's sign-in.
+		proxy := http.StripPrefix(dataplane.WorkerProxyPath, s.DataPlane.WorkerProxyHandler())
+		s.mux.HandleFunc(dataplane.WorkerProxyPath+"/", func(w http.ResponseWriter, r *http.Request) {
+			if !s.DataPlane.ServesRemoteWorkers() && !s.Fleet.HasVertexClusters() {
+				http.NotFound(w, r)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		})
+	}
+	s.mux.HandleFunc("/v1/agents", s.handleAgents)
+	s.mux.HandleFunc("/v1/agents/", s.handleAgentByID)
+	s.mux.HandleFunc("/v1/threads", s.handleThreads)
+	s.mux.HandleFunc("/v1/threads/", s.handleThreadByID)
+	s.mux.HandleFunc("/v1/runs/", s.handleRunAction)
+	s.mux.HandleFunc("/v1/oauth/providers", s.handleOAuthProviders)
+	s.mux.HandleFunc("/v1/oauth/providers/", s.handleOAuthProviderByName)
+	s.mux.HandleFunc("/v1/oauth/templates", s.handleOAuthTemplates)
+	s.mux.HandleFunc("/v1/oauth/start", s.handleOAuthStart)
+	s.mux.HandleFunc("/v1/oauth/callback", s.handleOAuthCallback)
+	s.mux.HandleFunc("/v1/vault/rotate", s.handleVaultRotate)
+	s.mux.HandleFunc("/v1/mcp-servers", s.handleMCPServers)
+	s.mux.HandleFunc("/v1/mcp-servers/", s.handleMCPServerByID)
+	s.mux.HandleFunc("/v1/governance/tool-policies", s.handleToolGovernance)
+	s.mux.HandleFunc("/v1/governance/tool-policies/simulate", s.handleToolGovernanceSimulate)
+	s.mux.HandleFunc("/v1/secrets", s.handleSecrets)
+	s.mux.HandleFunc("/v1/secrets/", s.handleSecretByName)
+	s.mux.HandleFunc("/v1/webhooks", s.handleWebhooks)
+	s.mux.HandleFunc("/v1/webhooks/", s.handleWebhookByID)
+	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
+	s.mux.HandleFunc("/v1/jobs/", s.handleJobByID)
+	s.mux.HandleFunc("/v1/schedules", s.handleSchedules)
+	s.mux.HandleFunc("/v1/schedules/", s.handleScheduleByID)
+	s.mux.HandleFunc("/v1/spend", s.handleSpend)
+	s.mux.HandleFunc("/v1/evals", s.handleEvals)
+	s.mux.HandleFunc("/v1/evals/", s.handleEvalByID)
+	s.mux.HandleFunc("/v1/models", s.handleModels)
+	s.mux.HandleFunc("/v1/model-providers", s.handleModelProviders)
+	s.mux.HandleFunc("/v1/model-providers/", s.handleModelProviderByID)
+	s.mux.HandleFunc("/v1/users/", s.handleUserConnections)
+	s.mux.HandleFunc("/v1/auth/end-user-token", s.handleEndUserToken)
+	s.mux.HandleFunc("/v1/memory", s.handleMemory)
+	s.mux.HandleFunc("/v1/channels/slack/config", s.handleSlackConfig)
+	s.mux.HandleFunc("/v1/channels/slack/events", s.Channels.HandleSlackEvents)
+	s.mux.HandleFunc("/v1/channels/slack/interactions", s.Channels.HandleSlackInteractions)
+	s.mux.HandleFunc("/v1/channels/teams/config", s.handleTeamsConfig)
+	s.mux.HandleFunc("/v1/channels/slack/routes", s.handleChannelRoutes)
+	s.mux.HandleFunc("/v1/channels/teams/routes", s.handleChannelRoutes)
+	s.mux.HandleFunc("/v1/channels/teams/messages", s.Channels.HandleTeamsMessages)
+	s.mux.HandleFunc("/v1/fleet/clusters", s.handleFleetClusters)
+	s.mux.HandleFunc("/v1/fleet/clusters/", s.handleFleetClusterAction)
+	s.mux.HandleFunc("/v1/fleet/vertex-setup", s.handleFleetVertexSetup)
+	s.mux.HandleFunc("/v1/fleet/deployments", s.handleFleetDeployments)
+	s.mux.HandleFunc("/v1/fleet/deployments/", s.handleFleetDeployments)
+	s.mux.HandleFunc("/v1/fleet/runs/", s.handleFleetRunAction)
+	s.mux.HandleFunc("/v1/fleet/broker/", s.handleFleetBroker)
+	s.mux.HandleFunc("/v1/metering/summary", s.handleMeteringSummary)
+	s.mux.HandleFunc("/v1/audit", s.handleAudit)
+	s.mux.HandleFunc("/v1/runs", s.handleRuns)
+	s.mux.HandleFunc("/v1/metering/timeseries", s.handleMeteringTimeseries)
+	s.mux.HandleFunc("/v1/channels", s.handleChannelsStatus)
+	s.mux.HandleFunc("/v1/me", s.handleMe)
+	s.mux.HandleFunc("/v1/auth/sso", s.handleSSOConfig)
+	s.mux.HandleFunc("/v1/auth/sso/start", s.handleSSOStart)
+	s.mux.HandleFunc("/v1/auth/sso/callback", s.handleSSOCallback)
+	s.mux.HandleFunc(enterprise.SAMLMetadataPath, s.handleSAMLMetadata)
+	s.mux.HandleFunc(enterprise.SAMLACSPath, s.handleSAMLACS)
+	s.mux.HandleFunc(enterprise.SAMLFinishPath, s.handleSAMLFinish)
+	s.mux.HandleFunc("/v1/auth/sso/scim-token", s.handleSCIMToken)
+	s.mux.HandleFunc("/scim/v2/ServiceProviderConfig", s.handleSCIMConfig)
+	s.mux.HandleFunc("/scim/v2/Users", s.handleSCIMUsers)
+	s.mux.HandleFunc("/scim/v2/Users/", s.handleSCIMUsers)
+	s.mux.HandleFunc("/v1/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("/v1/workspace", s.handleWorkspace)
+	s.mux.HandleFunc("/v1/workspaces", s.handleWorkspaces)
+	s.mux.HandleFunc("/v1/workspaces/", s.handleWorkspaceByID)
+	s.mux.HandleFunc("/v1/members", s.handleMembers)
+	s.mux.HandleFunc("/v1/invitations", s.handleInvitations)
+	s.mux.HandleFunc("/v1/invitations/", s.handleInvitations)
+	s.mux.HandleFunc("/v1/members/", s.handleMemberByID)
+	s.mux.HandleFunc("/v1/api-keys", s.handleAPIKeys)
+	s.mux.HandleFunc("/v1/api-keys/", s.handleAPIKeyByID)
+	s.mux.HandleFunc("/v1/auth/me", s.handleAuthMe)
+}
+
+func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.Governance.Authenticate(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tenantId":     p.TenantID,
+		"subject":      p.Subject,
+		"role":         p.Role,
+		"authEnforced": s.Governance.AuthEnforced(),
+	})
+}
+
+type endUserClaims struct {
+	Sub      string   `json:"sub"`
+	AgentIDs []string `json:"agentIds,omitempty"`
+	Env      string   `json:"env,omitempty"`
+	Exp      int64    `json:"exp"`
+}
+
+// environment is the deployment an end user's runs use: prod unless the token
+// was minted for dev. Tokens minted before environments existed run prod.
+func (c endUserClaims) environment() string {
+	if c.Env == "" {
+		return "prod"
+	}
+	return c.Env
+}
+
+// deployedSpec returns the agent version deployed to env, or writes 409.
+func deployedSpec(w http.ResponseWriter, rec store.AgentRecord, env string) (spec.AgentSpec, bool) {
+	if !store.ValidEnvironment(env) {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown environment %q (expected one of %s)", env, strings.Join(store.Environments, ", ")))
+		return spec.AgentSpec{}, false
+	}
+	sp, ok := rec.SpecFor(env)
+	if !ok {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("agent is not deployed to %s yet: deploy or promote a version to %s first", env, env))
+		return spec.AgentSpec{}, false
+	}
+	return sp, true
+}
+
+// VerifyEndUserJWT validates an HS256 end-user token minted by POST /v1/auth/end-user-token.
+func (s *Server) VerifyEndUserJWT(tokenStr string) (endUserClaims, bool) {
+	parts := strings.Split(strings.TrimSpace(tokenStr), ".")
+	if len(parts) != 3 {
+		return endUserClaims{}, false
+	}
+	mac := hmac.New(sha256.New, s.JWTSecret)
+	_, _ = mac.Write([]byte(parts[0] + "." + parts[1]))
+	expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(expectedSig), []byte(parts[2])) {
+		return endUserClaims{}, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return endUserClaims{}, false
+	}
+	var c endUserClaims
+	if err := json.Unmarshal(raw, &c); err != nil || c.Sub == "" {
+		return endUserClaims{}, false
+	}
+	if c.Exp > 0 && time.Now().Unix() > c.Exp {
+		return endUserClaims{}, false
+	}
+	return c, true
+}
+
+// authorize authenticates the caller, checks its role and applies the workspace the
+// request selects (see WorkspaceHeader).
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request, minRole enterprise.Role) (enterprise.Principal, bool) {
+	p, ws, ok := s.authorizeSelected(w, r, minRole)
+	if !ok {
+		return p, false
+	}
+	// Narrow an operator to the selected tenant, so lists, reads and new agents are
+	// that tenant's.
+	if ws != s.ownTenant(p) {
+		p.TenantID = ws
+	}
+	return p, true
+}
+
+// requireRole writes 403 when p has less than minRole.
+func (s *Server) requireRole(w http.ResponseWriter, p enterprise.Principal, minRole enterprise.Role) bool {
+	if !s.Governance.RequireRole(p, minRole) {
+		writeErr(w, http.StatusForbidden, fmt.Sprintf("role %q insufficient; requires %q", p.Role, minRole))
+		return false
+	}
+	return true
+}
+
+// authorizeUnscoped is authorize without the workspace selection: the role checked is
+// the one in the caller's own workspace. Use it only for deployment-wide settings.
+func (s *Server) authorizeUnscoped(w http.ResponseWriter, r *http.Request, minRole enterprise.Role) (enterprise.Principal, bool) {
+	p, ok := s.Governance.Authenticate(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "missing or invalid API key")
+		return enterprise.Principal{}, false
+	}
+	if !s.requireRole(w, p, minRole) {
+		return enterprise.Principal{}, false
+	}
+	return p, true
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	drv := "fleet-only"
+	if s.DataPlane != nil {
+		drv = s.DataPlane.DriverName()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      "ok",
+		"driver":      drv,
+		"environment": s.Environment,
+		"clusters":    len(s.Fleet.ListClusters()),
+	})
+}
+
+func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		p, ok := s.authorize(w, r, enterprise.RoleViewer)
+		if !ok {
+			return
+		}
+		includeArchived := r.URL.Query().Get("includeArchived") == "1" || r.URL.Query().Get("includeArchived") == "true"
+		all := s.Store.ListAgents()
+		out := make([]store.AgentRecord, 0, len(all))
+		for _, rec := range all {
+			if rec.Archived && !includeArchived {
+				continue
+			}
+			if !s.canSeeTenant(p, agentTenant(rec)) {
+				continue
+			}
+			out = append(out, rec)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"agents": out})
+	case http.MethodPost:
+		p, ok := s.authorize(w, r, enterprise.RoleDeveloper)
+		if !ok {
+			return
+		}
+		var a spec.AgentSpec
+		if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		// Agent ids are global across tenants, so a tenant that could choose
+		// one would learn (from a 409) which ids other tenants use. Only the
+		// operator workspace may pick an id; everyone else gets a generated
+		// one.
+		if !s.isOperator(p) && strings.TrimSpace(a.Metadata.ID) != "" {
+			writeErr(w, http.StatusBadRequest, "metadata.id can only be set by the operator workspace; omit it to get a generated id")
+			return
+		}
+		if p.TenantID != "" && (s.Governance.AuthEnforced() || !s.isOperator(p)) {
+			if a.Metadata.Labels == nil {
+				a.Metadata.Labels = map[string]string{}
+			}
+			a.Metadata.Labels["tenantId"] = p.TenantID
+		}
+		// Validate before anything touches the store, so an invalid payload
+		// can never be used to probe which agent ids exist.
+		if err := a.Validate(); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// A chosen id must be new: creating never replaces an agent (which
+		// may belong to another tenant). The repository checks and inserts
+		// atomically. The answer is the same whoever owns the id, and only a
+		// valid spec (which would have created the agent) gets that far.
+		rec, err := s.Store.CreateAgent(a)
+		if errors.Is(err, store.ErrAlreadyExists) {
+			writeErr(w, http.StatusConflict, "agent id "+a.Metadata.ID+" is not available; leave metadata.id empty to get a generated id")
+			return
+		}
+		if err != nil {
+			// The store's message may carry database details: log it, answer
+			// generically.
+			log.Printf("creating agent %q: %v", a.Metadata.ID, err)
+			writeErr(w, http.StatusInternalServerError, "could not create the agent; try again")
+			return
+		}
+		if annotated, err := s.Store.AnnotateVersion(rec.ID, 1, store.VersionMeta{Author: p.Subject, Note: "Created"}); err == nil {
+			rec = annotated
+		}
+		s.Governance.RecordAudit(p, "agent.created", rec.ID, map[string]any{
+			"name":    a.Metadata.Name,
+			"harness": a.Runtime.Harness,
+			"model":   a.Runtime.Model,
+		})
+		writeJSON(w, http.StatusCreated, rec)
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/agents/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeErr(w, http.StatusNotFound, "agent id required")
+		return
+	}
+	id := parts[0]
+
+	if len(parts) == 2 && parts[1] == "versions" && r.Method == http.MethodGet {
+		rec, _, ok := s.agentFor(w, r, id, enterprise.RoleViewer)
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":            rec.ID,
+			"latestVersion": rec.LatestVersion,
+			"environments":  rec.Environments,
+			"versions":      rec.Versions,
+		})
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "promote" && r.Method == http.MethodPost {
+		var body struct {
+			Environment string `json:"environment"`
+			Version     int    `json:"version"`
+			Note        string `json:"note,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !store.ValidEnvironment(body.Environment) {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown environment %q (expected one of %s)", body.Environment, strings.Join(store.Environments, ", ")))
+			return
+		}
+		// Developers may move dev; production needs an admin.
+		minRole := enterprise.RoleDeveloper
+		if body.Environment == "prod" {
+			minRole = enterprise.RoleAdmin
+		}
+		before, p, ok := s.agentFor(w, r, id, minRole)
+		if !ok {
+			return
+		}
+		if _, exists := before.Versions[body.Version]; !exists {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("agent %s has no version %d", id, body.Version))
+			return
+		}
+		fromVersion := before.Environments[body.Environment] // read before PromoteAgent mutates the record
+		rec, err := s.Store.PromoteAgent(id, body.Environment, body.Version)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		withDep, err := s.Store.RecordDeployment(id, store.Deployment{
+			Environment: body.Environment,
+			Version:     body.Version,
+			FromVersion: fromVersion,
+			Actor:       p.Subject,
+			Note:        strings.TrimSpace(body.Note),
+		})
+		if err != nil {
+			// The promotion itself succeeded; report that the history entry is missing.
+			s.Governance.RecordAudit(p, "agent.deployment_record_failed", id, map[string]any{"error": err.Error()})
+			w.Header().Set("X-Yaaf-Warning", "deployment history could not be recorded")
+		} else {
+			rec = withDep
+		}
+		s.Governance.RecordAudit(p, "agent.promoted", id, map[string]any{
+			"environment": body.Environment,
+			"version":     body.Version,
+			"fromVersion": fromVersion,
+			"note":        strings.TrimSpace(body.Note),
+		})
+		writeJSON(w, http.StatusOK, rec)
+		return
+	}
+
+	// POST /v1/agents/{id}/runs — Autonomous / Background Async Run with optional webhook callback.
+	if len(parts) == 2 && parts[1] == "runs" && r.Method == http.MethodPost {
+		var body struct {
+			EndUserID   string `json:"endUserId"`
+			ThreadID    string `json:"threadId,omitempty"`
+			Prompt      string `json:"prompt"`
+			Environment string `json:"environment,omitempty"` // dev | prod
+			WebhookURL  string `json:"webhookUrl,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if strings.TrimSpace(body.Prompt) == "" {
+			writeErr(w, http.StatusBadRequest, "prompt is required")
+			return
+		}
+		var agentRec store.AgentRecord
+		if tok := endUserToken(r, false); tok != "" {
+			claims, ok := s.VerifyEndUserJWT(tok)
+			if !ok {
+				writeErr(w, http.StatusUnauthorized, "invalid or expired end-user JWT")
+				return
+			}
+			if !claimsAllowAgent(claims, id) {
+				writeErr(w, http.StatusForbidden, "end-user JWT not authorized for agent "+id)
+				return
+			}
+			rec, found := s.Store.GetAgent(id)
+			if !found {
+				writeErr(w, http.StatusNotFound, "agent not found")
+				return
+			}
+			agentRec = rec
+			body.EndUserID = claims.Sub
+			// End users run the environment their token was minted for.
+			if body.Environment != "" && body.Environment != claims.environment() {
+				writeErr(w, http.StatusForbidden, "this end-user token runs the "+claims.environment()+" environment")
+				return
+			}
+			body.Environment = claims.environment()
+		} else {
+			rec, _, ok := s.agentFor(w, r, id, enterprise.RoleDeveloper)
+			if !ok {
+				return
+			}
+			agentRec = rec
+		}
+		if agentRec.Archived {
+			writeErr(w, http.StatusConflict, "agent is archived; restore it before running")
+			return
+		}
+		if body.WebhookURL != "" {
+			if err := s.validateWebhookURL(body.WebhookURL); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		agentSpec := agentRec.ActiveSpec()
+		if body.Environment != "" {
+			sp, ok := deployedSpec(w, agentRec, body.Environment)
+			if !ok {
+				return
+			}
+			agentSpec = sp
+		}
+		if !s.allowBudget(w, agentTenant(agentRec)) || !s.allowTurn(w, agentSpec) {
+			return
+		}
+		isEndUser := endUserToken(r, false) != ""
+		threadID := body.ThreadID
+		if threadID != "" {
+			tr, ok := s.Store.GetThread(threadID)
+			if !ok || tr.AgentID != id || (body.EndUserID != "" && tr.EndUserID != body.EndUserID) {
+				writeErr(w, http.StatusNotFound, "thread not found for this agent")
+				return
+			}
+			if isEndUser && !s.allowEndUserRun(w, agentTenant(agentRec), body.EndUserID) {
+				return
+			}
+		} else {
+			if isEndUser && !s.allowEndUserRun(w, agentTenant(agentRec), body.EndUserID) {
+				return
+			}
+			tr, err := s.Store.CreateThread(id, body.EndUserID)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			threadID = tr.ID
+		}
+		runRec := s.launchRun(threadID, agentSpec, body.Prompt, body.WebhookURL)
+		writeJSON(w, http.StatusAccepted, runRec)
+		return
+	}
+
+	// POST /v1/agents/{id}/archive {"archived": bool}
+	if len(parts) == 2 && parts[1] == "archive" && r.Method == http.MethodPost {
+		_, p, ok := s.agentFor(w, r, id, enterprise.RoleDeveloper)
+		if !ok {
+			return
+		}
+		var body struct {
+			Archived bool `json:"archived"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		rec, err := s.Store.SetArchived(id, body.Archived)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		action := "agent.archived"
+		if !body.Archived {
+			action = "agent.restored"
+		}
+		s.Governance.RecordAudit(p, action, id, nil)
+		writeJSON(w, http.StatusOK, rec)
+		return
+	}
+
+	if len(parts) > 1 {
+		writeErr(w, http.StatusNotFound, "unknown agent route")
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		rec, _, ok := s.agentFor(w, r, id, enterprise.RoleViewer)
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, rec)
+	case http.MethodDelete:
+		rec, p, ok := s.agentFor(w, r, id, enterprise.RoleAdmin)
+		if !ok {
+			return
+		}
+		if err := s.Store.DeleteAgent(id); err != nil {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		s.Governance.RevokeAgentMCPAccess(id)
+		s.Governance.RecordAudit(p, "agent.deleted", id, map[string]any{"name": rec.ActiveSpec().Metadata.Name})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "id": id})
+	case http.MethodPut:
+		current, p, ok := s.agentFor(w, r, id, enterprise.RoleDeveloper)
+		if !ok {
+			return
+		}
+		var a spec.AgentSpec
+		if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		// A new version keeps the agent's tenant; callers can't move it to another tenant.
+		if t := agentTenant(current); t != defaultTenant || s.Governance.AuthEnforced() {
+			if a.Metadata.Labels == nil {
+				a.Metadata.Labels = map[string]string{}
+			}
+			a.Metadata.Labels["tenantId"] = t
+		}
+		rec, err := s.Store.UpdateAgent(id, a)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		note := strings.TrimSpace(r.URL.Query().Get("note"))
+		if note == "" {
+			note = strings.TrimSpace(r.Header.Get("X-Yaaf-Release-Note"))
+		}
+		if annotated, err := s.Store.AnnotateVersion(id, rec.LatestVersion, store.VersionMeta{Author: p.Subject, Note: note}); err == nil {
+			rec = annotated
+		} else {
+			w.Header().Set("X-Yaaf-Warning", "version note could not be saved")
+		}
+		s.Governance.RecordAudit(p, "agent.version_published", id, map[string]any{
+			"version": rec.LatestVersion,
+			"harness": a.Runtime.Harness,
+			"model":   a.Runtime.Model,
+			"note":    note,
+		})
+		writeJSON(w, http.StatusOK, rec)
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		p, ok := s.authorize(w, r, enterprise.RoleViewer)
+		if !ok {
+			return
+		}
+		s.listThreads(w, r, p)
+	case http.MethodPost:
+		var body struct {
+			AgentID   string `json:"agentId"`
+			EndUserID string `json:"endUserId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// An end-user JWT fixes the end user to its verified subject and limits the agents.
+		if tok := endUserToken(r, false); tok != "" {
+			claims, ok := s.VerifyEndUserJWT(tok)
+			if !ok {
+				writeErr(w, http.StatusUnauthorized, "invalid or expired end-user JWT")
+				return
+			}
+			body.EndUserID = claims.Sub
+			if !claimsAllowAgent(claims, body.AgentID) {
+				writeErr(w, http.StatusForbidden, "end-user JWT not authorized for agent "+body.AgentID)
+				return
+			}
+			if _, found := s.Store.GetAgent(body.AgentID); !found {
+				writeErr(w, http.StatusNotFound, "agent not found")
+				return
+			}
+		} else if _, _, ok := s.agentFor(w, r, body.AgentID, enterprise.RoleDeveloper); !ok {
+			return
+		}
+		tr, err := s.Store.CreateThread(body.AgentID, body.EndUserID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, tr)
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleThreadByID(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/threads/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeErr(w, http.StatusNotFound, "thread id required")
+		return
+	}
+	threadID := parts[0]
+
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		tr, _, ok := s.authorizeThread(w, r, threadID, enterprise.RoleViewer, false)
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, tr)
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet {
+		if _, _, ok := s.authorizeThread(w, r, threadID, enterprise.RoleViewer, false); !ok {
+			return
+		}
+		afterSeq, _ := strconv.ParseInt(r.URL.Query().Get("afterSeq"), 10, 64)
+		events := s.Store.ListEvents(threadID, afterSeq)
+		writeJSON(w, http.StatusOK, map[string]any{"events": events})
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "stream" && r.Method == http.MethodGet {
+		if _, _, ok := s.authorizeThread(w, r, threadID, enterprise.RoleViewer, true); !ok {
+			return
+		}
+		s.handleThreadStream(w, r, threadID)
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "attachments" && r.Method == http.MethodPost {
+		s.handleThreadAttachmentUpload(w, r, threadID)
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "artifacts" && r.Method == http.MethodGet {
+		s.handleThreadArtifactsList(w, r, threadID)
+		return
+	}
+
+	if len(parts) >= 3 && parts[1] == "artifacts" && r.Method == http.MethodGet {
+		s.handleThreadArtifactDownload(w, r, threadID, strings.Join(parts[2:], "/"))
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodPost {
+		tr, access, ok := s.authorizeThread(w, r, threadID, enterprise.RoleDeveloper, false)
+		if !ok {
+			return
+		}
+		s.handleSendMessage(w, r, tr, access)
+		return
+	}
+
+	writeErr(w, http.StatusNotFound, "unknown thread route")
+}
+
+func (s *Server) handleThreadStream(w http.ResponseWriter, r *http.Request, threadID string) {
+	if _, ok := s.Store.GetThread(threadID); !ok {
+		writeErr(w, http.StatusNotFound, "thread not found")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	afterSeq := int64(0)
+	if q := r.URL.Query().Get("afterSeq"); q != "" {
+		afterSeq, _ = strconv.ParseInt(q, 10, 64)
+	}
+	if lastID := r.Header.Get("Last-Event-ID"); lastID != "" {
+		if parsed, err := strconv.ParseInt(lastID, 10, 64); err == nil && parsed > afterSeq {
+			afterSeq = parsed
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	ch, unsub := s.Broker.Subscribe(threadID)
+	defer unsub()
+
+	// Replay missed events first so clients never miss state transitions.
+	var lastSent int64 = afterSeq
+	for _, ev := range s.Store.ListEvents(threadID, afterSeq) {
+		writeSSE(w, ev)
+		lastSent = ev.Seq
+	}
+	flusher.Flush()
+
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		case ev := <-ch:
+			if ev.Seq <= lastSent {
+				continue
+			}
+			writeSSE(w, ev)
+			lastSent = ev.Seq
+			flusher.Flush()
+		}
+	}
+}
+
+// handleSendMessage runs a turn. End users run the version deployed to their
+// token's environment (prod by default). Developers run the latest version, for
+// testing, unless the body names an environment.
+func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr store.ThreadRecord, access threadAccess) {
+	threadID := tr.ID
+	agentRec, ok := s.Store.GetAgent(tr.AgentID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "agent not found")
+		return
+	}
+	if agentRec.Archived {
+		writeErr(w, http.StatusConflict, "agent is archived; restore it before running")
+		return
+	}
+
+	var body struct {
+		Content string `json:"content"`
+		// Optional per-turn override for harness/model testing in Playground.
+		Harness     string `json:"harness,omitempty"`
+		Model       string `json:"model,omitempty"`
+		Environment string `json:"environment,omitempty"` // dev | prod
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Content) == "" {
+		writeErr(w, http.StatusBadRequest, "content is required")
+		return
+	}
+
+	agentSpec := agentRec.ActiveSpec()
+	env := body.Environment
+	if access.EndUser != "" {
+		// End users cannot pick a version or override the harness.
+		env = access.Env
+		body.Harness, body.Model = "", ""
+	}
+	if env != "" {
+		sp, ok := deployedSpec(w, agentRec, env)
+		if !ok {
+			return
+		}
+		agentSpec = sp
+	}
+	if body.Harness != "" {
+		agentSpec.Runtime.Harness = body.Harness
+	}
+	if body.Model != "" {
+		agentSpec.Runtime.Model = body.Model
+	}
+	if err := agentSpec.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if !s.allowBudget(w, agentTenant(agentRec)) || !s.allowTurn(w, agentSpec) {
+		return
+	}
+	if access.EndUser != "" && !s.allowEndUserRun(w, agentTenant(agentRec), access.EndUser) {
+		return
+	}
+	runRec := s.launchRun(threadID, agentSpec, body.Content, "")
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"runId":    runRec.ID,
+		"threadId": threadID,
+		"harness":  agentSpec.Runtime.Harness,
+		"model":    agentSpec.Runtime.Model,
+		"version":  agentSpec.Metadata.Version,
+	})
+}
+
+// StartThreadRun implements channels.RunStarter so Slack/Teams launch runs cleanly.
+func (s *Server) StartThreadRun(threadID, prompt string) (string, error) {
+	tr, ok := s.Store.GetThread(threadID)
+	if !ok {
+		return "", fmt.Errorf("thread %q not found", threadID)
+	}
+	agentRec, ok := s.Store.GetAgent(tr.AgentID)
+	if !ok {
+		return "", fmt.Errorf("agent %q not found", tr.AgentID)
+	}
+	if agentRec.Archived {
+		return "", fmt.Errorf("agent %q is archived", tr.AgentID)
+	}
+	// Channels serve real users, so they run the production deployment.
+	sp, ok := agentRec.SpecFor("prod")
+	if !ok {
+		return "", fmt.Errorf("%w: promote a version of %q to prod in Studio first", channels.ErrNotDeployed, agentRec.ActiveSpec().Metadata.Name)
+	}
+	if err := s.budgetError(agentTenant(agentRec)); err != nil {
+		return "", fmt.Errorf("%w: %v", channels.ErrBudgetExceeded, err)
+	}
+	if s.life.isDraining() {
+		return "", errors.New("the server is restarting")
+	}
+	if err := s.channelTurnError(sp); err != nil {
+		return "", err
+	}
+	// Slack and Teams users are end users too: the same per-user quotas
+	// apply as on POST /runs.
+	if ok, wait := s.endUserRunAllowed(agentTenant(agentRec), tr.EndUserID); !ok {
+		return "", fmt.Errorf("%w: retry in %ds", channels.ErrRateLimited, retryAfterSeconds(wait))
+	}
+	rec := s.launchRun(threadID, sp, prompt, "")
+	return rec.ID, nil
+}
+
+// runTenant is the tenant a run of this spec is charged to.
+func runTenant(sp spec.AgentSpec) string {
+	if sp.Metadata.Labels != nil && sp.Metadata.Labels["tenantId"] != "" {
+		return sp.Metadata.Labels["tenantId"]
+	}
+	return defaultTenant
+}
+
+func (s *Server) launchRun(threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string) *RunRecord {
+	return s.launchRunCtx(context.Background(), threadID, agentSpec, prompt, webhookURL, false)
+}
+
+// launchRunCtx is launchRun with a context that cancels the run. isEval marks
+// runs started by the eval runner.
+func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, isEval bool) *RunRecord {
+	runID := newRandID("run")
+	now := time.Now().UTC()
+	limitCustomerTurn(&agentSpec)
+	cluster := agentSpec.Runtime.ClusterID
+	if cluster == "" {
+		cluster = "local"
+	}
+	endUser := ""
+	if tr, ok := s.Store.GetThread(threadID); ok {
+		endUser = tr.EndUserID
+	}
+	tenant := defaultTenant
+	if agentSpec.Metadata.Labels != nil && agentSpec.Metadata.Labels["tenantId"] != "" {
+		tenant = agentSpec.Metadata.Labels["tenantId"]
+	}
+	rec := &RunRecord{
+		ID:         runID,
+		ThreadID:   threadID,
+		AgentID:    agentSpec.Metadata.ID,
+		TenantID:   tenant,
+		Version:    agentSpec.Metadata.Version,
+		EndUserID:  endUser,
+		Harness:    agentSpec.Runtime.Harness,
+		Model:      agentSpec.Runtime.Model,
+		ClusterID:  cluster,
+		Prompt:     truncate(prompt, 280),
+		Status:     "running",
+		WebhookURL: webhookURL,
+		IsEval:     isEval,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	s.putRun(rec)
+
+	free := s.reserveTurn(ctx, agentSpec)
+	ctx, done := s.beginRun(ctx, runID)
+	go func() {
+		defer done()
+		defer free()
+		s.executeRun(ctx, runID, threadID, agentSpec, prompt, webhookURL)
+	}()
+	return rec
+}
+
+// genericRunFailure is the error of a run whose worker reported run.failed
+// without saying why.
+const genericRunFailure = "run failed"
+
+func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string) {
+	unlock, err := s.Broker.LockThread(ctx, threadID)
+	if err != nil {
+		if s.claimOutcome(runID) {
+			err = context.Cause(ctx)
+			rec, _ := s.finishRunRecord(runID, "failed", "", err.Error(), webhookURL)
+			s.emitFailed(rec, err)
+		}
+		return
+	}
+	defer unlock()
+
+	tr, ok := s.Store.GetThread(threadID)
+	if !ok {
+		if s.claimOutcome(runID) {
+			s.finishRunRecord(runID, "failed", "", "the thread was deleted", webhookURL)
+		}
+		return
+	}
+
+	emit := func(ev protocol.CanonicalEvent) {
+		if ev.RunID == "" {
+			ev.RunID = runID
+		}
+		if ev.ThreadID == "" {
+			ev.ThreadID = threadID
+		}
+		if ev.AgentID == "" {
+			ev.AgentID = agentSpec.Metadata.ID
+		}
+		if ev.Harness == "" {
+			ev.Harness = agentSpec.Runtime.Harness
+		}
+		if ev.Model == "" {
+			ev.Model = agentSpec.Runtime.Model
+		}
+		persisted := s.Store.AppendEvent(ev)
+		s.Broker.Publish(persisted)
+	}
+
+	// Build Portable Handoff Context whenever there is prior canonical history
+	// (essential when switching models + native harnesses mid-thread!).
+	var handoff *protocol.HandoffContext
+	if len(tr.Messages) > 0 {
+		handoff = &protocol.HandoffContext{
+			FromHarness: tr.LastHarness,
+			Messages:    tr.Messages,
+		}
+	}
+
+	// Persist user message in canonical thread log.
+	_ = s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+		Role:    "user",
+		Content: prompt,
+	})
+
+	emit(protocol.CanonicalEvent{
+		Type: protocol.EventRunStarted,
+		Payload: map[string]any{
+			"prompt":      prompt,
+			"harness":     agentSpec.Runtime.Harness,
+			"model":       agentSpec.Runtime.Model,
+			"fromHarness": tr.LastHarness,
+			"switched":    tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness,
+		},
+	})
+
+	if handoff != nil && tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness {
+		emit(protocol.CanonicalEvent{
+			Type: protocol.EventHandoffApplied,
+			Payload: map[string]any{
+				"fromHarness":  tr.LastHarness,
+				"toHarness":    agentSpec.Runtime.Harness,
+				"messageCount": len(handoff.Messages),
+			},
+		})
+	}
+
+	runTenantID := runTenant(agentSpec)
+	ctx = dataplane.WithTenant(ctx, runTenantID)
+
+	var finalText strings.Builder
+	var completedFinal string
+	var deferredCompleted *protocol.CanonicalEvent
+	var inTokens, outTokens int64
+	var workerErr string
+	startedAt := time.Now()
+
+	// Remote (BYOC) planes deliver events on HTTP handler goroutines, which
+	// can outlive DispatchRun; guard the run's accumulated state.
+	// finished is set once the run's outcome is decided; events that arrive
+	// later (a BYOC handler that was blocked on stateMu) are dropped so
+	// nothing follows run.completed or run.failed.
+	var stateMu sync.Mutex
+	finished := false
+	onWorkerEvent := func(ev protocol.CanonicalEvent) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if finished {
+			return
+		}
+		// The worker's own failure message says what went wrong (missing key,
+		// refused flag, provider error). Keep it and report one run.failed with
+		// it, instead of a second, generic "exited with error" event. A
+		// run.failed without a message still fails the run.
+		if ev.Type == protocol.EventRunFailed {
+			msg, _ := ev.Payload["error"].(string)
+			if strings.TrimSpace(msg) == "" {
+				msg = genericRunFailure
+			}
+			if workerErr == "" || workerErr == genericRunFailure {
+				workerErr = msg
+			}
+			return
+		}
+		if ev.Type == protocol.EventMessageDelta {
+			if d, ok := ev.Payload["delta"].(string); ok {
+				finalText.WriteString(d)
+			}
+		}
+		if ev.Type == protocol.EventMessageCompleted {
+			if t, ok := ev.Payload["text"].(string); ok && t != "" {
+				completedFinal = t
+			}
+		}
+		if ev.Type == protocol.EventUsageMetrics && ev.Payload != nil {
+			if v, ok := ev.Payload["inputTokens"].(float64); ok {
+				inTokens += int64(v)
+			}
+			if v, ok := ev.Payload["outputTokens"].(float64); ok {
+				outTokens += int64(v)
+			}
+		}
+		if ev.Type == protocol.EventRunCompleted {
+			if t, ok := ev.Payload["finalText"].(string); ok && t != "" {
+				completedFinal = t
+			}
+			cp := ev
+			deferredCompleted = &cp
+			return
+		}
+		if ev.Type == protocol.EventPolicyBlocked || ev.Type == protocol.EventPolicyWarning {
+			s.Governance.RecordAudit(enterprise.Principal{
+				TenantID: runTenantID,
+				Subject:  "agent:" + agentSpec.Metadata.ID,
+				Role:     enterprise.RoleDeveloper,
+			}, ev.Type, runID, ev.Payload)
+		}
+		// Avoid duplicating run.started if worker also emits it.
+		if ev.Type == protocol.EventRunStarted {
+			return
+		}
+		emit(ev)
+	}
+
+	effectiveSpec := s.applyWorkspaceGovernanceForTenant(runTenantID, agentSpec.Metadata.ID, agentSpec)
+
+	targetCluster := effectiveSpec.Runtime.ClusterID
+	if targetCluster != "" && targetCluster != "local" {
+		if _, visible := s.Fleet.GetClusterForTenant(runTenantID, targetCluster); !visible {
+			err = fmt.Errorf("cluster %q not found", targetCluster)
+		}
+	} else {
+		err = s.hostTurnError(effectiveSpec)
+	}
+	if err == nil {
+		var release func()
+		if release, err = s.acquireTurn(ctx, runID, effectiveSpec); err == nil {
+			defer release()
+			startedAt = time.Now()
+		}
+	}
+	if err == nil {
+		var closeFiles func()
+		if closeFiles, err = s.openThreadFiles(ctx, threadID); err == nil {
+			defer closeFiles()
+		}
+	}
+	if err == nil {
+		engine, workerProxyURL, onVertex, vertexErr := s.Fleet.VertexDriver(targetCluster)
+		if onVertex && vertexErr != nil {
+			err = vertexErr
+		} else if onVertex && s.DataPlane != nil {
+			err = s.DataPlane.WithDriver(engine, workerProxyURL).RunTurn(ctx, runID, threadID, tr.EndUserID, effectiveSpec, prompt, handoff, onWorkerEvent)
+		} else if (targetCluster != "" && targetCluster != "local") || s.DataPlane == nil {
+			err = s.Fleet.DispatchRun(ctx, targetCluster, fleet.DispatchRunCommand{
+				RunID:     runID,
+				ThreadID:  threadID,
+				EndUserID: tr.EndUserID,
+				Agent:     effectiveSpec,
+				Prompt:    prompt,
+				Handoff:   handoff,
+			}, onWorkerEvent)
+		} else {
+			err = s.DataPlane.RunTurn(ctx, runID, threadID, tr.EndUserID, effectiveSpec, prompt, handoff, onWorkerEvent)
+		}
+	}
+
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	finished = true
+	if !s.claimOutcome(runID) {
+		return // another instance took this one for dead and recorded the turn as failed
+	}
+	if (err != nil || workerErr != "") && errors.Is(context.Cause(ctx), errTurnInterrupted) {
+		err, workerErr = errTurnInterrupted, ""
+	}
+	if err != nil || workerErr != "" {
+		msg := workerErr
+		hintSrc := workerErr
+		if err != nil {
+			hintSrc += " " + err.Error()
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		payload := map[string]any{"error": msg}
+		if hint := runFailureHint(agentSpec.Runtime.Harness, hintSrc); hint != "" {
+			payload["hint"] = hint
+		}
+		if inTokens > 0 || outTokens > 0 {
+			// Failed runs still spent tokens: count them toward usage and budgets.
+			s.Governance.RecordUsage(enterprise.UsageRecord{
+				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
+				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
+				InputTokens: inTokens, OutputTokens: outTokens, DurationMs: time.Since(startedAt).Milliseconds(),
+			})
+		}
+		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+		s.finishRunRecord(runID, "failed", "", msg, webhookURL)
+		emit(protocol.CanonicalEvent{
+			Type:    protocol.EventRunFailed,
+			Payload: payload,
+		})
+		return
+	}
+
+	assistantText := completedFinal
+	if assistantText == "" {
+		assistantText = finalText.String()
+	}
+	if assistantText != "" {
+		_ = s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+			Role:    "assistant",
+			Content: assistantText,
+			Harness: agentSpec.Runtime.Harness,
+			Model:   agentSpec.Runtime.Model,
+		})
+	}
+	usageTenant := defaultTenant
+	if agentSpec.Metadata.Labels != nil && agentSpec.Metadata.Labels["tenantId"] != "" {
+		usageTenant = agentSpec.Metadata.Labels["tenantId"]
+	}
+	s.Governance.RecordUsage(enterprise.UsageRecord{
+		RunID:        runID,
+		TenantID:     usageTenant,
+		AgentID:      agentSpec.Metadata.ID,
+		Harness:      agentSpec.Runtime.Harness,
+		Model:        agentSpec.Runtime.Model,
+		ClusterID:    targetCluster,
+		InputTokens:  inTokens,
+		OutputTokens: outTokens,
+		DurationMs:   time.Since(startedAt).Milliseconds(),
+	})
+	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)
+	if deferredCompleted != nil {
+		emit(*deferredCompleted)
+	}
+}
+
+func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, model string) {
+	s.updateRun(runID, func(rec *RunRecord) {
+		rec.InputTokens = inTok
+		rec.OutputTokens = outTok
+		rec.DurationMs = durMs
+		rec.CostUSD = enterprise.EstimateCostUSD(model, inTok, outTok)
+	})
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+func (s *Server) finishRunRecord(runID, status, finalText, errMsg, webhookURL string) (RunRecord, bool) {
+	snapshot, ok := s.updateRun(runID, func(rec *RunRecord) {
+		rec.Status = status
+		rec.FinalText = finalText
+		rec.Error = errMsg
+		rec.UpdatedAt = time.Now().UTC()
+	})
+
+	if webhookURL != "" && ok {
+		s.inBackground(func() {
+			b, _ := json.Marshal(snapshot)
+			resp, err := s.webhookClient().Post(webhookURL, "application/json", bytes.NewReader(b))
+			if err != nil {
+				log.Printf("run %s: webhook delivery failed: %v", snapshot.ID, err)
+				return
+			}
+			resp.Body.Close()
+		})
+	}
+	// Eval runs are internal: they never page webhook subscribers.
+	if ok && !snapshot.IsEval {
+		event := enterprise.WebhookRunCompleted
+		if status == "failed" {
+			event = enterprise.WebhookRunFailed
+		}
+		s.emitWebhook(event, snapshot.TenantID, runWebhookData(snapshot))
+	}
+	if ok && s.OTel != nil {
+		s.inBackground(func() { s.exportRunTrace(snapshot) })
+	}
+	return snapshot, ok
+}
+
+func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/runs/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	// GET /v1/runs/{runId}
+	if len(parts) == 1 && parts[0] != "" && r.Method == http.MethodGet {
+		rec, ok := s.authorizeRun(w, r, parts[0], enterprise.RoleViewer)
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, rec)
+		return
+	}
+	// GET /v1/runs/{runId}/events
+	if len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet {
+		rec, ok := s.authorizeRun(w, r, parts[0], enterprise.RoleViewer)
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"events": s.Store.ListRunEvents(rec.ThreadID, rec.ID)})
+		return
+	}
+	// POST /v1/runs/{runId}/approvals/{callId}
+	if len(parts) == 3 && parts[1] == "approvals" && r.Method == http.MethodPost {
+		runID, callID := parts[0], parts[2]
+		rec, ok := s.authorizeRun(w, r, runID, enterprise.RoleDeveloper)
+		if !ok {
+			return
+		}
+		var body struct {
+			Approved     bool           `json:"approved"`
+			Reason       string         `json:"reason"`
+			EditedArgs   map[string]any `json:"editedArgs,omitempty"`
+			ModifiedArgs map[string]any `json:"modifiedArgs,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if body.EditedArgs == nil && body.ModifiedArgs != nil {
+			body.EditedArgs = body.ModifiedArgs
+		}
+		if err := s.Broker.ResolveApprovalWithEdits(runID, callID, body.Approved, body.Reason, body.EditedArgs); err != nil {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		actor := enterprise.Principal{TenantID: rec.TenantID, Subject: "end-user:" + rec.EndUserID}
+		if p, ok := s.Governance.Authenticate(r); ok && endUserToken(r, false) == "" {
+			actor = p
+			if !s.isOperator(p) && rec.TenantID != "" {
+				actor.TenantID = rec.TenantID // the workspace they acted in, not their home
+			}
+		}
+		auditDetails := map[string]any{
+			"approved": body.Approved,
+			"reason":   body.Reason,
+		}
+		if body.EditedArgs != nil {
+			auditDetails["editedArgs"] = body.EditedArgs
+		}
+		s.Governance.RecordAudit(actor, "approval.resolved", runID+"/"+callID, auditDetails)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "resolved", "approved": body.Approved, "edited": body.EditedArgs != nil})
+		return
+	}
+	writeErr(w, http.StatusNotFound, "unknown run route")
+}
+
+func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		if _, ok := s.authorize(w, r, enterprise.RoleViewer); !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"providers": s.Vault.ListProviders()})
+	case http.MethodPost:
+		p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
+		if !ok {
+			return
+		}
+		var cfg vault.ProviderConfig
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if cfg.Name == "" || cfg.AuthURL == "" || cfg.TokenURL == "" {
+			writeErr(w, http.StatusBadRequest, "name, authUrl, and tokenUrl are required")
+			return
+		}
+		s.Vault.RegisterProvider(cfg)
+		s.Governance.RecordAudit(p, "oauth_provider.registered", cfg.Name, nil)
+		writeJSON(w, http.StatusCreated, map[string]any{"status": "registered", "name": cfg.Name})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
+	state := r.URL.Query().Get("state")
+	redirectURL, err := s.Vault.BuildAuthorizeRedirect(state)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	state := r.URL.Query().Get("state")
+	code := r.URL.Query().Get("code")
+	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), state, code)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><title>Connected to %s</title></head>
+<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+  <h2>Connected %s</h2>
+  <p>Account linked for <code>%s</code>. You can return to the chat—your agent has resumed automatically.</p>
+  <script>
+    if (window.opener) {
+      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: %q }, '*');
+      setTimeout(() => window.close(), 300);
+    }
+  </script>
+</body>
+</html>`, html.EscapeString(provider), html.EscapeString(provider), html.EscapeString(endUserID), provider)
+}
+
+func (s *Server) handleUserConnections(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/users/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) < 2 || parts[1] != "connections" {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	userID := parts[0]
+	// An end user may manage only their own connections; otherwise a developer of the
+	// workspace the end user belongs to. The same id in two workspaces is two people.
+	tenant := defaultTenant
+	if tok := endUserToken(r, false); tok != "" {
+		claims, ok := s.VerifyEndUserJWT(tok)
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, "invalid or expired end-user JWT")
+			return
+		}
+		if claims.Sub != userID {
+			writeErr(w, http.StatusForbidden, "end-user JWT is for a different user")
+			return
+		}
+		if tenant, ok = s.agentsTenant(claims.AgentIDs); !ok {
+			writeErr(w, http.StatusForbidden, "end-user JWT names no workspace: its agents were deleted or belong to different workspaces")
+			return
+		}
+	} else {
+		p, ok := s.authorize(w, r, enterprise.RoleDeveloper)
+		if !ok {
+			return
+		}
+		if !s.isOperator(p) {
+			tenant = p.TenantID
+		}
+	}
+	scoped := mcpproxy.ScopedEndUser(tenant, userID)
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		conns := s.Vault.ListConnections(scoped)
+		for i := range conns {
+			conns[i].EndUserID = userID
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"connections": conns})
+		return
+	}
+	if len(parts) == 3 && r.Method == http.MethodDelete {
+		s.Vault.DeleteConnection(scoped, parts[2])
+		writeJSON(w, http.StatusOK, map[string]any{"status": "disconnected"})
+		return
+	}
+	writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+// agentsTenant returns the workspace that all of agentIDs belong to. No agents means
+// the default workspace, whose operators alone can mint such tokens. Agents deleted
+// since don't count, unless all of them are.
+func (s *Server) agentsTenant(agentIDs []string) (string, bool) {
+	if len(agentIDs) == 0 {
+		return defaultTenant, true
+	}
+	tenant := ""
+	for _, id := range agentIDs {
+		rec, found := s.Store.GetAgent(id)
+		if !found {
+			continue
+		}
+		t := agentTenant(rec)
+		if tenant != "" && t != tenant {
+			return "", false
+		}
+		tenant = t
+	}
+	return tenant, tenant != ""
+}
+
+func (s *Server) handleEndUserToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		EndUserID   string   `json:"endUserId"`
+		AgentIDs    []string `json:"agentIds,omitempty"`
+		Environment string   `json:"environment,omitempty"` // prod (default) | dev
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.EndUserID == "" {
+		writeErr(w, http.StatusBadRequest, "endUserId is required")
+		return
+	}
+	// Minting needs a developer of a tenant that can see every agent in the token.
+	// A token with no agentIds reaches every agent, so only the operator workspace may mint one.
+	p, ok := s.authorize(w, r, enterprise.RoleDeveloper)
+	if !ok {
+		return
+	}
+	if len(body.AgentIDs) == 0 && !s.isOperator(p) {
+		writeErr(w, http.StatusBadRequest, "agentIds is required for this tenant")
+		return
+	}
+	for _, aid := range body.AgentIDs {
+		rec, found := s.Store.GetAgent(aid)
+		if !found || !s.canSeeTenant(p, agentTenant(rec)) {
+			writeErr(w, http.StatusNotFound, "agent not found: "+aid)
+			return
+		}
+	}
+	// An end user belongs to one workspace, which decides whose connections they see.
+	if _, ok := s.agentsTenant(body.AgentIDs); !ok {
+		writeErr(w, http.StatusBadRequest, "agentIds must all belong to the same workspace")
+		return
+	}
+	env := body.Environment
+	if env == "" {
+		env = "prod"
+	}
+	if !store.ValidEnvironment(env) {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown environment %q (expected one of %s)", env, strings.Join(store.Environments, ", ")))
+		return
+	}
+	token := s.signJWT(map[string]any{
+		"sub":      body.EndUserID,
+		"agentIds": body.AgentIDs,
+		"env":      env,
+		"iat":      time.Now().Unix(),
+		"exp":      time.Now().Add(1 * time.Hour).Unix(),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expiresIn": 3600, "environment": env})
+}
+
+func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorize(w, r, enterprise.RoleDeveloper)
+	if !ok {
+		return
+	}
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	query := r.URL.Query().Get("query")
+	tenantPrefix := ""
+	if !s.isOperator(p) {
+		tenantPrefix = "tenant:" + s.ownTenant(p) + ":"
+		switch {
+		case scope == "":
+			// Filter after search to this tenant's prefix only.
+		case strings.HasPrefix(scope, tenantPrefix):
+			// Already scoped to this tenant.
+		case strings.HasPrefix(scope, "user:"):
+			scope = tenantPrefix + scope
+		default:
+			writeErr(w, http.StatusForbidden, "memory scope does not belong to this workspace")
+			return
+		}
+	}
+	entries, err := s.Store.SearchMemory(scope, query)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if tenantPrefix != "" {
+		filtered := make([]mcpproxy.MemoryEntry, 0, len(entries))
+		for _, e := range entries {
+			if strings.HasPrefix(e.Scope, tenantPrefix) {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleSlackConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
+	if !ok {
+		return
+	}
+	var cfg channels.SlackConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.channelAgentsExist(w, cfg.DefaultAgentID, cfg.Routes) {
+		return
+	}
+	if err := s.changeChannels(func() error { _, err := s.Channels.ConfigureSlack(cfg); return err }); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Governance.RecordAudit(p, "channel.configured", "slack", map[string]any{"defaultAgentId": cfg.DefaultAgentID})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "configured", "channel": "slack"})
+}
+
+func (s *Server) handleTeamsConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
+	if !ok {
+		return
+	}
+	var cfg channels.TeamsConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.channelAgentsExist(w, cfg.DefaultAgentID, cfg.Routes) {
+		return
+	}
+	s.Channels.SetAllowPrivateURLs(s.AllowPrivateProbes)
+	if err := s.changeChannels(func() error { _, err := s.Channels.ConfigureTeams(cfg); return err }); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Governance.RecordAudit(p, "channel.configured", "teams", map[string]any{"defaultAgentId": cfg.DefaultAgentID})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "configured", "channel": "teams"})
+}
+
+func (s *Server) handleFleetClusterAction(w http.ResponseWriter, r *http.Request) {
+	// GET    /v1/fleet/clusters/{clusterId}/stream
+	// DELETE /v1/fleet/clusters/{clusterId}
+	// POST   /v1/fleet/clusters/{clusterId}/drain
+	// POST   /v1/fleet/clusters/{clusterId}/rotate-token
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/fleet/clusters/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 2 && parts[1] == "stream" && r.Method == http.MethodGet {
+		s.Fleet.HandleClusterStream(w, r, parts[0])
+		return
+	}
+	if len(parts) >= 1 && parts[0] != "" && s.handleFleetClusterLifecycleAction(w, r, parts) {
+		return
+	}
+	writeErr(w, http.StatusNotFound, "unknown fleet cluster route")
+}
+
+func (s *Server) handleFleetRunAction(w http.ResponseWriter, r *http.Request) {
+	// POST /v1/fleet/runs/{runId}/events | done
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/fleet/runs/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		switch parts[1] {
+		case "events":
+			s.Fleet.HandleRunEvent(w, r, parts[0])
+			return
+		case "done":
+			s.Fleet.HandleRunDone(w, r, parts[0])
+			return
+		}
+	}
+	writeErr(w, http.StatusNotFound, "unknown fleet run route")
+}
+
+func (s *Server) handleFleetBroker(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	action := strings.TrimPrefix(r.URL.Path, "/v1/fleet/broker/")
+	s.Fleet.HandleBroker(w, r, action)
+}
+
+func (s *Server) handleMeteringSummary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorize(w, r, enterprise.RoleViewer)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Governance.MeteringSummaryFor(s.tenantFilter(p)))
+}
+
+func (s *Server) signJWT(claims map[string]any) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	plBytes, _ := json.Marshal(claims)
+	pl := base64.RawURLEncoding.EncodeToString(plBytes)
+	mac := hmac.New(sha256.New, s.JWTSecret)
+	_, _ = mac.Write([]byte(hdr + "." + pl))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return hdr + "." + pl + "." + sig
+}
+
+func writeSSE(w http.ResponseWriter, ev protocol.CanonicalEvent) {
+	b, _ := json.Marshal(ev)
+	_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, string(b))
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-Yaaf-API-Key, X-Yaaf-Cluster-Token, X-Yaaf-Release-Note, X-Yaaf-Workspace")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func newRandID(prefix string) string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return prefix + "_" + hex.EncodeToString(b)
+}

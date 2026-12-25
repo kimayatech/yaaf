@@ -1,0 +1,141 @@
+{{- $cp := .Values.controlPlane -}}
+{{- if $cp.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $cp.serviceAccount.name }}
+  namespace: yaaf-system
+  labels:
+    app.kubernetes.io/part-of: yaaf
+    app.kubernetes.io/component: control-plane
+  {{- with $cp.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+# The control plane talks to Kubernetes only with the gke-gvisor driver.
+automountServiceAccountToken: {{ eq $cp.driver "gke-gvisor" }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yaaf-controlplane
+  namespace: yaaf-system
+  labels:
+    app.kubernetes.io/part-of: yaaf
+    app.kubernetes.io/component: control-plane
+spec:
+  {{- if not $cp.autoscaling.enabled }}
+  replicas: {{ $cp.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: yaaf
+        app.kubernetes.io/component: control-plane
+    spec:
+      serviceAccountName: {{ $cp.serviceAccount.name }}
+      terminationGracePeriodSeconds: {{ add (int $cp.shutdownGraceSeconds) 15 }}
+      containers:
+        - name: controlplane
+          image: {{ $cp.image }}
+          ports:
+            - containerPort: {{ $cp.servicePort }}
+          env:
+            - name: YAAF_ADDR
+              value: {{ printf ":%v" $cp.servicePort | quote }}
+            {{- if $cp.enforceAuth }}
+            - name: YAAF_ENFORCE_AUTH
+              value: "1"
+            {{- end }}
+            - name: YAAF_SHUTDOWN_GRACE_SECONDS
+              value: {{ $cp.shutdownGraceSeconds | quote }}
+            - name: YAAF_DRIVER
+              value: {{ $cp.driver | quote }}
+            # The agent plane's proxies bind fixed ports, the only ones the
+            # sandbox NetworkPolicy admits.
+            - name: YAAF_LLM_PROXY_PORT
+              value: {{ .Values.sandbox.proxyPorts.llm | quote }}
+            - name: YAAF_MCP_PROXY_PORT
+              value: {{ .Values.sandbox.proxyPorts.mcp | quote }}
+            {{- if eq $cp.driver "gke-gvisor" }}
+            # Sandbox pods reach this pod's LLM and MCP proxies on its IP.
+            - name: YAAF_PROXY_ADVERTISE_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: YAAF_SANDBOX_NAMESPACE
+              value: {{ .Values.sandbox.namespace | quote }}
+            - name: YAAF_SANDBOX_RUNTIME_CLASS
+              value: {{ .Values.sandbox.runtimeClassName | quote }}
+            - name: YAAF_SANDBOX_WARM_POOL_SIZE
+              value: {{ .Values.sandbox.warmPoolSize | default 0 | quote }}
+            {{- with .Values.sandbox.images.claude }}
+            - name: YAAF_SANDBOX_IMAGE_CLAUDE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.images.openai }}
+            - name: YAAF_SANDBOX_IMAGE_OPENAI
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.images.pi }}
+            - name: YAAF_SANDBOX_IMAGE_PI
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.images.python }}
+            - name: YAAF_SANDBOX_IMAGE_PYTHON
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.images.antigravity }}
+            - name: YAAF_SANDBOX_IMAGE_ANTIGRAVITY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            - name: YAAF_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cp.secretName }}
+                  key: database-url
+            - name: YAAF_REDIS_ADDR
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cp.secretName }}
+                  key: redis-addr
+            - name: YAAF_VAULT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cp.secretName }}
+                  key: vault-secret
+            {{- if include "yaaf.controlPlane.jwtSecretRequired" . }}
+            - name: YAAF_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cp.secretName }}
+                  key: {{ $cp.jwtSecretKey }}
+            {{- end }}
+          {{- with $cp.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $cp.servicePort }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: yaaf-controlplane
+  namespace: yaaf-system
+spec:
+  selector:
+    app.kubernetes.io/component: control-plane
+  ports:
+    - name: http
+      port: {{ $cp.servicePort }}
+      targetPort: {{ $cp.servicePort }}

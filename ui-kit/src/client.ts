@@ -1,0 +1,1559 @@
+export type ToolPolicyAction = "allow" | "warn" | "approve" | "block";
+
+export interface ToolPolicyRule {
+  id?: string;
+  pattern: string;
+  action: ToolPolicyAction;
+  reason?: string;
+  scope?: "workspace" | "agent" | "legacy";
+  enabled?: boolean;
+}
+
+export interface ToolPolicyDecision {
+  action: ToolPolicyAction;
+  matchedRule?: ToolPolicyRule;
+  reason?: string;
+  source?: string;
+}
+
+export interface DiscoveredMCPTool {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface MCPServerRecord {
+  id: string;
+  name: string;
+  description?: string;
+  url: string;
+  transport: string;
+  auth: MCPServerSpec["auth"];
+  enabled: boolean;
+  accessMode: "opt-in" | "all";
+  allowedAgentIds?: string[];
+  discoveredTools?: DiscoveredMCPTool[];
+  lastCheckedAt?: string;
+  lastStatus?: "healthy" | "error" | "untested";
+  lastError?: string;
+  lastLatencyMs?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceToolGovernance {
+  allowCustomMcpServers: boolean;
+  defaultAction: ToolPolicyAction;
+  rules: ToolPolicyRule[];
+  updatedAt?: string;
+}
+
+export interface WorkspaceSecretSummary {
+  name: string;
+  description?: string;
+  updatedAt: string;
+}
+
+export type ModelProviderID = "anthropic" | "openai" | "pi" | "google";
+
+export interface ModelProviderConfig {
+  provider: ModelProviderID;
+  displayName: string;
+  harness: HarnessName;
+  enabled: boolean;
+  baseUrl?: string;
+  defaultModel?: string;
+  hasApiKey: boolean;
+  keyPrefix?: string;
+  source?: "vault" | "env" | "unconfigured";
+  lastCheckedAt?: string;
+  lastStatus?: "healthy" | "error" | "untested";
+  lastError?: string;
+  lastLatencyMs?: number;
+  updatedAt: string;
+}
+
+export interface MCPServerSpec {
+  id?: string;
+  name: string;
+  transport?: string;
+  url: string;
+  auth: {
+    type: "none" | "end-user-oauth" | "workspace-secret";
+    provider?: string;
+    scopes?: string[];
+    secretRef?: string;
+  };
+  allowedTools?: string[];
+  blockedTools?: string[];
+}
+
+export type HarnessName = "claude-agent-sdk" | "openai-agents-sdk" | "pi" | "google-adk" | "antigravity-sdk" | "demo";
+
+/** One harness as the control plane offers it (GET /v1/models). */
+export interface HarnessCatalogEntry {
+  harness: HarnessName;
+  label: string;
+  provider?: ModelProviderID;
+  providerName?: string;
+  models: string[];
+  defaultModel: string;
+  /** A run can start now: the provider has a key or local endpoint, or none is needed. */
+  ready: boolean;
+  /** Never needs a key (the demo harness). */
+  keyless?: boolean;
+}
+
+export interface HarnessBinding {
+  harness: HarnessName;
+  model: string;
+  providerBaseUrl?: string;
+}
+
+export interface AgentSpec {
+  apiVersion?: string;
+  kind?: string;
+  metadata: {
+    id?: string;
+    name: string;
+    version?: number;
+    description?: string;
+    labels?: Record<string, string>;
+  };
+  instructions: {
+    system: string;
+    skills?: Array<{ name: string; content?: string; description?: string; source?: string }>;
+  };
+  runtime: {
+    harness: HarnessName;
+    model: string;
+    providerBaseUrl?: string;
+    clusterId?: string;
+    fallback?: HarnessBinding;
+    harnessOverrides?: Record<string, Record<string, unknown>>;
+  };
+  tools: {
+    mcpServers?: MCPServerSpec[];
+    builtIn: {
+      memory: boolean;
+      workspace: {
+        enabled: boolean;
+        persistence?: string;
+        bash?: boolean;
+      };
+      delegateAgents?: string[];
+    };
+  };
+  policies: {
+    approvals: {
+      requireApprovalFor?: string[];
+    };
+    budgets?: {
+      maxTurnsPerRun?: number;
+      sandboxTimeoutSec?: number;
+    };
+    toolRules?: ToolPolicyRule[];
+    allowedTools?: string[];
+    blockedTools?: string[];
+    defaultAction?: ToolPolicyAction;
+  };
+  channels?: {
+    web?: boolean;
+    slack?: boolean;
+    teams?: boolean;
+  };
+}
+
+export interface VersionMeta {
+  author?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface Deployment {
+  environment: string;
+  version: number;
+  fromVersion: number;
+  actor?: string;
+  note?: string;
+  at: string;
+}
+
+export interface AgentRecord {
+  id: string;
+  latestVersion: number;
+  environments: Record<string, number>;
+  versions: Record<string, AgentSpec>;
+  versionMeta?: Record<string, VersionMeta>;
+  deployments?: Deployment[];
+  owner?: string;
+  archived?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CanonicalMessage {
+  role: "user" | "assistant" | "tool" | "system";
+  content: string;
+  harness?: string;
+  model?: string;
+}
+
+export interface ThreadRecord {
+  id: string;
+  agentId: string;
+  endUserId: string;
+  lastHarness?: string;
+  lastModel?: string;
+  messages?: CanonicalMessage[] | null;
+  /** List views only. */
+  channel?: "web" | "slack" | "teams";
+  messageCount?: number;
+  lastMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunRecord {
+  id: string;
+  threadId: string;
+  agentId: string;
+  version?: number;
+  endUserId?: string;
+  harness: string;
+  model: string;
+  clusterId?: string;
+  prompt?: string;
+  status: "running" | "completed" | "failed";
+  finalText?: string;
+  error?: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  durationMs: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type Role = "admin" | "developer" | "viewer";
+
+export interface Principal {
+  tenantId: string;
+  subject: string;
+  role: Role;
+}
+
+export interface Workspace {
+  id: string;
+  orgId?: string;
+  name: string;
+  defaultHarness: string;
+  defaultModel: string;
+  /** Where Studio points new agents: "local" (built in) or a cluster id. Absent until someone chooses. */
+  defaultClusterId?: string;
+  /** Read-only: an admin has saved the name at least once. */
+  nameConfirmed?: boolean;
+  retentionDays: number;
+  /** Runs one end user may start; 0 or absent means no limit. Counted per control-plane replica. */
+  endUserLimits?: { runsPerMinute: number; runsPerDay: number };
+  /** New runs stop once this month's estimated spend reaches it. Send 0 to remove. */
+  monthlyBudgetUsd?: number;
+}
+
+export interface EvalCase {
+  name?: string;
+  input: string;
+  expect?: { contains?: string[]; notContains?: string[]; regex?: string; maxLatencyMs?: number };
+}
+
+export interface EvalTarget {
+  label?: string;
+  version?: number;
+  environment?: "dev" | "prod";
+  harness?: string;
+  model?: string;
+}
+
+export interface EvalSummary {
+  target: number;
+  label: string;
+  harness: string;
+  model: string;
+  version: number;
+  passed: number;
+  failed: number;
+  errors: number;
+  passRate: number;
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export interface EvalRecord {
+  id: string;
+  agentId: string;
+  tenantId: string;
+  name?: string;
+  status: "running" | "completed" | "failed";
+  error?: string;
+  cases?: EvalCase[];
+  targets: EvalTarget[];
+  results?: Array<{
+    target: number;
+    case: number;
+    runId?: string;
+    status: "passed" | "failed" | "error";
+    failures?: string[];
+    output?: string;
+    latencyMs: number;
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+  }>;
+  summary: EvalSummary[];
+  createdAt: string;
+  completedAt?: string;
+}
+
+export type WebhookEventType = "run.completed" | "run.failed" | "approval.required" | "approval.resolved" | "member.signed_up" | "*";
+
+export interface Webhook {
+  id: string;
+  tenantId: string;
+  url: string;
+  events: WebhookEventType[];
+  description?: string;
+  enabled: boolean;
+  createdBy?: string;
+  createdAt: string;
+}
+
+export interface SSOSummary {
+  enabled: boolean;
+  protocol: "oidc" | "saml";
+  displayName?: string;
+  enforceSso: boolean;
+  openSignup?: boolean;
+}
+
+export interface SSOConfig extends SSOSummary {
+  issuer?: string;
+  clientId?: string;
+  clientSecret?: string;
+  clientSecretSet?: boolean;
+  redirectUrl?: string;
+  samlMetadataUrl?: string;
+  /** IdP metadata XML pasted in, used instead of samlMetadataUrl. */
+  samlMetadataXml?: string;
+  /** Read-only: what to register in the IdP for SAML. */
+  samlServiceProvider?: { entityId: string; acsUrl: string; metadataUrl: string };
+  /** Read-only: the OIDC redirect URI the server will use. */
+  oidcRedirectUrl?: string;
+  allowedDomains: string[];
+  defaultRole: Role;
+}
+
+export interface Me {
+  principal: Principal;
+  name: string;
+  email: string;
+  authMethod: "local" | "session" | "api-key";
+  /** True when the caller belongs to the operator ("default") workspace. */
+  isOperator?: boolean;
+  /** True when the caller administers the active workspace's organization, and may add workspaces to it. */
+  isOrgAdmin?: boolean;
+  /** Workspaces the caller has been invited to and hasn't answered yet. */
+  invitations?: Invitation[];
+  /** Organization ID of the active workspace, when assigned. */
+  orgId?: string;
+  workspace: Workspace;
+  sso: SSOSummary;
+  /** Deployment label from YAAF_ENVIRONMENT, e.g. "production". */
+  environment?: string;
+}
+
+/** A pending invitation, as the invited person sees it. */
+export interface Invitation {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  orgName?: string;
+  role: Role;
+  invitedBy?: string;
+  createdAt: string;
+}
+
+export interface Member {
+  id: string;
+  tenantId: string;
+  email: string;
+  name?: string;
+  role: Role;
+  status: "active" | "invited";
+  source: "sso" | "invite" | "signup";
+  invitedBy?: string;
+  createdAt: string;
+  lastActiveAt?: string;
+}
+
+export interface APIKeyRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  prefix: string;
+  role: Role;
+  createdBy: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface UsagePoint {
+  bucket: string;
+  key: string;
+  runs: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface ChannelStatus {
+  channel: "web" | "slack" | "teams";
+  configured: boolean;
+  defaultAgentId?: string;
+  appId?: string;
+  apiBaseUrl?: string;
+  socketMode?: boolean;
+  requireRs256?: boolean;
+  openIdMetadataUrl?: string;
+  threads: number;
+  /** Slack channel or Teams channel/team ids linked to a specific agent. */
+  routes?: ChannelRoute[];
+}
+
+export interface ChannelRoute {
+  /** Slack channel id (C0123…) or Teams channel / team / conversation id. */
+  match: string;
+  agentId: string;
+  /** Optional display name, e.g. "#support". */
+  label?: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+}
+
+/** Raised for non-2xx responses; carries the HTTP status. */
+export class YaafApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly body?: unknown,
+  ) {
+    super(message);
+    this.name = "YaafApiError";
+  }
+}
+
+export interface CanonicalEvent {
+  id: string;
+  seq: number;
+  runId: string;
+  threadId: string;
+  agentId?: string;
+  harness?: string;
+  model?: string;
+  type: string;
+  timestamp: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface MemoryEntry {
+  id: string;
+  scope: string;
+  key: string;
+  value: string;
+  updatedAt: string;
+}
+
+export interface HealthInfo {
+  status: string;
+  driver: string;
+  clusters?: number;
+}
+
+export type ClusterTarget =
+  | "gke-gvisor"
+  | "kubernetes"
+  | "docker"
+  | "bedrock-agentcore"
+  | "vertex-agent-engine"
+  | "azure-foundry";
+
+export interface ClusterInfo {
+  id: string;
+  tenantId?: string;
+  name: string;
+  region: string;
+  driver: string;
+  provider?: string;
+  mode: "embedded" | "byoc" | "managed-cloud";
+  harnesses: string[];
+  /** Model providers this cluster has keys for. Absent when the cluster doesn't report them. */
+  providers?: string[];
+  status: "online" | "offline" | "provisioning" | "draining" | "error";
+  draining?: boolean;
+  namespace?: string;
+  endpoint?: string;
+  /** The engine behind a Vertex AI Agent Engine cluster. */
+  engine?: string;
+  /** yaaf created that engine, so removing the cluster deletes it. */
+  ownsEngine?: boolean;
+  deploymentId?: string;
+  labels?: Record<string, string>;
+  connectedAt: string;
+  lastSeenAt: string;
+}
+
+export interface DeployClusterRequest {
+  clusterId?: string;
+  name: string;
+  target: ClusterTarget;
+  mode: "guided" | "control-plane";
+  region: string;
+  namespace?: string;
+  controlPlaneUrl?: string;
+  imageTag?: string;
+  harnesses?: string[];
+  dryRun?: boolean;
+  kubeconfig?: string;
+  kubeContext?: string;
+  runtimeClass?: string;
+  endpoint?: string;
+  projectId?: string;
+  accountId?: string;
+  subscriptionId?: string;
+  resourceGroup?: string;
+  credentials?: string;
+  /** Vertex AI Agent Engine: create an engine from this workers image in Artifact Registry. */
+  engineImage?: string;
+  /** The service account agents on that new engine run as. */
+  serviceAccount?: string;
+  /** Vertex AI Agent Engine: use this engine, by resource name or ID, instead of creating one. */
+  engine?: string;
+}
+
+/** What an admin needs to know about the control plane to prepare Google Cloud for it. */
+export interface VertexSetup {
+  /** The control plane's own service account. Absent when it can't be detected. */
+  serviceAccount?: string;
+  projectId?: string;
+  /** Where agents on Agent Engine call back to. */
+  callbackUrl?: string;
+  callbackUrlReachable: boolean;
+}
+
+export interface DeploymentJob {
+  id: string;
+  tenantId?: string;
+  clusterId: string;
+  clusterName: string;
+  target: string;
+  mode: "guided" | "control-plane";
+  region: string;
+  namespace?: string;
+  driver: string;
+  dryRun?: boolean;
+  status: "pending" | "running" | "succeeded" | "failed";
+  logs: string[];
+  commands?: Record<string, string>;
+  error?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface DeployClusterResult {
+  cluster: ClusterInfo;
+  deployment: DeploymentJob;
+  joinToken?: string;
+}
+
+export interface OAuthProviderSummary {
+  name: string;
+  clientId: string;
+  authUrl: string;
+  tokenUrl: string;
+  scopes?: string[];
+}
+
+export interface OAuthProviderTemplate {
+  name: string;
+  displayName: string;
+  category: string;
+  authUrl: string;
+  tokenUrl: string;
+  defaultScopes: string[];
+  docsUrl: string;
+  notes?: string;
+}
+
+export interface ArtifactInfo {
+  name: string;
+  sizeBytes: number;
+  contentType: string;
+  source: string;
+  updatedAt: string;
+}
+
+export interface AgentSchedule {
+  id: string;
+  tenantId: string;
+  agentId: string;
+  name: string;
+  cronExpr: string;
+  prompt: string;
+  endUserId?: string;
+  environment?: string;
+  webhookUrl?: string;
+  enabled: boolean;
+  lastRunAt?: string;
+  nextRunAt: string;
+  lastJobId?: string;
+  createdAt: string;
+}
+
+export interface BackgroundJob {
+  id: string;
+  tenantId?: string;
+  agentId: string;
+  threadId: string;
+  endUserId: string;
+  prompt: string;
+  environment?: string;
+  webhookUrl?: string;
+  scheduleId?: string;
+  status: "queued" | "running" | "completed" | "dead_letter";
+  attempts: number;
+  maxAttempts: number;
+  runAfter: string;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserConnectionSummary {
+  endUserId: string;
+  provider: string;
+  scopes?: string[];
+  connectedAt: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  tenantId: string;
+  actor: string;
+  role: string;
+  action: string;
+  resourceId: string;
+  details?: Record<string, unknown>;
+}
+
+export interface UsageBreakdown {
+  runs: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface MeteringSummary {
+  totalRuns: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCostUsd: number;
+  byHarness: Record<string, UsageBreakdown>;
+  byAgent?: Record<string, UsageBreakdown>;
+  byModel?: Record<string, UsageBreakdown>;
+  byCluster?: Record<string, UsageBreakdown>;
+}
+
+/**
+ * "closed" means the stream ended for good, usually because the end-user
+ * token expired or was rejected: pass a fresh token to reconnect.
+ */
+export type ConnectionState = "connecting" | "open" | "reconnecting" | "closed";
+
+export interface AuthMe {
+  tenantId: string;
+  subject: string;
+  role: string;
+  authEnforced: boolean;
+}
+
+export class YaafClient {
+  constructor(
+    public readonly baseUrl: string,
+    /**
+     * Optional credential. An end-user JWT (from POST /v1/auth/end-user-token) is
+     * sent as `Authorization: Bearer`; an API key (servers, CI) as X-Yaaf-API-Key.
+     * Neither is ever put in a URL.
+     */
+    public readonly apiKey?: string,
+    /** Send cookies (Studio SSO sessions) on cross-origin requests. */
+    private readonly credentials: RequestCredentials = "same-origin",
+  ) {}
+
+  private workspace?: string;
+
+  /**
+   * Scope later requests to a workspace (sent as X-Yaaf-Workspace). Operators can pick
+   * any tenant; other principals can only pick their own. Pass undefined to clear.
+   */
+  setWorkspace(id: string | undefined): void {
+    this.workspace = id || undefined;
+  }
+
+  /** The workspace set with setWorkspace, if any. */
+  selectedWorkspace(): string | undefined {
+    return this.workspace;
+  }
+
+  private url(path: string): string {
+    return `${this.baseUrl.replace(/\/$/, "")}${path}`;
+  }
+
+  private authHeaders(): Record<string, string> {
+    if (!this.apiKey) return {};
+    // JWTs have exactly two dots; yaaf API keys never do.
+    if (isJwt(this.apiKey)) return { Authorization: `Bearer ${this.apiKey}` };
+    return { "X-Yaaf-API-Key": this.apiKey };
+  }
+
+  private headers(extra?: Record<string, string>): Record<string, string> {
+    return {
+      ...this.authHeaders(),
+      ...(this.workspace ? { "X-Yaaf-Workspace": this.workspace } : {}),
+      ...(extra ?? {}),
+    };
+  }
+
+  private async fetch(path: string, init?: RequestInit): Promise<Response> {
+    return fetch(this.url(path), {
+      credentials: this.credentials,
+      ...init,
+      headers: this.headers(init?.headers as Record<string, string> | undefined),
+    });
+  }
+
+  private async json<T>(path: string, method = "GET", body?: unknown, headers?: Record<string, string>): Promise<T> {
+    return this.check<T>(
+      await this.fetch(path, {
+        method,
+        headers: body !== undefined ? { "Content-Type": "application/json", ...headers } : headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      }),
+    );
+  }
+
+  /** Legacy principal summary (tenant, subject, role). Prefer getMe(). */
+  async getAuthMe(): Promise<AuthMe> {
+    return this.json<AuthMe>("/v1/auth/me");
+  }
+
+  private async check<T>(res: Response): Promise<T> {
+    if (!res.ok) {
+      const txt = await res.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(txt);
+      } catch {
+        parsed = undefined;
+      }
+      const msg = (parsed as { error?: string } | undefined)?.error || txt || `HTTP ${res.status}`;
+      throw new YaafApiError(msg, res.status, parsed);
+    }
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+
+  async getHealth(): Promise<HealthInfo> {
+    return this.json<HealthInfo>("/v1/healthz");
+  }
+
+  // ---------------------------------------------------------------- identity
+
+  /** Current principal, workspace and auth method. Throws YaafApiError(401) when sign-in is required. */
+  async getMe(): Promise<Me> {
+    return this.json<Me>("/v1/me");
+  }
+
+  async logout(): Promise<void> {
+    await this.json("/v1/auth/logout", "POST", {});
+  }
+
+  /** URL that starts an SSO sign-in and returns the browser to `returnTo`. */
+  ssoStartUrl(returnTo = "/"): string {
+    return this.url(`/v1/auth/sso/start?returnTo=${encodeURIComponent(returnTo)}`);
+  }
+
+  async getSSOConfig(): Promise<SSOConfig> {
+    return this.json<SSOConfig>("/v1/auth/sso");
+  }
+
+  async updateSSOConfig(cfg: Partial<SSOConfig>): Promise<SSOConfig> {
+    return this.json<SSOConfig>("/v1/auth/sso", "PUT", cfg);
+  }
+
+  async getWorkspace(): Promise<Workspace> {
+    return this.json<Workspace>("/v1/workspace");
+  }
+
+  async updateWorkspace(ws: Partial<Workspace>): Promise<Workspace> {
+    return this.json<Workspace>("/v1/workspace", "PUT", ws);
+  }
+
+  async listWorkspaces(): Promise<Array<{ id: string; orgId?: string; name: string; role: Role; current: boolean }>> {
+    const data = await this.json<{ workspaces: Array<{ id: string; orgId?: string; name: string; role: Role; current: boolean }> }>(
+      "/v1/workspaces",
+    );
+    return data.workspaces ?? [];
+  }
+
+  async createWorkspace(ws: {
+    name: string;
+    id?: string;
+    defaultHarness?: string;
+    defaultModel?: string;
+    retentionDays?: number;
+  }): Promise<Workspace> {
+    return this.json<Workspace>("/v1/workspaces", "POST", ws);
+  }
+
+  async deleteWorkspace(id: string): Promise<void> {
+    await this.json(`/v1/workspaces/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async listMembers(): Promise<Member[]> {
+    const data = await this.json<{ members: Member[] }>("/v1/members");
+    return data.members ?? [];
+  }
+
+  async inviteMember(email: string, role: Role, name = ""): Promise<Member> {
+    return this.json<Member>("/v1/members", "POST", { email, role, name });
+  }
+
+  async updateMemberRole(id: string, role: Role): Promise<Member> {
+    return this.json<Member>(`/v1/members/${encodeURIComponent(id)}`, "PATCH", { role });
+  }
+
+  async removeMember(id: string): Promise<void> {
+    await this.json(`/v1/members/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async listInvitations(): Promise<Invitation[]> {
+    const data = await this.json<{ invitations: Invitation[] }>("/v1/invitations");
+    return data.invitations ?? [];
+  }
+
+  async answerInvitation(id: string, answer: "accept" | "decline"): Promise<{ workspaceId: string; role: Role }> {
+    return this.json(`/v1/invitations/${encodeURIComponent(id)}/${answer}`, "POST");
+  }
+
+  async listAPIKeys(): Promise<APIKeyRecord[]> {
+    const data = await this.json<{ keys: APIKeyRecord[] }>("/v1/api-keys");
+    return data.keys ?? [];
+  }
+
+  /** Returns the key record and its secret, which is shown only once. */
+  async createAPIKey(name: string, role: Role): Promise<{ key: APIKeyRecord; secret: string }> {
+    return this.json<{ key: APIKeyRecord; secret: string }>("/v1/api-keys", "POST", { name, role });
+  }
+
+  async revokeAPIKey(id: string): Promise<void> {
+    await this.json(`/v1/api-keys/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  // ---------------------------------------------------------------- fleet, usage, audit, channels
+
+  async listClusters(): Promise<ClusterInfo[]> {
+    const data = await this.json<{ clusters: ClusterInfo[] }>("/v1/fleet/clusters");
+    return data.clusters ?? [];
+  }
+
+  async getMeteringSummary(): Promise<MeteringSummary> {
+    return this.json<MeteringSummary>("/v1/metering/summary");
+  }
+
+  async getUsageTimeseries(opts: {
+    groupBy?: "agent" | "harness" | "model" | "cluster";
+    bucket?: "minute" | "hour" | "day";
+    since?: string;
+    agentId?: string;
+  } = {}): Promise<UsagePoint[]> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v) q.set(k, String(v));
+    const data = await this.json<{ points: UsagePoint[] }>(`/v1/metering/timeseries?${q.toString()}`);
+    return data.points ?? [];
+  }
+
+  async listAudit(limit = 30): Promise<AuditEntry[]> {
+    return (await this.queryAudit({ limit })).items;
+  }
+
+  async queryAudit(opts: {
+    actor?: string;
+    action?: string;
+    resource?: string;
+    since?: string;
+    until?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<Page<AuditEntry>> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+    const data = await this.json<{ entries: AuditEntry[]; total?: number }>(`/v1/audit?${q.toString()}`);
+    return { items: data.entries ?? [], total: data.total ?? data.entries?.length ?? 0 };
+  }
+
+  /** URL that downloads the filtered audit log as CSV. */
+  auditCsvUrl(opts: { actor?: string; action?: string; resource?: string; since?: string; until?: string } = {}): string {
+    const q = new URLSearchParams({ format: "csv" });
+    for (const [k, v] of Object.entries(opts)) if (v) q.set(k, String(v));
+    return this.url(`/v1/audit?${q.toString()}`);
+  }
+
+  async listChannels(): Promise<ChannelStatus[]> {
+    const data = await this.json<{ channels: ChannelStatus[] }>("/v1/channels");
+    return data.channels ?? [];
+  }
+
+  /** Secrets may be left empty when editing a configured channel; the stored ones are kept. */
+  async configureSlack(cfg: {
+    signingSecret?: string;
+    botToken?: string;
+    appToken?: string;
+    socketMode?: boolean;
+    defaultAgentId: string;
+    apiBaseUrl?: string;
+    routes?: ChannelRoute[];
+  }): Promise<void> {
+    await this.json("/v1/channels/slack/config", "POST", cfg);
+  }
+
+  async configureTeams(cfg: {
+    appId: string;
+    appPassword?: string;
+    openIdMetadataUrl?: string;
+    requireRs256?: boolean;
+    defaultAgentId: string;
+    routes?: ChannelRoute[];
+  }): Promise<void> {
+    await this.json("/v1/channels/teams/config", "POST", cfg);
+  }
+
+  /** Replace the agent links on a configured Slack or Teams channel. */
+  async updateChannelRoutes(
+    channel: "slack" | "teams",
+    body: { defaultAgentId?: string; routes: ChannelRoute[] },
+  ): Promise<ChannelStatus> {
+    return this.json<ChannelStatus>(`/v1/channels/${encodeURIComponent(channel)}/routes`, "PUT", body);
+  }
+
+  // ---------------------------------------------------------------- agents
+
+  async listAgents(opts: { includeArchived?: boolean } = {}): Promise<AgentRecord[]> {
+    const data = await this.json<{ agents: AgentRecord[] }>(`/v1/agents${opts.includeArchived ? "?includeArchived=1" : ""}`);
+    return data.agents ?? [];
+  }
+
+  async getAgent(id: string): Promise<AgentRecord> {
+    return this.json<AgentRecord>(`/v1/agents/${encodeURIComponent(id)}`);
+  }
+
+  async createAgent(spec: AgentSpec): Promise<AgentRecord> {
+    return this.json<AgentRecord>("/v1/agents", "POST", spec);
+  }
+
+  /** Publishes a new immutable version, with an optional release note. */
+  async updateAgent(id: string, spec: AgentSpec, note = ""): Promise<AgentRecord> {
+    const q = note ? `?note=${encodeURIComponent(note)}` : "";
+    return this.json<AgentRecord>(`/v1/agents/${encodeURIComponent(id)}${q}`, "PUT", spec);
+  }
+
+  async promoteAgent(id: string, environment: string, version: number, note = ""): Promise<AgentRecord> {
+    return this.json<AgentRecord>(`/v1/agents/${encodeURIComponent(id)}/promote`, "POST", { environment, version, note });
+  }
+
+  async setAgentArchived(id: string, archived: boolean): Promise<AgentRecord> {
+    return this.json<AgentRecord>(`/v1/agents/${encodeURIComponent(id)}/archive`, "POST", { archived });
+  }
+
+  async deleteAgent(id: string): Promise<void> {
+    await this.json(`/v1/agents/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  // ---------------------------------------------------------------- threads & runs
+
+  async listThreads(): Promise<ThreadRecord[]> {
+    return (await this.queryThreads()).items;
+  }
+
+  async queryThreads(opts: {
+    agentId?: string;
+    endUserId?: string;
+    channel?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<Page<ThreadRecord>> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+    const data = await this.json<{ threads: ThreadRecord[]; total?: number }>(`/v1/threads?${q.toString()}`);
+    return { items: data.threads ?? [], total: data.total ?? data.threads?.length ?? 0 };
+  }
+
+  async getThread(id: string): Promise<ThreadRecord> {
+    return this.json<ThreadRecord>(`/v1/threads/${encodeURIComponent(id)}`);
+  }
+
+  async listThreadEvents(threadId: string, afterSeq = 0): Promise<CanonicalEvent[]> {
+    const data = await this.json<{ events: CanonicalEvent[] }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/events?afterSeq=${afterSeq}`,
+    );
+    return data.events ?? [];
+  }
+
+  async createThread(agentId: string, endUserId = "studio-user"): Promise<ThreadRecord> {
+    return this.json<ThreadRecord>("/v1/threads", "POST", { agentId, endUserId });
+  }
+
+  async queryRuns(opts: {
+    agentId?: string;
+    threadId?: string;
+    status?: string;
+    harness?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<Page<RunRecord>> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+    const data = await this.json<{ runs: RunRecord[]; total: number }>(`/v1/runs?${q.toString()}`);
+    return { items: data.runs ?? [], total: data.total ?? 0 };
+  }
+
+  async getRun(id: string): Promise<RunRecord> {
+    return this.json<RunRecord>(`/v1/runs/${encodeURIComponent(id)}`);
+  }
+
+  async listRunEvents(id: string): Promise<CanonicalEvent[]> {
+    const data = await this.json<{ events: CanonicalEvent[] }>(`/v1/runs/${encodeURIComponent(id)}/events`);
+    return data.events ?? [];
+  }
+
+  async sendMessage(
+    threadId: string,
+    content: string,
+    overrides?: { harness?: string; model?: string },
+  ): Promise<{ runId: string; harness: string; model: string }> {
+    return this.json<{ runId: string; harness: string; model: string }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/messages`,
+      "POST",
+      {
+        content,
+        ...(overrides?.harness ? { harness: overrides.harness } : {}),
+        ...(overrides?.model ? { model: overrides.model } : {}),
+      },
+    );
+  }
+
+  /** Start a background run. With an end-user token the run uses the token's environment. */
+  async createRun(
+    agentId: string,
+    prompt: string,
+    opts: { threadId?: string; endUserId?: string; environment?: "dev" | "prod" } = {},
+  ): Promise<RunRecord> {
+    return this.json<RunRecord>(`/v1/agents/${encodeURIComponent(agentId)}/runs`, "POST", { prompt, ...opts });
+  }
+
+  /** Run a test set against versions, environments, harnesses or models. Poll getEval until completed. */
+  async createEval(req: { agentId: string; name?: string; cases: EvalCase[]; targets?: EvalTarget[] }): Promise<EvalRecord> {
+    return this.json<EvalRecord>("/v1/evals", "POST", req);
+  }
+
+  async getEval(id: string): Promise<EvalRecord> {
+    return this.json<EvalRecord>(`/v1/evals/${encodeURIComponent(id)}`);
+  }
+
+  async listEvals(agentId = ""): Promise<EvalRecord[]> {
+    const q = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
+    const data = await this.json<{ evals: EvalRecord[] }>(`/v1/evals${q}`);
+    return data.evals ?? [];
+  }
+
+  /** The selected workspace's monthly budget (0 = none) and estimated spend this month. */
+  async getSpend(): Promise<{ tenantId: string; monthStart: string; monthlyBudgetUsd: number; spentThisMonthUsd: number }> {
+    return this.json("/v1/spend");
+  }
+
+  async listWebhooks(): Promise<Webhook[]> {
+    const data = await this.json<{ webhooks: Webhook[] }>("/v1/webhooks");
+    return data.webhooks ?? [];
+  }
+
+  /** Subscribe a URL. The signing secret is returned only here. */
+  async createWebhook(req: {
+    url: string;
+    events?: WebhookEventType[];
+    description?: string;
+    tenantId?: string;
+  }): Promise<{ webhook: Webhook; secret: string }> {
+    return this.json<{ webhook: Webhook; secret: string }>("/v1/webhooks", "POST", req);
+  }
+
+  async deleteWebhook(id: string): Promise<void> {
+    await this.json(`/v1/webhooks/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async testWebhook(id: string): Promise<{ delivered: boolean; status: number; error?: string }> {
+    return this.json(`/v1/webhooks/${encodeURIComponent(id)}/test`, "POST");
+  }
+
+  async resolveApproval(
+    runId: string,
+    callId: string,
+    approved: boolean,
+    reason = "",
+    editedArgs?: Record<string, unknown>,
+  ): Promise<void> {
+    const body: Record<string, unknown> = { approved, reason };
+    if (editedArgs !== undefined) body.editedArgs = editedArgs;
+    await this.json(`/v1/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(callId)}`, "POST", body);
+  }
+
+  async uploadAttachment(
+    threadId: string,
+    file: { name: string; contentType?: string; contentBase64?: string; content?: string },
+  ): Promise<ArtifactInfo> {
+    return this.json<ArtifactInfo>(`/v1/threads/${encodeURIComponent(threadId)}/attachments`, "POST", file);
+  }
+
+  async listArtifacts(threadId: string): Promise<ArtifactInfo[]> {
+    const data = await this.json<{ artifacts: ArtifactInfo[] }>(`/v1/threads/${encodeURIComponent(threadId)}/artifacts`);
+    return data.artifacts ?? [];
+  }
+
+  artifactUrl(threadId: string, name: string): string {
+    const encoded = name.split("/").map(encodeURIComponent).join("/");
+    return this.url(`/v1/threads/${encodeURIComponent(threadId)}/artifacts/${encoded}`);
+  }
+
+  async fetchArtifactText(threadId: string, name: string): Promise<string> {
+    const encoded = name.split("/").map(encodeURIComponent).join("/");
+    const res = await this.fetch(`/v1/threads/${encodeURIComponent(threadId)}/artifacts/${encoded}`);
+    if (!res.ok) throw new YaafApiError(`Failed to load artifact (${res.status})`, res.status);
+    return res.text();
+  }
+
+  /**
+   * Fetches an artifact with this client's credentials. Use it (with
+   * URL.createObjectURL) for <img> previews and downloads: a bare artifactUrl
+   * carries no API key or token and gets a 401 when auth is enforced.
+   */
+  async fetchArtifactBlob(threadId: string, name: string): Promise<Blob> {
+    const encoded = name.split("/").map(encodeURIComponent).join("/");
+    const res = await this.fetch(`/v1/threads/${encodeURIComponent(threadId)}/artifacts/${encoded}`);
+    if (!res.ok) throw new YaafApiError(`Failed to load artifact (${res.status})`, res.status);
+    return res.blob();
+  }
+
+  async listOAuthTemplates(): Promise<OAuthProviderTemplate[]> {
+    const data = await this.json<{ templates: OAuthProviderTemplate[] }>("/v1/oauth/templates");
+    return data.templates ?? [];
+  }
+
+  async listSchedules(agentId?: string): Promise<AgentSchedule[]> {
+    const q = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
+    const data = await this.json<{ schedules: AgentSchedule[] }>(`/v1/schedules${q}`);
+    return data.schedules ?? [];
+  }
+
+  async createSchedule(req: {
+    agentId: string;
+    name?: string;
+    cronExpr: string;
+    prompt: string;
+    endUserId?: string;
+    environment?: string;
+    webhookUrl?: string;
+    enabled?: boolean;
+  }): Promise<AgentSchedule> {
+    return this.json<AgentSchedule>("/v1/schedules", "POST", req);
+  }
+
+  async setScheduleEnabled(id: string, enabled: boolean): Promise<AgentSchedule> {
+    return this.json<AgentSchedule>(`/v1/schedules/${encodeURIComponent(id)}`, "PATCH", { enabled });
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    await this.json(`/v1/schedules/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async listJobs(): Promise<BackgroundJob[]> {
+    const data = await this.json<{ jobs: BackgroundJob[] }>("/v1/jobs");
+    return data.jobs ?? [];
+  }
+
+  async rotateVaultKey(req: {
+    keyVersion: string;
+  }): Promise<{ rotated: boolean; keyVersion: string; secretsRotated: number; tokensRotated: number; note?: string }> {
+    return this.json("/v1/vault/rotate", "POST", req);
+  }
+
+  async listMemory(scope = "", query = ""): Promise<MemoryEntry[]> {
+    const q = new URLSearchParams();
+    if (scope) q.set("scope", scope);
+    if (query) q.set("query", query);
+    const data = await this.json<{ entries: MemoryEntry[] }>(`/v1/memory?${q.toString()}`);
+    return data.entries ?? [];
+  }
+
+  // ---------------------------------------------------------------- OAuth, MCP & Governance
+
+  async listOAuthProviders(): Promise<OAuthProviderSummary[]> {
+    const data = await this.json<{ providers: OAuthProviderSummary[] }>("/v1/oauth/providers");
+    return data.providers ?? [];
+  }
+
+  async registerOAuthProvider(cfg: {
+    name: string;
+    clientId: string;
+    clientSecret?: string;
+    authUrl: string;
+    tokenUrl: string;
+    scopes?: string[];
+  }): Promise<void> {
+    await this.json("/v1/oauth/providers", "POST", cfg);
+  }
+
+  async deleteOAuthProvider(name: string): Promise<void> {
+    await this.json(`/v1/oauth/providers/${encodeURIComponent(name)}`, "DELETE");
+  }
+
+  async listMCPServers(): Promise<MCPServerRecord[]> {
+    const data = await this.json<{ servers: MCPServerRecord[] }>("/v1/mcp-servers");
+    return data.servers ?? [];
+  }
+
+  async createMCPServer(req: {
+    name: string;
+    description?: string;
+    url: string;
+    transport?: string;
+    auth: MCPServerSpec["auth"];
+    enabled?: boolean;
+    accessMode?: "opt-in" | "all";
+    allowedAgentIds?: string[];
+    discover?: boolean;
+  }): Promise<MCPServerRecord> {
+    return this.json<MCPServerRecord>("/v1/mcp-servers", "POST", req);
+  }
+
+  async updateMCPServer(id: string, patch: Partial<MCPServerRecord>): Promise<MCPServerRecord> {
+    return this.json<MCPServerRecord>(`/v1/mcp-servers/${encodeURIComponent(id)}`, "PUT", patch);
+  }
+
+  async grantMCPServerAccess(id: string, agentId: string): Promise<MCPServerRecord> {
+    return this.json<MCPServerRecord>(`/v1/mcp-servers/${encodeURIComponent(id)}/grant`, "POST", { agentId });
+  }
+
+  async deleteMCPServer(id: string): Promise<void> {
+    await this.json(`/v1/mcp-servers/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async discoverMCPServer(id: string): Promise<{
+    server: MCPServerRecord;
+    ok: boolean;
+    error?: string;
+    latencyMs: number;
+    tools: DiscoveredMCPTool[];
+  }> {
+    return this.json(`/v1/mcp-servers/${encodeURIComponent(id)}/discover`, "POST");
+  }
+
+  async testMCPServer(req: { url: string; auth: MCPServerSpec["auth"] }): Promise<{
+    ok: boolean;
+    error?: string;
+    latencyMs: number;
+    tools: DiscoveredMCPTool[];
+  }> {
+    return this.json("/v1/mcp-servers/test", "POST", req);
+  }
+
+  async getToolGovernance(): Promise<WorkspaceToolGovernance> {
+    return this.json<WorkspaceToolGovernance>("/v1/governance/tool-policies");
+  }
+
+  async updateToolGovernance(cfg: WorkspaceToolGovernance): Promise<WorkspaceToolGovernance> {
+    return this.json<WorkspaceToolGovernance>("/v1/governance/tool-policies", "PUT", cfg);
+  }
+
+  async simulateToolPolicy(req: {
+    toolName: string;
+    agentId?: string;
+    agentRules?: ToolPolicyRule[];
+  }): Promise<{ toolName: string; canonicalToolName: string; decision: ToolPolicyDecision }> {
+    return this.json("/v1/governance/tool-policies/simulate", "POST", req);
+  }
+
+  async listSecrets(): Promise<WorkspaceSecretSummary[]> {
+    const data = await this.json<{ secrets: WorkspaceSecretSummary[] }>("/v1/secrets");
+    return data.secrets ?? [];
+  }
+
+  async storeSecret(req: { name: string; value: string; description?: string }): Promise<void> {
+    await this.json("/v1/secrets", "POST", req);
+  }
+
+  async deleteSecret(name: string): Promise<void> {
+    await this.json(`/v1/secrets/${encodeURIComponent(name)}`, "DELETE");
+  }
+
+  /** Harnesses with their suggested models, defaults and readiness. */
+  async listModels(): Promise<HarnessCatalogEntry[]> {
+    const data = await this.json<{ harnesses?: HarnessCatalogEntry[] }>("/v1/models");
+    return data.harnesses ?? [];
+  }
+
+  async listModelProviders(): Promise<{ providers: ModelProviderConfig[]; zeroSecretProxy: boolean }> {
+    const data = await this.json<{ providers: ModelProviderConfig[]; zeroSecretProxy?: boolean }>("/v1/model-providers");
+    return { providers: data.providers ?? [], zeroSecretProxy: Boolean(data.zeroSecretProxy) };
+  }
+
+  async updateModelProvider(
+    provider: ModelProviderID,
+    patch: { enabled?: boolean; baseUrl?: string; defaultModel?: string; apiKey?: string; clearApiKey?: boolean },
+  ): Promise<ModelProviderConfig> {
+    return this.json<ModelProviderConfig>(`/v1/model-providers/${encodeURIComponent(provider)}`, "PUT", patch);
+  }
+
+  async testModelProvider(
+    provider: ModelProviderID,
+    override?: { baseUrl?: string; apiKey?: string },
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    latencyMs: number;
+    models: string[];
+    provider: ModelProviderConfig;
+  }> {
+    return this.json(`/v1/model-providers/${encodeURIComponent(provider)}/test`, "POST", override ?? {});
+  }
+
+  // ---------------------------------------------------------------- Fleet deployment & lifecycle
+
+  async deployCluster(req: DeployClusterRequest): Promise<DeployClusterResult> {
+    return this.json<DeployClusterResult>("/v1/fleet/clusters", "POST", req);
+  }
+
+  async drainCluster(id: string, draining: boolean): Promise<ClusterInfo> {
+    return this.json<ClusterInfo>(`/v1/fleet/clusters/${encodeURIComponent(id)}/drain`, "POST", { draining });
+  }
+
+  async rotateClusterToken(id: string): Promise<{ clusterId: string; joinToken: string }> {
+    return this.json(`/v1/fleet/clusters/${encodeURIComponent(id)}/rotate-token`, "POST");
+  }
+
+  async deleteCluster(id: string): Promise<void> {
+    await this.json(`/v1/fleet/clusters/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async getVertexSetup(): Promise<VertexSetup> {
+    return this.json<VertexSetup>("/v1/fleet/vertex-setup");
+  }
+
+  async listClusterDeployments(): Promise<DeploymentJob[]> {
+    const data = await this.json<{ deployments: DeploymentJob[] }>("/v1/fleet/deployments");
+    return data.deployments ?? [];
+  }
+
+  async getClusterDeployment(id: string): Promise<DeploymentJob> {
+    return this.json<DeploymentJob>(`/v1/fleet/deployments/${encodeURIComponent(id)}`);
+  }
+
+  async listUserConnections(userId: string): Promise<UserConnectionSummary[]> {
+    const data = await this.json<{ connections: UserConnectionSummary[] }>(
+      `/v1/users/${encodeURIComponent(userId)}/connections`,
+    );
+    return data.connections ?? [];
+  }
+
+  async disconnectUserConnection(userId: string, provider: string): Promise<void> {
+    await this.json(`/v1/users/${encodeURIComponent(userId)}/connections/${encodeURIComponent(provider)}`, "DELETE");
+  }
+
+  /**
+   * Follow a thread's events. Pass `afterSeq` to resume after the last event you
+   * already have (for example after swapping in a fresh token), so nothing is
+   * replayed. Returns a function that closes the stream.
+   *
+   * With a token or API key the stream is read with fetch, so the credential
+   * travels in a header like every other request. Without one (Studio, which
+   * signs in with a session cookie) it uses EventSource.
+   */
+  subscribeThread(
+    threadId: string,
+    onEvent: (ev: CanonicalEvent) => void,
+    onStatusChange?: (status: ConnectionState) => void,
+    opts: { afterSeq?: number } = {},
+  ): () => void {
+    const afterSeq = opts.afterSeq && opts.afterSeq > 0 ? Math.floor(opts.afterSeq) : 0;
+    const streamPath = (after: number) =>
+      `/v1/threads/${encodeURIComponent(threadId)}/stream${after > 0 ? `?afterSeq=${after}` : ""}`;
+    const dispatch = (type: string | undefined, data: string): CanonicalEvent | undefined => {
+      let ev: CanonicalEvent;
+      try {
+        ev = JSON.parse(data) as CanonicalEvent;
+      } catch {
+        return undefined; // ignore a malformed chunk
+      }
+      if (!STREAM_EVENT_TYPES.has(type || ev.type)) return undefined;
+      onEvent(ev);
+      return ev;
+    };
+    onStatusChange?.("connecting");
+    if (this.apiKey) {
+      return this.subscribeWithFetch(streamPath, afterSeq, dispatch, onStatusChange);
+    }
+
+    const es = new EventSource(this.url(streamPath(afterSeq)), {
+      withCredentials: this.credentials === "include",
+    });
+    es.onopen = () => onStatusChange?.("open");
+    // EventSource retries on its own (resuming with Last-Event-ID), except
+    // after an HTTP error such as a 401, when it closes for good.
+    es.onerror = () => onStatusChange?.(es.readyState === EventSource.CLOSED ? "closed" : "reconnecting");
+    const handler = (e: MessageEvent) => {
+      dispatch(e.type, String(e.data));
+    };
+    for (const t of STREAM_EVENT_TYPES) {
+      es.addEventListener(t, handler);
+    }
+    return () => es.close();
+  }
+
+  /** Server-sent events over fetch, so the stream can carry auth headers. */
+  private subscribeWithFetch(
+    streamPath: (afterSeq: number) => string,
+    afterSeq: number,
+    dispatch: (type: string | undefined, data: string) => CanonicalEvent | undefined,
+    onStatusChange?: (status: ConnectionState) => void,
+  ): () => void {
+    const ctrl = new AbortController();
+    let lastSeq = afterSeq;
+    let failures = 0;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const retry = () => {
+      if (stopped) return;
+      onStatusChange?.("reconnecting");
+      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
+      failures++;
+      timer = setTimeout(() => void connect(), delay);
+    };
+
+    const connect = async () => {
+      if (stopped) return;
+      let res: Response;
+      try {
+        res = await fetch(this.url(streamPath(lastSeq)), {
+          credentials: this.credentials,
+          cache: "no-store",
+          signal: ctrl.signal,
+          headers: this.headers({ Accept: "text/event-stream" }),
+        });
+      } catch {
+        retry();
+        return;
+      }
+      if (!res.ok || !res.body) {
+        // Like EventSource: a rejected request (expired token, no access) ends
+        // the stream for good. Server-side trouble is retried.
+        if (res.status >= 500 || res.status === 429) retry();
+        else if (!stopped) onStatusChange?.("closed");
+        return;
+      }
+      onStatusChange?.("open");
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let data: string[] = [];
+      let type: string | undefined;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          failures = 0;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split(/\r\n|\r|\n/);
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (line === "") {
+              if (data.length) {
+                const ev = dispatch(type, data.join("\n"));
+                if (ev && ev.seq > lastSeq) lastSeq = ev.seq;
+              }
+              data = [];
+              type = undefined;
+            } else if (line.startsWith("data:")) {
+              data.push(line.slice(line[5] === " " ? 6 : 5));
+            } else if (line.startsWith("event:")) {
+              type = line.slice(6).trim();
+            }
+            // Comments (": ping") and id: lines need nothing: seq is in the payload.
+          }
+        }
+      } catch {
+        // Network drop or abort: handled below.
+      }
+      retry();
+    };
+
+    void connect();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      ctrl.abort();
+    };
+  }
+}
+
+const STREAM_EVENT_TYPES = new Set([
+  "run.started",
+  "handoff.applied",
+  "message.delta",
+  "message.completed",
+  "reasoning.delta",
+  "tool.call.started",
+  "tool.call.result",
+  "interrupt.approval_required",
+  "interrupt.approval_resolved",
+  "interrupt.auth_required",
+  "interrupt.auth_resolved",
+  "policy.warning",
+  "policy.blocked",
+  "artifact.created",
+  "subagent.spawned",
+  "subagent.event",
+  "usage.metrics",
+  "run.completed",
+  "run.failed",
+]);
+
+function isJwt(v: string): boolean {
+  return v.split(".").length === 3;
+}

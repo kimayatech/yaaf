@@ -1,0 +1,2 @@
+# Installed by `make antigravity` and the container images.
+google-antigravity==0.1.24

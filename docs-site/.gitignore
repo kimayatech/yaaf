@@ -1,0 +1,4 @@
+.astro/
+dist/
+public/brand/
+src/content/docs/

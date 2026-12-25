@@ -1,0 +1,998 @@
+package vault
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+// EnvelopeCipher abstracts symmetric / Cloud KMS envelope encryption at rest.
+type EnvelopeCipher interface {
+	Encrypt(plaintext []byte) ([]byte, error)
+	Decrypt(ciphertext []byte) ([]byte, error)
+}
+
+// ProviderConfig defines an OAuth2 provider registered in the Control Plane.
+type ProviderConfig struct {
+	Name         string   `json:"name"`
+	ClientID     string   `json:"clientId"`
+	ClientSecret string   `json:"clientSecret"`
+	AuthURL      string   `json:"authUrl"`
+	TokenURL     string   `json:"tokenUrl"`
+	Scopes       []string `json:"scopes,omitempty"`
+}
+
+// TokenRecord is encrypted with AES-256-GCM before storage in the Vault.
+type TokenRecord struct {
+	AccessToken  string    `json:"accessToken"`
+	RefreshToken string    `json:"refreshToken,omitempty"`
+	TokenType    string    `json:"tokenType,omitempty"`
+	Scopes       []string  `json:"scopes,omitempty"`
+	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
+}
+
+// ConnectionSummary is the safe, non-secret metadata returned by APIs and Studio UI.
+type ConnectionSummary struct {
+	EndUserID   string    `json:"endUserId"`
+	Provider    string    `json:"provider"`
+	Scopes      []string  `json:"scopes,omitempty"`
+	ConnectedAt time.Time `json:"connectedAt"`
+}
+
+// WorkspaceSecretSummary is safe metadata for an encrypted workspace secret (never includes value).
+type WorkspaceSecretSummary struct {
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type encryptedSecret struct {
+	Ciphertext  []byte    `json:"ciphertext"`
+	Description string    `json:"description,omitempty"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type encryptedRecord struct {
+	Ciphertext  []byte    `json:"ciphertext"`
+	Scopes      []string  `json:"scopes,omitempty"`
+	ConnectedAt time.Time `json:"connectedAt"`
+}
+
+type pendingOAuthState struct {
+	State     string
+	RunID     string
+	EndUserID string
+	Provider  string
+	Scopes    []string
+	CreatedAt time.Time
+}
+
+// Vault provides AES-256-GCM (or Cloud KMS) encrypted end-user OAuth token storage,
+// automatic refresh on expiry, optional Postgres persistence, and OAuth2 flow orchestration.
+type Vault struct {
+	mu            sync.RWMutex
+	masterKey     [32]byte
+	customCipher  EnvelopeCipher
+	localKeys     *VersionedLocalCipher // boot-time keyring from YAAF_VAULT_KEYS; decrypts local-kms envelopes
+	db            *sql.DB
+	filePath      string // encrypted single-node persistence (AttachFile)
+	publicBaseURL string
+	providers     map[string]ProviderConfig
+	tokens        map[string]encryptedRecord // key: endUserID + "|" + provider
+	secrets       map[string]encryptedSecret // key: secretRef name
+	pendingStates map[string]pendingOAuthState
+	waiters       map[string][]chan struct{} // key: endUserID + "|" + provider
+	httpClient    *http.Client
+	devKey        bool // encrypting with the built-in development key
+}
+
+// devMasterSecret is the well-known key used when no secret is configured.
+const devMasterSecret = "yaaf-dev-vault-key-change-in-prod"
+
+func New(masterSecret, publicBaseURL string) *Vault {
+	devKey := masterSecret == "" || masterSecret == devMasterSecret
+	if masterSecret == "" {
+		masterSecret = devMasterSecret
+	}
+	key := sha256.Sum256([]byte(masterSecret))
+	return &Vault{
+		devKey:        devKey,
+		masterKey:     key,
+		publicBaseURL: strings.TrimRight(publicBaseURL, "/"),
+		providers:     make(map[string]ProviderConfig),
+		tokens:        make(map[string]encryptedRecord),
+		secrets:       make(map[string]encryptedSecret),
+		pendingStates: make(map[string]pendingOAuthState),
+		waiters:       make(map[string][]chan struct{}),
+		httpClient:    &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+func (v *Vault) SetPublicBaseURL(u string) {
+	v.mu.Lock()
+	v.publicBaseURL = strings.TrimRight(u, "/")
+	v.mu.Unlock()
+}
+
+func (v *Vault) SetCipher(c EnvelopeCipher) {
+	v.mu.Lock()
+	v.customCipher = c
+	v.mu.Unlock()
+}
+
+// UsesDevKey reports whether secrets are encrypted with the public
+// development key (no master secret and no KMS cipher configured).
+func (v *Vault) UsesDevKey() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.devKey && v.customCipher == nil
+}
+
+// AttachPostgres enables durable Postgres persistence on the oauth_connections table
+// and hydrates any previously encrypted records into memory.
+func (v *Vault) AttachPostgres(db *sql.DB) error {
+	v.mu.Lock()
+	v.db = db
+	v.mu.Unlock()
+	rows, err := db.Query(`SELECT end_user_id, provider, ciphertext, updated_at FROM oauth_connections`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for rows.Next() {
+		var uid, prov string
+		var ct []byte
+		var ts time.Time
+		if rows.Scan(&uid, &prov, &ct, &ts) == nil {
+			v.tokens[tokenKey(uid, prov)] = encryptedRecord{Ciphertext: ct, ConnectedAt: ts}
+		}
+	}
+	return v.loadSecretsFromPostgresLocked()
+}
+
+// RegisterProvider saves an OAuth provider, for every instance when Postgres is attached.
+func (v *Vault) RegisterProvider(cfg ProviderConfig) {
+	if v.database() != nil {
+		b, err := json.Marshal(cfg)
+		if err == nil {
+			err = v.StoreWorkspaceSecret(oauthProviderPrefix+cfg.Name, string(b), "OAuth provider "+cfg.Name)
+		}
+		if err == nil {
+			return
+		}
+		log.Printf("vault: OAuth provider %s is known to this instance only: %v", cfg.Name, err)
+	}
+	v.mu.Lock()
+	v.providers[cfg.Name] = cfg
+	v.mu.Unlock()
+}
+
+func (v *Vault) DeleteProvider(name string) bool {
+	stored := v.database() != nil && v.DeleteWorkspaceSecret(oauthProviderPrefix+name)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, ok := v.providers[name]; !ok {
+		return stored
+	}
+	delete(v.providers, name)
+	return true
+}
+
+// TenantSecretName namespaces a user-facing secret name for a tenant.
+// The default tenant keeps bare names for backwards compatibility.
+const (
+	tenantSecretPrefix = "__tenant:"
+	tenantSecretSep    = ":secret:"
+)
+
+func TenantSecretName(tenantID, name string) string {
+	tenantID = strings.TrimSpace(tenantID)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if tenantID == "" || tenantID == "default" {
+		return name
+	}
+	return tenantSecretPrefix + tenantID + tenantSecretSep + name
+}
+
+// StoreWorkspaceSecretForTenant encrypts a user-facing secret scoped to tenantID.
+func (v *Vault) StoreWorkspaceSecretForTenant(tenantID, name, value, description string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("secret name is required")
+	}
+	return v.StoreWorkspaceSecret(TenantSecretName(tenantID, name), value, description)
+}
+
+// GetWorkspaceSecretForTenant reads a user-facing secret scoped to tenantID.
+func (v *Vault) GetWorkspaceSecretForTenant(ctx context.Context, tenantID, name string) (string, bool, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false, nil
+	}
+	return v.GetWorkspaceSecret(ctx, TenantSecretName(tenantID, name))
+}
+
+// DeleteWorkspaceSecretForTenant deletes a user-facing secret scoped to tenantID.
+func (v *Vault) DeleteWorkspaceSecretForTenant(tenantID, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	return v.DeleteWorkspaceSecret(TenantSecretName(tenantID, name))
+}
+
+// ListWorkspaceSecretsForTenant returns safe metadata for a single tenant's user-facing secrets.
+func (v *Vault) ListWorkspaceSecretsForTenant(tenantID string) []WorkspaceSecretSummary {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" || tenantID == "default" {
+		return v.ListWorkspaceSecrets()
+	}
+	v.mu.RLock()
+	db := v.db
+	v.mu.RUnlock()
+	if db != nil {
+		if err := v.reloadSecretsFromPostgres(db); err != nil {
+			log.Printf("vault: listing secrets from postgres, using cached copies: %v", err)
+		}
+	}
+	prefix := tenantSecretPrefix + tenantID + tenantSecretSep
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	out := make([]WorkspaceSecretSummary, 0)
+	for name, rec := range v.secrets {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		out = append(out, WorkspaceSecretSummary{
+			Name:        strings.TrimPrefix(name, prefix),
+			Description: rec.Description,
+			UpdatedAt:   rec.UpdatedAt,
+		})
+	}
+	return out
+}
+
+// StoreWorkspaceSecret encrypts a workspace-level secret (e.g. MCP API key or cluster credential)
+// using AES-256-GCM / KMS EnvelopeCipher. Plaintext is never returned by ListWorkspaceSecrets.
+func (v *Vault) StoreWorkspaceSecret(name, value, description string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("secret name is required")
+	}
+	if value == "" {
+		return fmt.Errorf("secret value is required")
+	}
+	ct, err := v.encrypt([]byte(value))
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	desc := strings.TrimSpace(description)
+	v.mu.RLock()
+	db := v.db
+	v.mu.RUnlock()
+	// Durability order: with Postgres attached it is the system of record
+	// (shared by every replica), so it is written first and, once it has
+	// accepted the write, the secret is stored: memory takes the new value
+	// and a failing local file copy is only logged, since the next read
+	// goes to Postgres anyway. Rolling memory back at that point would make
+	// this replica disagree with Postgres and every other replica. Without
+	// Postgres the file is the only durable copy, so a failed file write
+	// reports the secret as not stored and memory is rolled back.
+	// DeleteWorkspaceSecret follows the same rule.
+	if db != nil {
+		if _, err := db.Exec(
+			`INSERT INTO workspace_secrets (name, ciphertext, description, updated_at) VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (name) DO UPDATE SET ciphertext=EXCLUDED.ciphertext, description=EXCLUDED.description, updated_at=EXCLUDED.updated_at`,
+			name, ct, desc, now,
+		); err != nil {
+			return fmt.Errorf("persist secret: %w", err)
+		}
+	}
+	v.mu.Lock()
+	prev, hadPrev := v.secrets[name]
+	v.secrets[name] = encryptedSecret{Ciphertext: ct, Description: desc, UpdatedAt: now}
+	err = v.persistFileLocked()
+	if err != nil && db != nil {
+		log.Printf("vault: secret %s stored in postgres; writing the local file copy failed: %v", name, err)
+		err = nil
+	}
+	if err != nil {
+		// Reported as not stored, so it must not be live in memory either.
+		if hadPrev {
+			v.secrets[name] = prev
+		} else {
+			delete(v.secrets, name)
+		}
+	}
+	v.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("persist secret: %w", err)
+	}
+	return nil
+}
+
+// CreateWorkspaceSecret stores a secret only if none with that name exists
+// and reports whether it did. With Postgres attached the check and the write
+// are one statement (INSERT ... ON CONFLICT DO NOTHING), so two replicas
+// racing to create the same name can't both succeed. Durability follows
+// StoreWorkspaceSecret.
+func (v *Vault) CreateWorkspaceSecret(name, value, description string) (bool, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false, fmt.Errorf("secret name is required")
+	}
+	if value == "" {
+		return false, fmt.Errorf("secret value is required")
+	}
+	ct, err := v.encrypt([]byte(value))
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	desc := strings.TrimSpace(description)
+	v.mu.RLock()
+	db := v.db
+	v.mu.RUnlock()
+	if db != nil {
+		res, err := db.Exec(
+			`INSERT INTO workspace_secrets (name, ciphertext, description, updated_at) VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (name) DO NOTHING`,
+			name, ct, desc, now,
+		)
+		if err != nil {
+			return false, fmt.Errorf("persist secret: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return false, fmt.Errorf("persist secret: %w", err)
+		} else if n == 0 {
+			return false, nil
+		}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, exists := v.secrets[name]; exists && db == nil {
+		return false, nil
+	}
+	v.secrets[name] = encryptedSecret{Ciphertext: ct, Description: desc, UpdatedAt: now}
+	if err := v.persistFileLocked(); err != nil {
+		if db != nil {
+			log.Printf("vault: secret %s stored in postgres; writing the local file copy failed: %v", name, err)
+			return true, nil
+		}
+		delete(v.secrets, name)
+		return false, fmt.Errorf("persist secret: %w", err)
+	}
+	return true, nil
+}
+
+// GetWorkspaceSecret returns a secret's plaintext. With Postgres attached it
+// reads through (so changes made on other replicas apply here), and if
+// Postgres can't be read it logs and serves the cached copy. Callers that
+// authorize with the secret should use GetWorkspaceSecretStrict instead.
+func (v *Vault) GetWorkspaceSecret(ctx context.Context, name string) (string, bool, error) {
+	return v.getWorkspaceSecret(ctx, name, false)
+}
+
+// GetWorkspaceSecretStrict is GetWorkspaceSecret without the cached
+// fallback: when Postgres is attached and can't be read it returns the error,
+// so a credential revoked on another replica is never accepted from a stale
+// cache.
+func (v *Vault) GetWorkspaceSecretStrict(ctx context.Context, name string) (string, bool, error) {
+	return v.getWorkspaceSecret(ctx, name, true)
+}
+
+func (v *Vault) getWorkspaceSecret(ctx context.Context, name string, strict bool) (string, bool, error) {
+	name = strings.TrimSpace(name)
+	v.mu.RLock()
+	rec, ok := v.secrets[name]
+	db := v.db
+	v.mu.RUnlock()
+	if db != nil {
+		// Postgres is shared by every replica: read through so a key saved,
+		// rotated or deleted on another replica takes effect here too.
+		var ct []byte
+		var desc string
+		var ts time.Time
+		err := db.QueryRowContext(ctx, `SELECT ciphertext, description, updated_at FROM workspace_secrets WHERE name=$1`, name).Scan(&ct, &desc, &ts)
+		switch {
+		case err == sql.ErrNoRows:
+			v.mu.Lock()
+			delete(v.secrets, name)
+			v.mu.Unlock()
+			return "", false, nil
+		case err == nil:
+			rec, ok = encryptedSecret{Ciphertext: ct, Description: desc, UpdatedAt: ts}, true
+			v.mu.Lock()
+			v.secrets[name] = rec
+			v.mu.Unlock()
+		default:
+			if strict {
+				return "", false, fmt.Errorf("read secret %s: %w", name, err)
+			}
+			log.Printf("vault: reading secret %s from postgres, using cached copy: %v", name, err)
+		}
+	}
+	if !ok {
+		return "", false, nil
+	}
+	plain, err := v.decrypt(rec.Ciphertext)
+	if err != nil {
+		return "", false, err
+	}
+	return string(plain), true, nil
+}
+
+// ListWorkspaceSecrets returns safe metadata (name, description, updatedAt)
+// without values. With Postgres attached it reloads from there first, so
+// secrets saved or deleted on another replica are listed correctly.
+func (v *Vault) ListWorkspaceSecrets() []WorkspaceSecretSummary {
+	v.mu.RLock()
+	db := v.db
+	v.mu.RUnlock()
+	if db != nil {
+		if err := v.reloadSecretsFromPostgres(db); err != nil {
+			log.Printf("vault: listing secrets from postgres, using cached copies: %v", err)
+		}
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	out := make([]WorkspaceSecretSummary, 0, len(v.secrets))
+	for name, rec := range v.secrets {
+		// Skip internal cluster & model-provider credential entries from user-facing secret list.
+		if strings.HasPrefix(name, "__") {
+			continue
+		}
+		out = append(out, WorkspaceSecretSummary{
+			Name:        name,
+			Description: rec.Description,
+			UpdatedAt:   rec.UpdatedAt,
+		})
+	}
+	return out
+}
+
+// WorkspaceSecretNames lists the stored secrets whose name starts with
+// prefix, internal ones included. With Postgres attached it reads from there,
+// and returns an error when it can't.
+func (v *Vault) WorkspaceSecretNames(prefix string) ([]string, error) {
+	v.mu.RLock()
+	db := v.db
+	v.mu.RUnlock()
+	if db != nil {
+		if err := v.reloadSecretsFromPostgres(db); err != nil {
+			return nil, err
+		}
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	var out []string
+	for name := range v.secrets {
+		if strings.HasPrefix(name, prefix) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// PublicBaseURL is the control plane's public address, without a trailing slash.
+func (v *Vault) PublicBaseURL() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.publicBaseURL
+}
+
+// DeleteWorkspaceSecret removes a secret and reports whether one was
+// deleted. It reports false, and keeps the secret, when the durable delete
+// fails, so a caller never believes a credential is gone while it is not.
+// Use RemoveWorkspaceSecret to tell "not found" from a failure.
+func (v *Vault) DeleteWorkspaceSecret(name string) bool {
+	deleted, err := v.RemoveWorkspaceSecret(name)
+	if err != nil {
+		log.Printf("vault: %v", err)
+		return false
+	}
+	return deleted
+}
+
+// RemoveWorkspaceSecret removes a secret, reporting whether one existed, or
+// an error (with the secret kept) when the durable delete fails. As in
+// StoreWorkspaceSecret, Postgres (when attached) is the system of record and
+// the local file only a copy: once Postgres has deleted the row the secret is
+// gone, even if rewriting the file fails.
+func (v *Vault) RemoveWorkspaceSecret(name string) (bool, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false, nil
+	}
+	v.mu.RLock()
+	db := v.db
+	v.mu.RUnlock()
+	deleted := false
+	if db != nil {
+		res, err := db.Exec(`DELETE FROM workspace_secrets WHERE name=$1`, name)
+		if err != nil {
+			return false, fmt.Errorf("deleting secret %s from postgres: %w", name, err)
+		}
+		n, _ := res.RowsAffected()
+		deleted = n > 0
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	prev, ok := v.secrets[name]
+	if !ok {
+		return deleted, nil
+	}
+	delete(v.secrets, name)
+	if err := v.persistFileLocked(); err != nil {
+		if db == nil {
+			v.secrets[name] = prev
+			return false, fmt.Errorf("persisting delete of %s: %w", name, err)
+		}
+		log.Printf("vault: secret %s deleted from postgres; rewriting the local file copy failed: %v", name, err)
+	}
+	// Another instance may have deleted the row first and left our copy behind.
+	return deleted || db == nil, nil
+}
+
+// PurgeTenant deletes everything stored for a customer workspace: its secrets, model
+// provider keys, cluster credentials, and its end users' connections. It stops at the
+// first failure, and is safe to run again.
+func (v *Vault) PurgeTenant(tenantID string) error {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" || tenantID == "default" || strings.Contains(tenantID, ":") {
+		return fmt.Errorf("cannot purge workspace %q", tenantID)
+	}
+	for _, prefix := range []string{tenantSecretPrefix + tenantID + ":", "__llm:" + tenantID + ":", "__cluster:" + tenantID + ":"} {
+		names, err := v.WorkspaceSecretNames(prefix)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if _, err := v.RemoveWorkspaceSecret(name); err != nil {
+				return err
+			}
+		}
+	}
+
+	userPrefix := "tenant:" + tenantID + ":user:"
+	if err := v.purgeStates(userPrefix); err != nil {
+		return fmt.Errorf("deleting pending sign-ins: %w", err)
+	}
+	v.mu.RLock()
+	db := v.db
+	v.mu.RUnlock()
+	if db != nil {
+		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE left(end_user_id, length($1::text)) = $1::text`, userPrefix); err != nil {
+			return fmt.Errorf("deleting connections: %w", err)
+		}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	removed := map[string]encryptedRecord{}
+	for k, rec := range v.tokens {
+		if strings.HasPrefix(k, userPrefix) {
+			removed[k] = rec
+			delete(v.tokens, k)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	if err := v.persistFileLocked(); err != nil {
+		if db == nil {
+			for k, rec := range removed {
+				v.tokens[k] = rec
+			}
+			return fmt.Errorf("persisting deleted connections: %w", err)
+		}
+		log.Printf("vault: connections deleted from postgres; rewriting the local file copy failed: %v", err)
+	}
+	return nil
+}
+
+func (v *Vault) ListProviders() []ProviderConfig {
+	names := map[string]bool{}
+	if v.database() != nil {
+		stored, err := v.WorkspaceSecretNames(oauthProviderPrefix)
+		if err != nil {
+			log.Printf("vault: listing OAuth providers: %v", err)
+		}
+		for _, n := range stored {
+			names[strings.TrimPrefix(n, oauthProviderPrefix)] = true
+		}
+	}
+	v.mu.RLock()
+	for n := range v.providers {
+		names[n] = true
+	}
+	v.mu.RUnlock()
+	out := make([]ProviderConfig, 0, len(names))
+	for n := range names {
+		p, ok := v.provider(context.Background(), n)
+		if !ok {
+			continue
+		}
+		redacted := p
+		redacted.ClientSecret = ""
+		out = append(out, redacted)
+	}
+	return out
+}
+
+// StoreToken encrypts the token record with AES-256-GCM/KMS, persists to Postgres if attached,
+// and notifies any paused agent runs.
+func (v *Vault) StoreToken(endUserID, provider string, rec TokenRecord) error {
+	plain, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	ct, err := v.encrypt(plain)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	k := tokenKey(endUserID, provider)
+	if db := v.database(); db != nil {
+		// Read back from Postgres on every use, so it must have the connection.
+		if _, err := db.Exec(
+			`INSERT INTO oauth_connections (end_user_id, provider, ciphertext, updated_at)
+			 VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (end_user_id, provider) DO UPDATE SET ciphertext=EXCLUDED.ciphertext, updated_at=EXCLUDED.updated_at`,
+			endUserID, provider, ct, now,
+		); err != nil {
+			return fmt.Errorf("persist connection: %w", err)
+		}
+	}
+	v.mu.Lock()
+	v.tokens[k] = encryptedRecord{
+		Ciphertext:  ct,
+		Scopes:      rec.Scopes,
+		ConnectedAt: now,
+	}
+	if err := v.persistFileLocked(); err != nil {
+		log.Printf("vault: persisting connection: %v", err)
+	}
+	v.mu.Unlock()
+	v.wakeWaiters(k)
+	return nil
+}
+
+// GetAccessToken implements mcpproxy.AuthBroker and automatically refreshes expired tokens
+// using the stored encrypted refresh_token when available.
+func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) (string, bool, error) {
+	enc, ok, err := v.connection(ctx, endUserID, provider)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	prov, hasProv := v.provider(ctx, provider)
+	plain, err := v.decrypt(enc.Ciphertext)
+	if err != nil {
+		return "", false, err
+	}
+	var rec TokenRecord
+	if err := json.Unmarshal(plain, &rec); err != nil {
+		return "", false, err
+	}
+
+	// Automatic OAuth2 token refresh if expired or within 60s of expiry!
+	if !rec.ExpiresAt.IsZero() && time.Now().UTC().After(rec.ExpiresAt.Add(-60*time.Second)) && rec.RefreshToken != "" && hasProv && prov.TokenURL != "" {
+		refreshed, err := v.refreshToken(ctx, prov, rec)
+		if err != nil {
+			return "", false, fmt.Errorf("oauth refresh failed for %s: %w", provider, err)
+		}
+		if err := v.StoreToken(endUserID, provider, refreshed); err != nil {
+			return "", false, err
+		}
+		return refreshed.AccessToken, true, nil
+	}
+
+	return rec.AccessToken, true, nil
+}
+
+func (v *Vault) refreshToken(ctx context.Context, prov ProviderConfig, cur TokenRecord) (TokenRecord, error) {
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", cur.RefreshToken)
+	form.Set("client_id", prov.ClientID)
+	form.Set("client_secret", prov.ClientSecret)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return TokenRecord{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := v.httpClient.Do(req)
+	if err != nil {
+		return TokenRecord{}, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return TokenRecord{}, fmt.Errorf("refresh endpoint returned %d: %s", resp.StatusCode, string(body))
+	}
+	var tr struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &tr); err != nil {
+		return TokenRecord{}, err
+	}
+	if tr.AccessToken == "" {
+		return TokenRecord{}, fmt.Errorf("empty refreshed access_token")
+	}
+	next := cur
+	next.AccessToken = tr.AccessToken
+	if tr.RefreshToken != "" {
+		next.RefreshToken = tr.RefreshToken
+	}
+	if tr.TokenType != "" {
+		next.TokenType = tr.TokenType
+	}
+	if tr.ExpiresIn > 0 {
+		next.ExpiresAt = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	} else {
+		next.ExpiresAt = time.Now().UTC().Add(1 * time.Hour)
+	}
+	return next, nil
+}
+
+// BeginConnectAuth implements mcpproxy.AuthBroker: creates a signed OAuth start URL
+// and returns a channel that closes as soon as the user finishes OAuth consent.
+func (v *Vault) BeginConnectAuth(ctx context.Context, runID, endUserID, provider string, scopes []string) (string, <-chan struct{}, error) {
+	if _, ok := v.provider(ctx, provider); !ok {
+		return "", nil, fmt.Errorf("oauth provider %q is not registered in Control Plane", provider)
+	}
+	state := randomHex(16)
+	if err := v.saveState(pendingOAuthState{
+		State:     state,
+		RunID:     runID,
+		EndUserID: endUserID,
+		Provider:  provider,
+		Scopes:    scopes,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		return "", nil, fmt.Errorf("saving the sign-in: %w", err)
+	}
+	k := tokenKey(endUserID, provider)
+	ch := make(chan struct{})
+	v.mu.Lock()
+	v.waiters[k] = append(v.waiters[k], ch)
+	base, shared := v.publicBaseURL, v.db != nil
+	v.mu.Unlock()
+	if shared {
+		go v.awaitConnection(ctx, endUserID, provider, ch)
+	}
+
+	connectURL := fmt.Sprintf("%s/v1/oauth/start?state=%s", base, url.QueryEscape(state))
+	return connectURL, ch, nil
+}
+
+// BuildAuthorizeRedirect resolves a state token into the provider's OAuth2 authorization URL.
+func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
+	st, err := v.loadState(context.Background(), state)
+	if err != nil {
+		return "", err
+	}
+	prov, ok := v.provider(context.Background(), st.Provider)
+	base := v.PublicBaseURL()
+	if !ok {
+		return "", fmt.Errorf("unknown oauth provider %q", st.Provider)
+	}
+
+	scopes := st.Scopes
+	if len(scopes) == 0 {
+		scopes = prov.Scopes
+	}
+	redirectURI := base + "/v1/oauth/callback"
+	q := url.Values{}
+	q.Set("response_type", "code")
+	q.Set("client_id", prov.ClientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("state", state)
+	if len(scopes) > 0 {
+		q.Set("scope", strings.Join(scopes, " "))
+	}
+	sep := "?"
+	if strings.Contains(prov.AuthURL, "?") {
+		sep = "&"
+	}
+	return prov.AuthURL + sep + q.Encode(), nil
+}
+
+// ExchangeCallback exchanges the OAuth2 authorization code at the provider's TokenURL,
+// encrypts the resulting token into the Vault, and wakes any waiting agent runs.
+func (v *Vault) ExchangeCallback(ctx context.Context, state, code string) (provider string, endUserID string, err error) {
+	st, err := v.takeState(ctx, state)
+	if err != nil {
+		return "", "", err
+	}
+	prov, ok := v.provider(ctx, st.Provider)
+	base := v.PublicBaseURL()
+	if !ok {
+		return "", "", fmt.Errorf("unknown oauth provider %q", st.Provider)
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("client_id", prov.ClientID)
+	form.Set("client_secret", prov.ClientSecret)
+	form.Set("redirect_uri", base+"/v1/oauth/callback")
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := v.httpClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("oauth token exchange failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("oauth token endpoint returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	var tokenResp struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int    `json:"expires_in"`
+		Scope        string `json:"scope"`
+	}
+	if err := json.Unmarshal(body, &tokenResp); err != nil {
+		return "", "", fmt.Errorf("decode oauth token response: %w", err)
+	}
+	if tokenResp.AccessToken == "" {
+		return "", "", fmt.Errorf("oauth provider returned empty access_token")
+	}
+
+	rec := TokenRecord{
+		AccessToken:  tokenResp.AccessToken,
+		RefreshToken: tokenResp.RefreshToken,
+		TokenType:    tokenResp.TokenType,
+		Scopes:       st.Scopes,
+	}
+	if tokenResp.ExpiresIn > 0 {
+		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
+	}
+	if err := v.StoreToken(st.EndUserID, st.Provider, rec); err != nil {
+		return "", "", err
+	}
+	return st.Provider, st.EndUserID, nil
+}
+
+func (v *Vault) ListConnections(endUserID string) []ConnectionSummary {
+	v.reloadConnections(endUserID)
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	prefix := endUserID + "|"
+	var out []ConnectionSummary
+	for k, enc := range v.tokens {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, ConnectionSummary{
+				EndUserID:   endUserID,
+				Provider:    strings.TrimPrefix(k, prefix),
+				Scopes:      enc.Scopes,
+				ConnectedAt: enc.ConnectedAt,
+			})
+		}
+	}
+	return out
+}
+
+func (v *Vault) DeleteConnection(endUserID, provider string) {
+	v.mu.Lock()
+	delete(v.tokens, tokenKey(endUserID, provider))
+	if err := v.persistFileLocked(); err != nil {
+		log.Printf("vault: persisting connection delete: %v", err)
+	}
+	db := v.db
+	v.mu.Unlock()
+	if db != nil {
+		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE end_user_id=$1 AND provider=$2`, endUserID, provider); err != nil {
+			log.Printf("vault: deleting a connection from postgres: %v", err)
+		}
+	}
+}
+
+// RawCiphertextForTest exposes encrypted bytes (never plaintext) for verifying encryption-at-rest.
+func (v *Vault) HasEncryptedRecord(endUserID, provider string) ([]byte, bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	rec, ok := v.tokens[tokenKey(endUserID, provider)]
+	if !ok {
+		return nil, false
+	}
+	cp := make([]byte, len(rec.Ciphertext))
+	copy(cp, rec.Ciphertext)
+	return cp, true
+}
+
+func (v *Vault) encrypt(plaintext []byte) ([]byte, error) {
+	v.mu.RLock()
+	cc := v.customCipher
+	v.mu.RUnlock()
+	if cc != nil {
+		return cc.Encrypt(plaintext)
+	}
+	block, err := aes.NewCipher(v.masterKey[:])
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return gcm.Seal(nonce, nonce, plaintext, nil), nil
+}
+
+func (v *Vault) decrypt(ciphertext []byte) ([]byte, error) {
+	v.mu.RLock()
+	cc, lk, mk := v.customCipher, v.localKeys, v.masterKey
+	v.mu.RUnlock()
+	return decryptChain(cc, lk, mk, ciphertext)
+}
+
+// decryptChain picks the key that sealed ciphertext: local-kms envelopes go to
+// the boot-time keyring, other envelopes to the active cipher, and raw
+// (pre-envelope) AES-GCM ciphertexts to the master key. This lets an existing
+// deployment turn on KMS, or restart after a rotation, without losing records
+// written under the previous key.
+func decryptChain(cc EnvelopeCipher, lk *VersionedLocalCipher, masterKey [32]byte, ciphertext []byte) ([]byte, error) {
+	env, isEnv, err := parseEnvelope(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	if !isEnv {
+		return aesGCMOpen(masterKey[:], ciphertext)
+	}
+	if env.Provider == "local-kms" && lk != nil {
+		if plain, err := lk.Decrypt(ciphertext); err == nil {
+			return plain, nil
+		}
+	}
+	if cc == nil {
+		return nil, fmt.Errorf("vault record is sealed by %s key %q, which is not configured", env.Provider, env.KeyID)
+	}
+	return cc.Decrypt(ciphertext)
+}
+
+func tokenKey(endUserID, provider string) string {
+	return endUserID + "|" + provider
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}

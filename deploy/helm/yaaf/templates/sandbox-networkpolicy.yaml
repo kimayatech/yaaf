@@ -1,0 +1,50 @@
+{{- $pe := .Values.sandbox.proxyEgress -}}
+{{- $pp := .Values.sandbox.proxyPorts -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: yaaf-sandbox-egress-isolation
+  namespace: {{ .Values.sandbox.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: agent-sandbox
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The agent plane's LLM and MCP proxies, on their fixed ports only. They
+    # run in the control-plane pods (embedded agent plane) or in BYOC
+    # data-plane pods (see sandbox.proxyPorts and sandbox.proxyEgress).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $pe.proxyNamespace }}
+          podSelector:
+            {{- toYaml $pe.podSelector | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: {{ required "sandbox.proxyPorts.llm is required" $pp.llm }}
+        - protocol: TCP
+          port: {{ required "sandbox.proxyPorts.mcp is required" $pp.mcp }}
+        {{- range $pe.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443

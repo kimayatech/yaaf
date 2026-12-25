@@ -1,0 +1,459 @@
+package fleetclient
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/dataplane"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+type Config struct {
+	ControlPlaneURL string
+	ClusterID       string
+	ClusterName     string
+	Region          string
+	ClusterToken    string
+	DataDir         string
+	RepoRoot        string
+	DriverMode      string
+	ProviderEnv     map[string]string
+	// Optional mutual TLS (mTLS) client credentials for BYOC VPC -> Control Plane tunnels.
+	TLSCertPath string
+	TLSKeyPath  string
+	TLSCAPath   string
+	TLSConfig   *tls.Config
+}
+
+type dispatchRunPayload struct {
+	RunID     string                   `json:"runId"`
+	ThreadID  string                   `json:"threadId"`
+	EndUserID string                   `json:"endUserId"`
+	Agent     spec.AgentSpec           `json:"agent"`
+	Prompt    string                   `json:"prompt"`
+	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
+}
+
+// Client runs an Apache 2.0 standalone BYOC Agent Plane that connects OUTBOUND-ONLY
+// to a remote Control Plane Fleet Manager (zero inbound ports required).
+type Client struct {
+	cfg        Config
+	dp         *dataplane.AgentPlane
+	httpClient *http.Client
+	streamHTTP *http.Client
+
+	mu   sync.Mutex
+	runs map[string]time.Time // runs received, by when, to run each only once
+}
+
+func New(cfg Config) (*Client, error) {
+	cfg.ControlPlaneURL = strings.TrimRight(cfg.ControlPlaneURL, "/")
+	if cfg.ClusterID == "" {
+		cfg.ClusterID = "byoc-default"
+	}
+	if cfg.ClusterName == "" {
+		cfg.ClusterName = cfg.ClusterID
+	}
+	if cfg.Region == "" {
+		cfg.Region = "us-east-1"
+	}
+	tlsCfg := cfg.TLSConfig
+	if tlsCfg == nil && (cfg.TLSCertPath != "" || cfg.TLSCAPath != "") {
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS13}
+		if cfg.TLSCertPath != "" && cfg.TLSKeyPath != "" {
+			cert, err := tls.LoadX509KeyPair(cfg.TLSCertPath, cfg.TLSKeyPath)
+			if err != nil {
+				return nil, fmt.Errorf("load client mTLS cert: %w", err)
+			}
+			tlsCfg.Certificates = []tls.Certificate{cert}
+		}
+		if cfg.TLSCAPath != "" {
+			caBytes, err := os.ReadFile(cfg.TLSCAPath)
+			if err != nil {
+				return nil, fmt.Errorf("read CA cert: %w", err)
+			}
+			pool := x509.NewCertPool()
+			pool.AppendCertsFromPEM(caBytes)
+			tlsCfg.RootCAs = pool
+		}
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if tlsCfg != nil {
+		transport.TLSClientConfig = tlsCfg
+	}
+
+	c := &Client{
+		cfg:        cfg,
+		runs:       map[string]time.Time{},
+		httpClient: &http.Client{Timeout: 30 * time.Second, Transport: transport},
+		streamHTTP: &http.Client{Timeout: 0, Transport: transport}, // long-lived SSE & HITL/OAuth waits
+	}
+
+	dp, err := dataplane.New(dataplane.Config{
+		DataDir:        cfg.DataDir,
+		RepoRoot:       cfg.RepoRoot,
+		DriverMode:     cfg.DriverMode,
+		ProviderEnv:    cfg.ProviderEnv,
+		MemoryStore:    c,
+		AuthBroker:     c,
+		ApprovalBroker: c,
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.dp = dp
+	return c, nil
+}
+
+func (c *Client) Close(ctx context.Context) error {
+	return c.dp.Close(ctx)
+}
+
+// Run connects outbound to the Control Plane Fleet stream and executes dispatched turns
+// until ctx is cancelled. Signals readyCh once the initial tunnel handshake succeeds.
+func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
+	q := url.Values{}
+	q.Set("name", c.cfg.ClusterName)
+	q.Set("region", c.cfg.Region)
+	q.Set("driver", c.dp.DriverName())
+	if ps, known := c.dp.ReadyProviders(ctx); known {
+		// Names only, never keys: Studio shows which models this cluster can run.
+		q.Set("providers", strings.Join(ps, ","))
+	}
+	streamURL := fmt.Sprintf("%s/v1/fleet/clusters/%s/stream?%s",
+		c.cfg.ControlPlaneURL, url.PathEscape(c.cfg.ClusterID), q.Encode())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+	if err != nil {
+		return err
+	}
+	if c.cfg.ClusterToken != "" {
+		req.Header.Set("X-Yaaf-Cluster-Token", c.cfg.ClusterToken)
+	}
+	resp, err := c.streamHTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("connect to control plane fleet: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("fleet stream rejected (%d): %s", resp.StatusCode, string(body))
+	}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	var eventName string
+	signaledReady := false
+
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "event: ") {
+			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+			continue
+		}
+		if strings.HasPrefix(line, "data: ") {
+			data := strings.TrimPrefix(line, "data: ")
+			if eventName == "connected" && !signaledReady && readyCh != nil {
+				signaledReady = true
+				close(readyCh)
+			}
+			if eventName == "dispatch_run" {
+				var cmd dispatchRunPayload
+				if err := json.Unmarshal([]byte(data), &cmd); err == nil && c.firstTime(cmd.RunID) {
+					go c.executeDispatchedRun(ctx, cmd)
+				}
+			}
+			eventName = ""
+		}
+	}
+	return sc.Err()
+}
+
+// firstTime reports whether a run is new. The control plane sends one again when it can't
+// tell whether it arrived.
+func (c *Client) firstTime(runID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, at := range c.runs {
+		if time.Since(at) > time.Hour {
+			delete(c.runs, id)
+		}
+	}
+	if _, seen := c.runs[runID]; seen {
+		return false
+	}
+	c.runs[runID] = time.Now()
+	return true
+}
+
+func (c *Client) executeDispatchedRun(ctx context.Context, cmd dispatchRunPayload) {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	err := c.dp.RunTurn(
+		runCtx,
+		cmd.RunID,
+		cmd.ThreadID,
+		cmd.EndUserID,
+		cmd.Agent,
+		cmd.Prompt,
+		cmd.Handoff,
+		func(ev protocol.CanonicalEvent) {
+			if runCtx.Err() != nil {
+				return
+			}
+			err := c.postRun(runCtx, cmd.RunID, "events", ev)
+			var refused *statusError
+			if errors.As(err, &refused) && refused.code == http.StatusGone {
+				log.Printf("run %s: the control plane has ended it; stopping", cmd.RunID)
+				cancel()
+			} else if err != nil && runCtx.Err() == nil {
+				log.Printf("run %s: an event was lost: %v", cmd.RunID, err)
+			}
+		},
+	)
+	donePayload := map[string]any{}
+	if err != nil {
+		donePayload["error"] = err.Error()
+	}
+	if err := c.postRun(context.Background(), cmd.RunID, "done", donePayload); err != nil && runCtx.Err() == nil {
+		log.Printf("run %s: reporting its end: %v", cmd.RunID, err)
+	}
+}
+
+// postRun reports something about a run, more than once if necessary.
+func (c *Client) postRun(ctx context.Context, runID, what string, payload any) error {
+	id := make([]byte, 12)
+	_, _ = rand.Read(id)
+	header := http.Header{"X-Yaaf-Event-Id": {hex.EncodeToString(id)}}
+	return c.retry(ctx, func() error {
+		return c.post(ctx, fmt.Sprintf("/v1/fleet/runs/%s/%s", runID, what), header, payload, nil)
+	})
+}
+
+// statusError is an answer other than 2xx.
+type statusError struct {
+	path string
+	code int
+	body string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("POST %s failed (%d): %s", e.path, e.code, e.body)
+}
+
+// retryFor is how long a request is repeated while the control plane, or the instance of
+// it that got the request, can't be reached.
+var retryFor = 30 * time.Second
+
+// temporary reports whether another try may work, perhaps on another instance.
+func temporary(err error) bool {
+	var refused *statusError
+	if !errors.As(err, &refused) {
+		return err != nil // no answer
+	}
+	return refused.code == http.StatusBadGateway || refused.code == http.StatusServiceUnavailable || refused.code == http.StatusGatewayTimeout
+}
+
+func (c *Client) retry(ctx context.Context, try func() error) error {
+	wait := 200 * time.Millisecond
+	failing := time.Now()
+	for {
+		started := time.Now()
+		err := try()
+		if err == nil || ctx.Err() != nil || !temporary(err) {
+			return err
+		}
+		if time.Since(started) > retryFor {
+			// It waited for a person when the connection broke: start counting now.
+			failing, wait = time.Now(), 200*time.Millisecond
+		}
+		if time.Since(failing) > retryFor {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, 3*time.Second)
+	}
+}
+
+// --- Remote mcpproxy.MemoryStore, AuthBroker, ApprovalBroker via Outbound HTTP ---
+
+func (c *Client) PutMemory(entry mcpproxy.MemoryEntry) error {
+	return c.postJSON(context.Background(), "/v1/fleet/broker/memory/put", entry, nil)
+}
+
+func (c *Client) SearchMemory(scope, query string) ([]mcpproxy.MemoryEntry, error) {
+	var out struct {
+		Entries []mcpproxy.MemoryEntry `json:"entries"`
+	}
+	err := c.postJSON(context.Background(), "/v1/fleet/broker/memory/search", map[string]any{
+		"scope": scope, "query": query,
+	}, &out)
+	return out.Entries, err
+}
+
+func (c *Client) GetAccessToken(ctx context.Context, endUserID, provider string) (string, bool, error) {
+	var out struct {
+		Token string `json:"token"`
+		Found bool   `json:"found"`
+	}
+	err := c.postJSON(ctx, "/v1/fleet/broker/auth/token", map[string]any{
+		"endUserId": endUserID, "provider": provider,
+	}, &out)
+	return out.Token, out.Found, err
+}
+
+func (c *Client) BeginConnectAuth(ctx context.Context, runID, endUserID, provider string, scopes []string) (string, <-chan struct{}, error) {
+	var resp *http.Response
+	err := c.retry(ctx, func() (err error) {
+		resp, err = c.send(ctx, c.streamHTTP, "/v1/fleet/broker/auth/begin", nil, map[string]any{
+			"runId": runID, "endUserId": endUserID, "provider": provider, "scopes": scopes,
+		})
+		return err
+	})
+	if err != nil {
+		return "", nil, err
+	}
+
+	br := bufio.NewReader(resp.Body)
+	firstLine, err := br.ReadBytes('\n')
+	if err != nil {
+		resp.Body.Close()
+		return "", nil, err
+	}
+	var first struct {
+		ConnectURL string `json:"connectUrl"`
+	}
+	if err := json.Unmarshal(firstLine, &first); err != nil {
+		resp.Body.Close()
+		return "", nil, err
+	}
+
+	waitCh := make(chan struct{})
+	go func() {
+		defer close(waitCh)
+		_, err := br.ReadBytes('\n')
+		resp.Body.Close()
+		if err != nil {
+			c.awaitConnection(ctx, endUserID, provider)
+		}
+	}()
+	return first.ConnectURL, waitCh, nil
+}
+
+// connectionPoll is how often awaitConnection asks.
+var connectionPoll = 2 * time.Second
+
+// awaitConnection waits for the user to finish signing in after the request that waited
+// for it broke, for example because its control-plane instance stopped.
+func (c *Client) awaitConnection(ctx context.Context, endUserID, provider string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(connectionPoll):
+		}
+		_, found, err := c.GetAccessToken(ctx, endUserID, provider)
+		if found || (err != nil && !temporary(err)) {
+			return
+		}
+	}
+}
+
+func (c *Client) RequestApproval(ctx context.Context, runID, callID, toolName string, args map[string]any) (bool, string, error) {
+	approved, reason, _, err := c.RequestApprovalWithEdits(ctx, runID, callID, toolName, args)
+	return approved, reason, err
+}
+
+// RequestApprovalWithEdits implements mcpproxy.EditedApprovalBroker, so a
+// human's edited tool arguments reach a BYOC data plane.
+func (c *Client) RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (bool, string, map[string]any, error) {
+	var out struct {
+		Approved   bool           `json:"approved"`
+		Reason     string         `json:"reason"`
+		EditedArgs map[string]any `json:"editedArgs"`
+	}
+	// The control plane keeps the question open for a while, so asking again after a
+	// broken connection gets the answer to the same one.
+	err := c.retry(ctx, func() error {
+		resp, err := c.send(ctx, c.streamHTTP, "/v1/fleet/broker/approval/request", nil, map[string]any{
+			"runId": runID, "callId": callID, "toolName": toolName, "args": args,
+		})
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		return json.NewDecoder(resp.Body).Decode(&out)
+	})
+	if err != nil {
+		return false, "", nil, fmt.Errorf("approval request: %w", err)
+	}
+	return out.Approved, out.Reason, out.EditedArgs, nil
+}
+
+// postJSON is for requests that can be repeated without harm.
+func (c *Client) postJSON(ctx context.Context, path string, payload any, out any) error {
+	return c.retry(ctx, func() error { return c.post(ctx, path, nil, payload, out) })
+}
+
+func (c *Client) post(ctx context.Context, path string, header http.Header, payload any, out any) error {
+	resp, err := c.send(ctx, c.httpClient, path, header, payload)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+// send posts payload. The caller closes the body of a 2xx answer; others are errors.
+func (c *Client) send(ctx context.Context, hc *http.Client, path string, header http.Header, payload any) (*http.Response, error) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ControlPlaneURL+path, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.ClusterToken != "" {
+		req.Header.Set("X-Yaaf-Cluster-Token", c.cfg.ClusterToken)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		return nil, &statusError{path, resp.StatusCode, string(raw)}
+	}
+	return resp, nil
+}

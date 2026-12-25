@@ -1,0 +1,347 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import Anthropic from "@anthropic-ai/sdk";
+import { query, type HookInput, type McpHttpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import {
+  WorkerEmitter,
+  YaafMCPClient,
+  buildSystemPrompt,
+  loadNativeState,
+  readStartRunCommand,
+  saveNativeState,
+  type StartRunCommand,
+} from "@yaaf-ai/worker-sdk";
+import { decideToolUse, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink } from "./confine.js";
+
+interface ClaudeNativeState {
+  sessionId?: string;
+  lastModel?: string;
+}
+
+/** Built-in Claude Code tools this agent may use, from its spec. */
+function claudeBuiltInTools(cmd: StartRunCommand): string[] {
+  const ws = cmd.agent.tools?.builtIn?.workspace;
+  if (!ws?.enabled) return [];
+  const tools = ["Read", "Glob", "Grep", "Write", "Edit"];
+  if (ws.bash) tools.push("Bash");
+  return tools;
+}
+
+/**
+ * Whether Claude Code still has this session's transcript. The data plane
+ * gives each thread its own Claude config dir, so a session recorded under
+ * an older layout (the host's ~/.claude) cannot resume; start fresh instead
+ * of failing the run.
+ */
+function sessionTranscriptExists(sessionId: string): boolean {
+  if (!/^[A-Za-z0-9-]+$/.test(sessionId)) return false;
+  const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || os.homedir(), ".claude");
+  const projects = path.join(configDir, "projects");
+  try {
+    return fs.readdirSync(projects).some((d) => fs.existsSync(path.join(projects, d, `${sessionId}.jsonl`)));
+  } catch {
+    return false;
+  }
+}
+
+function isLocalEndpoint(url?: string): boolean {
+  if (!url) return false;
+  return url.includes("127.0.0.1") || url.includes("localhost") || url.includes("host.docker.internal");
+}
+
+/** Display name for a tool: yaaf's MCP tools without the SDK's mcp__yaaf__ prefix. */
+function displayToolName(name: string): string {
+  return name.startsWith("mcp__yaaf__") ? name.slice("mcp__yaaf__".length) : name;
+}
+
+function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((c) => {
+        const b = c as Record<string, unknown>;
+        return b.type === "text" && typeof b.text === "string" ? b.text : "";
+      })
+      .join("");
+  }
+  return content == null ? "" : JSON.stringify(content);
+}
+
+function reportToolBlocks(m: Record<string, unknown>, toolNames: Map<string, string>, emitter: WorkerEmitter): void {
+  const message = m.message as Record<string, unknown> | undefined;
+  const content = message?.content;
+  if (!Array.isArray(content)) return;
+  for (const raw of content) {
+    const b = raw as Record<string, unknown>;
+    if (m.type === "assistant" && b.type === "tool_use" && typeof b.id === "string" && typeof b.name === "string") {
+      const name = displayToolName(b.name);
+      toolNames.set(b.id, name);
+      emitter.toolStarted(b.id, name, b.input ?? {});
+    } else if (m.type === "user" && b.type === "tool_result" && typeof b.tool_use_id === "string") {
+      const name = toolNames.get(b.tool_use_id) ?? "tool";
+      emitter.toolResult(b.tool_use_id, name, toolResultText(b.content), b.is_error === true);
+    }
+  }
+}
+
+async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitter): Promise<void> {
+  const nativeState = loadNativeState<ClaudeNativeState>(cmd.nativeStatePath);
+  const canResumeNative =
+    Boolean(nativeState?.sessionId) &&
+    (!cmd.handoff?.fromHarness || cmd.handoff.fromHarness === "claude-agent-sdk") &&
+    sessionTranscriptExists(nativeState?.sessionId ?? "");
+
+  const yaafMcp: McpHttpServerConfig = {
+    type: "http",
+    url: cmd.mcpProxyUrl,
+    headers: {
+      Authorization: `Bearer ${cmd.sessionToken}`,
+    },
+  };
+
+  const systemPrompt = buildSystemPrompt(cmd);
+  const specTools = claudeBuiltInTools(cmd);
+  if (specTools.length > 0 && !cmd.workspaceDir) {
+    // File tools are confined to the workspace; without one, fail closed.
+    throw new Error("workspace tools are enabled but this run has no workspace directory");
+  }
+  // Tools the policy blocks outright are never offered to the model.
+  const disallowedTools = staticallyBlockedTools(specTools, cmd.agent);
+  const builtInTools = specTools.filter((t) => !disallowedTools.includes(t));
+  // One policy event per tool call, though the hook and canUseTool both check it.
+  const reported = new Set<string>();
+  const emitOnce = (id: string | undefined): PolicyEventSink => (type, payload) => {
+    const key = `${type}:${id ?? ""}`;
+    if (id && reported.has(key)) return;
+    if (id) reported.add(key);
+    emitter.emit(type, payload);
+  };
+  const policyOpts = (id: string | undefined) => ({
+    enabledTools: builtInTools,
+    workspaceDir: cmd.workspaceDir,
+    agent: cmd.agent,
+    emit: emitOnce(id),
+  });
+  const stream = query({
+    prompt: cmd.prompt,
+    options: {
+      model: cmd.agent.runtime.model,
+      cwd: cmd.workspaceDir,
+      systemPrompt,
+      maxTurns: cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 15,
+      includePartialMessages: true,
+      // Isolation: read no settings files (user ~/.claude, project
+      // .claude/settings*.json in the workspace, which the agent can write)
+      // and no MCP config but the one passed here (.mcp.json is ignored).
+      // Otherwise a file written in one turn could add hooks, MCP servers or
+      // permission rules that run commands or skip canUseTool in the next.
+      settingSources: [],
+      strictMcpConfig: true,
+      // The end user's prompt is sent as is: no "@path" file expansion, which
+      // would read host files into context before any tool check runs.
+      verbatimPrompts: true,
+      // Built-in tools follow the agent spec: workspace file tools only when
+      // the workspace is enabled, Bash only when the spec opts in, and no
+      // web tools (they would bypass yaaf's MCP governance). Everything else
+      // reaches the model as mcp__yaaf__* tools, which the MCP proxy governs.
+      tools: builtInTools,
+      ...(disallowedTools.length > 0 ? { disallowedTools } : {}),
+      // Never bypassPermissions: only enabled tools run, and file tools stay
+      // inside the run's workspace, so a prompt-injected agent cannot read
+      // the host's files. Claude Code allows read-only calls (Read, Glob,
+      // Grep in the cwd, read-only Bash) without asking canUseTool, so the
+      // agent's tool policies and workspace confinement are enforced first
+      // in a PreToolUse hook, which runs for every call; a hook failure
+      // blocks the call. The hook sends allowed built-in calls on to
+      // canUseTool, which checks them again.
+      permissionMode: "default" as const,
+      hooks: {
+        PreToolUse: [
+          {
+            onFailure: "block" as const,
+            hooks: [
+              async (input: HookInput, toolUseID: string | undefined) => {
+                if (input.hook_event_name !== "PreToolUse") return {};
+                const raw = input.tool_input;
+                const toolInput = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+                return preToolUseDecision(input.tool_name, toolInput, policyOpts(toolUseID ?? input.tool_use_id));
+              },
+            ],
+          },
+        ],
+      },
+      // The agent's tool policies apply to built-in tools too, and file
+      // paths are rewritten to their canonical in-workspace form.
+      canUseTool: async (tool: string, input: Record<string, unknown>, options: { toolUseID?: string }) =>
+        decideToolUse(tool, input, policyOpts(options.toolUseID)),
+      mcpServers: {
+        yaaf: yaafMcp,
+      },
+      ...(canResumeNative && nativeState?.sessionId ? { resume: nativeState.sessionId } : {}),
+    },
+  });
+
+  let finalText = "";
+  let capturedSessionId = nativeState?.sessionId;
+  // Tool names by tool_use id, so results can be reported under the same name.
+  const toolNames = new Map<string, string>();
+
+  for await (const msg of stream) {
+    const m = msg as Record<string, unknown>;
+    if (typeof m.session_id === "string") {
+      capturedSessionId = m.session_id;
+    }
+    if (m.type === "assistant" || m.type === "user") {
+      // Complete assistant turns carry the tool calls Claude made; the user
+      // turns that follow carry their results. Report both, so runs on the
+      // Agent SDK show the same tool.call.* events as every other harness.
+      reportToolBlocks(m, toolNames, emitter);
+    } else if (m.type === "stream_event") {
+      const ev = m.event as Record<string, unknown> | undefined;
+      if (ev?.type === "content_block_delta") {
+        const delta = ev.delta as Record<string, unknown> | undefined;
+        if (delta?.type === "text_delta" && typeof delta.text === "string") {
+          finalText += delta.text;
+          emitter.delta(delta.text);
+        } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string") {
+          emitter.reasoning(delta.thinking);
+        }
+      }
+    } else if (m.type === "result") {
+      // An error result (bad key, quota, max turns) fails the run instead of
+      // standing in as the answer.
+      if (m.is_error === true) {
+        const errs = Array.isArray(m.errors) ? (m.errors as unknown[]).map(String).join("; ") : "";
+        throw new Error(
+          (typeof m.result === "string" && m.result) || errs || `Claude Code ended with ${String(m.subtype ?? "an error")}`,
+        );
+      }
+      if (typeof m.result === "string" && !finalText) {
+        finalText = m.result;
+        emitter.delta(finalText);
+      }
+      const usage = m.usage as Record<string, number> | undefined;
+      if (usage) {
+        emitter.usage(usage.input_tokens ?? 0, usage.output_tokens ?? 0);
+      }
+    }
+  }
+
+  saveNativeState(cmd.nativeStatePath, {
+    sessionId: capturedSessionId,
+    lastModel: cmd.agent.runtime.model,
+  });
+  emitter.completed(finalText);
+}
+
+/**
+ * Direct Anthropic Messages SDK streaming loop (used when targeting lightweight
+ * local Anthropic-compatible endpoints/simulators or YAAF_CLAUDE_MODE=messages).
+ */
+async function runWithAnthropicMessagesSDK(cmd: StartRunCommand, emitter: WorkerEmitter): Promise<void> {
+  const baseURL = cmd.agent.runtime.providerBaseUrl || process.env.ANTHROPIC_BASE_URL;
+  const apiKey = process.env.ANTHROPIC_API_KEY || "yaaf-local-sim-key";
+  const client = new Anthropic({ apiKey, baseURL });
+
+  const mcp = new YaafMCPClient(cmd.mcpProxyUrl, cmd.sessionToken);
+  await mcp.initialize();
+  const mcpTools = await mcp.listTools();
+
+  const anthropicTools: Anthropic.Messages.Tool[] = mcpTools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: (t.inputSchema as Anthropic.Messages.Tool.InputSchema) ?? {
+      type: "object",
+      properties: {},
+    },
+  }));
+
+  const systemPrompt = buildSystemPrompt(cmd);
+  const messages: Anthropic.Messages.MessageParam[] = [
+    { role: "user", content: cmd.prompt },
+  ];
+
+  const maxTurns = cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 15;
+  let finalText = "";
+  let totalIn = 0;
+  let totalOut = 0;
+
+  for (let turn = 0; turn < maxTurns; turn++) {
+    const stream = client.messages.stream({
+      model: cmd.agent.runtime.model,
+      max_tokens: 1024,
+      system: systemPrompt,
+      messages,
+      ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
+    });
+
+    stream.on("text", (delta) => {
+      finalText += delta;
+      emitter.delta(delta);
+    });
+
+    const msg = await stream.finalMessage();
+    totalIn += msg.usage?.input_tokens ?? 0;
+    totalOut += msg.usage?.output_tokens ?? 0;
+
+    const toolUses = msg.content.filter(
+      (b): b is Anthropic.Messages.ToolUseBlock => b.type === "tool_use",
+    );
+
+    if (toolUses.length === 0) {
+      if (!finalText) {
+        finalText = msg.content
+          .filter((b): b is Anthropic.Messages.TextBlock => b.type === "text")
+          .map((b) => b.text)
+          .join("");
+      }
+      break;
+    }
+
+    messages.push({ role: "assistant", content: msg.content });
+    const toolResults: Anthropic.Messages.ToolResultBlockParam[] = [];
+
+    for (const tu of toolUses) {
+      const args = (tu.input as Record<string, unknown>) ?? {};
+      emitter.toolStarted(tu.id, tu.name, args);
+      const result = await mcp.callTool(tu.name, args);
+      emitter.toolResult(tu.id, tu.name, result.text, result.isError);
+      toolResults.push({
+        type: "tool_result",
+        tool_use_id: tu.id,
+        content: result.text,
+        is_error: result.isError,
+      });
+    }
+
+    messages.push({ role: "user", content: toolResults });
+  }
+
+  emitter.usage(totalIn, totalOut);
+  saveNativeState(cmd.nativeStatePath, {
+    sessionId: `claude_${cmd.threadId}`,
+    lastModel: cmd.agent.runtime.model,
+  });
+  emitter.completed(finalText);
+}
+
+async function main(): Promise<void> {
+  const cmd = await readStartRunCommand();
+  const emitter = new WorkerEmitter(cmd);
+
+  try {
+    const baseURL = cmd.agent.runtime.providerBaseUrl || process.env.ANTHROPIC_BASE_URL;
+    const mode = process.env.YAAF_CLAUDE_MODE;
+    if (mode === "messages" || (mode !== "agent-sdk" && isLocalEndpoint(baseURL))) {
+      await runWithAnthropicMessagesSDK(cmd, emitter);
+    } else {
+      await runWithClaudeAgentSDK(cmd, emitter);
+    }
+  } catch (err) {
+    emitter.failed(err);
+    process.exitCode = 1;
+  }
+}
+
+void main();

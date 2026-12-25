@@ -1,0 +1,40 @@
+---
+import Page from "../layouts/Page.astro";
+import { REPO, VERSION, docs } from "../lib/site";
+const parts = [
+  ["Agent spec, worker protocol, workers", "Apache 2.0"],
+  ["Agent plane and runtime drivers", "Apache 2.0"],
+  ["yaaf CLI, Python client, @yaaf-ai/react", "Apache 2.0"],
+  ["Control plane and Studio", "Business Source License 1.1. Each version becomes Apache 2.0 four years after it is published."],
+];
+---
+<Page title="yaaf is open source" description="Which license covers each part of yaaf, what you may do with it and what alpha means.">
+  <section class="head on-color">
+    <h1>yaaf is open source, in one public repository</h1>
+    <p>The workers, agent plane, protocol, CLI and chat components are Apache 2.0. The control plane and Studio use the Business Source License: free to self-host in production, and each version becomes Apache 2.0 after four years.</p>
+    <div class="actions"><a class="button" href={REPO}>View on GitHub</a><a class="button plain" href={docs("/architecture/")}>How it fits together</a></div>
+  </section>
+  <section class="band">
+    <div class="intro"><h2>License for each part</h2></div>
+    <table class="cards">
+      <thead><tr><th>Part</th><th>License</th></tr></thead>
+      <tbody>{parts.map(([a, b]) => <tr><td>{a}</td><td>{b}</td></tr>)}</tbody>
+    </table>
+    <div class="prose">
+      <h2>What the Business Source License lets you do</h2>
+      <p>You can self-host the control plane and Studio in production, for your own business and for agents inside your own products. You can’t offer them to others as a hosted agent control plane that competes with the licensor’s service.</p>
+      <p>The licensor is Kimaya Technology Solutions OPC Pvt Ltd. This is a summary, and the <a href={`${REPO}/blob/main/LICENSING.md`}>license files</a> are the binding text.</p>
+      <h2 id="alpha">What alpha means here</h2>
+      <p>The current release is {VERSION}. The API, the agent spec and stored data may change between releases, so pin your version.</p>
+      <h2>How to help</h2>
+      <p>Bug reports and use cases are most useful right now. <a href={`${REPO}/issues`}>Open an issue</a> with what you tried and what you expected.</p>
+    </div>
+  </section>
+</Page>
+<style>
+  .head { background: var(--indigo); color: #fff; padding: clamp(56px, 8vw, 112px) var(--gutter); display: grid; gap: 20px; }
+  .head h1 { font-size: clamp(36px, 5vw, 60px); }
+  .head p { font-size: 20px; max-width: 58ch; color: #eceeff; }
+  .head .actions { margin-top: 8px; }
+  .intro { margin-bottom: 24px; }
+</style>

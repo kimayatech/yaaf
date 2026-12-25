@@ -1,0 +1,647 @@
+import { useRef } from "react";
+import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import type {
+  AgentRecord,
+  AgentSpec,
+  ChannelRoute,
+  DeployClusterRequest,
+  MCPServerRecord,
+  MCPServerSpec,
+  ModelProviderID,
+  Role,
+  RunRecord,
+  SSOConfig,
+  ToolPolicyRule,
+  Workspace,
+  WorkspaceToolGovernance,
+  WebhookEventType,
+  EvalCase,
+  EvalTarget,
+} from "@yaaf-ai/react";
+import { client, STUDIO_END_USER } from "./client";
+
+export const qk = {
+  me: ["me"] as const,
+  health: ["health"] as const,
+  agents: (archived = false) => ["agents", { archived }] as const,
+  agent: (id: string) => ["agent", id] as const,
+  threads: (f: object) => ["threads", f] as const,
+  thread: (id: string) => ["thread", id] as const,
+  threadEvents: (id: string) => ["thread-events", id] as const,
+  runs: (f: object) => ["runs", f] as const,
+  run: (id: string) => ["run", id] as const,
+  runEvents: (id: string) => ["run-events", id] as const,
+  audit: (f: object) => ["audit", f] as const,
+  usage: ["usage"] as const,
+  usageSeries: (f: object) => ["usage-series", f] as const,
+  clusters: ["clusters"] as const,
+  clusterDeployments: ["cluster-deployments"] as const,
+  clusterDeployment: (id: string) => ["cluster-deployment", id] as const,
+  mcpServers: ["mcp-servers"] as const,
+  toolGovernance: ["tool-governance"] as const,
+  secrets: ["secrets"] as const,
+  webhooks: ["webhooks"] as const,
+  evals: (agentId: string) => ["evals", agentId] as const,
+  eval: (id: string) => ["eval", id] as const,
+  modelProviders: ["model-providers"] as const,
+  models: ["models"] as const,
+  channels: ["channels"] as const,
+  providers: ["oauth-providers"] as const,
+  connections: ["connections", STUDIO_END_USER] as const,
+  memory: ["memory"] as const,
+  members: ["members"] as const,
+  apiKeys: ["api-keys"] as const,
+  workspace: ["workspace"] as const,
+  workspaces: ["workspaces"] as const,
+  sso: ["sso"] as const,
+  oauthTemplates: ["oauth-templates"] as const,
+  schedules: (agentId = "") => ["schedules", agentId] as const,
+  jobs: ["jobs"] as const,
+};
+
+export const activeSpecOf = (rec: AgentRecord): AgentSpec =>
+  rec.versions[String(rec.latestVersion)] ?? Object.values(rec.versions)[0];
+
+// ------------------------------------------------------------------ reads
+
+/** Current principal. `fresh` forces a network check on mount (the sign-in page must not trust cached data). */
+export const useMe = (opts: { fresh?: boolean } = {}) =>
+  useQuery({
+    queryKey: qk.me,
+    queryFn: () => client.getMe(),
+    retry: false,
+    staleTime: 60_000,
+    ...(opts.fresh ? { refetchOnMount: "always" as const } : {}),
+  });
+/** Control plane reachability: checked on load and window focus (no background polling so scale-to-zero deployments can idle). */
+export const useHealth = () =>
+  useQuery({ queryKey: qk.health, queryFn: () => client.getHealth(), refetchOnWindowFocus: true });
+export const useAgents = (includeArchived = false) =>
+  useQuery({ queryKey: qk.agents(includeArchived), queryFn: () => client.listAgents({ includeArchived }) });
+/** Polled so a version published by someone else shows up in an open workspace. */
+export const useAgent = (id: string) =>
+  useQuery({ queryKey: qk.agent(id), queryFn: () => client.getAgent(id), refetchInterval: 15_000 });
+
+export interface ThreadFilter {
+  agentId?: string;
+  channel?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+export const useThreads = (f: ThreadFilter = {}) =>
+  useQuery({ queryKey: qk.threads(f), queryFn: () => client.queryThreads(f), placeholderData: keepPreviousData });
+export const useThread = (id: string) =>
+  useQuery({ queryKey: qk.thread(id), queryFn: () => client.getThread(id), refetchInterval: 5_000 });
+export const useThreadEvents = (id: string) =>
+  useQuery({ queryKey: qk.threadEvents(id), queryFn: () => client.listThreadEvents(id), refetchInterval: 5_000 });
+
+export interface RunFilter {
+  agentId?: string;
+  threadId?: string;
+  status?: string;
+  harness?: string;
+  limit?: number;
+  offset?: number;
+}
+export const useRuns = (f: RunFilter = {}) =>
+  useQuery({ queryKey: qk.runs(f), queryFn: () => client.queryRuns(f), refetchInterval: 5_000, placeholderData: keepPreviousData });
+export const useRun = (id: string) =>
+  useQuery({
+    queryKey: qk.run(id),
+    queryFn: () => client.getRun(id),
+    refetchInterval: (q) => (q.state.data?.status === "running" ? 1_500 : false),
+  });
+const TERMINAL_EVENTS = new Set(["run.completed", "run.failed"]);
+/** How long to keep polling for trailing events after the run record says it finished. */
+const SETTLE_MS = 15_000;
+
+/**
+ * Run events. The run record can turn terminal before its last events (usage, run.completed)
+ * are readable, so keep polling after the status settles until a terminal event arrives, or
+ * give up after SETTLE_MS (older runs may never have one).
+ */
+export const useRunEvents = (id: string, status: RunRecord["status"] | undefined) => {
+  const settledAt = useRef<number | null>(null);
+  if (status && status !== "running" && settledAt.current === null) settledAt.current = Date.now();
+  if (status === "running") settledAt.current = null;
+  return useQuery({
+    queryKey: qk.runEvents(id),
+    queryFn: () => client.listRunEvents(id),
+    refetchInterval: (q) => {
+      if (!status || status === "running") return 1_500;
+      if ((q.state.data ?? []).some((e) => TERMINAL_EVENTS.has(e.type))) return false;
+      return settledAt.current !== null && Date.now() - settledAt.current < SETTLE_MS ? 1_500 : false;
+    },
+  });
+};
+
+export interface AuditFilter {
+  actor?: string;
+  /** Actor role. Sent as ?role=; servers that don't support it yet ignore it. */
+  role?: string;
+  action?: string;
+  resource?: string;
+  since?: string;
+  until?: string;
+  limit?: number;
+  offset?: number;
+}
+// client.queryAudit forwards every defined option as a query param, so extra filters (role)
+// reach the server even though its TypeScript signature predates them.
+type AuditQueryOpts = Parameters<typeof client.queryAudit>[0];
+export const useAudit = (f: AuditFilter, enabled = true) =>
+  useQuery({
+    queryKey: qk.audit(f),
+    queryFn: async () => {
+      const page = await client.queryAudit(f as AuditQueryOpts);
+      // Until every server filters by role, also filter the returned page client-side.
+      return f.role ? { ...page, items: page.items.filter((e) => e.role === f.role) } : page;
+    },
+    enabled,
+    placeholderData: keepPreviousData,
+  });
+
+export const useUsageSummary = () =>
+  useQuery({ queryKey: qk.usage, queryFn: () => client.getMeteringSummary(), refetchInterval: 15_000 });
+export const useUsageSeries = (f: { groupBy?: "agent" | "harness" | "model" | "cluster"; bucket?: "minute" | "hour" | "day"; since?: string; agentId?: string }) =>
+  useQuery({ queryKey: qk.usageSeries(f), queryFn: () => client.getUsageTimeseries(f), refetchInterval: 15_000 });
+
+export const useClusters = (enabled = true) =>
+  useQuery({ queryKey: qk.clusters, queryFn: () => client.listClusters(), refetchInterval: 10_000, enabled });
+export const useClusterDeployments = () =>
+  useQuery({ queryKey: qk.clusterDeployments, queryFn: () => client.listClusterDeployments(), refetchInterval: 5_000 });
+export const useVertexSetup = (enabled: boolean) =>
+  useQuery({ queryKey: ["vertex-setup"], queryFn: () => client.getVertexSetup(), enabled });
+export const useClusterDeployment = (id: string | null) =>
+  useQuery({
+    queryKey: qk.clusterDeployment(id ?? ""),
+    queryFn: () => client.getClusterDeployment(id!),
+    enabled: Boolean(id),
+    refetchInterval: (q) => (q.state.data?.status === "running" || q.state.data?.status === "pending" ? 1_500 : false),
+  });
+export const useMCPServers = () => useQuery({ queryKey: qk.mcpServers, queryFn: () => client.listMCPServers() });
+export const useToolGovernance = () => useQuery({ queryKey: qk.toolGovernance, queryFn: () => client.getToolGovernance() });
+export const useSecrets = (enabled = true) =>
+  useQuery({ queryKey: qk.secrets, queryFn: () => client.listSecrets(), enabled });
+/** Harnesses with suggested models, defaults and whether each can run now. */
+export const useModelCatalog = () => useQuery({ queryKey: qk.models, queryFn: () => client.listModels(), staleTime: 30_000 });
+export const useModelProviders = () =>
+  useQuery({ queryKey: qk.modelProviders, queryFn: () => client.listModelProviders() });
+export const useChannels = () => useQuery({ queryKey: qk.channels, queryFn: () => client.listChannels() });
+export const useOAuthProviders = () => useQuery({ queryKey: qk.providers, queryFn: () => client.listOAuthProviders() });
+export const useConnections = (enabled = true) =>
+  useQuery({ queryKey: qk.connections, queryFn: () => client.listUserConnections(STUDIO_END_USER), enabled });
+export const useMemory = () => useQuery({ queryKey: qk.memory, queryFn: () => client.listMemory() });
+export const useMembers = () => useQuery({ queryKey: qk.members, queryFn: () => client.listMembers() });
+export const useApiKeys = (enabled: boolean) => useQuery({ queryKey: qk.apiKeys, queryFn: () => client.listAPIKeys(), enabled });
+export const useWorkspace = () => useQuery({ queryKey: qk.workspace, queryFn: () => client.getWorkspace() });
+export const useWorkspaces = () => useQuery({ queryKey: qk.workspaces, queryFn: () => client.listWorkspaces(), staleTime: 60_000 });
+export const useSSOConfig = () => useQuery({ queryKey: qk.sso, queryFn: () => client.getSSOConfig() });
+
+// ------------------------------------------------------------------ writes
+
+function useInvalidate() {
+  const qc = useQueryClient();
+  return (...keys: readonly unknown[][]) => Promise.all(keys.map((k) => qc.invalidateQueries({ queryKey: k })));
+}
+
+function putAgent(qc: ReturnType<typeof useQueryClient>, rec: AgentRecord) {
+  qc.setQueryData(qk.agent(rec.id), rec);
+  void qc.invalidateQueries({ queryKey: ["agents"] });
+  void qc.invalidateQueries({ queryKey: ["audit"] });
+}
+
+export function useCreateAgent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (spec: AgentSpec) => client.createAgent(spec),
+    onSuccess: (rec) => putAgent(qc, rec),
+  });
+}
+
+export function usePublishVersion(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ spec, note }: { spec: AgentSpec; note: string }) => client.updateAgent(agentId, spec, note),
+    onSuccess: (rec) => putAgent(qc, rec),
+  });
+}
+
+export function usePromote(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ env, version, note }: { env: string; version: number; note: string }) =>
+      client.promoteAgent(agentId, env, version, note),
+    onSuccess: (rec) => putAgent(qc, rec),
+  });
+}
+
+export function useArchiveAgent(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (archived: boolean) => client.setAgentArchived(agentId, archived),
+    onSuccess: (rec) => putAgent(qc, rec),
+  });
+}
+
+export function useDeleteAgent() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (agentId: string) => client.deleteAgent(agentId),
+    onSuccess: () => inv(["agents"], ["audit"], ["threads"]),
+  });
+}
+
+export function useCreateThread() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ agentId, endUserId }: { agentId: string; endUserId?: string }) =>
+      client.createThread(agentId, endUserId ?? STUDIO_END_USER),
+    onSuccess: () => inv(["threads"]),
+  });
+}
+
+export function useInviteMember() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ email, role }: { email: string; role: Role }) => client.inviteMember(email, role),
+    onSuccess: () => inv(["members"], ["audit"]),
+  });
+}
+
+export function useAnswerInvitation() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, answer }: { id: string; answer: "accept" | "decline" }) => client.answerInvitation(id, answer),
+    onSettled: () => inv(["me"], ["workspaces"]),
+  });
+}
+
+export function useUpdateMemberRole() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, role }: { id: string; role: Role }) => client.updateMemberRole(id, role),
+    onSuccess: () => inv(["members"], ["audit"], ["me"]),
+  });
+}
+
+export function useRemoveMember() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.removeMember(id),
+    onSuccess: () => inv(["members"], ["audit"]),
+  });
+}
+
+export function useCreateApiKey() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ name, role }: { name: string; role: Role }) => client.createAPIKey(name, role),
+    onSuccess: () => inv(["api-keys"], ["audit"]),
+  });
+}
+
+export function useRevokeApiKey() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.revokeAPIKey(id),
+    onSuccess: () => inv(["api-keys"], ["audit"]),
+  });
+}
+
+export function useUpdateWorkspace() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (ws: Partial<Workspace>) => client.updateWorkspace(ws),
+    onSuccess: () => inv(["workspace"], ["workspaces"], ["me"], ["audit"], ["spend"]),
+  });
+}
+
+export function useCreateWorkspace() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (ws: { name: string; id?: string; defaultHarness?: string; defaultModel?: string; retentionDays?: number }) =>
+      client.createWorkspace(ws),
+    onSuccess: () => inv(["workspaces"], ["audit"]),
+  });
+}
+
+export function useDeleteWorkspace() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.deleteWorkspace(id),
+    onSuccess: () => inv(["workspaces"], ["workspace"], ["me"], ["audit"]),
+  });
+}
+
+export function useUpdateSSO() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (cfg: Partial<SSOConfig>) => client.updateSSOConfig(cfg),
+    onSuccess: () => inv(["sso"], ["me"], ["audit"]),
+  });
+}
+
+export function useDisconnectProvider() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (provider: string) => client.disconnectUserConnection(STUDIO_END_USER, provider),
+    onSuccess: () => inv(["connections"]),
+  });
+}
+
+export function useConfigureChannel() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (
+      a:
+        | {
+            channel: "slack";
+            signingSecret?: string;
+            botToken?: string;
+            appToken?: string;
+            socketMode?: boolean;
+            defaultAgentId: string;
+            apiBaseUrl?: string;
+          }
+        | {
+            channel: "teams";
+            appId: string;
+            appPassword?: string;
+            openIdMetadataUrl?: string;
+            requireRs256?: boolean;
+            defaultAgentId: string;
+          },
+    ) => {
+      if (a.channel === "slack") {
+        const { channel: _c, ...cfg } = a;
+        return client.configureSlack(cfg);
+      }
+      const { channel: _c, ...cfg } = a;
+      return client.configureTeams(cfg);
+    },
+    onSuccess: () => inv(["channels"]),
+  });
+}
+
+/** Link Slack channels or Teams channels/teams to specific agents. */
+export function useUpdateChannelRoutes() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (a: { channel: "slack" | "teams"; defaultAgentId?: string; routes: ChannelRoute[] }) =>
+      client.updateChannelRoutes(a.channel, { defaultAgentId: a.defaultAgentId, routes: a.routes }),
+    onSuccess: () => inv(["channels"]),
+  });
+}
+
+// ------------------------------------------------------------------ MCP, governance & secrets
+
+export function useCreateMCPServer() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: Parameters<typeof client.createMCPServer>[0]) => client.createMCPServer(req),
+    onSuccess: () => inv(["mcp-servers"], ["audit"]),
+  });
+}
+
+export function useUpdateMCPServer() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Partial<MCPServerRecord> }) => client.updateMCPServer(id, patch),
+    onSuccess: () => inv(["mcp-servers"], ["audit"]),
+  });
+}
+
+export function useGrantMCPServerAccess() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, agentId }: { id: string; agentId: string }) => client.grantMCPServerAccess(id, agentId),
+    onSuccess: () => inv(["mcp-servers"], ["audit"]),
+  });
+}
+
+export function useDeleteMCPServer() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.deleteMCPServer(id),
+    onSuccess: () => inv(["mcp-servers"], ["audit"]),
+  });
+}
+
+export function useDiscoverMCPServer() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.discoverMCPServer(id),
+    onSuccess: () => inv(["mcp-servers"], ["audit"]),
+  });
+}
+
+export function useTestMCPServer() {
+  return useMutation({
+    mutationFn: (req: { url: string; auth: MCPServerSpec["auth"] }) => client.testMCPServer(req),
+  });
+}
+
+export function useUpdateToolGovernance() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (cfg: WorkspaceToolGovernance) => client.updateToolGovernance(cfg),
+    onSuccess: () => inv(["tool-governance"], ["audit"]),
+  });
+}
+
+export function useSimulateToolPolicy() {
+  return useMutation({
+    mutationFn: (req: { toolName: string; agentId?: string; agentRules?: ToolPolicyRule[] }) => client.simulateToolPolicy(req),
+  });
+}
+
+export function useStoreSecret() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: { name: string; value: string; description?: string }) => client.storeSecret(req),
+    onSuccess: () => inv(["secrets"], ["audit"]),
+  });
+}
+
+export function useDeleteSecret() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (name: string) => client.deleteSecret(name),
+    onSuccess: () => inv(["secrets"], ["audit"]),
+  });
+}
+
+export function useUpdateModelProvider() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({
+      provider,
+      patch,
+    }: {
+      provider: ModelProviderID;
+      patch: { enabled?: boolean; baseUrl?: string; defaultModel?: string; apiKey?: string; clearApiKey?: boolean };
+    }) => client.updateModelProvider(provider, patch),
+    onSuccess: () => inv(["model-providers"], ["models"], ["audit"]),
+  });
+}
+
+export function useTestModelProvider() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ provider, override }: { provider: ModelProviderID; override?: { baseUrl?: string; apiKey?: string } }) =>
+      client.testModelProvider(provider, override),
+    onSuccess: () => inv(["model-providers"], ["models"]),
+  });
+}
+
+export function useRegisterOAuthProvider() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (cfg: Parameters<typeof client.registerOAuthProvider>[0]) => client.registerOAuthProvider(cfg),
+    onSuccess: () => inv(["oauth-providers"], ["audit"]),
+  });
+}
+
+export function useDeleteOAuthProvider() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (name: string) => client.deleteOAuthProvider(name),
+    onSuccess: () => inv(["oauth-providers"], ["audit"]),
+  });
+}
+
+// ------------------------------------------------------------------ Fleet deployment & lifecycle
+
+export function useDeployCluster() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: DeployClusterRequest) => client.deployCluster(req),
+    onSuccess: () => inv(["clusters"], ["cluster-deployments"], ["audit"]),
+  });
+}
+
+export function useDrainCluster() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, draining }: { id: string; draining: boolean }) => client.drainCluster(id, draining),
+    onSuccess: () => inv(["clusters"], ["audit"]),
+  });
+}
+
+export function useRotateClusterToken() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.rotateClusterToken(id),
+    onSuccess: () => inv(["audit"]),
+  });
+}
+
+export function useDeleteCluster() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.deleteCluster(id),
+    onSuccess: () => inv(["clusters"], ["cluster-deployments"], ["audit"]),
+  });
+}
+
+// ------------------------------------------------------------------ webhooks & evals
+
+export const useWebhooks = (enabled = true) => useQuery({ queryKey: qk.webhooks, queryFn: () => client.listWebhooks(), enabled });
+
+export function useCreateWebhook() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: { url: string; events?: WebhookEventType[]; description?: string }) => client.createWebhook(req),
+    onSuccess: () => inv(["webhooks"], ["audit"]),
+  });
+}
+
+export function useDeleteWebhook() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteWebhook(id), onSuccess: () => inv(["webhooks"], ["audit"]) });
+}
+
+export function useTestWebhook() {
+  return useMutation({ mutationFn: (id: string) => client.testWebhook(id) });
+}
+
+export const useEvals = (agentId = "") =>
+  useQuery({
+    queryKey: qk.evals(agentId),
+    queryFn: () => client.listEvals(agentId),
+    refetchInterval: (q) => ((q.state.data ?? []).some((e) => e.status === "running") ? 3000 : false),
+  });
+
+export const useEval = (id: string) =>
+  useQuery({
+    queryKey: qk.eval(id),
+    queryFn: () => client.getEval(id),
+    enabled: !!id,
+    refetchInterval: (q) => (q.state.data?.status === "running" ? 2000 : false),
+  });
+
+export function useCreateEval() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: { agentId: string; name?: string; cases: EvalCase[]; targets?: EvalTarget[] }) => client.createEval(req),
+    onSuccess: () => inv(["evals"], ["runs"], ["usage"]),
+  });
+}
+
+export const useSpend = () => useQuery({ queryKey: ["spend"], queryFn: () => client.getSpend(), refetchInterval: 30_000 });
+
+// ------------------------------------------------------------------ schedules, jobs, OAuth templates & vault rotation
+
+export const useOAuthTemplates = () =>
+  useQuery({
+    queryKey: qk.oauthTemplates,
+    queryFn: () => client.listOAuthTemplates(),
+    staleTime: 10 * 60_000,
+  });
+
+export const useSchedules = (agentId = "") =>
+  useQuery({
+    queryKey: qk.schedules(agentId),
+    queryFn: () => client.listSchedules(agentId || undefined),
+  });
+
+export function useCreateSchedule() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: Parameters<typeof client.createSchedule>[0]) => client.createSchedule(req),
+    onSuccess: () => inv(["schedules"], ["audit"]),
+  });
+}
+
+export function useToggleSchedule() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => client.setScheduleEnabled(id, enabled),
+    onSuccess: () => inv(["schedules"]),
+  });
+}
+
+export function useDeleteSchedule() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.deleteSchedule(id),
+    onSuccess: () => inv(["schedules"], ["audit"]),
+  });
+}
+
+export const useJobs = () =>
+  useQuery({
+    queryKey: qk.jobs,
+    queryFn: () => client.listJobs(),
+    refetchInterval: 10_000,
+  });
+
+export function useRotateVaultKey() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: { keyVersion: string }) => client.rotateVaultKey(req),
+    onSuccess: () => inv(["audit"]),
+  });
+}

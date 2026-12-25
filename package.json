@@ -1,0 +1,23 @@
+{
+  "name": "yaaf-monorepo",
+  "private": true,
+  "workspaces": [
+    "workers/worker-sdk",
+    "workers/worker-claude",
+    "workers/worker-openai",
+    "workers/worker-pi",
+    "ui-kit",
+    "studio",
+    "e2e/browser",
+    "examples/embed-quickstart"
+  ],
+  "scripts": {
+    "build:workers": "npm --workspace=@yaaf-ai/worker-sdk run build && npm --workspace=@yaaf-ai/worker-claude run build && npm --workspace=@yaaf-ai/worker-openai run build && npm --workspace=@yaaf-ai/worker-pi run build",
+    "build:ui": "npm --workspace=@yaaf-ai/react run build && npm --workspace=@yaaf-ai/studio run build",
+    "build": "npm run build:workers && npm run build:ui",
+    "dev:studio": "npm --workspace=@yaaf-ai/studio run dev",
+    "test:workers": "npm --workspace=@yaaf-ai/worker-claude run test",
+    "test:browser": "npm --workspace=@yaaf-ai/e2e-browser run test",
+    "build:examples": "npm --workspace=@yaaf-ai/example-embed-quickstart run build"
+  }
+}

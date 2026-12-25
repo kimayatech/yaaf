@@ -1,0 +1,1069 @@
+package mcpproxy
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/netguard"
+	"github.com/kimayatech/yaaf/runtime/workspace"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+// MemoryEntry represents a persisted structured/episodic memory item with optional vector embedding.
+type MemoryEntry struct {
+	ID        string    `json:"id"`
+	Scope     string    `json:"scope"` // user:<id> | thread:<id> | agent:<id>
+	Key       string    `json:"key"`
+	Value     string    `json:"value"`
+	Embedding []float32 `json:"embedding,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// MemoryStore persists cross-thread and cross-harness agent memories.
+type MemoryStore interface {
+	PutMemory(entry MemoryEntry) error
+	SearchMemory(scope, query string) ([]MemoryEntry, error)
+}
+
+// AuthBroker retrieves short-lived end-user OAuth tokens or blocks until OAuth completes.
+// The proxy passes end users as ScopedEndUser: two workspaces can have an end user with
+// the same id, and they are different people.
+type AuthBroker interface {
+	GetAccessToken(ctx context.Context, endUserID, provider string) (string, bool, error)
+	BeginConnectAuth(ctx context.Context, runID, endUserID, provider string, scopes []string) (connectURL string, waitCh <-chan struct{}, err error)
+}
+
+// SecretBroker retrieves workspace-level secrets (e.g. MCP API keys) strictly at the Go
+// Agent Plane boundary so raw credentials never enter the sandbox.
+type SecretBroker interface {
+	GetWorkspaceSecret(ctx context.Context, secretRef string) (string, bool, error)
+}
+
+// ApprovalBroker pauses a tool call until a human approves or rejects it.
+type ApprovalBroker interface {
+	RequestApproval(ctx context.Context, runID, callID, toolName string, args map[string]any) (approved bool, reason string, err error)
+}
+
+// EditedApprovalBroker is an optional extension to ApprovalBroker that lets humans
+// edit tool arguments before approving execution.
+type EditedApprovalBroker interface {
+	RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (approved bool, reason string, editedArgs map[string]any, err error)
+}
+
+// DelegationRequest invokes another agent in the same workspace as a subagent.
+type DelegationRequest struct {
+	ParentRunID    string
+	ParentThreadID string
+	ParentAgentID  string
+	TenantID       string
+	EndUserID      string
+	TargetAgentID  string
+	Prompt         string
+}
+
+// DelegationResult captures the completed subagent's output and run identifiers.
+type DelegationResult struct {
+	ChildRunID    string `json:"childRunId"`
+	ChildThreadID string `json:"childThreadId"`
+	TargetAgentID string `json:"targetAgentId"`
+	FinalText     string `json:"finalText"`
+}
+
+// DelegationBroker executes authorized subagent delegation requests from the MCP proxy.
+type DelegationBroker interface {
+	DelegateToAgent(ctx context.Context, req DelegationRequest) (DelegationResult, error)
+}
+
+// EventSink publishes canonical proxy-level events (auth/approval interrupts & resolutions).
+type EventSink func(ev protocol.CanonicalEvent)
+
+// SessionContext binds an ephemeral sandbox session token to a running agent turn.
+type SessionContext struct {
+	Token        string
+	RunID        string
+	ThreadID     string
+	EndUserID    string
+	Agent        spec.AgentSpec
+	WorkspaceDir string
+	Emit         EventSink
+}
+
+// Proxy is the Zero-Secret Credential & MCP Proxy at the Agent Plane boundary.
+// Sandboxed workers ONLY speak MCP to this proxy with a short-lived SessionToken;
+// long-lived OAuth refresh tokens and API secrets never enter the sandbox.
+type Proxy struct {
+	mu               sync.RWMutex
+	sessions         map[string]*SessionContext
+	memory           MemoryStore
+	authBroker       AuthBroker
+	secretBroker     SecretBroker
+	approvalBroker   ApprovalBroker
+	delegationBroker DelegationBroker
+	embedder         Embedder
+	// httpClient reaches catalog MCP servers, whose URLs an admin set up.
+	httpClient *http.Client
+	// customClient reaches agent-defined MCP servers: it dials only public
+	// addresses (unless the operator allows private ones), directly rather
+	// than through an environment proxy, so the check sees the real address.
+	customClient *http.Client
+	server       *http.Server
+	ln           net.Listener
+	addr         string
+}
+
+func New(memory MemoryStore, auth AuthBroker, approval ApprovalBroker) *Proxy {
+	var sb SecretBroker
+	if b, ok := auth.(SecretBroker); ok {
+		sb = b
+	}
+	p := &Proxy{
+		sessions:       make(map[string]*SessionContext),
+		memory:         memory,
+		authBroker:     auth,
+		secretBroker:   sb,
+		approvalBroker: approval,
+		embedder:       DefaultEmbedder(),
+		httpClient:     newMCPClient(false),
+		customClient:   newMCPClient(!allowPrivateCustomURLs()),
+	}
+	return p
+}
+
+// AllowPrivateMCPURLsEnv lets agent-defined MCP servers reach loopback and
+// private addresses. For local development and tests against simulators;
+// never set it where agent specs are not fully trusted.
+const AllowPrivateMCPURLsEnv = "YAAF_ALLOW_PRIVATE_MCP_URLS"
+
+func allowPrivateCustomURLs() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(AllowPrivateMCPURLsEnv)))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+var errPrivateMCP = errors.New("MCP server address is not public; agent-defined MCP servers may only reach public addresses")
+
+// newMCPClient builds the client for remote MCP calls. Neither client follows
+// redirects: Go would forward the server's bearer token to the redirect's
+// target, and a redirect could reach an address the guard refuses.
+func newMCPClient(publicOnly bool) *http.Client {
+	proxy := http.ProxyFromEnvironment
+	if publicOnly {
+		proxy = nil
+	}
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			Proxy:               proxy,
+			DialContext:         netguard.Dialer(15*time.Second, publicOnly, errPrivateMCP).DialContext,
+			TLSHandshakeTimeout: 10 * time.Second,
+			MaxIdleConns:        32,
+			IdleConnTimeout:     90 * time.Second,
+		},
+		CheckRedirect: netguard.NoRedirects,
+	}
+}
+
+// clientFor picks the client for one MCP server. For the default (operator)
+// tenant, catalog servers (srv.ID != "") use the operator httpClient while
+// ad-hoc servers use customClient. For all non-default tenants, every MCP
+// server uses customClient (public-only netguard unless YAAF_ALLOW_PRIVATE_MCP_URLS=1)
+// so a tenant cannot use a catalog entry to SSRF internal or loopback addresses.
+func (p *Proxy) clientFor(sc *SessionContext, srv spec.MCPServerSpec) *http.Client {
+	if sessionTenant(sc) == "default" && strings.TrimSpace(srv.ID) != "" {
+		return p.httpClient
+	}
+	return p.customClient
+}
+
+// SetSecretBroker attaches a workspace secret resolver for workspace-secret MCP auth.
+func (p *Proxy) SetSecretBroker(sb SecretBroker) {
+	p.mu.Lock()
+	p.secretBroker = sb
+	p.mu.Unlock()
+}
+
+// SetDelegationBroker attaches a multi-agent delegation handler for delegate_to_agent.
+func (p *Proxy) SetDelegationBroker(db DelegationBroker) {
+	p.mu.Lock()
+	p.delegationBroker = db
+	p.mu.Unlock()
+}
+
+// SetEmbedder overrides the embedding generator used for semantic memory writes.
+func (p *Proxy) SetEmbedder(e Embedder) {
+	p.mu.Lock()
+	p.embedder = e
+	p.mu.Unlock()
+}
+
+// Start binds the proxy on localhost (or listenAddr) and starts serving MCP Streamable HTTP.
+func (p *Proxy) Start(listenAddr string) (string, error) {
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:0"
+	}
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return "", err
+	}
+	p.ln = ln
+	p.addr = loopbackAddr(ln.Addr())
+	p.server = &http.Server{Handler: p.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		_ = p.server.Serve(ln)
+	}()
+	return "http://" + p.addr + "/mcp", nil
+}
+
+// Handler serves the proxy's route, /mcp. Every request needs the session
+// token of a run in progress.
+func (p *Proxy) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", p.handleMCP)
+	return mux
+}
+
+func (p *Proxy) URL() string {
+	return "http://" + p.addr + "/mcp"
+}
+
+func (p *Proxy) Close(ctx context.Context) error {
+	if p.server == nil {
+		return nil
+	}
+	err := p.server.Shutdown(ctx)
+	// Shutdown misses a listener that Serve hasn't registered yet, which would
+	// leave the port bound after Close returns. Closing it twice is harmless.
+	_ = p.ln.Close()
+	return err
+}
+
+// RegisterSession issues a random short-lived session token for one run.
+func (p *Proxy) RegisterSession(sc *SessionContext) string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	tok := "yaaf_sess_" + hex.EncodeToString(b)
+	sc.Token = tok
+	p.mu.Lock()
+	p.sessions[tok] = sc
+	p.mu.Unlock()
+	return tok
+}
+
+func (p *Proxy) UnregisterSession(token string) {
+	p.mu.Lock()
+	delete(p.sessions, token)
+	p.mu.Unlock()
+}
+
+// HasSession reports whether token belongs to a run on this proxy.
+func (p *Proxy) HasSession(token string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, ok := p.sessions[token]
+	return ok
+}
+
+// SessionToken is the session token a worker's request carries.
+func SessionToken(r *http.Request) string {
+	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	auth = strings.TrimSpace(auth)
+	if auth == "" {
+		auth = r.URL.Query().Get("token")
+	}
+	return auth
+}
+
+func (p *Proxy) getSession(r *http.Request) (*SessionContext, bool) {
+	p.mu.RLock()
+	sc, ok := p.sessions[SessionToken(r)]
+	p.mu.RUnlock()
+	return sc, ok
+}
+
+type jsonRPCReq struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type jsonRPCResp struct {
+	JSONRPC string      `json:"jsonrpc"`
+	ID      any         `json:"id"`
+	Result  any         `json:"result,omitempty"`
+	Error   *jsonRPCErr `json:"error,omitempty"`
+}
+
+type jsonRPCErr struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type mcpTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	sc, ok := p.getSession(r)
+	if !ok {
+		http.Error(w, "invalid session token", http.StatusUnauthorized)
+		return
+	}
+	var req jsonRPCReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxRequestBytes)).Decode(&req); err != nil {
+		writeRPC(w, jsonRPCResp{JSONRPC: "2.0", Error: &jsonRPCErr{Code: -32700, Message: "parse error"}})
+		return
+	}
+
+	switch req.Method {
+	case "initialize":
+		writeRPC(w, jsonRPCResp{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": "2025-03-26",
+				"capabilities": map[string]any{
+					"tools": map[string]any{},
+				},
+				"serverInfo": map[string]any{
+					"name":    "yaaf-mcp-proxy",
+					"version": "0.1.0",
+				},
+			},
+		})
+	case "notifications/initialized":
+		w.WriteHeader(http.StatusAccepted)
+	case "tools/list":
+		tools, err := p.listTools(r.Context(), sc)
+		if err != nil {
+			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: err.Error()}})
+			return
+		}
+		writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": tools}})
+	case "tools/call":
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32602, Message: "invalid params"}})
+			return
+		}
+		res, err := p.callTool(r.Context(), sc, params.Name, params.Arguments)
+		if err != nil {
+			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: err.Error()}})
+			return
+		}
+		writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Result: res})
+	default:
+		writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32601, Message: "method not found: " + req.Method}})
+	}
+}
+
+func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, error) {
+	tools := make([]mcpTool, 0)
+
+	if sc.Agent.Tools.BuiltIn.Memory {
+		tools = append(tools,
+			mcpTool{
+				Name:        "memory_store",
+				Description: "Store a persistent memory fact across threads and model harnesses.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"key":   map[string]any{"type": "string", "description": "Short key for this memory"},
+						"value": map[string]any{"type": "string", "description": "Fact or preference to remember"},
+					},
+					"required": []string{"key", "value"},
+				},
+			},
+			mcpTool{
+				Name:        "memory_search",
+				Description: "Search stored persistent memories for the current user.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{"type": "string", "description": "Search query (empty returns all)"},
+					},
+				},
+			},
+		)
+	}
+
+	if sc.Agent.Tools.BuiltIn.Workspace.Enabled {
+		tools = append(tools,
+			mcpTool{
+				Name:        "workspace_write_file",
+				Description: "Write a text file into the thread's persistent workspace.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path":    map[string]any{"type": "string"},
+						"content": map[string]any{"type": "string"},
+					},
+					"required": []string{"path", "content"},
+				},
+			},
+			mcpTool{
+				Name:        "workspace_read_file",
+				Description: "Read a text file from the thread's persistent workspace.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string"},
+					},
+					"required": []string{"path"},
+				},
+			},
+			mcpTool{
+				Name:        "workspace_list_files",
+				Description: "List files in the thread's persistent workspace.",
+				InputSchema: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+		)
+	}
+
+	if len(sc.Agent.Tools.BuiltIn.DelegateAgents) > 0 && p.delegationBroker != nil {
+		tools = append(tools, mcpTool{
+			Name:        "delegate_to_agent",
+			Description: fmt.Sprintf("Delegate a sub-task to another authorized agent in this workspace. Allowed targetAgentId values: %s", strings.Join(sc.Agent.Tools.BuiltIn.DelegateAgents, ", ")),
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"targetAgentId": map[string]any{"type": "string", "description": "ID of the target agent to invoke"},
+					"prompt":        map[string]any{"type": "string", "description": "Task or question to delegate"},
+				},
+				"required": []string{"targetAgentId", "prompt"},
+			},
+		})
+	}
+
+	// Discover tools from each configured external MCP server.
+	for _, srv := range sc.Agent.Tools.MCPServers {
+		var bearer string
+		if srv.Auth.Type == "workspace-secret" {
+			tok, err := p.resolveWorkspaceSecret(ctx, sessionTenant(sc), srv.Auth.SecretRef)
+			if errors.Is(err, errReservedSecretRef) {
+				// Never send a platform credential to an MCP server, not even to list tools.
+				return nil, fmt.Errorf("discover mcp %s: %w", srv.Name, err)
+			}
+			// Other lookup failures list tools without credentials; calls report the error.
+			bearer = tok
+		}
+		extTools, err := p.fetchRemoteTools(ctx, sc, srv, bearer)
+		if err != nil {
+			return nil, fmt.Errorf("discover mcp %s: %w", srv.Name, err)
+		}
+		for _, t := range extTools {
+			if ok, _ := spec.ServerAllowsTool(srv, t.Name); !ok {
+				continue
+			}
+			t.Name = srv.Name + "__" + t.Name
+			tools = append(tools, t)
+		}
+	}
+
+	return tools, nil
+}
+
+func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, args map[string]any) (map[string]any, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+
+	// Canonical colon form (e.g. "github:create_issue" or "workspace:write_file") for policy matching.
+	policyName := spec.CanonicalToolName(name)
+
+	// 1. Unified Governance & HITL Policy Gate (block / approve / warn / allow),
+	// enforced identically across all harnesses at the Go Agent Plane boundary.
+	decision := spec.EvaluateToolPolicy(policyName, nil, sc.Agent, sc.Agent.Policies.DefaultAction)
+	matchedPattern := ""
+	if decision.MatchedRule != nil {
+		matchedPattern = decision.MatchedRule.Pattern
+	}
+
+	switch decision.Action {
+	case spec.PolicyActionBlock:
+		if sc.Emit != nil {
+			sc.Emit(protocol.CanonicalEvent{
+				RunID:     sc.RunID,
+				ThreadID:  sc.ThreadID,
+				AgentID:   sc.Agent.Metadata.ID,
+				Harness:   sc.Agent.Runtime.Harness,
+				Model:     sc.Agent.Runtime.Model,
+				Type:      protocol.EventPolicyBlocked,
+				Timestamp: time.Now().UTC(),
+				Payload: map[string]any{
+					"toolName": policyName,
+					"action":   spec.PolicyActionBlock,
+					"pattern":  matchedPattern,
+					"source":   decision.Source,
+					"reason":   decision.Reason,
+					"args":     args,
+				},
+			})
+		}
+		return mcpTextResult(fmt.Sprintf("Tool execution blocked by policy: %s", decision.Reason), true), nil
+
+	case spec.PolicyActionWarn:
+		if sc.Emit != nil {
+			sc.Emit(protocol.CanonicalEvent{
+				RunID:     sc.RunID,
+				ThreadID:  sc.ThreadID,
+				AgentID:   sc.Agent.Metadata.ID,
+				Harness:   sc.Agent.Runtime.Harness,
+				Model:     sc.Agent.Runtime.Model,
+				Type:      protocol.EventPolicyWarning,
+				Timestamp: time.Now().UTC(),
+				Payload: map[string]any{
+					"toolName": policyName,
+					"action":   spec.PolicyActionWarn,
+					"pattern":  matchedPattern,
+					"source":   decision.Source,
+					"reason":   decision.Reason,
+					"args":     args,
+				},
+			})
+		}
+
+	case spec.PolicyActionApprove:
+		if p.approvalBroker == nil {
+			// Fail closed: without an approver the call can never be approved.
+			return mcpTextResult(fmt.Sprintf("Tool %s needs human approval, and no approver is configured on this agent plane.", policyName), true), nil
+		}
+		{
+			callID := randomID("appr")
+			reasonText := decision.Reason
+			if reasonText == "" {
+				reasonText = "Tool requires human-in-the-loop approval by agent policy"
+			}
+			if sc.Emit != nil {
+				sc.Emit(protocol.CanonicalEvent{
+					RunID:     sc.RunID,
+					ThreadID:  sc.ThreadID,
+					AgentID:   sc.Agent.Metadata.ID,
+					Harness:   sc.Agent.Runtime.Harness,
+					Model:     sc.Agent.Runtime.Model,
+					Type:      protocol.EventApprovalRequired,
+					Timestamp: time.Now().UTC(),
+					Payload: map[string]any{
+						"callId":   callID,
+						"toolName": policyName,
+						"args":     args,
+						"reason":   reasonText,
+						"pattern":  matchedPattern,
+						"source":   decision.Source,
+					},
+				})
+			}
+			var (
+				approved   bool
+				reason     string
+				editedArgs map[string]any
+				err        error
+			)
+			if eb, ok := p.approvalBroker.(EditedApprovalBroker); ok {
+				approved, reason, editedArgs, err = eb.RequestApprovalWithEdits(ctx, sc.RunID, callID, policyName, args)
+			} else {
+				approved, reason, err = p.approvalBroker.RequestApproval(ctx, sc.RunID, callID, policyName, args)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if approved && editedArgs != nil {
+				args = editedArgs
+			}
+			if sc.Emit != nil {
+				resolvedPayload := map[string]any{
+					"callId":   callID,
+					"toolName": policyName,
+					"approved": approved,
+					"reason":   reason,
+				}
+				if editedArgs != nil {
+					resolvedPayload["editedArgs"] = editedArgs
+				}
+				sc.Emit(protocol.CanonicalEvent{
+					RunID:     sc.RunID,
+					ThreadID:  sc.ThreadID,
+					AgentID:   sc.Agent.Metadata.ID,
+					Harness:   sc.Agent.Runtime.Harness,
+					Model:     sc.Agent.Runtime.Model,
+					Type:      protocol.EventApprovalResolved,
+					Timestamp: time.Now().UTC(),
+					Payload:   resolvedPayload,
+				})
+			}
+			if !approved {
+				return mcpTextResult(fmt.Sprintf("Tool execution rejected by user: %s", reason), true), nil
+			}
+		}
+	}
+
+	// 2. Built-in Memory and Workspace tools, only when the agent enables them.
+	switch name {
+	case "memory_store", "memory_search":
+		if !sc.Agent.Tools.BuiltIn.Memory {
+			return mcpTextResult("Memory tools are not enabled for this agent", true), nil
+		}
+	case "workspace_write_file", "workspace_read_file", "workspace_list_files":
+		if !sc.Agent.Tools.BuiltIn.Workspace.Enabled {
+			return mcpTextResult("Workspace tools are not enabled for this agent", true), nil
+		}
+	}
+	switch name {
+	case "memory_store":
+		key, _ := args["key"].(string)
+		val, _ := args["value"].(string)
+		if p.memory == nil {
+			return mcpTextResult("Memory store not configured", true), nil
+		}
+		var emb []float32
+		if p.embedder != nil {
+			if vec, err := p.embedder.Embed(ctx, key+" "+val); err == nil {
+				emb = vec
+			}
+		}
+		err := p.memory.PutMemory(MemoryEntry{
+			ID:        randomID("mem"),
+			Scope:     memoryScope(sc),
+			Key:       key,
+			Value:     val,
+			Embedding: emb,
+			UpdatedAt: time.Now().UTC(),
+		})
+		if err != nil {
+			return mcpTextResult("Failed to store memory: "+err.Error(), true), nil
+		}
+		return mcpTextResult(fmt.Sprintf("Stored memory %q = %q", key, val), false), nil
+
+	case "delegate_to_agent":
+		targetID, _ := args["targetAgentId"].(string)
+		prompt, _ := args["prompt"].(string)
+		targetID = strings.TrimSpace(targetID)
+		if p.delegationBroker == nil {
+			return mcpTextResult("Agent delegation is not enabled on this runtime", true), nil
+		}
+		allowed := false
+		for _, id := range sc.Agent.Tools.BuiltIn.DelegateAgents {
+			if strings.TrimSpace(id) == targetID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return mcpTextResult(fmt.Sprintf("Agent %q is not in tools.builtIn.delegateAgents allowlist", targetID), true), nil
+		}
+		if sc.Emit != nil {
+			sc.Emit(protocol.CanonicalEvent{
+				RunID:     sc.RunID,
+				ThreadID:  sc.ThreadID,
+				AgentID:   sc.Agent.Metadata.ID,
+				Harness:   sc.Agent.Runtime.Harness,
+				Model:     sc.Agent.Runtime.Model,
+				Type:      protocol.EventSubagentSpawned,
+				Timestamp: time.Now().UTC(),
+				Payload: map[string]any{
+					"targetAgentId": targetID,
+					"prompt":        prompt,
+				},
+			})
+		}
+		tenant := ""
+		if sc.Agent.Metadata.Labels != nil {
+			tenant = sc.Agent.Metadata.Labels["tenantId"]
+		}
+		res, err := p.delegationBroker.DelegateToAgent(ctx, DelegationRequest{
+			ParentRunID:    sc.RunID,
+			ParentThreadID: sc.ThreadID,
+			ParentAgentID:  sc.Agent.Metadata.ID,
+			TenantID:       tenant,
+			EndUserID:      sc.EndUserID,
+			TargetAgentID:  targetID,
+			Prompt:         prompt,
+		})
+		if err != nil {
+			return mcpTextResult("Delegation failed: "+err.Error(), true), nil
+		}
+		if sc.Emit != nil {
+			sc.Emit(protocol.CanonicalEvent{
+				RunID:     sc.RunID,
+				ThreadID:  sc.ThreadID,
+				AgentID:   sc.Agent.Metadata.ID,
+				Harness:   sc.Agent.Runtime.Harness,
+				Model:     sc.Agent.Runtime.Model,
+				Type:      protocol.EventSubagentEvent,
+				Timestamp: time.Now().UTC(),
+				Payload: map[string]any{
+					"targetAgentId": res.TargetAgentID,
+					"childRunId":    res.ChildRunID,
+					"childThreadId": res.ChildThreadID,
+					"finalText":     res.FinalText,
+				},
+			})
+		}
+		b, _ := json.Marshal(res)
+		return mcpTextResult(string(b), false), nil
+
+	case "memory_search":
+		query, _ := args["query"].(string)
+		if p.memory == nil {
+			return mcpTextResult("[]", false), nil
+		}
+		entries, err := p.memory.SearchMemory(memoryScope(sc), query)
+		if err != nil {
+			return mcpTextResult("Search error: "+err.Error(), true), nil
+		}
+		b, _ := json.Marshal(entries)
+		return mcpTextResult(string(b), false), nil
+
+	case "workspace_write_file":
+		rel, _ := args["path"].(string)
+		content, _ := args["content"].(string)
+		full, err := workspace.SafePath(sc.WorkspaceDir, rel)
+		if err != nil {
+			return mcpTextResult(err.Error(), true), nil
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return mcpTextResult(err.Error(), true), nil
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			return mcpTextResult(err.Error(), true), nil
+		}
+		if sc.Emit != nil {
+			sc.Emit(protocol.CanonicalEvent{
+				RunID:     sc.RunID,
+				ThreadID:  sc.ThreadID,
+				AgentID:   sc.Agent.Metadata.ID,
+				Harness:   sc.Agent.Runtime.Harness,
+				Model:     sc.Agent.Runtime.Model,
+				Type:      protocol.EventArtifactCreated,
+				Timestamp: time.Now().UTC(),
+				Payload: map[string]any{
+					"name":      rel,
+					"sizeBytes": len(content),
+				},
+			})
+		}
+		return mcpTextResult(fmt.Sprintf("Wrote %d bytes to %s", len(content), rel), false), nil
+
+	case "workspace_read_file":
+		rel, _ := args["path"].(string)
+		full, err := workspace.SafePath(sc.WorkspaceDir, rel)
+		if err != nil {
+			return mcpTextResult(err.Error(), true), nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return mcpTextResult("Read error: "+err.Error(), true), nil
+		}
+		return mcpTextResult(string(data), false), nil
+
+	case "workspace_list_files":
+		var files []string
+		_ = filepath.Walk(sc.WorkspaceDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(sc.WorkspaceDir, path)
+			if !strings.HasPrefix(rel, ".yaaf") {
+				files = append(files, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		b, _ := json.Marshal(files)
+		return mcpTextResult(string(b), false), nil
+	}
+
+	// 3. External MCP Server call with Zero-Secret End-User OAuth token injection!
+	parts := strings.SplitN(name, "__", 2)
+	if len(parts) != 2 {
+		return mcpTextResult("Unknown tool: "+name, true), nil
+	}
+	serverName, remoteToolName := parts[0], parts[1]
+	var target *spec.MCPServerSpec
+	for i := range sc.Agent.Tools.MCPServers {
+		if sc.Agent.Tools.MCPServers[i].Name == serverName {
+			target = &sc.Agent.Tools.MCPServers[i]
+			break
+		}
+	}
+	if target == nil {
+		return mcpTextResult("Unknown MCP server: "+serverName, true), nil
+	}
+
+	var bearerToken string
+	if target.Auth.Type == "end-user-oauth" {
+		if p.authBroker == nil {
+			return mcpTextResult("OAuth auth broker not configured", true), nil
+		}
+		tok, ok, err := p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider)
+		if err != nil {
+			return mcpTextResult("Auth lookup failed: "+err.Error(), true), nil
+		}
+		if !ok {
+			// Pause and request inline end-user Connect Auth!
+			connectURL, waitCh, err := p.authBroker.BeginConnectAuth(ctx, sc.RunID, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider, target.Auth.Scopes)
+			if err != nil {
+				return mcpTextResult("Failed to begin OAuth connect flow: "+err.Error(), true), nil
+			}
+			if sc.Emit != nil {
+				sc.Emit(protocol.CanonicalEvent{
+					RunID:     sc.RunID,
+					ThreadID:  sc.ThreadID,
+					AgentID:   sc.Agent.Metadata.ID,
+					Harness:   sc.Agent.Runtime.Harness,
+					Model:     sc.Agent.Runtime.Model,
+					Type:      protocol.EventAuthRequired,
+					Timestamp: time.Now().UTC(),
+					Payload: map[string]any{
+						"provider":   target.Auth.Provider,
+						"scopes":     target.Auth.Scopes,
+						"connectUrl": connectURL,
+						"toolName":   policyName,
+					},
+				})
+			}
+			select {
+			case <-waitCh:
+				tok, ok, err = p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider)
+				if err != nil || !ok {
+					return mcpTextResult("OAuth completed but token unavailable", true), nil
+				}
+				if sc.Emit != nil {
+					sc.Emit(protocol.CanonicalEvent{
+						RunID:     sc.RunID,
+						ThreadID:  sc.ThreadID,
+						AgentID:   sc.Agent.Metadata.ID,
+						Harness:   sc.Agent.Runtime.Harness,
+						Model:     sc.Agent.Runtime.Model,
+						Type:      protocol.EventAuthResolved,
+						Timestamp: time.Now().UTC(),
+						Payload: map[string]any{
+							"provider": target.Auth.Provider,
+						},
+					})
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		bearerToken = tok
+	} else if target.Auth.Type == "workspace-secret" {
+		tok, err := p.resolveWorkspaceSecret(ctx, sessionTenant(sc), target.Auth.SecretRef)
+		if err != nil {
+			return mcpTextResult(err.Error(), true), nil
+		}
+		bearerToken = tok
+	}
+
+	return p.callRemoteTool(ctx, sc, *target, remoteToolName, args, bearerToken)
+}
+
+// MaxRequestBytes bounds one JSON-RPC request from a worker.
+const MaxRequestBytes = 4 << 20
+
+// errReservedSecretRef marks a secretRef that names a platform credential
+// (__llm:*, __webhook:*, __fleet:*, __cluster:*), which no MCP server may get.
+var errReservedSecretRef = errors.New("MCP server secretRef is reserved for platform credentials")
+
+func sessionTenant(sc *SessionContext) string {
+	if sc != nil && sc.Agent.Metadata.Labels != nil {
+		if t := strings.TrimSpace(sc.Agent.Metadata.Labels["tenantId"]); t != "" {
+			return t
+		}
+	}
+	return "default"
+}
+
+// ScopedEndUser names an end user across workspaces. End users of the default workspace
+// keep their plain id, which is how connections were stored before workspaces existed;
+// others become "tenant:<tenant>:user:<id>". An empty id stays empty.
+func ScopedEndUser(tenant, endUserID string) string {
+	if endUserID == "" {
+		return ""
+	}
+	if tenant == "" {
+		tenant = "default"
+	}
+	// A plain id must never read as another workspace's scoped one.
+	if tenant == "default" && !strings.HasPrefix(endUserID, "tenant:") {
+		return endUserID
+	}
+	return "tenant:" + tenant + ":user:" + endUserID
+}
+
+// SplitScopedEndUser undoes ScopedEndUser. ok is false for a malformed value.
+func SplitScopedEndUser(scoped string) (tenant, endUserID string, ok bool) {
+	rest, isScoped := strings.CutPrefix(scoped, "tenant:")
+	if !isScoped {
+		return "default", scoped, scoped != ""
+	}
+	tenant, endUserID, found := strings.Cut(rest, ":user:")
+	if !found || tenant == "" || endUserID == "" || strings.Contains(tenant, ":") {
+		return "", "", false
+	}
+	return tenant, endUserID, true
+}
+
+func memoryScope(sc *SessionContext) string {
+	t := sessionTenant(sc)
+	if t == "" || t == "default" {
+		return "user:" + sc.EndUserID
+	}
+	return "tenant:" + t + ":user:" + sc.EndUserID
+}
+
+// resolveWorkspaceSecret looks up the bearer token for a workspace-secret MCP
+// server. Every path that sends a workspace secret to an MCP server (tools/list
+// and tools/call) goes through here, so reserved refs are refused everywhere.
+func (p *Proxy) resolveWorkspaceSecret(ctx context.Context, tenant, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", errors.New("MCP server workspace-secret is missing secretRef")
+	}
+	if spec.IsReservedSecretRef(ref) {
+		return "", errReservedSecretRef
+	}
+	sb := p.getSecretBroker()
+	if sb == nil {
+		return "", errors.New("Workspace secret broker not configured")
+	}
+	lookupRef := ref
+	if tenant != "" && tenant != "default" {
+		lookupRef = "__tenant:" + tenant + ":secret:" + ref
+	}
+	tok, ok, err := sb.GetWorkspaceSecret(ctx, lookupRef)
+	if err != nil {
+		return "", fmt.Errorf("Workspace secret lookup failed: %w", err)
+	}
+	if !ok {
+		return "", fmt.Errorf("Workspace secret %q not found in vault", ref)
+	}
+	return tok, nil
+}
+
+func (p *Proxy) getSecretBroker() SecretBroker {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.secretBroker
+}
+
+func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken string) ([]mcpTool, error) {
+	body, _ := json.Marshal(jsonRPCReq{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	resp, err := p.clientFor(sc, srv).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var rpcResp struct {
+		Result struct {
+			Tools []mcpTool `json:"tools"`
+		} `json:"result"`
+		Error *jsonRPCErr `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &rpcResp); err != nil {
+		return nil, fmt.Errorf("decode remote tools/list: %w", err)
+	}
+	if rpcResp.Error != nil {
+		return nil, fmt.Errorf("remote tools/list error: %s", rpcResp.Error.Message)
+	}
+	return rpcResp.Result.Tools, nil
+}
+
+func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, toolName string, args map[string]any, bearerToken string) (map[string]any, error) {
+	params, _ := json.Marshal(map[string]any{
+		"name":      toolName,
+		"arguments": args,
+	})
+	body, _ := json.Marshal(jsonRPCReq{JSONRPC: "2.0", ID: 2, Method: "tools/call", Params: params})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearerToken != "" {
+		// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	resp, err := p.clientFor(sc, srv).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var rpcResp struct {
+		Result map[string]any `json:"result"`
+		Error  *jsonRPCErr    `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &rpcResp); err != nil {
+		return nil, fmt.Errorf("decode remote tools/call: %w", err)
+	}
+	if rpcResp.Error != nil {
+		return mcpTextResult(rpcResp.Error.Message, true), nil
+	}
+	return rpcResp.Result, nil
+}
+
+func mcpTextResult(text string, isError bool) map[string]any {
+	return map[string]any{
+		"content": []map[string]any{
+			{"type": "text", "text": text},
+		},
+		"isError": isError,
+	}
+}
+
+func writeRPC(w http.ResponseWriter, resp jsonRPCResp) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func randomID(prefix string) string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return prefix + "_" + hex.EncodeToString(b)
+}
+
+// loopbackAddr is the address local workers dial. A wildcard bind (0.0.0.0, ::)
+// is reached on 127.0.0.1; drivers rewrite that host for their sandboxes.
+func loopbackAddr(a net.Addr) string {
+	tcp, ok := a.(*net.TCPAddr)
+	if !ok || tcp.IP == nil || !tcp.IP.IsUnspecified() {
+		return a.String()
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(tcp.Port))
+}

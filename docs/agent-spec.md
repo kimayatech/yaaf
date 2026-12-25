@@ -1,0 +1,139 @@
+# Agent spec reference
+
+An agent is one JSON document. The same spec runs on every harness yaaf supports, so you can switch harness or model without rewriting the agent. The JSON Schema is [`spec/schema.json`](../spec/schema.json); validate a file with `yaaf validate agent.json`.
+
+This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). Do not edit it by hand.
+
+## Example
+
+```json
+{
+  "apiVersion": "yaaf.dev/v1alpha1",
+  "kind": "Agent",
+  "metadata": {
+    "name": "Support copilot",
+    "description": "Answers billing questions"
+  },
+  "instructions": {
+    "system": "You help customers with billing. Be brief."
+  },
+  "runtime": {
+    "harness": "claude-agent-sdk",
+    "model": "claude-sonnet-5-5"
+  },
+  "tools": {
+    "mcpServers": [
+      {
+        "name": "github",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "auth": {
+          "type": "end-user-oauth",
+          "provider": "github",
+          "scopes": [
+            "repo"
+          ]
+        }
+      }
+    ],
+    "builtIn": {
+      "memory": true,
+      "workspace": {
+        "enabled": false
+      }
+    }
+  },
+  "policies": {
+    "approvals": {},
+    "budgets": {},
+    "toolRules": [
+      {
+        "pattern": "github__delete_*",
+        "action": "block"
+      },
+      {
+        "pattern": "github__create_*",
+        "action": "approve"
+      }
+    ],
+    "defaultAction": "allow"
+  },
+  "channels": {
+    "web": false,
+    "slack": false,
+    "teams": false
+  }
+}
+```
+
+## Fields
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `apiVersion` | string |  | Spec version. One of `yaaf.dev/v1alpha1`. Default `yaaf.dev/v1alpha1`. |
+| `kind` | string |  | Always `Agent`. One of `Agent`. Default `Agent`. |
+| `metadata` | object | yes | Identity of the agent. |
+| `metadata.id` | string |  | Agent id. Optional on create: without one the control plane assigns an `agt_` id. Only the operator workspace may choose one (409 if it is already taken); tenant workspaces get a 400 and must omit it. |
+| `metadata.name` | string | yes | Display name. |
+| `metadata.version` | integer |  | Set by the control plane: each publish creates the next version. |
+| `metadata.description` | string |  | Free text shown in Studio. |
+| `metadata.labels` | map |  | Key/value labels. `tenantId` is set by the control plane for multi-workspace installs. |
+| `instructions` | object |  | What the agent is told. |
+| `instructions.system` | string |  | System prompt, given to every harness in its native form. |
+| `instructions.skills` | object[] |  | Reusable instruction blocks appended to the system prompt. |
+| `instructions.skills.name` | string | yes | Skill name. |
+| `instructions.skills.description` | string |  | Short summary, used when `content` is empty. |
+| `instructions.skills.content` | string |  | The skill's instructions. |
+| `instructions.skills.source` | string |  | Where the skill came from (free text, for your records). |
+| `runtime` | object | yes | Which native harness and model run the agent. |
+| `runtime.harness` | string | yes | The agent harness. For Gemini, use `antigravity-sdk`, which runs Google's Antigravity SDK with a Gemini API key or Vertex AI; `google-adk` runs Gemini on yaaf's own loop. `demo` needs no model key and replies with scripted text. One of `claude-agent-sdk`, `openai-agents-sdk`, `pi`, `antigravity-sdk`, `google-adk`, `demo`. |
+| `runtime.model` | string | yes | Model id for the harness's provider, e.g. `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`. `GET /v1/models` lists suggestions. |
+| `runtime.providerBaseUrl` | string |  | Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key. |
+| `runtime.clusterId` | string |  | Run on a connected BYOC cluster instead of the control plane's embedded agent plane. |
+| `runtime.fallback` | object |  | A second harness and model to use when the first fails. *Reserved.* |
+| `runtime.fallback.harness` | string | yes | Fallback harness. One of `claude-agent-sdk`, `openai-agents-sdk`, `pi`, `antigravity-sdk`, `google-adk`, `demo`. |
+| `runtime.fallback.model` | string | yes | Fallback model. |
+| `runtime.fallback.providerBaseUrl` | string |  | Fallback endpoint. |
+| `runtime.harnessOverrides` | map |  | Per-harness native options, keyed by harness name. Only `antigravity-sdk` reads them today (Vertex AI settings). |
+| `tools` | object |  | Tools the agent can call. |
+| `tools.mcpServers` | object[] |  | Remote MCP servers. Servers from the workspace catalog use the catalog's URL and credentials. |
+| `tools.mcpServers.id` | string |  | Catalog server id, when the server comes from the workspace MCP catalog. |
+| `tools.mcpServers.name` | string | yes | Server name, used to prefix its tools (`name__tool`). Must not contain `__` or `:`, or start with `workspace_` or `memory_`. |
+| `tools.mcpServers.transport` | string |  | Transport. One of `streamable-http`, `managed-mcp`. Default `streamable-http`. |
+| `tools.mcpServers.url` | string | yes | Server URL. |
+| `tools.mcpServers.auth` | object |  | How yaaf authenticates to the server. Credentials never reach the sandbox. |
+| `tools.mcpServers.auth.type` | string |  | `end-user-oauth` asks each end user to connect their account; `workspace-secret` uses a vault secret (catalog servers only). One of `none`, `end-user-oauth`, `workspace-secret`. Default `none`. |
+| `tools.mcpServers.auth.provider` | string |  | OAuth provider name, for `end-user-oauth`. |
+| `tools.mcpServers.auth.scopes` | string[] |  | OAuth scopes to request. |
+| `tools.mcpServers.auth.secretRef` | string |  | Vault secret name, for `workspace-secret`. Names starting with `__` are reserved. |
+| `tools.mcpServers.allowedTools` | string[] |  | Only these of the server's tools are exposed (patterns allowed). |
+| `tools.mcpServers.blockedTools` | string[] |  | These of the server's tools are never exposed. |
+| `tools.builtIn` | object |  | yaaf's built-in tools. |
+| `tools.builtIn.memory` | boolean |  | Long-term memory per end user (`memory_store`, `memory_search`). |
+| `tools.builtIn.workspace` | object |  | A file workspace for the run, confined to the thread's workspace directory (`claude-agent-sdk` uses its own file tools; other harnesses get yaaf's workspace tools). |
+| `tools.builtIn.workspace.enabled` | boolean |  | Give the agent file tools (read, write, edit, search), confined to the workspace directory. |
+| `tools.builtIn.workspace.persistence` | string |  | How long files live. Today the workspace is always kept per thread. One of `none`, `thread`, `user`. *Reserved.* |
+| `tools.builtIn.workspace.bash` | boolean |  | Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. `claude-agent-sdk` and `antigravity-sdk` only; `antigravity-sdk` leaves it off when the agent has tool rules. |
+| `tools.builtIn.delegateAgents` | string[] |  | Ids of the agents in the same workspace that this agent may call with the built-in `delegate_to_agent` MCP tool. It can't call any others. |
+| `policies` | object |  | Governance for tool calls and spend. |
+| `policies.approvals` | object |  | Human-in-the-loop approvals. |
+| `policies.approvals.requireApprovalFor` | string[] |  | Tool patterns that pause for approval. Prefer `toolRules` with action `approve`. |
+| `policies.budgets` | object |  | Limits per run. |
+| `policies.budgets.maxTurnsPerRun` | integer |  | Maximum model turns in one run. Default `15`. |
+| `policies.budgets.sandboxTimeoutSec` | integer |  | Wall-clock limit for one run's sandbox, in seconds. Default `120`. |
+| `policies.toolRules` | object[] |  | Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift. |
+| `policies.toolRules.id` | string |  | Rule id. |
+| `policies.toolRules.pattern` | string | yes | Tool name pattern with `*` and `?`, e.g. `github__delete_*` or `github:*`. |
+| `policies.toolRules.action` | string | yes | What happens when the rule matches. One of `allow`, `warn`, `approve`, `block`. |
+| `policies.toolRules.reason` | string |  | Shown to the user and in the trace. |
+| `policies.toolRules.scope` | string |  | Set by the control plane (`workspace` or `agent`). Values in a stored spec are ignored. |
+| `policies.toolRules.enabled` | boolean |  | Set false to keep a rule without applying it. Default `true`. |
+| `policies.allowedTools` | string[] |  | If set, only tools matching these patterns can run. |
+| `policies.blockedTools` | string[] |  | Tools matching these patterns never run. |
+| `policies.defaultAction` | string |  | Action for tools no rule matches. The workspace default applies if it is stricter. One of `allow`, `warn`, `approve`, `block`. Default `allow`. |
+| `policies.workspaceDefaultAction` | string |  | Set by the control plane at run time. Values in a stored spec are ignored. |
+| `channels` | object |  | Where the agent may be reached. Channel routing is configured in Studio (Channels). *Reserved.* |
+| `channels.web` | boolean |  | Web and API. |
+| `channels.slack` | boolean |  | Slack. |
+| `channels.teams` | boolean |  | Microsoft Teams. |
+
+Fields marked *reserved* are accepted and stored but not acted on yet.

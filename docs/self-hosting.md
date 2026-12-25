@@ -1,0 +1,231 @@
+# Self-hosting yaaf
+
+## What runs where
+
+- **Control plane** (`yaaf-controlplane`): the API, Studio, governance, the vault and the run history. By default it also runs the **embedded agent plane**, which starts a harness worker per turn (the `process` driver).
+- **Agent plane** (`yaaf-dataplane`): the same runtime as a separate process, for running agents in another network (BYOC). It dials out to the control plane, so it needs no inbound ports.
+- **Harness workers**: small Node and Python programs that wrap each native agent SDK. They never see model keys or tool credentials, because the agent plane's LLM and MCP proxies add those.
+
+The `ghcr.io/kimayatech/yaaf-controlplane` image contains all three (control plane, Studio and workers) and runs as a non-root user.
+
+## Before you expose it
+
+Set these on the control plane:
+
+| Variable | Why |
+| --- | --- |
+| `YAAF_ENFORCE_AUTH=1` | Require an API key or SSO session on every request. Without it, anyone who reaches the port is an admin, and the control plane logs a warning when it listens on a non-loopback address. |
+| `YAAF_ADMIN_API_KEY` | A bootstrap admin key, so you can sign in and create members, SSO and API keys. |
+| `YAAF_VAULT_SECRET` | Master key for stored model keys, MCP secrets and end users' OAuth tokens. Required when authentication is enforced. Keep it stable: changing it makes stored secrets unreadable. To rotate keys without downtime, set `YAAF_VAULT_KEYS` (comma-separated `v1=<secret>,v2=<secret>`, each secret at least 16 characters) and `YAAF_VAULT_ACTIVE_KEY`, then call `POST /v1/vault/rotate` or use **Settings → Vault key rotation**. To encrypt new secrets with Cloud KMS instead, set `YAAF_KMS_PROVIDER` (`gcp` or `aws`). Rotation doesn't move existing secrets to KMS. |
+| `YAAF_JWT_SECRET` | Signs end-user tokens. Without it, tokens stop working when the control plane restarts. |
+| `YAAF_PUBLIC_URL` / `-public-url` | The URL users reach, for OAuth callbacks. |
+
+While authentication is off, the control plane refuses requests without a credential when they come from another website, or when they arrive under a public host name it doesn't know. Loopback, IP addresses, container and cluster service names, and the public URL are accepted. To reach an instance without authentication through another name, such as a tunnel, list its origin in `YAAF_ALLOWED_ORIGINS` (comma-separated, for example `https://yaaf.example.com`). This only protects against web pages: anyone who can reach the port directly is still an admin.
+
+Then configure OIDC SSO in **Settings → Authentication** (or with `YAAF_OIDC_*`, see the README).
+
+### Open signup
+
+By default only people you invite, or whose email domain you allow, can sign in. With open signup, anyone your identity provider verifies can sign in to Studio and gets their own organization and workspace, isolated from yours. Turn it on in **Settings → Authentication** or with `YAAF_SSO_OPEN_SIGNUP=1` next to the `YAAF_OIDC_*` variables. People from your allowed domains still join your own workspace.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `YAAF_SSO_OPEN_SIGNUP` | off | Let anyone sign up. |
+| `YAAF_MAX_WORKSPACES_PER_ORG` | 10 | Workspaces a customer organization can have. 0 is unlimited. |
+| `YAAF_MAX_CLUSTERS_PER_ORG` | 10 | Agent planes a customer organization can connect. 0 is unlimited. |
+| `YAAF_MAX_TURNS_PER_WORKSPACE` | 2 | Turns each customer workspace can run at once on your built-in cluster. 0 is unlimited. |
+| `YAAF_MAX_SCHEDULES_PER_WORKSPACE` | 10 | Schedules each customer workspace can have. 0 is unlimited. |
+| `YAAF_MIN_SCHEDULE_INTERVAL` | 15m | Shortest time between two runs of a customer's schedule. 0 is unlimited. |
+| `YAAF_ALLOW_PROCESS_OPEN_SIGNUP` | off | Allow open signup, and customers' turns, with the `process` driver. Never set it on a server strangers can sign up to. |
+
+- **Run customers' agents off your server.** Customers share your built-in cluster unless they connect their own. We recommend [Vertex AI Agent Engine](vertex-ai.md#share-an-engine-with-customers) for it: `YAAF_DRIVER=vertex-agent-engine`. Use `gke-gvisor` if customers need `Bash`. With the `process` driver, agents run on your server as the control plane's own user, with no sandbox to contain them. yaaf refuses that combination unless you set `YAAF_ALLOW_PROCESS_OPEN_SIGNUP=1`, and refuses the turns of customers who already signed up, even after you turn signup off. Workspaces you create count as your own and may run there, unless you give them another `orgId`.
+- **Emails must be verified.** Open signup can't be combined with accepting unverified emails.
+- **Roles are per workspace.** Whoever signs up is the admin of their organization's first workspace, and so of every workspace in the organization. People invited to one workspace have a role there and nowhere else, and an API key works only in its own workspace.
+- **Invitations wait for an answer.** Any customer can invite any email address, so while open signup is on an invited person sees the invitation in Studio and joins only by accepting it.
+- **Capacity is shared fairly.** A customer workspace's turns above `YAAF_MAX_TURNS_PER_WORKSPACE` wait for a free one, for up to 10 minutes. When 20 are waiting, new runs get a 429 with `Retry-After`. Agents that one turn delegates to share its place, one at a time. With Redis the limit covers all control-plane instances, otherwise each one counts on its own. Your workspace, and clusters customers connect themselves, have no such limit. On your built-in cluster, a customer's turn is stopped after 30 minutes, even if its `sandboxTimeoutSec` is longer.
+- **Customers use their own model keys.** On the built-in cluster their agents can't call Gemini through Vertex AI, which would use your Google account.
+- **Customers can bring their own agent planes** with an install command or cloud credentials of their own. Only you can deploy with a kubeconfig, because Helm then runs on the control plane's network.
+
+To hear about signups, subscribe a [webhook](events.md#webhooks) to `member.signed_up`.
+
+## Storage
+
+| Without Postgres | With Postgres (`YAAF_DATABASE_URL`) |
+| --- | --- |
+| Agents, threads and settings in files under `-data-dir` (`/data` in the image). Vault secrets in `<data-dir>/control-plane/vault.json`, encrypted, mode 0600. One replica only. | Everything in Postgres, migrated on start. With Redis as well, you can [run several instances](#several-instances). |
+
+Workspace files for agents with the file tool can be snapshotted to S3 or MinIO (`YAAF_S3_ENDPOINT`, `YAAF_S3_BUCKET`). With Postgres and Redis but no bucket, they are kept in Postgres, up to 100 MB compressed for each thread. A thread's snapshot holds its workspace files plus, for each harness, its native session state and the per-thread home directory the worker ran with (for Claude Code, its config directory with session transcripts), so treat the bucket or database as holding conversation content. Only regular files and directories are archived: symlinks in the workspace are skipped (and logged), never followed.
+
+### Several instances
+
+Several control-plane instances can serve the same install, so one can stop, fail or be upgraded while the others keep answering. They need:
+
+- the same `YAAF_DATABASE_URL`, `YAAF_REDIS_ADDR`, `YAAF_VAULT_SECRET` and `YAAF_JWT_SECRET`
+- a Redis that only the control plane can reach. yaaf's client doesn't sign in or use TLS, and whoever can write to that Redis can approve agents' tool calls.
+- CPU that is always allocated. On Cloud Run choose instance-based billing, because turns go on after the request that started them. If you run one instance, you can [use request-based billing](#cloud-run-with-request-based-billing) instead.
+
+A turn runs on the instance that started it. Everything else works through any instance: approvals, sign-ins, live events, a thread's files, Slack and Teams messages, and the calls of agents on [Vertex AI](vertex-ai.md) or on [clusters that joined with a token](#the-agent-plane-chart). Settings changed on one instance reach the others within a few seconds.
+
+**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process.
+
+**When an instance dies,** another one records its turns as failed after `YAAF_INSTANCE_TIMEOUT_SECONDS` (60) without a sign of life. An install without Postgres does this when it starts again.
+
+**A connected agent plane** keeps one connection open, to any instance, and the others reach it through that one. When its instance stops, it connects to another within seconds. Turns that other instances started on it go on, and new turns wait up to 15 seconds for it to come back. Upgrade agent planes to this release too: older ones work, but they don't repeat a request that was lost with an instance, so a turn that was asking for an approval at that moment fails.
+
+### Cloud Run with request-based billing
+
+With request-based billing, Cloud Run gives the server CPU only while it answers a request. If the minimum number of instances is 0, it also stops an idle server. Schedules then fire late, and turns nobody watches, such as those from Slack or a schedule, can stall. If you run one instance, you can fix both with a [Cloud Tasks](https://cloud.google.com/tasks) queue:
+
+- yaaf books a wake-up for the moment the next schedule is due. Nothing runs in between, so the server and a serverless Postgres can still go idle.
+- While a turn, job, Slack or Teams answer, or webhook delivery is running, yaaf keeps one request to its own public address open. You pay for the CPU during that time, including while a turn waits for an approval.
+
+Create the queue before you deploy:
+
+```bash
+gcloud services enable cloudtasks.googleapis.com --project my-project
+gcloud tasks queues create yaaf-wake --project my-project --location us-east1
+gcloud tasks queues add-iam-policy-binding yaaf-wake --project my-project --location us-east1 \
+  --member serviceAccount:yaaf-controlplane@my-project.iam.gserviceaccount.com \
+  --role roles/cloudtasks.enqueuer
+```
+
+Then start the control plane with `YAAF_WAKE_QUEUE=projects/my-project/locations/us-east1/queues/yaaf-wake`. You also need `YAAF_PUBLIC_URL`, `YAAF_JWT_SECRET`, Postgres, a maximum of one instance and a request timeout of 60 minutes.
+
+If you change `YAAF_JWT_SECRET` later, purge the queue, because calls that are already booked carry the old token.
+
+Slack's Socket Mode and connected agent planes need a connection that is always open, so use instance-based billing with them.
+
+## Runtime drivers
+
+`-driver` (or `YAAF_DRIVER`) picks where workers run:
+
+- `process` (default): a child process per turn, next to the control plane, as the same user. There is no sandbox: the control plane hides its memory and environment from workers, file tools are confined to each run's workspace, and `Bash` is off unless you set `YAAF_ALLOW_PROCESS_BASH=1`. Use `docker` or `gke-gvisor` for agents you don't trust with that.
+- `docker`: a container per turn, from `node:22-slim` for the Claude, OpenAI and Pi harnesses, `yaaf-worker-antigravity` for `antigravity-sdk` and `python:3.12-slim` for `google-adk`. The proxies bind the `docker0` bridge so containers can reach them.
+- `gke-gvisor`: a gVisor-sandboxed pod per turn. Set `YAAF_PROXY_ADVERTISE_HOST` to the agent plane pod's IP so sandboxes can reach its proxies. Set `YAAF_SANDBOX_WARM_POOL_SIZE=<N>` (for example `2`) to keep that many idle gVisor pods booted per harness. yaaf claims them with `kubectl exec`, for sub-second cold starts, and recycles each pod right after its turn, so tenant state is never reused.
+- `kubernetes`: the same sandbox pods as `gke-gvisor`, for clusters without gVisor. They use the cluster's default runtime unless you set `YAAF_SANDBOX_RUNTIME_CLASS`.
+- `vertex-agent-engine`: Google's managed agent runtime. See [Vertex AI Agent Engine](#vertex-ai-agent-engine-vertex-agent-engine).
+- `bedrock-agentcore`, `azure-foundry`: the AWS and Azure equivalents.
+
+The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` and `kubernetes`, where they bind 8091 (LLM) and 8092 (MCP) so the sandbox `NetworkPolicy` can admit only those. Set `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT` to pin other ports with any driver, and keep the `NetworkPolicy` in step.
+
+Agents may only reach public addresses through their own settings: a custom `runtime.providerBaseUrl` or an MCP server the agent defines itself (not one from the workspace catalog) may not point at loopback, private, link-local (cloud metadata) or other internal addresses, and redirects are never followed. For local development against simulators, `YAAF_ALLOW_PRIVATE_PROVIDER_URLS=1` and `YAAF_ALLOW_PRIVATE_MCP_URLS=1` lift this; never set them where agent specs are not fully trusted. Endpoints the operator configures (provider settings, catalog MCP servers) are not restricted.
+
+### Google harnesses
+
+`antigravity-sdk` is the default harness for Gemini, and runs Google's Antigravity SDK. The all-in-one, agent plane and sandbox images include it.
+
+- **From source:** `make build` installs the SDK in `workers/worker-antigravity/.venv`, which needs Python 3.10 or later. If that failed or you skipped it, run `make antigravity`. Without the SDK, runs fail with that instruction.
+- **`docker` driver:** containers for this harness use `ghcr.io/kimayatech/yaaf-worker-antigravity`. Set `YAAF_SANDBOX_IMAGE_ANTIGRAVITY` to use another image, such as one from your own registry.
+- **Tools:** agents get the tools you give them in yaaf, so tool rules and approvals apply. The SDK's own file, web and subagent tools are off. Its shell is on only when the agent has `Bash` and no tool rules, tool lists or approvals.
+- **Other endpoints:** the SDK calls Gemini's native API. If the Google provider's URL only offers the OpenAI-compatible API, such as a gateway or a local server, the harness uses yaaf's own agent loop instead. yaaf takes a URL ending in `/v1beta/openai` to serve both. Set `YAAF_AGY_MODE` to `sdk` or `compat` on the agent plane to choose yourself.
+
+`google-adk` always runs yaaf's own agent loop against Gemini's OpenAI-compatible API. Google's ADK library can't run behind yaaf's model proxy, which every run goes through.
+
+### Antigravity SDK (`antigravity-sdk`) authentication
+
+The `antigravity-sdk` worker (`workers/worker-antigravity/worker.py`) supports all three non-interactive ways to authenticate with Google:
+
+1. **Gemini Developer API key (default):** Add the Gemini key in **Integrations → Model providers**, or set `GEMINI_API_KEY`. The worker calls `/llm/gemini` on yaaf's LLM proxy, which adds the key, so the worker never gets it.
+2. **Vertex AI Express Mode API key:** Set `VERTEX_API_KEY` on the agent plane and `harnessOverrides["antigravity-sdk"] = {"vertex": true}` on the agent. The key goes only to workers of agents that ask for Vertex, never in `AgentSpec`.
+3. **Vertex AI with Google Cloud credentials (service account, ADC, Workload Identity):** Set `YAAF_ALLOW_VERTEX_ADC=1` on the agent plane and `harnessOverrides["antigravity-sdk"] = {"vertex": true, "project": "<gcp-project>"}` on the agent. The agent needs no Gemini key, but the Google provider must be enabled. The identity needs `roles/aiplatform.user` on that project, with the Vertex AI API on.
+
+For the third, the `process` driver finds credentials in the usual order: `GOOGLE_APPLICATION_CREDENTIALS`, your `gcloud auth application-default login`, then the metadata server on Google Cloud. The `docker` driver mounts the first two into the container. On GKE, attach Workload Identity to the sandbox ServiceAccount.
+
+yaaf calls models on the `global` location unless the agent sets `"location"`. Google serves the current Gemini models there, and answers 404 for them in most single regions, `us-central1` included.
+
+### Vertex AI Agent Engine (`vertex-agent-engine`)
+
+Turns run in Google's managed runtime. Add it in Studio next to the built-in cluster, or use it for every agent with `YAAF_DRIVER=vertex-agent-engine`. [Vertex AI](vertex-ai.md) has the whole setup.
+
+## BYOC clusters
+
+1. In Studio, **Fleet → Deploy cluster** creates the cluster and shows a scoped join token **once**.
+2. On the target network: `export YAAF_CLUSTER_TOKEN=<token>` and run one of the install commands Studio shows: Helm for a Kubernetes cluster, Docker for a single host, or the `yaaf-dataplane` binary. Run the Helm command from a checkout of this repository. For a Kubernetes cluster, operators can also give Studio a kubeconfig, and the control plane runs Helm for them.
+3. Give the agent plane its model provider keys. It doesn't receive the control plane's: turns use the keys in its own environment. It reports which providers have a key (names only, never the keys), and Studio shows that on the cluster's page.
+4. Point an agent at it with `runtime.clusterId`. To start every agent created in Studio there, make it the default cluster under **Settings** or in the *Get started* card. Existing agents, and agents created with the API or CLI, keep the cluster in their own spec.
+
+The control plane URL has to be reachable from the target network. Studio uses the address you opened it at, so `localhost` only works for an agent plane on the same machine.
+
+### The agent plane chart
+
+`deploy/helm/yaaf-dataplane` installs one agent plane, and no control plane. Each release is named after its cluster ID, so several can share a namespace. With the `gke-gvisor` driver (or `kubernetes`, for clusters without gVisor) it also creates a sandbox namespace, `yaaf-sandboxes-<cluster id>`, where the agent plane may manage pods, and a `NetworkPolicy` that limits sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
+
+Provider keys come from an optional Secret in the release namespace, `yaaf-provider-keys` by default (`providerKeysSecret`):
+
+```bash
+kubectl -n yaaf create secret generic yaaf-provider-keys \
+  --from-literal=ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY"
+kubectl -n yaaf rollout restart deployment yaaf-dataplane-<cluster id>
+```
+
+Workspaces live in the pod and are lost when it is replaced. Set `dataVolume` to a PersistentVolumeClaim to keep them. See [`values.yaml`](../deploy/helm/yaaf-dataplane/values.yaml) for the rest.
+
+In the Docker install, the container is the boundary around the whole agent plane and turns run in it as processes. For a container per turn, run the binary on a host with Docker and `-driver docker`.
+
+Each scoped token acts only for its own cluster's runs, end users and memory. Token hashes are kept in the vault, so clusters reconnect after a control-plane restart. A shared `YAAF_CLUSTER_TOKEN` on the control plane accepts any cluster and is meant for single-cluster setups.
+
+## Kubernetes
+
+`deploy/helm/yaaf` installs the control plane. For a cluster that joins an existing one, use [the agent plane chart](#the-agent-plane-chart). The control plane chart comes with its `yaaf-controlplane` ServiceAccount, a CPU-based HorizontalPodAutoscaler and an egress-isolation `NetworkPolicy` for the gVisor sandbox namespace. Create the `yaaf-system` and sandbox namespaces first.
+
+It reads the database URL, Redis address and vault secret from the `yaaf-secrets` secret (`database-url`, `redis-addr`, `vault-secret`) and enforces authentication by default (`controlPlane.enforceAuth`). When auth is enforced or more than one replica can run, the secret also needs `jwt-secret`, a long random value every replica uses to sign and verify end-user tokens.
+
+The chart pins the agent plane's LLM and MCP proxies to fixed ports (`sandbox.proxyPorts`, 8091 and 8092 by default, passed to the control plane as `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT`), and sandbox pods may reach the control-plane and data-plane pods on those ports only; `sandbox.proxyEgress.ports` admits extra ones.
+
+Set `controlPlane.driver: gke-gvisor` to run turns in sandbox pods. Per-harness sandbox images (`yaaf-worker-claude`, `yaaf-worker-openai`, `yaaf-worker-pi`, `yaaf-worker-python`, `yaaf-worker-antigravity`) are published to GHCR by the release workflow (`deploy/Dockerfile.worker`).
+
+When the control plane serves Studio (`-studio-dir` or `YAAF_STUDIO_DIR`), it also serves the floating chat widget at `/yaaf-widget.js`.
+
+## Observability
+
+Set the standard OpenTelemetry variables and the control plane sends one trace per run over OTLP/HTTP (JSON) to any collector or vendor that accepts it:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.example.com:4318
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<token>"   # optional, URL-encoded
+OTEL_SERVICE_NAME=yaaf-controlplane                           # optional
+```
+
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` overrides the full URL. Only the `http/json` protocol is supported; gRPC and protobuf aren't.
+
+Each trace has an `invoke_agent <agent name>` span with the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` for the thread, `gen_ai.usage.input_tokens` and `output_tokens`), plus `yaaf.run.id`, `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id`, `yaaf.end_user.id` and `yaaf.cost_usd`. It has an `execute_tool <name>` child span per tool call and an `approval <tool>` child span for each wait on a person. Trace ids derive from run ids, so a trace can be found from Studio's run id. Prompts, tool arguments and outputs are never exported; set `YAAF_OTEL_REDACT=1` to also leave out end-user ids and error text.
+
+## Spend controls
+
+- **Monthly budget:** `PUT /v1/workspace` with `{"monthlyBudgetUsd": 500}` stops new runs once the month's estimated model spend (UTC calendar month) reaches it. API calls get a 402 and Slack/Teams users get a message. A budget on the operator workspace applies to each tenant separately (it is not a shared pool); set one tenant's own budget with `X-Yaaf-Workspace: <tenant>`. Sending `0` removes a budget, and a tenant without its own falls back to the operator's. Failed runs count too; models yaaf has no price for count as $0, so set budgets only where list prices are known.
+- **Per-user limits:** `{"endUserLimits": {"runsPerMinute": 10, "runsPerDay": 200}}` caps each end user (429 with `Retry-After`).
+
+With `YAAF_REDIS_ADDR` set, per-user limits are enforced atomically across all control-plane replicas. Without Redis, each replica counts on its own, in memory. Spend is estimated from list prices, so use budgets as a guard rail and not for billing.
+
+## Upgrading
+
+- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.1` get only their full version, never `latest`. Pin a version in production.
+- Postgres migrations run on start.
+- Read the release notes for spec changes. For example, MCP server names containing `__` or `:`, or starting with `workspace_` or `memory_`, are now rejected and must be renamed on the agent's next edit.
+
+### Upgrading the Helm chart
+
+Check these before running `helm upgrade` on an existing install:
+
+- **Auth stays enforced by default.** `controlPlane.enforceAuth` defaults to `true`, the same as the old chart's fixed `YAAF_ENFORCE_AUTH=1`. Set it to `false` only for a private, single-user install.
+- **`jwt-secret` is now required in `yaaf-secrets`** whenever auth is enforced or more than one control-plane replica can run (`replicas > 1`, or autoscaling with `maxReplicas > 1`), which covers the default values. Every replica signs and checks end-user tokens with it. Add it before upgrading, or the new pods won't start (`CreateContainerConfigError`):
+
+  ```bash
+  kubectl -n yaaf-system patch secret yaaf-secrets --type merge \
+    -p "{\"stringData\":{\"jwt-secret\":\"$(openssl rand -hex 32)\"}}"
+  ```
+
+  To use another key in the same Secret, set `controlPlane.jwtSecretKey`. End-user tokens issued before the upgrade were signed with a per-process random key and stop verifying, so clients must fetch new ones.
+- **The chart now creates the `yaaf-controlplane` ServiceAccount.** Older charts referenced it without creating it, so you may have made it yourself. Helm won't take over an object it didn't create, so pick one:
+  - Keep managing it yourself: set `controlPlane.serviceAccount.create=false` (keep `name: yaaf-controlplane`, or set `name` to your account's name).
+  - Let the chart manage it: label and annotate the existing account for your release, then upgrade:
+
+    ```bash
+    kubectl -n yaaf-system label serviceaccount yaaf-controlplane app.kubernetes.io/managed-by=Helm
+    kubectl -n yaaf-system annotate serviceaccount yaaf-controlplane \
+      meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=<release-namespace>
+    ```
+  - Use a different name: set `controlPlane.serviceAccount.name` (with `create=true` the chart creates it). Any RoleBinding you made for the old name has to be changed too. The chart's own bindings use the configured name.
+
+  The chart's account only mounts an API token when `controlPlane.driver` is `gke-gvisor`.
+- **Upgrade all control-plane replicas together when moving to per-cluster BYOC join tokens.** Older releases kept every cluster's join-token hash in one `__fleet:token-hashes` vault entry. The first new replica to start copies it to one entry per cluster, records that it did, and removes the old entry. It never reads that entry again, so a token deleted or rotated afterwards can't come back. An old replica still running during a rolling upgrade keeps reading and writing the old entry. Clusters deployed or rotated there won't be seen by new replicas, and deletes made on new replicas don't reach old ones. Upgrade replicas together, for example with `kubectl -n yaaf-system scale deployment yaaf-controlplane --replicas=0` before `helm upgrade`, or with a `Recreate` rollout. Avoid deploying, rotating or deleting BYOC clusters while the rollout is in progress. Re-rotate any cluster token changed during a mixed-version window.

@@ -1,0 +1,322 @@
+package spec
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Tool policy actions ordered by restrictiveness: block > approve > warn > allow.
+const (
+	PolicyActionAllow   = "allow"
+	PolicyActionWarn    = "warn"
+	PolicyActionApprove = "approve"
+	PolicyActionBlock   = "block"
+)
+
+// ToolPolicyRule governs whether a tool matching Pattern is allowed, warned, requires HITL
+// approval, or is blocked. Patterns support `*` and `?` wildcards and match both `server:tool`
+// and `server__tool` forms (e.g. `github:*`, `*:delete_*`, `workspace:bash`, `*`).
+type ToolPolicyRule struct {
+	ID      string `json:"id,omitempty"`
+	Pattern string `json:"pattern"`
+	Action  string `json:"action"` // allow | warn | approve | block
+	Reason  string `json:"reason,omitempty"`
+	Scope   string `json:"scope,omitempty"`   // workspace | agent
+	Enabled *bool  `json:"enabled,omitempty"` // nil or true => active
+}
+
+func (r ToolPolicyRule) IsEnabled() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
+// ToolPolicyDecision is the resolved governance verdict for a tool call.
+type ToolPolicyDecision struct {
+	Action      string          `json:"action"` // allow | warn | approve | block
+	MatchedRule *ToolPolicyRule `json:"matchedRule,omitempty"`
+	Reason      string          `json:"reason,omitempty"`
+	Source      string          `json:"source,omitempty"` // workspace | agent | server | legacy | default
+}
+
+// ValidPolicyAction reports whether action is one of allow, warn, approve, block.
+func ValidPolicyAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case PolicyActionAllow, PolicyActionWarn, PolicyActionApprove, PolicyActionBlock:
+		return true
+	default:
+		return false
+	}
+}
+
+func policySeverity(action string) int {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case PolicyActionBlock:
+		return 4
+	case PolicyActionApprove:
+		return 3
+	case PolicyActionWarn:
+		return 2
+	case PolicyActionAllow:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// CanonicalToolName normalizes tool identifiers to `server:tool` (or `workspace:tool`)
+// so policies match consistently across Claude, OpenAI, Pi, and ADK harnesses.
+func CanonicalToolName(name string) string {
+	n := strings.TrimSpace(name)
+	// "server__tool" names an MCP server's tool. Split it first, so a server
+	// named like a built-in prefix ("workspace_ops__drop") keeps its name.
+	if strings.Contains(n, "__") {
+		return strings.Replace(n, "__", ":", 1)
+	}
+	if strings.HasPrefix(n, "workspace_") {
+		n = "workspace:" + strings.TrimPrefix(n, "workspace_")
+	} else if strings.HasPrefix(n, "memory_") {
+		n = "memory:" + strings.TrimPrefix(n, "memory_")
+	}
+	return n
+}
+
+// MatchToolPattern reports whether toolName matches a glob pattern (`*` matches 0+ chars,
+// `?` matches 1 char). Both raw and canonical (`server:tool`) forms are tested.
+func MatchToolPattern(pattern, toolName string) bool {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return false
+	}
+	if p == "*" {
+		return true
+	}
+	canonPattern := strings.ToLower(CanonicalToolName(p))
+	canonTool := strings.ToLower(CanonicalToolName(toolName))
+	rawPattern := strings.ToLower(p)
+	rawTool := strings.ToLower(strings.TrimSpace(toolName))
+
+	return wildcardMatch(canonPattern, canonTool) || wildcardMatch(rawPattern, rawTool)
+}
+
+func wildcardMatch(pattern, s string) bool {
+	px, sx := 0, 0
+	starIdx, matchIdx := -1, 0
+	for sx < len(s) {
+		if px < len(pattern) && (pattern[px] == '?' || pattern[px] == s[sx]) {
+			px++
+			sx++
+		} else if px < len(pattern) && pattern[px] == '*' {
+			starIdx = px
+			matchIdx = sx
+			px++
+		} else if starIdx != -1 {
+			px = starIdx + 1
+			matchIdx++
+			sx = matchIdx
+		} else {
+			return false
+		}
+	}
+	for px < len(pattern) && pattern[px] == '*' {
+		px++
+	}
+	return px == len(pattern)
+}
+
+// ValidateToolRules ensures every rule has a non-empty pattern and valid action.
+func ValidateToolRules(rules []ToolPolicyRule) error {
+	for i, r := range rules {
+		if strings.TrimSpace(r.Pattern) == "" {
+			return fmt.Errorf("toolRules[%d].pattern is required", i)
+		}
+		if !ValidPolicyAction(r.Action) {
+			return fmt.Errorf("toolRules[%d].action %q is invalid (must be allow, warn, approve, or block)", i, r.Action)
+		}
+	}
+	return nil
+}
+
+// ServerAllowsTool checks an MCPServerSpec's optional allowedTools / blockedTools lists
+// against a remote tool name (either bare `create_issue` or qualified `github:create_issue`).
+func ServerAllowsTool(srv MCPServerSpec, remoteToolName string) (bool, string) {
+	qualified := srv.Name + ":" + remoteToolName
+	for _, pat := range srv.BlockedTools {
+		if MatchToolPattern(pat, remoteToolName) || MatchToolPattern(pat, qualified) {
+			return false, fmt.Sprintf("tool %s is blocked on MCP server %s by pattern %q", qualified, srv.Name, pat)
+		}
+	}
+	if len(srv.AllowedTools) > 0 {
+		matched := false
+		for _, pat := range srv.AllowedTools {
+			if MatchToolPattern(pat, remoteToolName) || MatchToolPattern(pat, qualified) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false, fmt.Sprintf("tool %s is not in allowedTools for MCP server %s", qualified, srv.Name)
+		}
+	}
+	return true, ""
+}
+
+// EvaluateToolPolicy resolves the effective action for toolName combining:
+//  1. Per-MCP-server allowedTools / blockedTools
+//  2. Agent-level allowedTools / blockedTools
+//  3. Workspace-level governance rules (highest severity wins; cannot be weakened by agent allow)
+//  4. Agent-level toolRules and legacy approvals.requireApprovalFor
+//  5. Default action (defaultAction or "allow")
+//
+// Most restrictive matching rule wins (`block` > `approve` > `warn` > `allow`).
+func EvaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent AgentSpec, defaultAction string) ToolPolicyDecision {
+	canon := CanonicalToolName(toolName)
+
+	// 1. Per-MCP-server tool allow/block filters.
+	if serverName, remoteTool, ok := strings.Cut(canon, ":"); ok {
+		for _, srv := range agent.Tools.MCPServers {
+			if strings.EqualFold(srv.Name, serverName) {
+				if allowed, reason := ServerAllowsTool(srv, remoteTool); !allowed {
+					return ToolPolicyDecision{
+						Action: PolicyActionBlock,
+						Reason: reason,
+						Source: "server",
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Agent-level explicit blockedTools / allowedTools.
+	for _, pat := range agent.Policies.BlockedTools {
+		if MatchToolPattern(pat, toolName) {
+			r := ToolPolicyRule{Pattern: pat, Action: PolicyActionBlock, Scope: "agent"}
+			return ToolPolicyDecision{
+				Action:      PolicyActionBlock,
+				MatchedRule: &r,
+				Reason:      fmt.Sprintf("Blocked by agent denylist pattern %q", pat),
+				Source:      "agent",
+			}
+		}
+	}
+	if len(agent.Policies.AllowedTools) > 0 {
+		allowed := false
+		for _, pat := range agent.Policies.AllowedTools {
+			if MatchToolPattern(pat, toolName) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return ToolPolicyDecision{
+				Action: PolicyActionBlock,
+				Reason: fmt.Sprintf("Tool %q is not in agent allowedTools", canon),
+				Source: "agent",
+			}
+		}
+	}
+
+	best := ToolPolicyDecision{}
+	bestRank := 0
+	workspaceMatched := false
+
+	consider := func(rule ToolPolicyRule, defaultSource string) {
+		if !rule.IsEnabled() {
+			return
+		}
+		if !MatchToolPattern(rule.Pattern, toolName) {
+			return
+		}
+		act := strings.ToLower(strings.TrimSpace(rule.Action))
+		rank := policySeverity(act)
+		if rank == 0 {
+			return
+		}
+		src := rule.Scope
+		if src == "" {
+			src = defaultSource
+		}
+		// Higher severity always wins; on a tie, workspace rule takes precedence over agent rule.
+		if rank > bestRank || (rank == bestRank && src == "workspace" && best.Source != "workspace") {
+			cp := rule
+			cp.Action = act
+			cp.Scope = src
+			reason := strings.TrimSpace(rule.Reason)
+			if reason == "" {
+				switch act {
+				case PolicyActionBlock:
+					reason = fmt.Sprintf("Blocked by %s rule %q", src, rule.Pattern)
+				case PolicyActionApprove:
+					reason = fmt.Sprintf("Approval required by %s rule %q", src, rule.Pattern)
+				case PolicyActionWarn:
+					reason = fmt.Sprintf("Warning triggered by %s rule %q", src, rule.Pattern)
+				default:
+					reason = fmt.Sprintf("Allowed by %s rule %q", src, rule.Pattern)
+				}
+			}
+			best = ToolPolicyDecision{
+				Action:      act,
+				MatchedRule: &cp,
+				Reason:      reason,
+				Source:      src,
+			}
+			bestRank = rank
+		}
+	}
+
+	// 3. Workspace-level rules (passed explicitly or embedded in agent.Policies.ToolRules with Scope=="workspace").
+	for _, r := range workspaceRules {
+		if r.IsEnabled() && MatchToolPattern(r.Pattern, toolName) {
+			workspaceMatched = true
+		}
+		consider(r, "workspace")
+	}
+	for _, r := range agent.Policies.ToolRules {
+		if r.Scope == "workspace" && r.IsEnabled() && MatchToolPattern(r.Pattern, toolName) {
+			workspaceMatched = true
+		}
+	}
+
+	// 4. Agent-level structured rules.
+	for _, r := range agent.Policies.ToolRules {
+		consider(r, "agent")
+	}
+
+	// 5. Legacy approvals.requireApprovalFor (backwards compatible).
+	for _, pat := range agent.Policies.Approvals.RequireApprovalFor {
+		consider(ToolPolicyRule{
+			Pattern: pat,
+			Action:  PolicyActionApprove,
+			Reason:  "Tool requires human-in-the-loop approval by agent policy",
+			Scope:   "legacy",
+		}, "legacy")
+	}
+
+	def := strings.ToLower(strings.TrimSpace(defaultAction))
+	if !ValidPolicyAction(def) {
+		def = PolicyActionAllow
+	}
+
+	// The workspace default is a floor for tools no workspace rule covers: an
+	// agent's own allow rule, or its having no rule at all, cannot loosen it.
+	if floor := strings.ToLower(strings.TrimSpace(agent.Policies.WorkspaceDefaultAction)); !workspaceMatched && ValidPolicyAction(floor) {
+		current := bestRank
+		if current == 0 {
+			current = policySeverity(def)
+		}
+		if policySeverity(floor) > current {
+			return ToolPolicyDecision{
+				Action: floor,
+				Reason: fmt.Sprintf("Workspace default tool policy (%s) applies; agent rules cannot loosen it", floor),
+				Source: "workspace",
+			}
+		}
+	}
+	if bestRank > 0 {
+		return best
+	}
+
+	return ToolPolicyDecision{
+		Action: def,
+		Reason: fmt.Sprintf("Default tool policy (%s)", def),
+		Source: "default",
+	}
+}

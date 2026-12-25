@@ -1,0 +1,76 @@
+# Installs one yaaf agent plane (yaaf-dataplane) that dials out to an existing
+# control plane. To install the control plane itself, use ../yaaf.
+
+cluster:
+  # The cluster ID that Studio's Fleet page shows. Required: lowercase letters,
+  # digits and dashes, at most 48 characters.
+  id: ""
+  # Display name. Defaults to the ID.
+  name: ""
+  region: us-east-1
+  # Where agent turns run:
+  #   gke-gvisor  a gVisor-sandboxed pod per turn
+  #   kubernetes  the same pods without gVisor, for clusters that don't have it
+  #   process     child processes inside the agent plane's own pod (no sandbox)
+  driver: gke-gvisor
+
+controlPlane:
+  # The control plane's URL as reached from this cluster. Required.
+  url: ""
+  # Join token, shown once when the cluster is created. The chart stores it in
+  # a Secret. To manage the Secret yourself, name it in existingSecret (key
+  # cluster-token) and leave clusterToken empty.
+  clusterToken: ""
+  existingSecret: ""
+
+# Optional Secret in the release namespace with this agent plane's model
+# provider keys, named like the variables: ANTHROPIC_API_KEY, OPENAI_API_KEY,
+# PI_API_KEY, GEMINI_API_KEY. Restart the Deployment after changing it.
+providerKeysSecret: yaaf-provider-keys
+
+image:
+  registry: ghcr.io/kimayatech
+  # Tag of the agent plane and worker images. Defaults to the chart's appVersion.
+  tag: ""
+
+serviceAccount:
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+# Volume for workspaces and thread snapshots, mounted at /data. The default is
+# lost when the pod is replaced. To keep it, use for example:
+#   dataVolume: {persistentVolumeClaim: {claimName: my-claim}}
+dataVolume:
+  emptyDir: {}
+
+# Used by the gke-gvisor and kubernetes drivers.
+sandbox:
+  # Namespace for sandbox pods. Defaults to yaaf-sandboxes-<cluster id>, so
+  # that each agent plane can manage only its own sandboxes.
+  namespace: ""
+  createNamespace: true
+  # RuntimeClass of sandbox pods. Defaults to gvisor with the gke-gvisor driver
+  # and to the cluster's default runtime with the kubernetes driver.
+  runtimeClassName: ""
+  # Idle pods to keep ready per harness (0: start a pod for each turn).
+  warmPoolSize: 0
+  # Limit sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
+  # Needs a network plugin that enforces NetworkPolicy.
+  egressNetworkPolicy: true
+  proxyPorts:
+    llm: 8091
+    mcp: 8092
+  # Override a harness's worker image (full reference). Empty means
+  # <image.registry>/yaaf-worker-<harness>:<tag>.
+  images:
+    claude: ""
+    openai: ""
+    pi: ""
+    python: ""
+    antigravity: ""

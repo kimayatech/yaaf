@@ -1,0 +1,55 @@
+@import "@fontsource-variable/instrument-sans";
+@import "@fontsource-variable/jetbrains-mono";
+
+:root {
+  --sl-font: "Instrument Sans Variable";
+  --sl-font-mono: "JetBrains Mono Variable";
+  --sl-text-base: 1.03rem;
+  --sl-color-accent-low: #1e1b4b;
+  --sl-color-accent: #4f46e5;
+  --sl-color-accent-high: #c7d2fe;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #ecebf7;
+  --sl-color-gray-2: #c5c3dd;
+  --sl-color-gray-3: #9a97b8;
+  --sl-color-gray-4: #58557c;
+  --sl-color-gray-5: #332f5e;
+  --sl-color-gray-6: #1c1a3d;
+  --sl-color-black: #121029;
+}
+:root[data-theme="light"] {
+  --sl-color-accent-low: #e0e4ff;
+  --sl-color-accent: #4f46e5;
+  --sl-color-accent-high: #312a9e;
+  --sl-color-white: #17153b;
+  --sl-color-gray-1: #26244a;
+  --sl-color-gray-2: #3b3957;
+  --sl-color-gray-3: #56546f;
+  --sl-color-gray-4: #8784a3;
+  --sl-color-gray-5: #c9c7dc;
+  --sl-color-gray-6: #eef0ff;
+  --sl-color-gray-7: #f6f6fd;
+  --sl-color-black: #ffffff;
+}
+h1, h2, h3, h4 { letter-spacing: -0.02em; text-wrap: balance; }
+.sl-markdown-content code { font-variant-ligatures: none; }
+.sl-markdown-content td:first-child code { white-space: nowrap; }
+.sl-markdown-content pre.mermaid { background: none; border: 0; padding: 0; overflow-x: auto; text-align: center; }
+
+/* Starlight centres the text in the space left over and gives the page outline
+   the rest, which on a wide screen is more than the outline can use. Fix the
+   outline's width and give the difference to the text. */
+:root { --sl-content-width: 54rem; --sl-sidebar-width: 17rem; --outline-width: 14.5rem; }
+@media (min-width: 72rem) {
+  .right-sidebar-container { width: var(--outline-width); flex: none; }
+  .right-sidebar { width: var(--outline-width); }
+  .right-sidebar-panel .sl-container { width: auto; max-width: 100%; }
+  [data-has-sidebar][data-has-toc] .main-pane { width: calc(100% - var(--outline-width)); --sl-content-margin-inline: auto; }
+}
+
+.sl-markdown-content h2 { font-size: 1.7rem; }
+.sl-markdown-content h3 { font-size: 1.3rem; }
+.sl-markdown-content img { border-radius: 10px; box-shadow: 0 0 0 1px var(--sl-color-gray-5); width: 100%; }
+.sl-link-card { border-radius: 10px; box-shadow: none; }
+.sl-link-card .title { font-size: 1.1rem; }
+.expressive-code .frame pre { border-radius: 10px; }

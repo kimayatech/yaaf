@@ -1,0 +1,13 @@
+.git
+**/node_modules
+**/dist
+bin
+.yaaf
+.yaaf-dataplane
+.secrets
+**/.env
+**/.env.*
+e2e/browser/test-results
+playwright-report
+**/__pycache__
+**/.venv

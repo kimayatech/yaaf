@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+vendor/
+__pycache__/
+*.py[cod]
+.venv/
+
+# Build outputs
+dist/
+build/
+bin/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Runtime & local dev state
+.yaaf/
+*.sqlite
+*.db
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.secrets/
+*.pem
+*.key
+.secrets
+.secrets/
+.secrets/**
+# Logs & temporary files
+*.log
+tmp/
+.tmp/
+
+# Test & coverage artifacts
+coverage/
+*.out
+playwright-report/
+test-results/
+blob-report/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+/yaaf

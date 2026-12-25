@@ -1,0 +1,49 @@
+name: Live model tests
+
+# Runs the end-to-end tests that call real model providers through yaaf's
+# proxies. Needs repository secrets; jobs without their key are skipped.
+on:
+  schedule:
+    - cron: "17 3 * * *" # nightly, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  anthropic:
+    name: Claude Agent SDK (live)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Only whether the secret is set leaves this step: the key itself is
+      # given to the test step alone, never to npm ci or the builds.
+      - id: key
+        name: Check for an ANTHROPIC_API_KEY secret
+        env:
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+        run: echo "present=$HAS_KEY" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.key.outputs.present == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: steps.key.outputs.present == 'true'
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.key.outputs.present == 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.key.outputs.present == 'true'
+        run: npm ci --no-audit --no-fund && npm run build:workers
+      - name: Live Anthropic end-to-end
+        if: steps.key.outputs.present == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          YAAF_LIVE_TESTS: "1"
+        run: go test -v -count=1 -run 'TestE2E_Live' ./e2e/...
+      - name: No key configured
+        if: steps.key.outputs.present != 'true'
+        run: echo "Add an ANTHROPIC_API_KEY repository secret to run the live tests."

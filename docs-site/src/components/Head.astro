@@ -1,0 +1,29 @@
+---
+import Default from "@astrojs/starlight/components/Head.astro";
+import { BASE } from "../../site.mjs";
+const card = Astro.site && new URL(`${BASE}/brand/social-card.png`, Astro.site).href;
+---
+<Default />
+<link rel="apple-touch-icon" href={`${BASE}/brand/icon-180.png`} />
+{card && <meta property="og:image" content={card} />}
+<script>
+  // Mermaid is large, so only pages with a diagram load it. Until then, and
+  // without JavaScript, the diagram's source is shown.
+  const diagrams = [...document.querySelectorAll<HTMLElement>("pre.mermaid")];
+  if (diagrams.length) {
+    const sources = diagrams.map((el) => el.textContent ?? "");
+    const { default: mermaid } = await import("mermaid");
+    const draw = async () => {
+      const dark = document.documentElement.dataset.theme === "dark";
+      mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "neutral", fontFamily: "Instrument Sans Variable, sans-serif" });
+      diagrams.forEach((el, i) => {
+        el.textContent = sources[i];
+        delete el.dataset.processed;
+      });
+      await mermaid.run({ nodes: diagrams });
+    };
+    await document.fonts.ready;
+    await draw();
+    new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+</script>

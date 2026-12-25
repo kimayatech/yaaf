@@ -1,0 +1,273 @@
+@import "tailwindcss";
+@import "@yaaf-ai/react/styles.css";
+
+/* Expose the shared yaaf tokens to Tailwind utilities, e.g. bg-surface,
+ * text-fg-muted, border-line, bg-accent, text-danger, rounded-md, shadow-popover. */
+@theme inline {
+  --font-sans: var(--yaaf-font-sans);
+  --font-mono: var(--yaaf-font-mono);
+
+  --color-canvas: var(--yaaf-bg-canvas);
+  --color-surface: var(--yaaf-bg-surface);
+  --color-subtle: var(--yaaf-bg-subtle);
+  --color-muted: var(--yaaf-bg-muted);
+  --color-inverse: var(--yaaf-bg-inverse);
+
+  --color-line: var(--yaaf-border-default);
+  --color-line-subtle: var(--yaaf-border-subtle);
+  --color-line-strong: var(--yaaf-border-strong);
+  --color-line-input: var(--yaaf-border-input);
+
+  --color-fg: var(--yaaf-text-primary);
+  --color-fg-secondary: var(--yaaf-text-secondary);
+  --color-fg-muted: var(--yaaf-text-muted);
+  --color-fg-subtle: var(--yaaf-text-subtle);
+  --color-fg-disabled: var(--yaaf-text-disabled);
+  --color-fg-inverse: var(--yaaf-text-inverse);
+
+  --color-accent: var(--yaaf-accent);
+  --color-accent-hover: var(--yaaf-accent-hover);
+  --color-accent-subtle: var(--yaaf-accent-subtle);
+  --color-accent-text: var(--yaaf-accent-text);
+  --color-on-accent: var(--yaaf-accent-on);
+  --color-focus: var(--yaaf-focus-ring);
+
+  --color-success: var(--yaaf-success);
+  --color-success-subtle: var(--yaaf-success-subtle);
+  --color-warning: var(--yaaf-warning);
+  --color-warning-subtle: var(--yaaf-warning-subtle);
+  --color-danger: var(--yaaf-danger);
+  --color-danger-hover: var(--yaaf-danger-hover);
+  --color-danger-subtle: var(--yaaf-danger-subtle);
+  --color-danger-solid: var(--yaaf-danger-solid);
+  --color-danger-solid-hover: var(--yaaf-danger-solid-hover);
+  --color-on-danger: var(--yaaf-danger-on);
+  --color-info: var(--yaaf-info);
+  --color-info-subtle: var(--yaaf-info-subtle);
+
+  --color-harness-claude: var(--yaaf-harness-claude);
+  --color-harness-openai: var(--yaaf-harness-openai);
+  --color-harness-pi: var(--yaaf-harness-pi);
+  --color-harness-adk: var(--yaaf-harness-adk);
+
+  --radius-xs: var(--yaaf-radius-xs);
+  --radius-sm: var(--yaaf-radius-sm);
+  --radius-md: var(--yaaf-radius-md);
+  --radius-lg: var(--yaaf-radius-lg);
+
+  --shadow-sm: var(--yaaf-shadow-sm);
+  --shadow-popover: var(--yaaf-shadow-popover);
+  --shadow-overlay: var(--yaaf-shadow-overlay);
+
+  --animate-fade-in: yaaf-fade-in var(--yaaf-duration-base) var(--yaaf-ease);
+  --animate-pop-in: yaaf-pop-in var(--yaaf-duration-base) var(--yaaf-ease);
+}
+
+@keyframes yaaf-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes yaaf-pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--yaaf-bg-canvas);
+  color: var(--yaaf-text-primary);
+  font-family: var(--yaaf-font-sans);
+  font-size: var(--yaaf-text-base);
+  line-height: var(--yaaf-leading-normal);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: var(--yaaf-focus-width, 2px) solid var(--yaaf-focus-ring);
+  outline-offset: var(--yaaf-focus-offset, 2px);
+}
+
+/* This rule and the one above are unlayered, so they beat Tailwind's layered utilities: an
+ * `aria-invalid:focus-visible:outline-danger` class alone would lose to the ring colour above. */
+[aria-invalid="true"]:focus-visible {
+  outline-color: var(--yaaf-danger);
+}
+
+/* ---------------------------------------------------------------------------
+ * Legacy workbench classes. New code uses the components in src/ui instead;
+ * these are retired screen by screen in Phase 1.
+ * ------------------------------------------------------------------------- */
+
+.studio-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--yaaf-bg-canvas);
+  color: var(--yaaf-text-primary);
+}
+
+.studio-input {
+  width: 100%;
+  background: var(--yaaf-bg-surface);
+  color: var(--yaaf-text-primary);
+  border: 1px solid var(--yaaf-border-default);
+  border-radius: var(--yaaf-radius-sm);
+  padding: 7px 10px;
+  font-size: var(--yaaf-text-sm);
+  font-family: var(--yaaf-font-sans);
+  transition: border-color var(--yaaf-duration-fast) ease, box-shadow var(--yaaf-duration-fast) ease;
+}
+
+.studio-input:hover {
+  border-color: var(--yaaf-border-strong);
+}
+
+.studio-input:focus {
+  outline: none;
+  border-color: var(--yaaf-accent);
+  box-shadow: 0 0 0 3px var(--yaaf-accent-subtle);
+}
+
+.studio-mono {
+  font-family: var(--yaaf-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-display {
+  font-family: var(--yaaf-font-sans);
+  font-weight: var(--yaaf-weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.studio-label {
+  display: block;
+  font-size: var(--yaaf-text-xs);
+  font-weight: var(--yaaf-weight-medium);
+  color: var(--yaaf-text-secondary);
+  margin-bottom: 6px;
+}
+
+.studio-card {
+  background: var(--yaaf-bg-surface);
+  border: 1px solid var(--yaaf-border-default);
+  border-radius: var(--yaaf-radius-md);
+}
+
+.studio-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--yaaf-bg-surface);
+  color: var(--yaaf-text-primary);
+  border: 1px solid var(--yaaf-border-default);
+  border-radius: var(--yaaf-radius-sm);
+  padding: 5px 10px;
+  font-size: var(--yaaf-text-sm);
+  font-weight: var(--yaaf-weight-medium);
+  cursor: pointer;
+  box-shadow: var(--yaaf-shadow-sm);
+  transition: background var(--yaaf-duration-fast) ease, border-color var(--yaaf-duration-fast) ease;
+}
+
+.studio-btn-ghost:hover:not(:disabled) {
+  background: var(--yaaf-bg-subtle);
+  border-color: var(--yaaf-border-strong);
+}
+
+.studio-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--yaaf-accent);
+  color: var(--yaaf-accent-on);
+  border: 1px solid transparent;
+  border-radius: var(--yaaf-radius-sm);
+  padding: 5px 12px;
+  font-size: var(--yaaf-text-sm);
+  font-weight: var(--yaaf-weight-medium);
+  cursor: pointer;
+  box-shadow: var(--yaaf-shadow-sm);
+  transition: background var(--yaaf-duration-fast) ease;
+}
+
+.studio-btn-primary:hover:not(:disabled) {
+  background: var(--yaaf-accent-hover);
+}
+
+.studio-btn-primary:disabled,
+.studio-btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.studio-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--yaaf-text-muted);
+  padding: 8px 8px;
+  font-size: var(--yaaf-text-sm);
+  font-weight: var(--yaaf-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--yaaf-duration-fast) ease, border-color var(--yaaf-duration-fast) ease;
+}
+
+.studio-tab:hover {
+  color: var(--yaaf-text-primary);
+}
+
+.studio-tab[aria-selected="true"] {
+  color: var(--yaaf-text-primary);
+  border-bottom-color: var(--yaaf-accent);
+}
+
+/* Subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--yaaf-border-default);
+  border-radius: 99px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--yaaf-border-strong);
+  background-clip: padding-box;
+}
+
+/* Categorical chart series (validated for CVD separation on light and dark surfaces).
+   Charts only: harness dots keep their own --yaaf-harness-* identity colours. */
+:root,
+[data-yaaf-theme="light"] {
+  --yaaf-series-1: #257de0;
+  --yaaf-series-2: #f47230;
+  --yaaf-series-3: #00b894;
+  --yaaf-series-4: #f2a600;
+  --yaaf-series-5: #ee7fac;
+  --yaaf-series-6: #008a17;
+  --yaaf-series-7: #6a4ce2;
+  --yaaf-series-other: #9ca3af;
+}
+[data-yaaf-theme="dark"] {
+  --yaaf-series-1: #338ced;
+  --yaaf-series-2: #e76624;
+  --yaaf-series-3: #00a888;
+  --yaaf-series-4: #d28e05;
+  --yaaf-series-5: #e24d8b;
+  --yaaf-series-6: #0aac23;
+  --yaaf-series-7: #9887ef;
+  --yaaf-series-other: #6b7280;
+}
