@@ -5,6 +5,8 @@
 
 # yaaf: yet another agent framework
 
+**[yaaf.ai](https://yaaf.ai)** · [Documentation](https://yaaf.ai/docs/)
+
 yaaf is an open source agent platform you host yourself. Stop reinventing the harness: yaaf runs each model on the best one for it, which is the Claude Agent SDK for Claude, the OpenAI Agents SDK for OpenAI models, Google's Antigravity SDK for Gemini and Pi for open models. A second Gemini harness, `google-adk`, runs yaaf's own agent loop ([details](docs/self-hosting.md#google-harnesses)).
 
 You define an agent once. Its MCP tools, memory, users' connected accounts, approvals, chat UI, Slack and Teams channels and deployment setup stay the same when you switch to another model and its harness, even in the middle of a conversation. Agents never hold your users' OAuth tokens.
