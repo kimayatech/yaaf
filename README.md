@@ -139,7 +139,7 @@ Roles are `admin` (members, SSO/SAML/SCIM, API keys, MCP catalog and tool govern
 
 ### Workspaces and shared settings
 
-One control plane can serve several workspaces (tenants). Agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, workspace secrets, tool governance rules and Fleet clusters belong to a workspace. Single sign-on, OAuth provider registrations, Slack and Teams, and the embedded cluster belong to the control plane, and only admins of the home workspace can change them.
+One control plane can serve several workspaces (tenants). Agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, workspace secrets, Slack and Teams apps, tool governance rules and Fleet clusters belong to a workspace. The server's own sign-in, OAuth provider registrations and the embedded cluster belong to the control plane, and only admins of the home workspace can change them. Every other organization can set up [its own SSO and SCIM](docs-site/guides/single-sign-on.md) for the email domains it has verified.
 
 Agents can use their workspace's catalog MCP servers, but a custom MCP server on an agent cannot authenticate with a workspace secret. A per-agent provider base URL that differs from the configured one runs without the workspace key. A workspace can only be deleted once it has no agents, members, API keys, webhooks or clusters left; its secrets, memories and end-user connections are then deleted with it.
 

@@ -148,7 +148,7 @@ export const MembersPage: React.FC = () => {
     <Page>
       <PageHeader
         title="Members & roles"
-        description="People with access to this workspace. Anyone who signs in with SSO from an allowed domain joins automatically."
+        description="People with access to this workspace. People who sign in with SSO from an allowed domain can join without an invitation."
         actions={
           <RoleGate min="admin">
             <Button variant="primary" onClick={() => setInviteOpen(true)} data-testid="invite-member-btn">

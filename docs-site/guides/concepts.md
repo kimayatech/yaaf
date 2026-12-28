@@ -42,4 +42,4 @@ The **control plane** serves the API and Studio, and stores agents, threads and 
 
 ## Workspace
 
-A workspace holds agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, tool rules and clusters. One control plane can serve several. Single sign-on, OAuth provider registrations, Slack and Teams, and the embedded cluster are shared by all of them, and only admins of the first workspace, called the operator workspace, can change those.
+A workspace holds agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, Slack and Teams apps, tool rules and clusters. One control plane can serve several, grouped into organizations. An organization can have its own [single sign-on](single-sign-on.md). OAuth provider registrations, the server's own sign-in and the embedded cluster are shared by all workspaces, and only admins of the first workspace, called the operator workspace, can change those.

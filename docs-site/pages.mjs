@@ -13,6 +13,7 @@ export const PAGES = [
   { source: "docs-site/guides/evals.md", slug: "guides/evals", description: "Compare versions, harnesses and models on a test set before you promote." },
 
   { source: "docs-site/guides/embed.mdx", slug: "guides/embed", description: "Add an agent chat to your product with React or a script tag." },
+  { source: "docs-site/guides/single-sign-on.md", slug: "guides/single-sign-on", description: "Sign your organization in with its own identity provider." },
   { source: "docs-site/guides/channels.md", slug: "guides/channels", description: "Answer in Slack and Microsoft Teams." },
   { source: "docs-site/guides/background-runs.mdx", slug: "guides/background-runs", description: "Start runs from your backend or on a schedule, and get results by webhook." },
 
