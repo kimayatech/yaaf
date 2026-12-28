@@ -145,16 +145,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            website/package-lock.json
-            docs-site/package-lock.json
-      # Also fails on a broken link or anchor in either site.
+          cache-dependency-path: docs-site/package-lock.json
+      # Also fails on a broken link or anchor.
       - run: make site
-      - run: npm --prefix website run check && npm --prefix docs-site run check
+      - run: npm --prefix docs-site run check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: site
-          path: website/dist
+          path: docs-site/dist
           retention-days: 7
 
   helm:

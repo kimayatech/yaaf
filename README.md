@@ -7,7 +7,7 @@
 
 **[yaaf.ai](https://yaaf.ai)** · [Documentation](https://yaaf.ai/docs/)
 
-yaaf is an open source agent platform you host yourself. Stop reinventing the harness: yaaf runs each model on the best one for it, which is the Claude Agent SDK for Claude, the OpenAI Agents SDK for OpenAI models, Google's Antigravity SDK for Gemini and Pi for open models. A second Gemini harness, `google-adk`, runs yaaf's own agent loop ([details](docs/self-hosting.md#google-harnesses)).
+yaaf is an open source agent platform. Use it on [yaaf Cloud](https://app.yaaf.ai), where the control plane runs for you, or host all of it yourself. Stop reinventing the harness: yaaf runs each model on the best one for it, which is the Claude Agent SDK for Claude, the OpenAI Agents SDK for OpenAI models, Google's Antigravity SDK for Gemini and Pi for open models. A second Gemini harness, `google-adk`, runs yaaf's own agent loop ([details](docs/self-hosting.md#google-harnesses)).
 
 You define an agent once. Its MCP tools, memory, users' connected accounts, approvals, chat UI, Slack and Teams channels and deployment setup stay the same when you switch to another model and its harness, even in the middle of a conversation. Agents never hold your users' OAuth tokens.
 
@@ -72,7 +72,7 @@ npm install && make build        # Go binaries (bin/) and TypeScript packages
 ./bin/yaaf dev                   # control plane + Studio on http://127.0.0.1:8080
 make test && make test-e2e       # Go unit and end-to-end suites
 make test-browser                # Playwright against Studio and @yaaf-ai/react
-make site                        # website/ with docs-site/ under /docs
+make site                        # the documentation site, in docs-site/dist
 
 # Studio with seeded data and simulated model providers
 CGO_ENABLED=0 go run -buildvcs=false ./e2e/cmd/e2e-server -addr 127.0.0.1:8080 -repo-root .

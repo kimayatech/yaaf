@@ -1,6 +1,5 @@
 ---
 // PostHog web analytics, only in builds that set PUBLIC_POSTHOG_KEY and PUBLIC_POSTHOG_HOST.
-// Keep the copy in website/src/components the same.
 const on = import.meta.env.PUBLIC_POSTHOG_KEY && import.meta.env.PUBLIC_POSTHOG_HOST;
 ---
 {on && <script>

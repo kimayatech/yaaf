@@ -25,4 +25,14 @@ npm install && npm run dev      # http://localhost:4321/docs/
 
 ## Settings for a deployment
 
-`SITE_URL` and `BASE_PATH` work as for the [website](../website/README.md). For a separate docs domain, set `DOCS_BASE=/` and `WEBSITE_URL` to the marketing site's address.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SITE_URL` | none | Origin, such as `https://example.com`. Turns on canonical links and the sitemap. |
+| `BASE_PATH` | `/` | Folder that `/docs` is under |
+| `DOCS_BASE` | `<BASE_PATH>/docs` | Where the docs are served. Use `/` for a separate docs domain. |
+| `WEBSITE_URL` | `https://yaaf.ai/` | Where the logo links |
+| `PUBLIC_POSTHOG_KEY`, `PUBLIC_POSTHOG_HOST` | none | PostHog project token and API host. Set both to turn on web analytics, which sets a cookie. |
+
+`make site`, from the repository root, builds the docs and checks every internal link and anchor.
+
+The Studio pictures in `src/assets` are screenshots of the end-to-end test server (`e2e/cmd/e2e-server`), so take new ones when those screens change.

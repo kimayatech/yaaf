@@ -38,11 +38,10 @@ test-browser: build
 dev: build-go build-ts
 	./bin/yaaf dev
 
-# The marketing site with the docs under /docs, in website/dist. See website/README.md.
+# The documentation site, in docs-site/dist. See docs-site/README.md.
 site:
-	cd website && npm ci --no-audit --no-fund && npm run build
 	cd docs-site && npm ci --no-audit --no-fund && npm run build
-	node website/scripts/assemble.mjs
+	node docs-site/scripts/check-links.mjs
 
 clean:
 	rm -rf bin .yaaf playwright-report test-results

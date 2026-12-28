@@ -10,7 +10,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "yaaf docs",
-      description: "Documentation for yaaf, the open source, self-hosted agent platform.",
+      description: "Documentation for yaaf, the open source agent platform.",
       logo: { light: "../brand/logo-light.svg", dark: "../brand/logo-dark.svg", replacesTitle: true, alt: "yaaf" },
       favicon: "/brand/icon.svg",
       customCss: ["./src/styles/docs.css"],
