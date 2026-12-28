@@ -34,6 +34,7 @@ By default only people you invite, or whose email domain you allow, can sign in.
 | `YAAF_MAX_WORKSPACES_PER_ORG` | 10 | Workspaces a customer organization can have. 0 is unlimited. |
 | `YAAF_MAX_CLUSTERS_PER_ORG` | 10 | Agent planes a customer organization can connect. 0 is unlimited. |
 | `YAAF_MAX_TURNS_PER_WORKSPACE` | 2 | Turns each customer workspace can run at once on your built-in cluster. 0 is unlimited. |
+| `YAAF_DEFAULT_ORG_LIMITS` | none | More [limits for customer organizations](#limits-for-each-organization), as JSON. |
 | `YAAF_MAX_SCHEDULES_PER_WORKSPACE` | 10 | Schedules each customer workspace can have. 0 is unlimited. |
 | `YAAF_MIN_SCHEDULE_INTERVAL` | 15m | Shortest time between two runs of a customer's schedule. 0 is unlimited. |
 | `YAAF_ALLOW_PROCESS_OPEN_SIGNUP` | off | Allow open signup, and customers' turns, with the `process` driver. Never set it on a server strangers can sign up to. |
@@ -47,6 +48,48 @@ By default only people you invite, or whose email domain you allow, can sign in.
 - **Customers can bring their own agent planes** with an install command or cloud credentials of their own. Only you can deploy with a kubeconfig, because Helm then runs on the control plane's network.
 
 To hear about signups, subscribe a [webhook](events.md#webhooks) to `member.signed_up`.
+
+### Limits for each organization
+
+An admin of your workspace can give a customer organization limits of its own:
+
+```bash
+curl -X PUT "$YAAF_URL/v1/organizations/$ORG_ID/limits" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"maxClusters": 2, "monthlyBuiltInMinutes": 600}'
+```
+
+| Limit | What it caps |
+| --- | --- |
+| `maxWorkspaces` | Workspaces. |
+| `maxMembers` | People across its workspaces, invited ones included. |
+| `maxClusters` | Agent planes it connects. |
+| `maxConcurrentTurns` | Turns all its workspaces run at once on your built-in cluster. It replaces `YAAF_MAX_TURNS_PER_WORKSPACE`. |
+| `monthlyClusterRuns` | Runs a month on agent planes it connected. |
+| `monthlyBuiltInMinutes` | Minutes a month its agents run on your built-in cluster. Time spent waiting for an approval doesn't count. |
+| `periodAnchor` | The date and time from which the months of the two limits above are counted, such as `2026-01-15T00:00:00Z`. By default they are calendar months in UTC. |
+
+`-1` is unlimited. Each request replaces all of the organization's own limits. One you leave out comes from `YAAF_DEFAULT_ORG_LIMITS`, which takes the same JSON, and then from the variables above. Once a monthly limit is used up, new runs get a 402 until the next month. Runs under way finish, so usage can end a little above the limit. Lowering a limit removes nothing the organization already has.
+
+`GET /v1/organizations` lists organizations, and `GET /v1/organizations/{id}/usage` returns what one has used. To let another service of yours do this, create an API key in your workspace with the role `metering`. It can read organizations and their usage and set their limits, and can't reach anything else:
+
+```bash
+curl -X POST "$YAAF_URL/v1/api-keys" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "limits", "role": "metering"}'
+```
+
+### Your own account page
+
+If you have a page where customers manage their account with you, Studio can open it from the user menu for the admins of a customer organization.
+
+| Variable | Purpose |
+| --- | --- |
+| `YAAF_ACCOUNT_URL` | The page's address. HTTPS, except on localhost. |
+| `YAAF_ACCOUNT_SECRET` | At least 32 characters, shared with the page. |
+| `YAAF_ACCOUNT_LABEL` | The menu item's text. `Account` by default. |
+
+Studio sends the page a `POST` with one form field, `token`: a JWT signed with the secret (HS256), valid for 2 minutes. Its claims are `aud` (`yaaf-account`), `org`, `orgName`, `email`, `name`, `iat`, `exp` and `jti`. Check the signature, `aud` and `exp`, and accept each `jti` once.
 
 ## Storage
 

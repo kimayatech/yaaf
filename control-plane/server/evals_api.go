@@ -193,7 +193,11 @@ func (s *Server) handleEvals(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusServiceUnavailable, "try again")
 			return
 		}
-		if !s.allowBudget(w, ev.TenantID) {
+		var clusters []string
+		for _, sp := range specs {
+			clusters = append(clusters, sp.Runtime.ClusterID)
+		}
+		if !s.allowBudget(w, ev.TenantID, clusters...) {
 			unlock()
 			return
 		}

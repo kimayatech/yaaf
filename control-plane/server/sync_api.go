@@ -183,7 +183,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
-		maxPerOrg := 0
+		maxPerOrg := enterprise.Unlimited
 		clusterScope := ""
 		if s.isOperator(p) {
 			if body.OrgID == "" {
@@ -200,7 +200,8 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			// cannot collide with or probe other organizations' workspace slugs.
 			body.ID = newRandID("ws")
 			clusterScope = current
-			maxPerOrg = s.MaxWorkspacesPerOrg
+			_, limits := s.tenantLimits(current)
+			maxPerOrg = *limits.MaxWorkspaces
 		}
 		if err := s.checkDefaultCluster(clusterScope, body.DefaultClusterID); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())

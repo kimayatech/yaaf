@@ -372,6 +372,8 @@ export interface Me {
   sso: SSOSummary;
   /** Deployment label from YAAF_ENVIRONMENT, e.g. "production". */
   environment?: string;
+  /** Name of the operator's account page, when there is one and the caller may open it for the active organization. */
+  accountPage?: string;
 }
 
 /** A pending invitation, as the invited person sees it. */
@@ -1101,6 +1103,11 @@ export class YaafClient {
   /** The selected workspace's monthly budget (0 = none) and estimated spend this month. */
   async getSpend(): Promise<{ tenantId: string; monthStart: string; monthlyBudgetUsd: number; spentThisMonthUsd: number }> {
     return this.json("/v1/spend");
+  }
+
+  /** A short-lived token to POST, as the form field `token`, to the operator's account page. */
+  async createAccountToken(orgId: string): Promise<{ url: string; token: string }> {
+    return this.json(`/v1/organizations/${encodeURIComponent(orgId)}/account-token`, "POST", {});
   }
 
   async listWebhooks(): Promise<Webhook[]> {

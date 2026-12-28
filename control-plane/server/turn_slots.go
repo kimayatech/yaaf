@@ -15,6 +15,7 @@ import (
 
 // Customers share the operator's built-in agent plane. Each customer workspace runs at
 // most MaxTurnsPerWorkspace turns on it at once, so one can't take all of its capacity.
+// An organization with a maxConcurrentTurns limit has that many for all its workspaces.
 // Further turns wait for a free slot, and once maxWaitingTurns wait, new runs are refused.
 
 const (
@@ -23,7 +24,7 @@ const (
 	turnSlotWait                = 10 * time.Minute // then the waiting turn fails
 )
 
-var errTurnSlotTimeout = errors.New("this workspace was already running as many turns at once as it may on the shared cluster; try again later, or connect your own cluster under Fleet")
+var errTurnSlotTimeout = errors.New("as many turns were already running at once as your limit allows on the shared cluster; try again later, or connect your own cluster under Fleet")
 
 // turnSlots counts turns on this instance. With Redis, a turn also needs one of the
 // workspace's places there, which all instances share.
@@ -62,8 +63,24 @@ func withParentRun(ctx context.Context, parentRunID string) context.Context {
 // answers without a worker.
 func (s *Server) usesTurnSlot(sp spec.AgentSpec) bool {
 	cluster := sp.Runtime.ClusterID
-	return s.MaxTurnsPerWorkspace > 0 && runTenant(sp) != defaultTenant &&
-		(cluster == "" || cluster == "local") && sp.Runtime.Harness != spec.HarnessDemo
+	if runTenant(sp) == defaultTenant || (cluster != "" && cluster != "local") || sp.Runtime.Harness == spec.HarnessDemo {
+		return false
+	}
+	_, limit := s.turnLimit(runTenant(sp))
+	return limit > 0
+}
+
+// turnLimit returns how many turns a tenant runs at once, and what they are counted
+// by: its organization when that has a limit of its own, else the workspace. 0 is no
+// limit.
+func (s *Server) turnLimit(tenant string) (key string, limit int) {
+	if orgID, l := s.tenantLimits(tenant); l.MaxConcurrentTurns != nil {
+		if orgID != "" {
+			tenant = "org:" + orgID
+		}
+		return tenant, max(*l.MaxConcurrentTurns, 0)
+	}
+	return tenant, s.MaxTurnsPerWorkspace
 }
 
 // maxCustomerTurn is how long a customer's turn may last on the built-in cluster, which
@@ -83,27 +100,36 @@ func (s *Server) turnsBusy(ctx context.Context, sp spec.AgentSpec) bool {
 	if !s.usesTurnSlot(sp) {
 		return false
 	}
-	if s.pendingTurns(sp) >= s.MaxTurnsPerWorkspace {
+	_, limit := s.turnLimit(runTenant(sp))
+	if s.pendingTurns(sp) >= limit {
 		return true
 	}
 	if peers := s.peers(); peers != nil {
-		n, err := peers.SlotsTaken(ctx, turnsKey(sp))
-		return err == nil && n >= s.MaxTurnsPerWorkspace
+		n, err := peers.SlotsTaken(ctx, s.turnsKey(sp))
+		return err == nil && n >= limit
 	}
 	return false
 }
 
-func turnsKey(sp spec.AgentSpec) string { return "yaaf:turns:" + runTenant(sp) }
+func (s *Server) turnsKey(sp spec.AgentSpec) string {
+	key, _ := s.turnLimit(runTenant(sp))
+	return "yaaf:turns:" + key
+}
 
 // turnQueueFull reports whether the workspace already has too many turns waiting.
 func (s *Server) turnQueueFull(sp spec.AgentSpec) bool {
-	return s.usesTurnSlot(sp) && s.pendingTurns(sp) >= s.MaxTurnsPerWorkspace+maxWaitingTurns
+	if !s.usesTurnSlot(sp) {
+		return false
+	}
+	_, limit := s.turnLimit(runTenant(sp))
+	return s.pendingTurns(sp) >= limit+maxWaitingTurns
 }
 
 func (s *Server) pendingTurns(sp spec.AgentSpec) int {
+	key, _ := s.turnLimit(runTenant(sp))
 	s.turns.mu.Lock()
 	defer s.turns.mu.Unlock()
-	if t := s.turns.tenants[runTenant(sp)]; t != nil {
+	if t := s.turns.tenants[key]; t != nil {
 		return t.pending
 	}
 	return 0
@@ -134,20 +160,25 @@ func (s *Server) reserveTurn(ctx context.Context, sp spec.AgentSpec) (done func(
 	if !s.usesTurnSlot(sp) || s.turns.family(ctx) != nil {
 		return func() {}
 	}
-	ts, tenant := s.turns, runTenant(sp)
+	ts := s.turns
+	key, limit := s.turnLimit(runTenant(sp))
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	t := ts.tenants[tenant]
+	t := ts.tenants[key]
 	if t == nil {
-		t = &tenantTurns{free: make(chan struct{}, s.MaxTurnsPerWorkspace)}
-		ts.tenants[tenant] = t
+		t = &tenantTurns{}
+		ts.tenants[key] = t
+	}
+	if cap(t.free) != limit {
+		// The limit changed. Turns under way finish in the old places.
+		t.free = make(chan struct{}, limit)
 	}
 	t.pending++
 	return func() {
 		ts.mu.Lock()
 		defer ts.mu.Unlock()
 		if t.pending--; t.pending == 0 {
-			delete(ts.tenants, tenant)
+			delete(ts.tenants, key)
 		}
 	}
 }
@@ -179,8 +210,9 @@ func (s *Server) acquireTurn(ctx context.Context, runID string, sp spec.AgentSpe
 	case family != nil:
 		slot = family.busy
 	default:
+		key, _ := s.turnLimit(runTenant(sp))
 		ts.mu.Lock()
-		if t := ts.tenants[runTenant(sp)]; t != nil {
+		if t := ts.tenants[key]; t != nil {
 			slot = t.free
 		}
 		ts.mu.Unlock()
@@ -229,7 +261,11 @@ func (s *Server) takeSharedPlace(ctx context.Context, sp spec.AgentSpec) (leave 
 		return func() {}, nil
 	}
 	for wait := 50 * time.Millisecond; ; wait = min(2*wait, time.Second) {
-		leave, ok, err := peers.TakeSlot(ctx, turnsKey(sp), s.MaxTurnsPerWorkspace)
+		key, limit := s.turnLimit(runTenant(sp))
+		if limit <= 0 {
+			return func() {}, nil
+		}
+		leave, ok, err := peers.TakeSlot(ctx, "yaaf:turns:"+key, limit)
 		if ok {
 			return leave, nil
 		}

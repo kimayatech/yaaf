@@ -3,6 +3,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import type { HarnessName } from "@yaaf-ai/react";
 import {
   BookOpen,
+  Building2,
   Check,
   ChevronsUpDown,
   Keyboard,
@@ -475,6 +476,25 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
     }
   };
 
+  const openAccountPage = async () => {
+    try {
+      const { url, token } = await client.createAccountToken(me.orgId ?? "");
+      // A form, so the token stays out of URLs and the logs that keep them.
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = url;
+      const field = document.createElement("input");
+      field.type = "hidden";
+      field.name = "token";
+      field.value = token;
+      form.append(field);
+      document.body.append(form);
+      form.submit();
+    } catch (e) {
+      toast({ title: `Couldn't open ${me.accountPage}`, description: friendlyMessage(e), tone: "danger" });
+    }
+  };
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -528,6 +548,11 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
+        {me.accountPage && (
+          <DropdownMenuItem icon={<Building2 />} onSelect={() => void openAccountPage()} data-testid="account-page">
+            {me.accountPage}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem icon={<Keyboard />} shortcut="?" onSelect={onOpenShortcuts}>
           Keyboard shortcuts
         </DropdownMenuItem>

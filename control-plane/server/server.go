@@ -103,6 +103,12 @@ type Server struct {
 	// (YAAF_MAX_WORKSPACES_PER_ORG, YAAF_MAX_CLUSTERS_PER_ORG).
 	MaxWorkspacesPerOrg int
 	MaxClustersPerOrg   int
+	// DefaultOrgLimits apply to customer organizations, before the limits above and after
+	// an organization's own.
+	DefaultOrgLimits enterprise.OrgLimits
+	// AccountPage, when set, is a page of the operator's that Studio sends customer
+	// organizations' admins to.
+	AccountPage *AccountPage
 
 	// MaxTurnsPerWorkspace caps the turns each customer workspace runs at once on the
 	// built-in cluster; 0 is unlimited (YAAF_MAX_TURNS_PER_WORKSPACE).
@@ -416,6 +422,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/scim/v2/Users", s.handleSCIMUsers)
 	s.mux.HandleFunc("/scim/v2/Users/", s.handleSCIMUsers)
 	s.mux.HandleFunc("/v1/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("/v1/organizations", s.handleOrganizations)
+	s.mux.HandleFunc("/v1/organizations/", s.handleOrganizationByID)
 	s.mux.HandleFunc("/v1/workspace", s.handleWorkspace)
 	s.mux.HandleFunc("/v1/workspaces", s.handleWorkspaces)
 	s.mux.HandleFunc("/v1/workspaces/", s.handleWorkspaceByID)
@@ -775,7 +783,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			}
 			agentSpec = sp
 		}
-		if !s.allowBudget(w, agentTenant(agentRec)) || !s.allowTurn(w, agentSpec) {
+		if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
 			return
 		}
 		isEndUser := endUserToken(r, false) != ""
@@ -1123,7 +1131,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		return
 	}
 
-	if !s.allowBudget(w, agentTenant(agentRec)) || !s.allowTurn(w, agentSpec) {
+	if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
 		return
 	}
 	if access.EndUser != "" && !s.allowEndUserRun(w, agentTenant(agentRec), access.EndUser) {
@@ -1159,6 +1167,9 @@ func (s *Server) StartThreadRun(threadID, prompt string) (string, error) {
 		return "", fmt.Errorf("%w: promote a version of %q to prod in Studio first", channels.ErrNotDeployed, agentRec.ActiveSpec().Metadata.Name)
 	}
 	if err := s.budgetError(agentTenant(agentRec)); err != nil {
+		return "", fmt.Errorf("%w: %v", channels.ErrBudgetExceeded, err)
+	}
+	if err := s.usageLimitError(agentTenant(agentRec), sp.Runtime.ClusterID); err != nil {
 		return "", fmt.Errorf("%w: %v", channels.ErrBudgetExceeded, err)
 	}
 	if s.life.isDraining() {
@@ -1405,10 +1416,19 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		err = s.hostTurnError(effectiveSpec)
 	}
 	if err == nil {
+		// Checked here too for schedules, delegated runs and evals.
+		err = s.usageLimitError(runTenantID, targetCluster)
+	}
+	// Time in a turn that another run holds is counted there.
+	inParentTurn := s.turns.family(ctx) != nil
+	ran := false
+	stopWaits := s.Broker.TrackWaits(runID)
+	if err == nil {
 		var release func()
 		if release, err = s.acquireTurn(ctx, runID, effectiveSpec); err == nil {
 			defer release()
 			startedAt = time.Now()
+			ran = true
 		}
 	}
 	if err == nil {
@@ -1437,6 +1457,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 	}
 
+	duration := time.Since(startedAt)
+	idle := min(stopWaits(), duration)
+	if inParentTurn {
+		idle = duration
+	}
+
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	finished = true
@@ -1459,12 +1485,13 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		if hint := runFailureHint(agentSpec.Runtime.Harness, hintSrc); hint != "" {
 			payload["hint"] = hint
 		}
-		if inTokens > 0 || outTokens > 0 {
-			// Failed runs still spent tokens: count them toward usage and budgets.
+		if inTokens > 0 || outTokens > 0 || (ran && s.usesTurnSlot(effectiveSpec)) {
+			// Failed runs still spent tokens: count them toward usage and budgets. A turn
+			// stopped before it reported any still held a place on the shared cluster.
 			s.Governance.RecordUsage(enterprise.UsageRecord{
 				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
 				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
-				InputTokens: inTokens, OutputTokens: outTokens, DurationMs: time.Since(startedAt).Milliseconds(),
+				InputTokens: inTokens, OutputTokens: outTokens, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
 			})
 		}
 		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
@@ -1501,7 +1528,8 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		ClusterID:    targetCluster,
 		InputTokens:  inTokens,
 		OutputTokens: outTokens,
-		DurationMs:   time.Since(startedAt).Milliseconds(),
+		DurationMs:   duration.Milliseconds(),
+		IdleMs:       idle.Milliseconds(),
 	})
 	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
 	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)
@@ -1971,11 +1999,13 @@ func (s *Server) handleMeteringSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Governance.MeteringSummaryFor(s.tenantFilter(p)))
 }
 
-func (s *Server) signJWT(claims map[string]any) string {
+func (s *Server) signJWT(claims map[string]any) string { return signHS256(s.JWTSecret, claims) }
+
+func signHS256(secret []byte, claims map[string]any) string {
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	plBytes, _ := json.Marshal(claims)
 	pl := base64.RawURLEncoding.EncodeToString(plBytes)
-	mac := hmac.New(sha256.New, s.JWTSecret)
+	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(hdr + "." + pl))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return hdr + "." + pl + "." + sig
