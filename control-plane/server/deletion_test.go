@@ -385,8 +385,8 @@ func TestDeleteOrganization(t *testing.T) {
 			if len(st.find(gone.tenant[0])) == 0 {
 				t.Fatal("nothing came in late")
 			}
-			if !e.srv.sweepDeleted(t.Context()) {
-				t.Fatal("the sweep failed")
+			if failed := e.srv.sweepDeleted(t.Context()); len(failed) > 0 {
+				t.Fatalf("the sweep failed for %v", failed)
 			}
 			for _, text := range []string{gone.tenant[0], lateAgent.ID, "late@acmecorp"} {
 				if where := st.find(text); len(where) > 0 {
@@ -409,7 +409,10 @@ func TestDeleteOrganization(t *testing.T) {
 			if _, err := g.CreateWorkspace(enterprise.Workspace{ID: gone.tenant[1], OrgID: stays.org, Name: "x"}); err == nil {
 				t.Error("the deleted workspace's id was given away")
 			}
-			g.ExpireDeleted(time.Now().Add(25 * time.Hour))
+			if _, err := g.CreateWorkspace(enterprise.Workspace{ID: "ws_new", OrgID: gone.org, Name: "x"}); err == nil {
+				t.Error("the deleted organization's id was given away")
+			}
+			g.ExpireDeleted(time.Now().Add(25*time.Hour), nil)
 			if err := g.Reload(); err != nil || g.WorkspaceDeleted(gone.tenant[0]) {
 				t.Errorf("the marks stay for good (%v)", err)
 			}
@@ -621,6 +624,9 @@ func TestAgentDeletedTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.deleteAgentData(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.deleteAgentIf(ctx, "support", defaultTenant, true); err != nil {
 		t.Fatal(err)
 	}
 	s.finishDeletions(ctx)

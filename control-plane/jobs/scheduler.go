@@ -428,17 +428,15 @@ func (s *Scheduler) SetEnabled(id string, enabled bool) (Schedule, bool) {
 }
 
 func (s *Scheduler) Delete(id string) error {
+	// Under the lock, so that a Tick can't save it back in between.
 	s.mu.Lock()
-	p := s.persist
-	s.mu.Unlock()
-	if p != nil {
-		if err := p.DeleteState(StateSchedule, id); err != nil {
+	defer s.mu.Unlock()
+	if s.persist != nil {
+		if err := s.persist.DeleteState(StateSchedule, id); err != nil {
 			return err
 		}
 	}
-	s.mu.Lock()
 	delete(s.schedules, id)
-	s.mu.Unlock()
 	return nil
 }
 

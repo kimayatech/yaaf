@@ -524,17 +524,17 @@ func (g *Governance) PurgeLate(d DeletedWorkspace) error {
 	if !ok {
 		return nil
 	}
-	return lp.PurgeLedger(d.OrgID, []string{d.ID}, nil)
+	return lp.PurgeLedger("", []string{d.ID}, nil)
 }
 
 // ExpireDeleted drops the marks of organizations deleted more than a day ago, the last
-// thing kept of them.
-func (g *Governance) ExpireDeleted(now time.Time) {
+// thing kept of them. It leaves those in keep, whose late data couldn't be deleted yet.
+func (g *Governance) ExpireDeleted(now time.Time, keep map[string]bool) {
 	g.refresh()
 	g.mu.RLock()
 	var old []string
 	for id, d := range g.deletedWorkspaces {
-		if d.forgotten() && now.Sub(*d.ForgottenAt) > forgetAfter {
+		if d.forgotten() && !keep[id] && now.Sub(*d.ForgottenAt) > forgetAfter {
 			old = append(old, id)
 		}
 	}

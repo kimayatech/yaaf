@@ -392,6 +392,13 @@ func (g *Governance) CreateWorkspaceWithLimit(w Workspace, maxPerOrg int) (Works
 		g.mu.Unlock()
 		return Workspace{}, fmt.Errorf("workspace id %q was used before; choose another", id)
 	}
+	for _, d := range g.deletedWorkspaces {
+		if d.OrgID == orgID && d.forgotten() {
+			// Late data of the deleted one is still being looked for by this id.
+			g.mu.Unlock()
+			return Workspace{}, fmt.Errorf("organization id %q was used before; choose another", orgID)
+		}
+	}
 	if maxPerOrg >= 0 {
 		n := 0
 		for _, other := range g.workspaces {

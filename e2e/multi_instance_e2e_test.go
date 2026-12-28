@@ -340,7 +340,7 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	for _, table := range []string{"agents", "threads", "canonical_events", "workspace_snapshots", "usage_metering", "audit_logs", "background_jobs", "workspace_secrets", "memory_entries", "oauth_connections", "control_plane_state"} {
 		for _, text := range []string{theirs, theirThread, run, "acme-agent"} {
 			var n int
-			if err := db.QueryRow("SELECT count(*) FROM "+table+" t WHERE position($1 in t::text) > 0 AND position('deleted_workspace' in t::text) = 0", text).Scan(&n); err != nil {
+			if err := db.QueryRow("SELECT count(*) FROM "+table+" t WHERE position($1 in t::text) > 0 AND position('deleted_workspace' in t::text) = 0 AND position('agent_deletion' in t::text) = 0", text).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			if n > 0 {
