@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kimayatech/yaaf/control-plane/channels"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/store"
 )
@@ -910,7 +909,7 @@ func (s *Server) handleMeteringTimeseries(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// GET /v1/channels — Slack / Teams integration status.
+// GET /v1/channels — the Slack and Teams integrations of the selected workspace.
 func (s *Server) handleChannelsStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -927,14 +926,8 @@ func (s *Server) handleChannelsStatus(w http.ResponseWriter, r *http.Request) {
 			web++
 		}
 	}
-	status := s.Channels.Status()
-	if !s.isOperator(p) {
-		// Slack and Teams are the operator's: other workspaces learn neither whether
-		// they are set up nor which agents answer there.
-		for i := range status {
-			status[i] = channels.ChannelStatus{Channel: status[i].Channel}
-		}
-	}
+	s.RestoreChannels()
+	status := s.Channels.Status(s.ownTenant(p))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"channels": append([]any{map[string]any{"channel": "web", "configured": true, "threads": web}}, toAny(status)...),
 	})

@@ -32,7 +32,13 @@ import (
 // through the exact same canonical execution pipeline as Web/API clients.
 type RunStarter interface {
 	StartThreadRun(threadID, prompt string) (runID string, err error)
+	// RunTenant is the workspace a run belongs to, or "" when there is no such run.
+	RunTenant(runID string) string
 }
+
+// DefaultWorkspace is the operator's workspace. Its Slack and Teams apps answer on the
+// paths without a workspace id.
+const DefaultWorkspace = "default"
 
 // ErrNotDeployed is returned by StartThreadRun when the agent has no
 // production deployment. Channels answer the user instead of failing the
@@ -71,11 +77,16 @@ type SlackConfig struct {
 	// Routes send messages from particular Slack channels to other agents. Match is
 	// a Slack channel ID (C0123ABCD, or D… for a DM).
 	Routes []Route `json:"routes,omitempty"`
+
+	workspace string
 }
 
 type TeamsConfig struct {
-	AppID             string `json:"appId"`
-	AppPassword       string `json:"appPassword,omitempty"`
+	AppID       string `json:"appId"`
+	AppPassword string `json:"appPassword,omitempty"`
+	// TenantID is the Microsoft Entra directory of a single-tenant bot. Empty means a
+	// multi-tenant bot.
+	TenantID          string `json:"tenantId,omitempty"`
 	JWTVerifySecret   string `json:"jwtVerifySecret,omitempty"`   // if set, verifies Authorization: Bearer <HS256 JWT> with aud=appId
 	OpenIDMetadataURL string `json:"openIdMetadataUrl,omitempty"` // Azure Bot Framework OpenID metadata URL for RS256 JWKS verification
 	RequireRS256      bool   `json:"requireRs256,omitempty"`      // enforce RS256 Bot Framework JWKS verification on incoming activities
@@ -83,6 +94,8 @@ type TeamsConfig struct {
 	// Routes send messages from particular Teams channels, teams or chats to other
 	// agents. Match is a channel ID (19:…@thread.tacv2), a team ID or a conversation ID.
 	Routes []Route `json:"routes,omitempty"`
+
+	workspace string
 }
 
 // Route links one Slack channel or Teams channel/team/chat to an agent.
@@ -131,16 +144,18 @@ func cleanRoutes(in []Route) ([]Route, error) {
 
 // Gateway translates Slack & Microsoft Teams events, interactive cards,
 // HITL approvals, and OAuth Connect prompts into canonical yaaf threads/runs.
+// Each workspace has its own Slack and Teams apps.
 type Gateway struct {
 	mu               sync.RWMutex
 	store            store.Repository
 	broker           *broker.Broker
 	starter          RunStarter
-	slackCfg         *SlackConfig
-	teamsCfg         *TeamsConfig
-	socketClient     *SlackSocketModeClient
-	threadMap        map[string]string // key: "slack:<chan>:<thread_ts>" or "teams:<convId>" -> yaafThreadID
-	threadChan       map[string]string // yaafThreadID -> "slack" | "teams", the reverse of threadMap
+	slack            map[string]*SlackConfig           // by workspace
+	teams            map[string]*TeamsConfig           // by workspace
+	sockets          map[string]*SlackSocketModeClient // by workspace
+	threadMap        map[string]string                 // conversationKey -> yaafThreadID
+	threadChan       map[string]string                 // yaafThreadID -> "slack" | "teams", the reverse of threadMap
+	teamsTokens      map[string]teamsToken
 	httpClient       *http.Client
 	jwksPublicClient *http.Client
 	jwksPrivClient   *http.Client
@@ -150,6 +165,9 @@ type Gateway struct {
 	threadsSynced time.Time
 	relays        sync.WaitGroup
 	relaying      atomic.Int32
+
+	// TeamsLoginURL is where bots get their access tokens; empty is Microsoft's.
+	TeamsLoginURL string
 
 	// OnRelay, when set, is called when an outcome is about to be posted in the background.
 	OnRelay func()
@@ -175,6 +193,10 @@ func NewGateway(st store.Repository, br *broker.Broker, starter RunStarter) *Gat
 		store:            st,
 		broker:           br,
 		starter:          starter,
+		slack:            make(map[string]*SlackConfig),
+		teams:            make(map[string]*TeamsConfig),
+		sockets:          make(map[string]*SlackSocketModeClient),
+		teamsTokens:      make(map[string]teamsToken),
 		threadMap:        make(map[string]string),
 		threadChan:       make(map[string]string),
 		httpClient:       &http.Client{Timeout: 15 * time.Second},
@@ -200,35 +222,79 @@ func (g *Gateway) jwksClient() (*http.Client, bool) {
 	return g.jwksPublicClient, false
 }
 
-// ConfigureSlack sets the Slack integration. Empty secrets keep the stored ones,
+// clientFor is the HTTP client for calls to addresses that a workspace's settings or
+// messages chose. Only the operator's may reach private ones.
+func (g *Gateway) clientFor(ws string) *http.Client {
+	if ws == DefaultWorkspace {
+		return g.httpClient
+	}
+	c, _ := g.jwksClient()
+	return c
+}
+
+// checkPublicURL refuses an address that isn't public https, unless private ones are allowed.
+func (g *Gateway) checkPublicURLLocked(field, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New(field + " must be a valid URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && !(g.allowPrivateURLs && scheme == "http") {
+		return errors.New(field + " must use https://")
+	}
+	if g.allowPrivateURLs {
+		return nil
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return fmt.Errorf("%s: %w", field, errPrivateChannelURL)
+	}
+	if ip := net.ParseIP(host); ip != nil && !netguard.IsPublicIP(ip) {
+		return fmt.Errorf("%s: %w", field, errPrivateChannelURL)
+	}
+	return nil
+}
+
+// ConfigureSlack is ConfigureSlackFor the operator's workspace.
+func (g *Gateway) ConfigureSlack(cfg SlackConfig) (SlackConfig, error) {
+	return g.ConfigureSlackFor(DefaultWorkspace, cfg)
+}
+
+// ConfigureSlackFor sets a workspace's Slack integration. Empty secrets keep the stored ones,
 // so Studio can change the agent or routes without asking for them again. Routes
 // left nil keep the stored routes.
 //
 // When socketMode is on, the outbound Socket Mode connection is (re)started; when
 // it is off, any running connection is stopped.
-func (g *Gateway) ConfigureSlack(cfg SlackConfig) (SlackConfig, error) {
-	out, err := g.configureSlack(cfg)
+func (g *Gateway) ConfigureSlackFor(ws string, cfg SlackConfig) (SlackConfig, error) {
+	out, err := g.configureSlack(ws, cfg)
 	if err != nil {
 		return out, err
 	}
 	if out.SocketMode {
-		if err := g.StartSlackSocketMode(context.Background()); err != nil {
+		if err := g.startSlackSocketMode(context.Background(), ws); err != nil {
 			return out, err
 		}
 	} else {
-		g.StopSlackSocketMode()
+		g.stopSlackSocketMode(ws)
 	}
 	return out, nil
 }
 
-func (g *Gateway) configureSlack(cfg SlackConfig) (SlackConfig, error) {
+func (g *Gateway) configureSlack(ws string, cfg SlackConfig) (SlackConfig, error) {
+	cfg.workspace = ws
 	if cfg.APIBaseURL == "" {
 		cfg.APIBaseURL = "https://slack.com/api"
 	}
 	cfg.APIBaseURL = strings.TrimRight(cfg.APIBaseURL, "/")
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if old := g.slackCfg; old != nil {
+	if ws != DefaultWorkspace {
+		if err := g.checkPublicURLLocked("apiBaseUrl", cfg.APIBaseURL); err != nil {
+			return SlackConfig{}, err
+		}
+	}
+	if old := g.slack[ws]; old != nil {
 		if cfg.SigningSecret == "" {
 			cfg.SigningSecret = old.SigningSecret
 		}
@@ -253,15 +319,22 @@ func (g *Gateway) configureSlack(cfg SlackConfig) (SlackConfig, error) {
 		return SlackConfig{}, err
 	}
 	cfg.Routes = routes
-	g.slackCfg = &cfg
+	g.slack[ws] = &cfg
 	return cfg, nil
 }
 
-// ConfigureTeams sets the Teams integration; empty secrets and nil routes keep the stored ones.
+// ConfigureTeams is ConfigureTeamsFor the operator's workspace.
 func (g *Gateway) ConfigureTeams(cfg TeamsConfig) (TeamsConfig, error) {
+	return g.ConfigureTeamsFor(DefaultWorkspace, cfg)
+}
+
+// ConfigureTeamsFor sets a workspace's Teams integration; empty secrets and nil routes
+// keep the stored ones.
+func (g *Gateway) ConfigureTeamsFor(ws string, cfg TeamsConfig) (TeamsConfig, error) {
+	cfg.workspace = ws
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if old := g.teamsCfg; old != nil {
+	if old := g.teams[ws]; old != nil {
 		if cfg.AppPassword == "" {
 			cfg.AppPassword = old.AppPassword
 		}
@@ -275,23 +348,22 @@ func (g *Gateway) ConfigureTeams(cfg TeamsConfig) (TeamsConfig, error) {
 	if strings.TrimSpace(cfg.AppID) == "" {
 		return TeamsConfig{}, errors.New("appId is required")
 	}
+	cfg.TenantID = strings.TrimSpace(cfg.TenantID)
+	if cfg.TenantID != "" && !entraTenantRe.MatchString(cfg.TenantID) {
+		return TeamsConfig{}, errors.New("tenantId must be a directory ID or domain")
+	}
+	if ws != DefaultWorkspace {
+		if cfg.AppPassword == "" {
+			return TeamsConfig{}, errors.New("appPassword is required")
+		}
+		if cfg.JWTVerifySecret != "" {
+			return TeamsConfig{}, errors.New("jwtVerifySecret is only for the operator's workspace; requests are checked against Microsoft's signing keys")
+		}
+		cfg.RequireRS256 = true
+	}
 	if raw := strings.TrimSpace(cfg.OpenIDMetadataURL); raw != "" {
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" {
-			return TeamsConfig{}, errors.New("openIdMetadataUrl must be a valid URL")
-		}
-		scheme := strings.ToLower(u.Scheme)
-		if scheme != "https" && !(g.allowPrivateURLs && scheme == "http") {
-			return TeamsConfig{}, errors.New("openIdMetadataUrl must use https://")
-		}
-		if !g.allowPrivateURLs {
-			host := u.Hostname()
-			if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
-				return TeamsConfig{}, fmt.Errorf("openIdMetadataUrl: %w", errPrivateChannelURL)
-			}
-			if ip := net.ParseIP(host); ip != nil && !netguard.IsPublicIP(ip) {
-				return TeamsConfig{}, fmt.Errorf("openIdMetadataUrl: %w", errPrivateChannelURL)
-			}
+		if err := g.checkPublicURLLocked("openIdMetadataUrl", raw); err != nil {
+			return TeamsConfig{}, err
 		}
 		cfg.OpenIDMetadataURL = raw
 	}
@@ -300,14 +372,14 @@ func (g *Gateway) ConfigureTeams(cfg TeamsConfig) (TeamsConfig, error) {
 		return TeamsConfig{}, err
 	}
 	cfg.Routes = routes
-	g.teamsCfg = &cfg
+	g.teams[ws] = &cfg
 	return cfg, nil
 }
 
-// SetRoutes changes which agents answer on a configured channel ("slack" or
-// "teams") without touching its credentials. An empty defaultAgentID keeps the
+// SetRoutes changes which agents answer on a workspace's configured channel ("slack"
+// or "teams") without touching its credentials. An empty defaultAgentID keeps the
 // current default.
-func (g *Gateway) SetRoutes(channel, defaultAgentID string, routes []Route) error {
+func (g *Gateway) SetRoutes(ws, channel, defaultAgentID string, routes []Route) error {
 	clean, err := cleanRoutes(routes)
 	if err != nil {
 		return err
@@ -316,44 +388,97 @@ func (g *Gateway) SetRoutes(channel, defaultAgentID string, routes []Route) erro
 	defer g.mu.Unlock()
 	switch channel {
 	case "slack":
-		if g.slackCfg == nil {
+		if g.slack[ws] == nil {
 			return ErrNotConfigured
 		}
-		c := *g.slackCfg
+		c := *g.slack[ws]
 		c.Routes = clean
 		if defaultAgentID != "" {
 			c.DefaultAgentID = defaultAgentID
 		}
-		g.slackCfg = &c
+		g.slack[ws] = &c
 	case "teams":
-		if g.teamsCfg == nil {
+		if g.teams[ws] == nil {
 			return ErrNotConfigured
 		}
-		c := *g.teamsCfg
+		c := *g.teams[ws]
 		c.Routes = clean
 		if defaultAgentID != "" {
 			c.DefaultAgentID = defaultAgentID
 		}
-		g.teamsCfg = &c
+		g.teams[ws] = &c
 	default:
 		return fmt.Errorf("unknown channel %q", channel)
 	}
 	return nil
 }
 
-// Configs returns copies of the current configs (nil when not set up), for persisting.
-func (g *Gateway) Configs() (*SlackConfig, *TeamsConfig) {
+// Remove disconnects a workspace's channel and forgets its credentials.
+func (g *Gateway) Remove(ws, channel string) {
+	if channel == "slack" {
+		g.stopSlackSocketMode(ws)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch channel {
+	case "slack":
+		delete(g.slack, ws)
+	case "teams":
+		delete(g.teams, ws)
+	}
+}
+
+// ForgetConversations deletes which threads a workspace's conversations belong to.
+func (g *Gateway) ForgetConversations(ws string) error {
+	g.mu.RLock()
+	st := g.state
+	keys := map[string]bool{}
+	for k := range g.threadMap {
+		keys[k] = true
+	}
+	g.mu.RUnlock()
+	if st != nil {
+		all, err := st.ListState(stateChannelThread)
+		if err != nil {
+			return err
+		}
+		for k := range all {
+			keys[k] = true
+		}
+	}
+	for k := range keys {
+		if _, owner := conversationOwner(k); owner != ws {
+			continue
+		}
+		if st != nil {
+			if err := st.DeleteState(stateChannelThread, k); err != nil {
+				return err
+			}
+		}
+		g.mu.Lock()
+		delete(g.threadChan, g.threadMap[k])
+		delete(g.threadMap, k)
+		g.mu.Unlock()
+	}
+	return nil
+}
+
+// Configs is ConfigsFor the operator's workspace.
+func (g *Gateway) Configs() (*SlackConfig, *TeamsConfig) { return g.ConfigsFor(DefaultWorkspace) }
+
+// ConfigsFor returns copies of the current configs (nil when not set up), for persisting.
+func (g *Gateway) ConfigsFor(ws string) (*SlackConfig, *TeamsConfig) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	var sc *SlackConfig
 	var tc *TeamsConfig
-	if g.slackCfg != nil {
-		c := *g.slackCfg
+	if g.slack[ws] != nil {
+		c := *g.slack[ws]
 		c.Routes = append([]Route(nil), c.Routes...)
 		sc = &c
 	}
-	if g.teamsCfg != nil {
-		c := *g.teamsCfg
+	if g.teams[ws] != nil {
+		c := *g.teams[ws]
 		c.Routes = append([]Route(nil), c.Routes...)
 		tc = &c
 	}
@@ -385,11 +510,28 @@ func (g *Gateway) AttachState(st StateStore) {
 	g.mu.Unlock()
 }
 
+// conversationKey names a conversation. Two workspaces may both be connected to the same
+// Slack channel, so the key carries the workspace, except the operator's.
+func conversationKey(ws, channel, conversation string) string {
+	if ws != DefaultWorkspace {
+		channel += "/" + ws
+	}
+	return channel + ":" + conversation
+}
+
+// conversationOwner returns the channel and workspace of a conversationKey.
+func conversationOwner(key string) (channel, ws string) {
+	head, _, _ := strings.Cut(key, ":")
+	channel, ws, ok := strings.Cut(head, "/")
+	if !ok {
+		ws = DefaultWorkspace
+	}
+	return channel, ws
+}
+
 func (g *Gateway) mapThreadLocked(externalKey, threadID string) {
 	g.threadMap[externalKey] = threadID
-	if ch, _, ok := strings.Cut(externalKey, ":"); ok {
-		g.threadChan[threadID] = ch
-	}
+	g.threadChan[threadID], _ = conversationOwner(externalKey)
 }
 
 func (g *Gateway) getOrCreateThread(externalKey, agentID, endUserID string) (string, error) {
@@ -521,134 +663,107 @@ func verifySlackSignature(signingSecret, timestamp, sig string, body []byte) boo
 	return hmac.Equal([]byte(expected), []byte(sig))
 }
 
-func (g *Gateway) HandleSlackEvents(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(r.Body)
+// maxChannelBody bounds what the public webhook endpoints read.
+const maxChannelBody = 1 << 20
+
+// requestWorkspace is the workspace whose app a webhook request is for.
+func requestWorkspace(r *http.Request) string {
+	if ws := r.PathValue("workspace"); ws != "" {
+		return ws
+	}
+	return DefaultWorkspace
+}
+
+// readSlack returns the body of a request that Slack signed for the workspace's app.
+func (g *Gateway) readSlack(w http.ResponseWriter, r *http.Request) (*SlackConfig, []byte, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxChannelBody))
 	if err != nil {
 		http.Error(w, "read body failed", http.StatusBadRequest)
-		return
+		return nil, nil, false
 	}
 	g.mu.RLock()
-	cfg := g.slackCfg
+	cfg := g.slack[requestWorkspace(r)]
 	g.mu.RUnlock()
 	if cfg == nil {
+		// Slack checks the URL as soon as someone enters it, which is usually before
+		// the app's signing secret is saved here. The answer only repeats the question.
+		if challenge, ok := slackChallenge(raw); ok {
+			writeSlackChallenge(w, challenge)
+			return nil, nil, false
+		}
 		http.Error(w, "slack channel not configured", http.StatusServiceUnavailable)
-		return
+		return nil, nil, false
 	}
 	if !verifySlackSignature(cfg.SigningSecret, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature"), raw) {
 		http.Error(w, "invalid slack signature", http.StatusUnauthorized)
-		return
+		return nil, nil, false
 	}
+	return cfg, raw, true
+}
 
-	var envelope struct {
+func slackChallenge(raw []byte) (string, bool) {
+	var body struct {
 		Type      string `json:"type"`
 		Challenge string `json:"challenge"`
-		Event     struct {
-			Type     string `json:"type"`
-			User     string `json:"user"`
-			BotID    string `json:"bot_id"`
-			Text     string `json:"text"`
-			Channel  string `json:"channel"`
-			TS       string `json:"ts"`
-			ThreadTS string `json:"thread_ts"`
-		} `json:"event"`
 	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
+	if json.Unmarshal(raw, &body) != nil || body.Type != "url_verification" {
+		return "", false
+	}
+	return body.Challenge, true
+}
+
+func writeSlackChallenge(w http.ResponseWriter, challenge string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"challenge": challenge})
+}
+
+func (g *Gateway) HandleSlackEvents(w http.ResponseWriter, r *http.Request) {
+	cfg, raw, ok := g.readSlack(w, r)
+	if !ok {
+		return
+	}
+	if !json.Valid(raw) {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-
-	if envelope.Type == "url_verification" {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"challenge": envelope.Challenge})
+	if challenge, ok := slackChallenge(raw); ok {
+		writeSlackChallenge(w, challenge)
 		return
 	}
-
-	if envelope.Type == "event_callback" && envelope.Event.BotID == "" &&
-		(envelope.Event.Type == "app_mention" || envelope.Event.Type == "message") {
-		threadTS := envelope.Event.ThreadTS
-		if threadTS == "" {
-			threadTS = envelope.Event.TS
-		}
-		prompt := strings.TrimSpace(slackMentionRe.ReplaceAllString(envelope.Event.Text, ""))
-		if prompt != "" {
-			extKey := fmt.Sprintf("slack:%s:%s", envelope.Event.Channel, threadTS)
-			endUserID := "slack:" + envelope.Event.User
-			agentID := agentFor(cfg.Routes, cfg.DefaultAgentID, envelope.Event.Channel)
-			threadID, err := g.getOrCreateThread(extKey, agentID, endUserID)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			// Subscribe BEFORE starting the run so no events are missed.
-			ch, unsub := g.broker.Subscribe(threadID)
-			runID, err := g.starter.StartThreadRun(threadID, prompt)
-			if msg := channelReply(err); msg != "" {
-				unsub()
-				g.relay(func() { g.postSlackMessage(*cfg, envelope.Event.Channel, threadTS, msg, nil) })
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			if err != nil {
-				unsub()
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			g.relay(func() { g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
-		}
+	if err := g.dispatchSlackEventPayload(cfg, raw); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
-
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
 func (g *Gateway) HandleSlackInteractions(w http.ResponseWriter, r *http.Request) {
-	raw, _ := io.ReadAll(r.Body)
-	g.mu.RLock()
-	cfg := g.slackCfg
-	g.mu.RUnlock()
-	if cfg == nil {
-		http.Error(w, "slack channel not configured", http.StatusServiceUnavailable)
+	cfg, raw, ok := g.readSlack(w, r)
+	if !ok {
 		return
 	}
-	if !verifySlackSignature(cfg.SigningSecret, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature"), raw) {
-		http.Error(w, "invalid slack signature", http.StatusUnauthorized)
-		return
-	}
-
 	vals, err := url.ParseQuery(string(raw))
 	if err != nil {
 		http.Error(w, "invalid form payload", http.StatusBadRequest)
 		return
 	}
-	var payload struct {
-		Type string `json:"type"`
-		User struct {
-			ID string `json:"id"`
-		} `json:"user"`
-		Actions []struct {
-			ActionID string `json:"action_id"`
-			Value    string `json:"value"`
-		} `json:"actions"`
-	}
-	if err := json.Unmarshal([]byte(vals.Get("payload")), &payload); err != nil {
+	if err := g.dispatchSlackInteractionPayload(cfg, []byte(vals.Get("payload"))); err != nil {
 		http.Error(w, "invalid interaction payload json", http.StatusBadRequest)
 		return
 	}
-
-	for _, act := range payload.Actions {
-		if act.ActionID == "yaaf_approve" || act.ActionID == "yaaf_reject" {
-			parts := strings.SplitN(act.Value, "|", 2)
-			if len(parts) == 2 {
-				approved := act.ActionID == "yaaf_approve"
-				reason := fmt.Sprintf("Resolved in Slack by %s", payload.User.ID)
-				_ = g.broker.ResolveApproval(parts[0], parts[1], approved, reason)
-			}
-		}
-	}
-
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// resolveApproval answers an approval from a button in Slack or Teams. The request is
+// only proven to come from this workspace's own app, so it can't answer for the runs of
+// another workspace. The operator's app may serve agents of any workspace.
+func (g *Gateway) resolveApproval(ws, runID, callID string, approved bool, reason string) {
+	if ws != DefaultWorkspace && g.starter.RunTenant(runID) != ws {
+		return
+	}
+	_ = g.broker.ResolveApproval(runID, callID, approved, reason)
 }
 
 func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error {
@@ -675,13 +790,14 @@ func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error 
 		}
 		prompt := strings.TrimSpace(slackMentionRe.ReplaceAllString(envelope.Event.Text, ""))
 		if prompt != "" {
-			extKey := fmt.Sprintf("slack:%s:%s", envelope.Event.Channel, threadTS)
+			extKey := conversationKey(cfg.workspace, "slack", envelope.Event.Channel+":"+threadTS)
 			endUserID := "slack:" + envelope.Event.User
 			agentID := agentFor(cfg.Routes, cfg.DefaultAgentID, envelope.Event.Channel)
 			threadID, err := g.getOrCreateThread(extKey, agentID, endUserID)
 			if err != nil {
 				return err
 			}
+			// Subscribe BEFORE starting the run so no events are missed.
 			ch, unsub := g.broker.Subscribe(threadID)
 			runID, err := g.starter.StartThreadRun(threadID, prompt)
 			if msg := channelReply(err); msg != "" {
@@ -699,7 +815,7 @@ func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error 
 	return nil
 }
 
-func (g *Gateway) dispatchSlackInteractionPayload(_ *SlackConfig, raw []byte) {
+func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) error {
 	var payload struct {
 		Type string `json:"type"`
 		User struct {
@@ -711,7 +827,7 @@ func (g *Gateway) dispatchSlackInteractionPayload(_ *SlackConfig, raw []byte) {
 		} `json:"actions"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return
+		return err
 	}
 	for _, act := range payload.Actions {
 		if act.ActionID == "yaaf_approve" || act.ActionID == "yaaf_reject" {
@@ -719,10 +835,11 @@ func (g *Gateway) dispatchSlackInteractionPayload(_ *SlackConfig, raw []byte) {
 			if len(parts) == 2 {
 				approved := act.ActionID == "yaaf_approve"
 				reason := fmt.Sprintf("Resolved in Slack by %s", payload.User.ID)
-				_ = g.broker.ResolveApproval(parts[0], parts[1], approved, reason)
+				g.resolveApproval(cfg.workspace, parts[0], parts[1], approved, reason)
 			}
 		}
 	}
+	return nil
 }
 
 func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID string, ch <-chan protocol.CanonicalEvent, unsub func()) {
@@ -839,7 +956,7 @@ func (g *Gateway) postSlackMessage(cfg SlackConfig, channel, threadTS, text stri
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.BotToken)
-	resp, err := g.httpClient.Do(req)
+	resp, err := g.clientFor(cfg.workspace).Do(req)
 	if err != nil {
 		return ""
 	}
@@ -867,7 +984,7 @@ func (g *Gateway) UpdateSlackMessage(cfg SlackConfig, channel, ts, text string) 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.BotToken)
-	resp, err := g.httpClient.Do(req)
+	resp, err := g.clientFor(cfg.workspace).Do(req)
 	if err == nil {
 		resp.Body.Close()
 	}
@@ -926,16 +1043,18 @@ func verifyTeamsJWT(secret, expectedAud, authHeader string) bool {
 
 func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 	g.mu.RLock()
-	cfg := g.teamsCfg
+	cfg := g.teams[requestWorkspace(r)]
 	g.mu.RUnlock()
 	if cfg == nil {
 		http.Error(w, "teams channel not configured", http.StatusServiceUnavailable)
 		return
 	}
 	authHdr := r.Header.Get("Authorization")
+	signedServiceURL := ""
 	if cfg.RequireRS256 || cfg.OpenIDMetadataURL != "" {
 		cl, allowPriv := g.jwksClient()
-		if !verifyTeamsRS256JWT(cl, allowPriv, cfg.OpenIDMetadataURL, cfg.AppID, authHdr) {
+		var ok bool
+		if signedServiceURL, ok = verifyTeamsRS256JWT(cl, allowPriv, cfg.OpenIDMetadataURL, cfg.AppID, authHdr); !ok {
 			http.Error(w, "invalid teams rs256 authorization jwt", http.StatusUnauthorized)
 			return
 		}
@@ -944,24 +1063,30 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var act teamsActivity
-	if err := json.NewDecoder(r.Body).Decode(&act); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChannelBody)).Decode(&act); err != nil {
 		http.Error(w, "invalid teams activity", http.StatusBadRequest)
 		return
 	}
+	if signedServiceURL != "" && strings.TrimRight(signedServiceURL, "/") != strings.TrimRight(act.ServiceURL, "/") {
+		http.Error(w, "the activity's serviceUrl is not the one in its token", http.StatusUnauthorized)
+		return
+	}
+	// The bot's access token goes only to an address that Microsoft signed.
+	to := teamsConversation{cfg: *cfg, serviceURL: act.ServiceURL, id: act.Conversation.ID, trusted: signedServiceURL != ""}
 
 	// Adaptive Card Action.Submit callback for HITL approval.
 	if act.Value != nil {
 		if action, ok := act.Value["yaafAction"].(string); ok && (action == "approve" || action == "reject") {
 			runID, _ := act.Value["runId"].(string)
 			callID, _ := act.Value["callId"].(string)
-			_ = g.broker.ResolveApproval(runID, callID, action == "approve", "Resolved in Microsoft Teams by "+act.From.ID)
+			g.resolveApproval(cfg.workspace, runID, callID, action == "approve", "Resolved in Microsoft Teams by "+act.From.ID)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 	}
 
 	if act.Type == "message" && strings.TrimSpace(act.Text) != "" {
-		extKey := "teams:" + act.Conversation.ID
+		extKey := conversationKey(cfg.workspace, "teams", act.Conversation.ID)
 		endUserID := "teams:" + act.From.ID
 		conv, _, _ := strings.Cut(act.Conversation.ID, ";")
 		agentID := agentFor(cfg.Routes, cfg.DefaultAgentID, act.ChannelData.Channel.ID, act.ChannelData.Team.ID, conv)
@@ -975,7 +1100,7 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		if msg := channelReply(err); msg != "" {
 			unsub()
 			g.relay(func() {
-				g.postTeamsActivity(act.ServiceURL, act.Conversation.ID, map[string]any{
+				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": msg,
 				})
@@ -988,13 +1113,13 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		g.relay(func() { g.relayRunToTeams(act.ServiceURL, act.Conversation.ID, runID, ch, unsub) })
+		g.relay(func() { g.relayRunToTeams(to, runID, ch, unsub) })
 	}
 
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (g *Gateway) relayRunToTeams(serviceURL, convID, runID string, ch <-chan protocol.CanonicalEvent, unsub func()) {
+func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, ch <-chan protocol.CanonicalEvent, unsub func()) {
 	defer unsub()
 	timeout := time.NewTimer(2 * time.Minute)
 	defer timeout.Stop()
@@ -1016,7 +1141,7 @@ func (g *Gateway) relayRunToTeams(serviceURL, convID, runID string, ch <-chan pr
 			case protocol.EventAuthRequired:
 				provider, _ := ev.Payload["provider"].(string)
 				connectURL, _ := ev.Payload["connectUrl"].(string)
-				g.postTeamsActivity(serviceURL, convID, map[string]any{
+				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": "Connect " + provider,
 					"attachments": []map[string]any{
@@ -1034,7 +1159,7 @@ func (g *Gateway) relayRunToTeams(serviceURL, convID, runID string, ch <-chan pr
 			case protocol.EventApprovalRequired:
 				callID, _ := ev.Payload["callId"].(string)
 				toolName, _ := ev.Payload["toolName"].(string)
-				g.postTeamsActivity(serviceURL, convID, map[string]any{
+				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": "Approval required for " + toolName,
 					"attachments": []map[string]any{
@@ -1057,14 +1182,14 @@ func (g *Gateway) relayRunToTeams(serviceURL, convID, runID string, ch <-chan pr
 				if finalText == "" {
 					finalText = textBuf.String()
 				}
-				g.postTeamsActivity(serviceURL, convID, map[string]any{
+				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": finalText,
 				})
 				return
 			case protocol.EventRunFailed:
 				errMsg, _ := ev.Payload["error"].(string)
-				g.postTeamsActivity(serviceURL, convID, map[string]any{
+				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": "Agent run failed: " + errMsg,
 				})
@@ -1074,29 +1199,15 @@ func (g *Gateway) relayRunToTeams(serviceURL, convID, runID string, ch <-chan pr
 	}
 }
 
-func (g *Gateway) postTeamsActivity(serviceURL, convID string, activity map[string]any) {
-	if serviceURL == "" {
-		return
-	}
-	endpoint := fmt.Sprintf("%s/v3/conversations/%s/activities", strings.TrimRight(serviceURL, "/"), convID)
-	b, _ := json.Marshal(activity)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, bytes.NewReader(b))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := g.httpClient.Do(req)
-	if err == nil {
-		resp.Body.Close()
-	}
-}
-
 // ChannelStatus summarizes one channel integration for Studio.
 type ChannelStatus struct {
-	Channel           string  `json:"channel"`
+	Channel string `json:"channel"`
+	// WebhookPath is where the app sends its events, without the last segment.
+	WebhookPath       string  `json:"webhookPath,omitempty"`
 	Configured        bool    `json:"configured"`
 	DefaultAgentID    string  `json:"defaultAgentId,omitempty"`
 	AppID             string  `json:"appId,omitempty"`
+	TenantID          string  `json:"tenantId,omitempty"`
 	APIBaseURL        string  `json:"apiBaseUrl,omitempty"`
 	SocketMode        bool    `json:"socketMode,omitempty"`
 	RequireRS256      bool    `json:"requireRs256,omitempty"`
@@ -1105,33 +1216,39 @@ type ChannelStatus struct {
 	Routes            []Route `json:"routes,omitempty"`
 }
 
-// Status reports Slack and Teams configuration (never secrets) and mapped thread counts.
-func (g *Gateway) Status() []ChannelStatus {
+// Status reports a workspace's Slack and Teams configuration (never secrets) and mapped thread counts.
+func (g *Gateway) Status(ws string) []ChannelStatus {
 	g.syncThreads()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	slack := ChannelStatus{Channel: "slack"}
-	if g.slackCfg != nil {
-		slack.Configured = true
-		slack.DefaultAgentID = g.slackCfg.DefaultAgentID
-		slack.APIBaseURL = g.slackCfg.APIBaseURL
-		slack.SocketMode = g.slackCfg.SocketMode
-		slack.Routes = append([]Route(nil), g.slackCfg.Routes...)
+	suffix := ""
+	if ws != DefaultWorkspace {
+		suffix = "/" + ws
 	}
-	teams := ChannelStatus{Channel: "teams"}
-	if g.teamsCfg != nil {
+	slack := ChannelStatus{Channel: "slack", WebhookPath: "/v1/channels/slack" + suffix}
+	if c := g.slack[ws]; c != nil {
+		slack.Configured = true
+		slack.DefaultAgentID = c.DefaultAgentID
+		slack.APIBaseURL = c.APIBaseURL
+		slack.SocketMode = c.SocketMode
+		slack.Routes = append([]Route(nil), c.Routes...)
+	}
+	teams := ChannelStatus{Channel: "teams", WebhookPath: "/v1/channels/teams" + suffix}
+	if c := g.teams[ws]; c != nil {
 		teams.Configured = true
-		teams.DefaultAgentID = g.teamsCfg.DefaultAgentID
-		teams.AppID = g.teamsCfg.AppID
-		teams.RequireRS256 = g.teamsCfg.RequireRS256
-		teams.OpenIDMetadataURL = g.teamsCfg.OpenIDMetadataURL
-		teams.Routes = append([]Route(nil), g.teamsCfg.Routes...)
+		teams.DefaultAgentID = c.DefaultAgentID
+		teams.AppID = c.AppID
+		teams.TenantID = c.TenantID
+		teams.RequireRS256 = c.RequireRS256
+		teams.OpenIDMetadataURL = c.OpenIDMetadataURL
+		teams.Routes = append([]Route(nil), c.Routes...)
 	}
 	for k := range g.threadMap {
-		switch {
-		case strings.HasPrefix(k, "slack:"):
+		switch ch, owner := conversationOwner(k); {
+		case owner != ws:
+		case ch == "slack":
 			slack.Threads++
-		case strings.HasPrefix(k, "teams:"):
+		case ch == "teams":
 			teams.Threads++
 		}
 	}

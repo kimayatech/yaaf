@@ -1,11 +1,8 @@
 package server
 
-// Studio and API in step: workspace switching, channel-to-agent routing and the
-// environment label.
+// Studio and API in step: workspace switching and the environment label.
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
-	"github.com/kimayatech/yaaf/control-plane/channels"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 )
 
@@ -353,6 +348,9 @@ func (s *Server) authorizeWorkspaceID(w http.ResponseWriter, r *http.Request, id
 // purgeWorkspace deletes everything stored for a workspace apart from what
 // workspaceInUse already made the caller remove, and the workspace record itself.
 func (s *Server) purgeWorkspace(id string) error {
+	if err := s.purgeChannels(id); err != nil {
+		return fmt.Errorf("channels: %w", err)
+	}
 	if s.Vault != nil {
 		if err := s.Vault.PurgeTenant(id); err != nil {
 			return fmt.Errorf("secrets and connections: %w", err)
@@ -433,191 +431,4 @@ func (s *Server) workspaceInUse(id string) (string, error) {
 		parts = append(parts, fmt.Sprintf("%d cluster(s)", clusters))
 	}
 	return strings.Join(parts, ", "), nil
-}
-
-// ---------------------------------------------------------------------------
-// Channel routing
-// ---------------------------------------------------------------------------
-
-// channelAgentsExist checks that the default agent and every routed agent exist.
-func (s *Server) channelAgentsExist(w http.ResponseWriter, defaultAgentID string, routes []channels.Route) bool {
-	if strings.TrimSpace(defaultAgentID) == "" {
-		writeErr(w, http.StatusBadRequest, "defaultAgentId is required")
-		return false
-	}
-	ids := []string{defaultAgentID}
-	for _, rt := range routes {
-		ids = append(ids, rt.AgentID)
-	}
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		if _, found := s.Store.GetAgent(id); !found {
-			writeErr(w, http.StatusBadRequest, fmt.Sprintf("agent %q not found", id))
-			return false
-		}
-	}
-	return true
-}
-
-// PUT /v1/channels/{slack|teams}/routes — which agent answers where, without
-// re-entering credentials. Body: {"defaultAgentId": "...", "routes": [{"match", "agentId", "label"}]}.
-func (s *Server) handleChannelRoutes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPut {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
-	if !ok {
-		return
-	}
-	channel := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/channels/"), "/routes")
-	var body struct {
-		DefaultAgentID string           `json:"defaultAgentId"`
-		Routes         []channels.Route `json:"routes"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
-		return
-	}
-	s.RestoreChannels()
-	def, configured := body.DefaultAgentID, false
-	for _, st := range s.Channels.Status() {
-		if st.Channel == channel && st.Configured {
-			configured = true
-			if def == "" {
-				def = st.DefaultAgentID
-			}
-		}
-	}
-	if !configured {
-		writeErr(w, http.StatusConflict, "set up the "+channel+" channel before linking agents")
-		return
-	}
-	if !s.channelAgentsExist(w, def, body.Routes) {
-		return
-	}
-	if err := s.changeChannels(func() error {
-		return s.Channels.SetRoutes(channel, body.DefaultAgentID, body.Routes)
-	}); err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, channels.ErrNotConfigured) {
-			code = http.StatusConflict
-		}
-		writeErr(w, code, err.Error())
-		return
-	}
-	s.Governance.RecordAudit(p, "channel.routes_updated", channel, map[string]any{
-		"defaultAgentId": def, "routes": len(body.Routes),
-	})
-	for _, st := range s.Channels.Status() {
-		if st.Channel == channel {
-			writeJSON(w, http.StatusOK, st)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
-}
-
-// State kind for channel configs in the Governance Persistence.
-const stateChannel = "channel"
-
-// persistChannels saves the Slack and Teams configs so a restart keeps them.
-func (s *Server) persistChannels() {
-	pst := s.Governance.Persistence()
-	if pst == nil {
-		return
-	}
-	sc, tc := s.Channels.Configs()
-	save := func(id string, v any) {
-		b, err := json.Marshal(v)
-		if err == nil {
-			err = pst.SaveState(stateChannel, id, b)
-		}
-		if err != nil {
-			log.Printf("server: persisting %s channel: %v", id, err)
-		}
-	}
-	if sc != nil {
-		save("slack", sc)
-	}
-	if tc != nil {
-		save("teams", tc)
-	}
-}
-
-// RestoreChannels loads the stored Slack and Teams configs, where they differ from the
-// current ones. Call it after Governance.UsePersistence.
-func (s *Server) RestoreChannels() {
-	pst := s.Governance.Persistence()
-	if pst == nil {
-		return
-	}
-	s.channelsMu.Lock()
-	defer s.channelsMu.Unlock()
-	s.restoreChannelsLocked(pst)
-}
-
-// changeChannels changes the current Slack or Teams config and stores it.
-func (s *Server) changeChannels(change func() error) error {
-	s.channelsMu.Lock()
-	defer s.channelsMu.Unlock()
-	if pst := s.Governance.Persistence(); pst != nil {
-		s.restoreChannelsLocked(pst) // another instance may have changed it since
-	}
-	if err := change(); err != nil {
-		return err
-	}
-	s.persistChannels()
-	return nil
-}
-
-func (s *Server) restoreChannelsLocked(pst enterprise.Persistence) {
-	sc, tc := s.Channels.Configs()
-	if b, ok, err := pst.GetState(stateChannel, "slack"); err == nil && ok {
-		var c channels.SlackConfig
-		if json.Unmarshal(b, &c) == nil && (sc == nil || !sameJSON(sc, c)) {
-			if c.Routes == nil {
-				c.Routes = []channels.Route{} // nil would keep the current ones
-			}
-			if _, err := s.Channels.ConfigureSlack(c); err != nil {
-				log.Printf("server: restoring slack channel: %v", err)
-			}
-		}
-	}
-	if b, ok, err := pst.GetState(stateChannel, "teams"); err == nil && ok {
-		var c channels.TeamsConfig
-		if json.Unmarshal(b, &c) == nil && (tc == nil || !sameJSON(tc, c)) {
-			if c.Routes == nil {
-				c.Routes = []channels.Route{}
-			}
-			if _, err := s.Channels.ConfigureTeams(c); err != nil {
-				log.Printf("server: restoring teams channel: %v", err)
-			}
-		}
-	}
-}
-
-// channelRefresh is how often WatchChannels looks.
-var channelRefresh = 5 * time.Second
-
-// WatchChannels picks up channel settings changed on other instances, until ctx ends.
-func (s *Server) WatchChannels(ctx context.Context) {
-	t := time.NewTicker(channelRefresh)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			s.RestoreChannels()
-		}
-	}
-}
-
-func sameJSON(a, b any) bool {
-	x, errA := json.Marshal(a)
-	y, errB := json.Marshal(b)
-	return errA == nil && errB == nil && bytes.Equal(x, y)
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -38,7 +39,14 @@ type teamsJWKSCache struct {
 	endpoint    string
 }
 
-var defaultTeamsJWKS = &teamsJWKSCache{keys: map[string]*rsa.PublicKey{}}
+// teamsJWKS holds one cache per metadata URL. Workspaces may use different ones, and a
+// key from one must never verify a token for another.
+var teamsJWKS sync.Map // metadata URL -> *teamsJWKSCache
+
+func teamsJWKSFor(openIDURL string) *teamsJWKSCache {
+	c, _ := teamsJWKS.LoadOrStore(openIDURL, &teamsJWKSCache{keys: map[string]*rsa.PublicKey{}})
+	return c.(*teamsJWKSCache)
+}
 
 type openIDConfig struct {
 	Issuer  string `json:"issuer"`
@@ -55,9 +63,6 @@ type jwksDoc struct {
 }
 
 func (c *teamsJWKSCache) getKey(cl *http.Client, allowPrivate bool, openIDURL, kid string) (*rsa.PublicKey, error) {
-	if openIDURL == "" {
-		openIDURL = DefaultTeamsOpenIDMetadataURL
-	}
 	c.mu.RLock()
 	if c.endpoint == openIDURL && time.Since(c.fetched) < 30*time.Minute {
 		if pub, ok := c.keys[kid]; ok {
@@ -117,7 +122,7 @@ func (c *teamsJWKSCache) refresh(cl *http.Client, allowPrivate bool, openIDURL s
 		return fmt.Errorf("teams openid config HTTP %d", resp.StatusCode)
 	}
 	var meta openIDConfig
-	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxChannelBody)).Decode(&meta); err != nil {
 		return err
 	}
 	if meta.JWKSURI == "" {
@@ -135,7 +140,7 @@ func (c *teamsJWKSCache) refresh(cl *http.Client, allowPrivate bool, openIDURL s
 		return fmt.Errorf("teams jwks HTTP %d", jResp.StatusCode)
 	}
 	var doc jwksDoc
-	if err := json.NewDecoder(jResp.Body).Decode(&doc); err != nil {
+	if err := json.NewDecoder(io.LimitReader(jResp.Body, maxChannelBody)).Decode(&doc); err != nil {
 		return err
 	}
 	parsed := make(map[string]*rsa.PublicKey, len(doc.Keys))
@@ -188,68 +193,75 @@ func validateMetadataURL(raw string, allowPrivate bool) error {
 	return nil
 }
 
-// verifyTeamsRS256JWT verifies an Azure Bot Framework RS256 Bearer JWT using OpenID discovery + JWKS.
-func verifyTeamsRS256JWT(cl *http.Client, allowPrivate bool, openIDURL, expectedAud, authHeader string) bool {
+// verifyTeamsRS256JWT verifies an Azure Bot Framework RS256 Bearer JWT using OpenID
+// discovery + JWKS. It returns the token's serviceUrl claim, "" when it has none.
+func verifyTeamsRS256JWT(cl *http.Client, allowPrivate bool, openIDURL, expectedAud, authHeader string) (string, bool) {
+	if openIDURL == "" {
+		openIDURL = DefaultTeamsOpenIDMetadataURL
+	}
+	keys := teamsJWKSFor(openIDURL)
 	tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
-		return false
+		return "", false
 	}
 	rawHdr, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return false
+		return "", false
 	}
 	var hdr struct {
 		Alg string `json:"alg"`
 		Kid string `json:"kid"`
 	}
 	if err := json.Unmarshal(rawHdr, &hdr); err != nil || hdr.Alg != "RS256" {
-		return false
+		return "", false
 	}
-	pub, err := defaultTeamsJWKS.getKey(cl, allowPrivate, openIDURL, hdr.Kid)
+	pub, err := keys.getKey(cl, allowPrivate, openIDURL, hdr.Kid)
 	if err != nil {
-		return false
+		return "", false
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return false
+		return "", false
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
-		return false
+		return "", false
 	}
 	rawClaims, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return false
+		return "", false
 	}
 	var claims struct {
 		Aud string `json:"aud"`
 		Iss string `json:"iss"`
 		Exp int64  `json:"exp"`
 		Nbf int64  `json:"nbf"`
+		// Matches serviceurl too: encoding/json ignores case.
+		ServiceURL string `json:"serviceUrl"`
 	}
 	if err := json.Unmarshal(rawClaims, &claims); err != nil {
-		return false
+		return "", false
 	}
 	now := time.Now().Unix()
 	if expectedAud != "" && claims.Aud != expectedAud {
-		return false
+		return "", false
 	}
-	defaultTeamsJWKS.mu.RLock()
-	wantIss := defaultTeamsJWKS.issuer
-	defaultTeamsJWKS.mu.RUnlock()
+	keys.mu.RLock()
+	wantIss := keys.issuer
+	keys.mu.RUnlock()
 	if wantIss == "" {
 		wantIss = DefaultTeamsIssuer
 	}
 	if strings.TrimRight(claims.Iss, "/") != wantIss {
-		return false
+		return "", false
 	}
 	// Bot Framework tokens always carry exp; a token without one is refused.
 	if claims.Exp <= 0 || now > claims.Exp+30 {
-		return false
+		return "", false
 	}
 	if claims.Nbf > 0 && now+30 < claims.Nbf {
-		return false
+		return "", false
 	}
-	return true
+	return claims.ServiceURL, true
 }
