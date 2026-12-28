@@ -173,10 +173,10 @@ func (g *Governance) orgSessionValid(s *Session) bool {
 // editOrgSSO changes and saves the settings of org.
 func (g *Governance) editOrgSSO(org string, edit func(c *OrgSSO) error) (OrgSSO, error) {
 	g.mu.RLock()
-	_, ok := g.organizations[org]
+	o, ok := g.organizations[org]
 	c := g.orgSSOLocked(org)
 	var err error
-	if ok && org != DefaultOrgID && org != g.workspace.OrgID {
+	if ok && o.DeletingAt == nil && org != DefaultOrgID && org != g.workspace.OrgID {
 		err = edit(&c)
 	} else {
 		err = ErrNotFound

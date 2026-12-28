@@ -37,6 +37,11 @@ func (s SnapshotStore) GetObject(ctx context.Context, key string) ([]byte, error
 	return data, err
 }
 
+func (s SnapshotStore) DeleteObject(ctx context.Context, key string) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM workspace_snapshots WHERE key = $1`, key)
+	return err
+}
+
 // ObjectHash returns the SHA-256 of an object, in hex, without loading it.
 func (s SnapshotStore) ObjectHash(ctx context.Context, key string) (string, error) {
 	var hash string

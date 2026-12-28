@@ -334,6 +334,28 @@ func (s *Store) DeleteAgent(id string) error {
 	return nil
 }
 
+func (s *Store) AgentTenants() (map[string]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]string, len(s.state.Agents))
+	for id, a := range s.state.Agents {
+		out[id] = a.ActiveSpec().Metadata.Labels["tenantId"]
+	}
+	return out, nil
+}
+
+func (s *Store) AgentThreadIDs(agentID string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for id, t := range s.state.Threads {
+		if t.AgentID == agentID {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) GetAgent(id string) (AgentRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -424,8 +446,11 @@ func (s *Store) AppendEvent(ev protocol.CanonicalEvent) protocol.CanonicalEvent 
 	}
 	ev.Seq = s.state.NextSeq
 	s.state.NextSeq++
-	s.state.Events[ev.ThreadID] = append(s.state.Events[ev.ThreadID], ev)
-	s.saveLocked()
+	// A turn may still report after its thread was deleted; Postgres refuses that too.
+	if _, ok := s.state.Threads[ev.ThreadID]; ok {
+		s.state.Events[ev.ThreadID] = append(s.state.Events[ev.ThreadID], ev)
+		s.saveLocked()
+	}
 	return ev
 }
 

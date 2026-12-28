@@ -32,6 +32,11 @@ func (o *memObjects) GetObject(_ context.Context, key string) ([]byte, error) {
 	return v.([]byte), nil
 }
 
+func (o *memObjects) DeleteObject(_ context.Context, key string) error {
+	o.m.Delete(key)
+	return nil
+}
+
 // twoInstances share a store, saved state, files and Redis.
 func twoInstances(t *testing.T) (a, b *testEnv, onA, onB *heldDriver) {
 	t.Helper()

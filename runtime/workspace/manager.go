@@ -248,6 +248,41 @@ func (m *Manager) catchUp(threadID string) error {
 	return nil
 }
 
+// Delete removes a thread's files for good: its snapshot and this machine's copy.
+// Nothing else may use the thread meanwhile.
+func (m *Manager) Delete(ctx context.Context, threadID string) error {
+	if err := m.objects.DeleteObject(ctx, sanitizeID(threadID)+".tar.gz"); err != nil {
+		return fmt.Errorf("delete the thread's snapshot: %w", err)
+	}
+	return m.DropCopy(threadID)
+}
+
+// DropCopy removes this machine's copy of a thread's files.
+func (m *Manager) DropCopy(threadID string) error {
+	if err := os.RemoveAll(filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID))); err != nil {
+		return err
+	}
+	if err := os.Remove(m.snapshotMark(threadID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Copies lists the threads whose files are on this machine.
+func (m *Manager) Copies() ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(m.baseDir, "workspaces"))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
+}
+
 // snapshotMark is the file that names the snapshot the thread's directory is based on.
 func (m *Manager) snapshotMark(threadID string) string {
 	return filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID)+".snapshot")

@@ -87,6 +87,9 @@ func (s *Server) orgUsage(orgID string, since, until time.Time) enterprise.OrgUs
 // month on the kind of cluster a run is for. The time of runs on the built-in cluster is
 // known only once they finish, so those under way can take it past the limit.
 func (s *Server) usageLimitError(tenant, cluster string) error {
+	if s.Governance.TenantClosed(tenant) {
+		return errOwnerDeleted
+	}
 	orgID, l := s.tenantLimits(tenant)
 	builtIn := cluster == "" || cluster == "local"
 	limit := l.MonthlyClusterRuns
@@ -229,10 +232,15 @@ func (s *Server) handleOrganizations(w http.ResponseWriter, r *http.Request) {
 //   - PUT /v1/organizations/{id}/limits
 //   - GET /v1/organizations/{id}/usage?since=&until=
 //   - POST /v1/organizations/{id}/account-token
+//   - POST /v1/organizations/{id}/delete
 func (s *Server) handleOrganizationByID(w http.ResponseWriter, r *http.Request) {
 	id, action, _ := strings.Cut(strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/organizations/"), "/"), "/")
 	if action == "account-token" {
 		s.handleAccountToken(w, r, id)
+		return
+	}
+	if action == "delete" {
+		s.handleDeleteOrganization(w, r, id)
 		return
 	}
 	p, ok := s.authorizeMetering(w, r, id)

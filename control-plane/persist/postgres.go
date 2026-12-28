@@ -19,6 +19,7 @@ type Postgres struct {
 
 var _ enterprise.Persistence = (*Postgres)(nil)
 var _ enterprise.StateCreator = (*Postgres)(nil)
+var _ enterprise.LedgerPurger = (*Postgres)(nil)
 
 func (p *Postgres) SaveState(kind, id string, data []byte) error {
 	_, err := p.DB.Exec(`INSERT INTO control_plane_state (kind, id, data, updated_at)
@@ -163,6 +164,22 @@ func (p *Postgres) OrgUsage(orgID string, tenants []string, since, until time.Ti
 		}
 	}
 	return out, rows.Err()
+}
+
+// PurgeLedger deletes audit entries and usage for good.
+func (p *Postgres) PurgeLedger(orgID string, tenants, resources []string) error {
+	tenants, resources = append([]string{}, tenants...), append([]string{}, resources...) // never NULL
+	if _, err := p.DB.Exec(`DELETE FROM audit_logs WHERE tenant_id = ANY($1) OR resource_id = ANY($2)`, tenants, resources); err != nil {
+		return err
+	}
+	_, err := p.DB.Exec(`DELETE FROM usage_metering WHERE tenant_id = ANY($1) OR (org_id <> '' AND org_id = $2)`, tenants, orgID)
+	return err
+}
+
+// DeleteStateWhere deletes the entries of a kind whose field has the value.
+func (p *Postgres) DeleteStateWhere(kind, field, value string) error {
+	_, err := p.DB.Exec(`DELETE FROM control_plane_state WHERE kind = $1 AND data->>$2::text = $3`, kind, field, value)
+	return err
 }
 
 // LoadAudit returns the newest limit entries at or after since, oldest first.

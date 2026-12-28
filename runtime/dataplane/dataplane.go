@@ -411,6 +411,25 @@ func (ap *AgentPlane) SaveFiles(threadID string) error {
 	return err
 }
 
+// DeleteFiles removes a thread's files for good. No turn may run in the thread meanwhile.
+func (ap *AgentPlane) DeleteFiles(ctx context.Context, threadID string) error {
+	if ap.wsMgr == nil {
+		return nil
+	}
+	return ap.wsMgr.Delete(ctx, threadID)
+}
+
+// FileCopies lists the threads whose files are on this machine.
+func (ap *AgentPlane) FileCopies() ([]string, error) {
+	if ap.wsMgr == nil {
+		return nil, nil
+	}
+	return ap.wsMgr.Copies()
+}
+
+// DropFileCopy removes this machine's copy of a thread's files.
+func (ap *AgentPlane) DropFileCopy(threadID string) error { return ap.wsMgr.DropCopy(threadID) }
+
 // RunTurn prepares workspace + scoped MCP proxy session, executes the native harness worker,
 // streams canonical events, and snapshots workspace state on completion.
 func (ap *AgentPlane) RunTurn(

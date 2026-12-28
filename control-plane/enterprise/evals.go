@@ -118,6 +118,10 @@ func NewEvalID() string { return newGovID("evl") }
 func (g *Governance) SaveEval(e Eval) {
 	e = e.Clone()
 	g.mu.Lock()
+	if _, deleted := g.deletedWorkspaces[e.TenantID]; deleted {
+		g.mu.Unlock()
+		return
+	}
 	if g.evals == nil {
 		g.evals = make(map[string]Eval)
 	}

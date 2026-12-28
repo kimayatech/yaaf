@@ -455,8 +455,8 @@ func (m *Manager) VertexDriver(clusterID string) (drv drivers.RuntimeDriver, wor
 
 // deleteVertex removes a Vertex cluster, and its engine if yaaf created it.
 // When Google refuses, the cluster stays listed rather than leaving an engine
-// behind that nobody sees.
-func (m *Manager) deleteVertex(id string) (handled bool, err error) {
+// behind that nobody sees, unless leaveEngine is set.
+func (m *Manager) deleteVertex(id string, leaveEngine bool) (leftEngine string, handled bool, err error) {
 	m.syncVertex()
 	m.mu.RLock()
 	vc, ok := m.vertex[id]
@@ -467,26 +467,33 @@ func (m *Manager) deleteVertex(id string) (handled bool, err error) {
 	}
 	m.mu.RUnlock()
 	if !ok {
-		return false, nil
+		return "", false, nil
 	}
 	if status == "provisioning" {
-		return true, fmt.Errorf("cluster %q is still being deployed: wait until that finishes, then delete it", id)
+		return "", true, fmt.Errorf("cluster %q is still being deployed: wait until that finishes, then delete it", id)
 	}
 	if vc.Info.OwnsEngine && engine != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		code, _, err := m.callVertex(ctx, vc, http.MethodDelete, engine+"?force=true", nil)
 		if err != nil && code != http.StatusNotFound {
-			return true, fmt.Errorf("the engine wasn't deleted, so the cluster was kept: %w", err)
+			if !leaveEngine {
+				return "", true, fmt.Errorf("the engine wasn't deleted, so the cluster was kept: %w", err)
+			}
+			log.Printf("fleet: leaving engine %s of cluster %s: %v", engine, id, err)
+			leftEngine = engine
 		}
 	}
 	if st != nil {
 		if _, err := st.RemoveWorkspaceSecret(vertexSecretPrefix + id); err != nil {
-			return true, fmt.Errorf("%w: %v", ErrTokenStore, err)
+			return "", true, fmt.Errorf("%w: %v", ErrTokenStore, err)
 		}
 	}
 	if state, _ := m.shared(); state != nil {
 		if err := state.DeleteState(stateVertex, id); err != nil {
+			if leaveEngine {
+				return leftEngine, true, err
+			}
 			log.Printf("fleet: delete Vertex cluster %s: %v", id, err)
 		}
 	}
@@ -494,7 +501,7 @@ func (m *Manager) deleteVertex(id string) (handled bool, err error) {
 	delete(m.vertex, id)
 	delete(m.clusters, id)
 	m.mu.Unlock()
-	return true, nil
+	return leftEngine, true, nil
 }
 
 /* ---- Google's API ---- */

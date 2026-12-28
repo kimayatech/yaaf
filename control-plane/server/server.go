@@ -137,6 +137,8 @@ type Server struct {
 	// shows it in its header.
 	Environment string
 
+	deletedAgents sync.Map // agent id -> true, until its data is deleted; without a Persistence
+
 	runsMu sync.RWMutex
 	runs   map[string]*RunRecord
 
@@ -197,6 +199,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	if br != nil {
 		br.OnApprovalWait = s.clock.approval
 	}
+	s.Governance.OnForget(s.forgetWorkspaces)
 	s.SAML = enterprise.NewSAMLProvider()
 	s.SAML.Keys = s.Governance.SAMLKeyPair
 	s.OrgOIDC, s.OrgSAML = enterprise.NewOIDCClient(), enterprise.NewSAMLProvider()
@@ -642,6 +645,10 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if a.Metadata.ID != "" && s.agentDeleted(a.Metadata.ID) {
+			writeErr(w, http.StatusConflict, "an agent with this id was just deleted, and its data is still being deleted; try again in a minute")
+			return
+		}
 		// A chosen id must be new: creating never replaces an agent (which
 		// may belong to another tenant). The repository checks and inserts
 		// atomically. The answer is the same whoever owns the id, and only a
@@ -892,11 +899,19 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if err := s.Store.DeleteAgent(id); err != nil {
-			writeErr(w, http.StatusNotFound, err.Error())
+		data, err := s.deleteAgent(id, agentTenant(rec))
+		if err != nil {
+			log.Printf("deleting agent %s: %v", id, err)
+			writeErr(w, http.StatusInternalServerError, "the agent wasn't deleted; try again")
 			return
 		}
-		s.Governance.RevokeAgentMCPAccess(id)
+		s.inBackground(func() {
+			ctx, cancel := context.WithTimeout(s.life.ctx, agentDataTimeout)
+			defer cancel()
+			if err := s.deleteAgentData(ctx, data); err != nil {
+				log.Printf("deleting the data of agent %s, to be tried again: %v", id, err)
+			}
+		})
 		s.Governance.RecordAudit(p, "agent.deleted", id, map[string]any{"name": rec.ActiveSpec().Metadata.Name})
 		writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "id": id})
 	case http.MethodPut:
@@ -1284,7 +1299,7 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	s.putRun(rec)
 
 	free := s.reserveTurn(ctx, agentSpec)
-	ctx, done := s.beginRun(ctx, runID)
+	ctx, done := s.beginRun(ctx, runID, tenant, agentSpec.Metadata.ID)
 	go func() {
 		defer done()
 		defer free()
@@ -1525,6 +1540,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 	if (err != nil || workerErr != "") && errors.Is(context.Cause(ctx), errTurnInterrupted) {
 		err, workerErr = errTurnInterrupted, ""
+	}
+	if (err != nil || workerErr != "") && errors.Is(context.Cause(ctx), errOwnerDeleted) {
+		err, workerErr = errOwnerDeleted, ""
 	}
 	if err != nil || workerErr != "" {
 		msg := workerErr

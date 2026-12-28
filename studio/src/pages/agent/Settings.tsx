@@ -120,7 +120,7 @@ export const AgentSettingsTab: React.FC = () => {
             <div className="flex items-center justify-between gap-6 py-4">
               <div className="flex flex-col gap-0.5">
                 <span className="text-[13px] font-medium text-fg">Delete agent</span>
-                <span className="text-xs text-fg-muted">Permanently deletes the agent, all versions and its threads. This can't be undone.</span>
+                <span className="text-xs text-fg-muted">Permanently deletes the agent with its versions, threads, files and runs. This can't be undone.</span>
               </div>
               <RoleGate min="admin">
                 <Button variant="danger" onClick={() => setConfirmOpen(true)} data-testid="delete-agent-btn">
@@ -136,7 +136,7 @@ export const AgentSettingsTab: React.FC = () => {
         <DialogContent
           size="sm"
           title={`Delete ${name}?`}
-          description="This permanently deletes every version, deployment and thread for this agent."
+          description="This permanently deletes the agent's versions, deployments, threads, files, runs, evals and schedules."
           footer={
             <>
               <Button onClick={() => setConfirmOpen(false)}>Cancel</Button>

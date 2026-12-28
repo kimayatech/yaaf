@@ -115,7 +115,7 @@ func (g *Governance) SetOrganizationLimits(orgID string, l OrgLimits) (Organizat
 	g.mu.RLock()
 	org, ok := g.organizations[orgID]
 	g.mu.RUnlock()
-	if !ok {
+	if !ok || org.DeletingAt != nil {
 		return Organization{}, ErrNotFound
 	}
 	org.Limits = &l

@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,6 +21,8 @@ import (
 type ObjectStore interface {
 	PutObject(ctx context.Context, key string, data []byte) (ref string, err error)
 	GetObject(ctx context.Context, key string) ([]byte, error)
+	// DeleteObject removes an object. A missing one is not an error.
+	DeleteObject(ctx context.Context, key string) error
 }
 
 // LocalObjectStore persists snapshots on the local filesystem (default for dev/CI).
@@ -48,6 +51,14 @@ func (l *LocalObjectStore) PutObject(_ context.Context, key string, data []byte)
 func (l *LocalObjectStore) GetObject(_ context.Context, key string) ([]byte, error) {
 	full := filepath.Join(l.rootDir, filepath.FromSlash(key))
 	return os.ReadFile(full)
+}
+
+func (l *LocalObjectStore) DeleteObject(_ context.Context, key string) error {
+	err := os.Remove(filepath.Join(l.rootDir, filepath.FromSlash(key)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // S3Config configures an S3-compatible object store (AWS S3, GCS S3-interop, or MinIO).
@@ -127,4 +138,26 @@ func (s *S3ObjectStore) GetObject(ctx context.Context, key string) ([]byte, erro
 		return nil, fmt.Errorf("s3 GET %s returned %d", key, resp.StatusCode)
 	}
 	return io.ReadAll(resp.Body)
+}
+
+// DeleteObject removes an object. In a bucket with versioning, S3 keeps the old versions
+// until the bucket's lifecycle rules remove them.
+func (s *S3ObjectStore) DeleteObject(ctx context.Context, key string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.objectURL(key), nil)
+	if err != nil {
+		return err
+	}
+	if s.cfg.AccessKey != "" {
+		sigv4.SignRequest(req, nil, s.cfg.Region, "s3", s.cfg.AccessKey, s.cfg.SecretKey, "", time.Now().UTC())
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return fmt.Errorf("s3 DELETE %s returned %d: %s", key, resp.StatusCode, body)
+	}
+	return nil
 }

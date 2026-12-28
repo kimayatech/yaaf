@@ -316,7 +316,12 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.Governance.DeleteWorkspace(id); err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+			if errors.Is(err, enterprise.ErrPrimaryWorkspace) { // it has other workspaces
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			log.Printf("deleting workspace %s: %v", id, err)
+			writeErr(w, http.StatusInternalServerError, "couldn't delete the workspace; try again")
 			return
 		}
 		s.Governance.RecordAudit(p, "workspace.deleted", id, nil)
@@ -366,6 +371,12 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 	}
 	for _, sc := range s.Scheduler.List(id, "") {
 		s.Scheduler.Delete(sc.ID)
+	}
+	if err := s.Jobs.Delete(id, ""); err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	if err := s.deleteRuns("tenantId", id); err != nil {
+		return fmt.Errorf("runs: %w", err)
 	}
 	return s.Governance.PurgeTenant(id)
 }

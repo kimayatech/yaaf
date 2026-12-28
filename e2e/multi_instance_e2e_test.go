@@ -93,7 +93,7 @@ func startInstance(t *testing.T, bin, addr string, sims *simulators.Bundle, extr
 	cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
 		"YAAF_VAULT_SECRET=shared-vault-secret", "YAAF_JWT_SECRET=shared-jwt-secret",
-		"YAAF_ALLOW_PRIVATE_MCP_URLS=1",
+		"YAAF_ALLOW_PRIVATE_MCP_URLS=1", "YAAF_ALLOW_PRIVATE_PROBES=1", "YAAF_ALLOW_PRIVATE_PROVIDER_URLS=1",
 		"OPENAI_BASE_URL=" + sims.OpenAIBaseURL(), "OPENAI_API_KEY=sim-openai-key",
 	}, extra...)
 	if err := cmd.Start(); err != nil {
@@ -294,12 +294,62 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 		}
 	}
 
-	// Files go with their agent.
 	db, err := sql.Open("pgx", database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+
+	// B deletes an organization while A runs a turn of its agent.
+	a = startInstance(t, bin, addrA, sims, env...)
+	call := func(path string, body any, want int) map[string]any {
+		t.Helper()
+		code, _, raw := doJSONWithHeaders(t, http.MethodPost, b.cpSrv.URL+path, map[string]string{"X-Yaaf-Workspace": "acme"}, body)
+		var out map[string]any
+		if err := json.Unmarshal([]byte(raw), &out); err != nil || code != want {
+			t.Fatalf("POST %s: %d %s", path, code, raw)
+		}
+		return out
+	}
+	b.postJSON("/v1/workspaces", map[string]any{"id": "acme", "name": "Acme", "orgId": "org_acme"}, http.StatusCreated)
+	if code, _, raw := doJSONWithHeaders(t, http.MethodPut, b.cpSrv.URL+"/v1/model-providers/openai", map[string]string{"X-Yaaf-Workspace": "acme"}, map[string]any{"apiKey": "sim-openai-key", "baseUrl": sims.OpenAIBaseURL(), "enabled": true}); code != http.StatusOK {
+		t.Fatalf("model provider: %d %s", code, raw)
+	}
+	theirs := call("/v1/agents", spec.AgentSpec{
+		Metadata:     spec.AgentMetadata{Name: "acme-agent"},
+		Instructions: spec.InstructionsSpec{System: "Help the user."},
+		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessOpenAIAgents, Model: "gpt-4.1"},
+		Tools: spec.ToolsSpec{
+			BuiltIn: spec.BuiltInToolsSpec{Workspace: spec.WorkspacePolicy{Enabled: true}},
+			MCPServers: []spec.MCPServerSpec{{
+				Name: "github", URL: sims.GitHubMCPURL(),
+				Auth: spec.MCPAuthSpec{Type: "end-user-oauth", Provider: "github", Scopes: []string{"repo:read"}},
+			}},
+		},
+	}, http.StatusCreated)["id"].(string)
+	theirThread := call("/v1/threads", map[string]any{"agentId": theirs, "endUserId": "erin"}, http.StatusCreated)["id"].(string)
+	theirEvents := b.openSSE(ctx, theirThread, 0)
+	run = send(a, theirThread, "write file")
+	waitForRunCompletion(t, theirEvents, run, nil)
+	run = send(a, theirThread, "check github")
+	waitFor(theirEvents, run, protocol.EventAuthRequired) // it waits for a sign-in now
+	out := call("/v1/organizations/org_acme/delete", map[string]any{"name": "org_acme"}, http.StatusOK)
+	if out["agents"] != 1.0 || out["workspaces"] != 1.0 {
+		t.Fatalf("deleted: %v", out)
+	}
+	for _, table := range []string{"agents", "threads", "canonical_events", "workspace_snapshots", "usage_metering", "audit_logs", "background_jobs", "workspace_secrets", "memory_entries", "oauth_connections", "control_plane_state"} {
+		for _, text := range []string{theirs, theirThread, run, "acme-agent"} {
+			var n int
+			if err := db.QueryRow("SELECT count(*) FROM "+table+" t WHERE position($1 in t::text) > 0 AND position('deleted_workspace' in t::text) = 0", text).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n > 0 {
+				t.Errorf("%s is still in %d rows of %s", text, n, table)
+			}
+		}
+	}
+
+	// Files go with their agent.
 	count := func() (n int) {
 		if err := db.QueryRow("SELECT count(*) FROM workspace_snapshots").Scan(&n); err != nil {
 			t.Fatal(err)
