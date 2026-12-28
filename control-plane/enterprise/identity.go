@@ -206,6 +206,7 @@ func (c SSOConfig) Redacted() map[string]any {
 var (
 	ErrNotFound         = errors.New("not found")
 	ErrLastAdmin        = errors.New("a workspace needs at least one admin")
+	ErrMemberNotSaved   = errors.New("couldn't save the member; try again")
 	ErrInvalidRole      = errors.New("role must be admin, developer or viewer")
 	ErrDomainDenied     = errors.New("your email domain is not allowed to sign in to this workspace")
 	ErrWorkspaceLimit   = errors.New("this organization has reached its workspace limit")
@@ -962,14 +963,19 @@ func (g *Governance) setRoleLocked(m *Member, role Role) error {
 		return ErrLastAdmin
 	}
 	m.Role = role
+	g.roleChangedLocked(m)
+	return nil
+}
+
+// roleChangedLocked brings sessions and keys in line with m's new role.
+func (g *Governance) roleChangedLocked(m *Member) {
 	for _, s := range g.sessions {
 		if s.Email == m.Email && s.Principal.TenantID == m.TenantID {
-			s.Principal.Role = role
+			s.Principal.Role = m.Role
 			g.persistSessionLocked(s)
 		}
 	}
 	g.capKeysLocked(m)
-	return nil
 }
 
 // capKeysLocked keeps keys from outranking the member who created them, after m's
@@ -1324,16 +1330,16 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 	}
 	m.LastActiveAt = now
 	g.persistState(StateMember, m.ID, m)
-	return g.openSessionLocked(m, "", signedUp, now), nil
+	return g.openSessionLocked(m, "", "", signedUp, now), nil
 }
 
 // openSessionLocked opens a session for m and records it. ssoOrg is the organization
 // whose own identity provider vouched for them, if one did.
-func (g *Governance) openSessionLocked(m *Member, ssoOrg string, signedUp bool, now time.Time) SignInResult {
+func (g *Governance) openSessionLocked(m *Member, ssoOrg, ssoRev string, signedUp bool, now time.Time) SignInResult {
 	g.pruneSessionsLocked(now)
 	s := &Session{
 		ID:        randomToken(32),
-		Principal: Principal{TenantID: m.TenantID, Subject: m.Email, Role: m.Role, SSOOrg: ssoOrg},
+		Principal: Principal{TenantID: m.TenantID, Subject: m.Email, Role: m.Role, SSOOrg: ssoOrg, SSORev: ssoRev},
 		Email:     m.Email,
 		Name:      m.Name,
 		ExpiresAt: now.Add(DefaultSessionTTL),

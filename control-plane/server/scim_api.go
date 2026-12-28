@@ -123,6 +123,9 @@ func scimStatusFor(err error) int {
 	case errors.Is(err, enterprise.ErrLastAdmin), errors.Is(err, enterprise.ErrMemberLimit):
 		return http.StatusConflict
 	}
+	if errors.Is(err, enterprise.ErrMemberNotSaved) {
+		return http.StatusServiceUnavailable
+	}
 	return http.StatusBadRequest
 }
 

@@ -28,7 +28,10 @@ type idpTransport struct {
 	public, private http.RoundTripper
 }
 
-const maxIdPAnswer = 2 << 20
+const (
+	maxIdPAnswer      = 2 << 20
+	maxOrgSSOSettings = 512 << 10 // every instance keeps all organizations' settings in memory
+)
 
 func (s *Server) idpClient() *http.Client {
 	c := newGuardedClient(false, "identity provider", 10*time.Second)
@@ -166,7 +169,7 @@ func (s *Server) handleOrgSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in enterprise.SSOConfig
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxIdPAnswer)).Decode(&in); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxOrgSSOSettings)).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
@@ -187,7 +190,8 @@ func (s *Server) handleOrgSSO(w http.ResponseWriter, r *http.Request) {
 		cur := s.Governance.OrgSSO(org.ID)
 		// Requiring a provider that doesn't work would lock everyone out, so whoever
 		// turns it on must have come in through it.
-		if in.EnforceSSO && !cur.EnforceSSO && !s.isOperatorRequest(r) && p.SSOOrg != org.ID {
+		tried := !cur.EnforceSSO && !s.isOperatorRequest(r)
+		if in.EnforceSSO && tried && p.SSOOrg != org.ID {
 			return cur, errors.New("sign in with your organization's single sign-on once before you require it, so you know that it works")
 		}
 		newSecret := in.ClientSecret
@@ -195,7 +199,7 @@ func (s *Server) handleOrgSSO(w http.ResponseWriter, r *http.Request) {
 		if newSecret == "" && cur.ClientSecretSet && cur.SameProvider(trimmedProvider(in)) {
 			in.ClientSecret = "(kept)"
 		}
-		saved, err := s.Governance.UpdateOrgSSO(org.ID, in)
+		saved, err := s.Governance.UpdateOrgSSO(org.ID, in, newSecret != "", tried)
 		if err != nil {
 			return saved, err
 		}
@@ -356,6 +360,12 @@ func (s *Server) orgSSO(w http.ResponseWriter, r *http.Request, protocol string)
 func (s *Server) handleOrgSSOStart(w http.ResponseWriter, r *http.Request) {
 	cfg, ok := s.orgSSO(w, r, "")
 	if !ok {
+		return
+	}
+	// Whoever runs an organization can sign a browser in as its people. Don't let a link
+	// swap the account of someone who is signed in as somebody else.
+	if sess, ok := s.Governance.SessionFromRequest(r); ok && !s.Governance.OrgSSO(cfg.Org).Covers(sess.Email) {
+		signInErrorRedirect(w, r, "You're signed in as "+sess.Email+". Sign out before you use another organization's single sign-on.")
 		return
 	}
 	var authURL, state string

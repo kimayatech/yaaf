@@ -112,6 +112,22 @@ func (g *Governance) saveStateErr(kind, id string, v any) error {
 	return p.SaveState(kind, id, b)
 }
 
+// saveMemberLocked is saveStateErr for a member, for callers that hold the lock.
+func (g *Governance) saveMemberLocked(m Member) error {
+	if g.persist == nil {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err == nil {
+		err = g.persist.SaveState(StateMember, m.ID, b)
+	}
+	if err != nil {
+		log.Printf("governance: persisting member %s: %v", m.ID, err)
+		return ErrMemberNotSaved
+	}
+	return nil
+}
+
 func (g *Governance) deleteStateErr(kind, id string) error {
 	g.mu.RLock()
 	p := g.persist
@@ -357,7 +373,8 @@ func (g *Governance) reloadState(force bool) error {
 	nextOrgSSO := make(map[string]OrgSSO, len(orgSSORaw))
 	for id, raw := range orgSSORaw {
 		var c OrgSSO
-		if json.Unmarshal(raw, &c) == nil {
+		// Settings can outlive their organization when deleting them failed.
+		if _, ok := nextOrgs[id]; ok && json.Unmarshal(raw, &c) == nil {
 			c.Org = id
 			nextOrgSSO[id] = c
 		}

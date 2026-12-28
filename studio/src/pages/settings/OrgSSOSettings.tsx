@@ -5,14 +5,26 @@ import { useCreateOrgSCIMToken, useOrgSSO, useOrgSSOChange, useRevokeOrgSCIMToke
 import { ROLE_DESCRIPTION, ROLE_LABEL } from "../../auth";
 import { Badge, Button, Card, CardBody, CardHeader, CopyButton, Dialog, DialogContent, Field, IconButton, Input, Select, Skeleton, SwitchRow, useToast } from "../../ui";
 import { ErrorState } from "../../components/app/ErrorState";
-import { friendlyMessage } from "../../lib/errors";
+import { errorStatus, friendlyMessage, serverReason } from "../../lib/errors";
 import { ProviderFields } from "./ProviderFields";
 
 const ROLES: Role[] = ["admin", "developer", "viewer"];
 
+/** The server says what to do about these; nobody else changed anything. */
+const reason = (err: unknown) => {
+  const r = serverReason(err);
+  return r ? `${r[0].toUpperCase()}${r.slice(1)}.` : friendlyMessage(err);
+};
+
 /** Single sign-on that an organization sets up for its own people. */
 export const OrgSSOSettings: React.FC<{ orgId: string }> = ({ orgId }) => {
   const sso = useOrgSSO(orgId);
+  if (!sso.data && errorStatus(sso.error) === 404)
+    return (
+      <Card className="max-w-3xl" data-testid="org-sso-unavailable">
+        <CardHeader title={title(<ShieldCheck />, "Single sign-on")} description="This organization can't have its own single sign-on. Only organizations created by signing up can. People sign in the way the server is set up." />
+      </Card>
+    );
   if (!sso.data && sso.isError) return <ErrorState error={sso.error} what="SSO settings" onRetry={() => void sso.refetch()} retrying={sso.isFetching} />;
   if (!sso.data) return <Skeleton className="h-64" />;
   return (
@@ -51,7 +63,7 @@ const DomainsCard: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, ss
     if (!domain.trim()) return;
     change.mutate(
       { do: "add-domain", domain: domain.trim() },
-      { onSuccess: () => setDomain(""), onError: (err) => toast({ title: "Couldn't add the domain", description: friendlyMessage(err), tone: "danger" }) },
+      { onSuccess: () => setDomain(""), onError: (err) => toast({ title: "Couldn't add the domain", description: reason(err), tone: "danger" }) },
     );
   };
   return (
@@ -74,7 +86,7 @@ const DomainsCard: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, ss
                       { do: "verify-domain", domain: d.domain },
                       {
                         onSuccess: () => toast({ title: `${d.domain} is verified`, tone: "success" }),
-                        onError: (err) => toast({ title: "Not verified yet", description: friendlyMessage(err), tone: "danger" }),
+                        onError: (err) => toast({ title: "Not verified yet", description: reason(err), tone: "danger" }),
                       },
                     )
                   }
@@ -122,7 +134,7 @@ const DomainsCard: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, ss
                     { do: "remove-domain", domain: removing },
                     {
                       onSuccess: () => setRemoving(null),
-                      onError: (err) => toast({ title: "Couldn't remove the domain", description: friendlyMessage(err), tone: "danger" }),
+                      onError: (err) => toast({ title: "Couldn't remove the domain", description: reason(err), tone: "danger" }),
                     },
                   )
                 }
@@ -148,6 +160,9 @@ const ProviderForm: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, s
   useEffect(() => setForm(JSON.parse(savedKey) as OrgSSOConfig), [savedKey]);
   const set = (patch: Partial<OrgSSOConfig>) => setForm((f) => ({ ...f, ...patch }));
   const verified = sso.domains.some((d) => d.verified);
+  // The server keeps a saved secret only for the client it was entered for.
+  const sameClient = form.protocol === sso.protocol && (form.issuer ?? "").trim().replace(/\/+$/, "") === (sso.issuer ?? "") && (form.clientId ?? "") === (sso.clientId ?? "");
+  const secretDropped = sso.clientSecretSet && !sameClient;
 
   const save = (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,7 +177,7 @@ const ProviderForm: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, s
           setSecret("");
           toast({ title: "SSO settings saved", tone: "success" });
         },
-        onError: (err) => toast({ title: "Couldn't save SSO settings", description: friendlyMessage(err), tone: "danger" }),
+        onError: (err) => toast({ title: "Couldn't save SSO settings", description: reason(err), tone: "danger" }),
       },
     );
   };
@@ -180,11 +195,19 @@ const ProviderForm: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, s
             id="sso-enabled"
             data-testid="org-sso-enabled"
             label="Enable SSO"
-            description={verified ? "Turning it off signs out everyone who signed in with it." : "Nobody can sign in with it until you verify a domain."}
+            description={verified ? "Turning it off or changing the identity provider signs out everyone who signed in with it." : "Nobody can sign in with it until you verify a domain."}
             checked={form.enabled}
             onCheckedChange={(v) => set({ enabled: v })}
           />
-          <ProviderFields form={form} set={set} secret={secret} setSecret={setSecret} callback={sso.oidcRedirectUrl ?? ""} serviceProvider={sso.samlServiceProvider!} />
+          <ProviderFields
+            form={{ ...form, clientSecretSet: sso.clientSecretSet && sameClient }}
+            secretHint={secretDropped ? "Enter the secret of the new client. The saved one is deleted when you save." : undefined}
+            set={set}
+            secret={secret}
+            setSecret={setSecret}
+            callback={sso.oidcRedirectUrl ?? ""}
+            serviceProvider={sso.samlServiceProvider!}
+          />
           {form.protocol === "oidc" && (
             <SwitchRow
               id="sso-unverified"
@@ -229,7 +252,7 @@ const ScimCard: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, sso }
   const create = useCreateOrgSCIMToken(orgId);
   const revoke = useRevokeOrgSCIMToken(orgId);
   const toast = useToast();
-  const failed = (err: unknown) => toast({ title: "Couldn't change the SCIM token", description: friendlyMessage(err), tone: "danger" });
+  const failed = (err: unknown) => toast({ title: "Couldn't change the SCIM token", description: reason(err), tone: "danger" });
   const [confirm, setConfirm] = useState<"replace" | "revoke" | null>(null);
   const mint = () => create.mutate(undefined, { onSuccess: () => setConfirm(null), onError: failed });
   return (

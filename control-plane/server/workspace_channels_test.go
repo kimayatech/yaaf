@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -255,5 +256,37 @@ func TestWorkspaceChannelsAreStoredEncryptedAndDeleted(t *testing.T) {
 	other.srv.RestoreChannels()
 	if sc, _ := other.srv.Channels.ConfigsFor(second); sc != nil {
 		t.Fatal("the other instance still has it")
+	}
+}
+
+// unsavedKind fails writes of one kind of state.
+type unsavedKind struct {
+	enterprise.Persistence
+	kind string
+}
+
+func (p unsavedKind) SaveState(kind, id string, b []byte) error {
+	if kind == p.kind {
+		return errors.New("store down")
+	}
+	return p.Persistence.SaveState(kind, id, b)
+}
+
+func TestARefusedChannelChangeIsNotKeptInTheVault(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	mem := enterprise.NewMemoryPersistence()
+	e.persistIn(mem)
+	openSignup(t, e, enterprise.SSOConfig{})
+	alice := e.signIn("alice@a.test")
+	agent := alice.must(201, "POST", "/v1/agents", agentBody("a"), "")["id"].(string)
+	cfg := func(secret string) map[string]any {
+		return map[string]any{"signingSecret": secret, "botToken": "xoxb-" + secret, "defaultAgentId": agent}
+	}
+	alice.must(200, "POST", "/v1/channels/slack/config", cfg("old"), "")
+	e.persistIn(unsavedKind{mem, stateChannel})
+	alice.must(503, "POST", "/v1/channels/slack/config", cfg("refused"), "")
+	v, ok, err := e.srv.Vault.GetWorkspaceSecretStrict(context.Background(), channelSecretName(alice.home, "slack"))
+	if err != nil || !ok || !strings.Contains(v, "xoxb-old") || strings.Contains(v, "refused") {
+		t.Errorf("stored: %v %v %q", ok, err, v)
 	}
 }

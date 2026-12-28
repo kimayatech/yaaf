@@ -29,6 +29,9 @@ const DefaultTeamsIssuer = "https://api.botframework.com"
 // metadata on every call.
 const teamsJWKSMinRefresh = time.Minute
 
+// teamsJWKSRetry is the shortest gap after a refresh that failed.
+const teamsJWKSRetry = 10 * time.Second
+
 type teamsJWKSCache struct {
 	mu          sync.RWMutex
 	refreshMu   sync.Mutex                // one refresh at a time (singleflight)
@@ -44,6 +47,20 @@ type teamsJWKSCache struct {
 var teamsJWKS sync.Map // metadata URL -> *teamsJWKSCache
 
 func teamsJWKSFor(openIDURL string) *teamsJWKSCache {
+	if c, ok := teamsJWKS.Load(openIDURL); ok {
+		return c.(*teamsJWKSCache)
+	}
+	// Forget the ones that settings no longer point to.
+	teamsJWKS.Range(func(k, v any) bool {
+		c := v.(*teamsJWKSCache)
+		c.mu.RLock()
+		last := c.lastAttempt
+		c.mu.RUnlock()
+		if !last.IsZero() && time.Since(last) > time.Hour {
+			teamsJWKS.Delete(k)
+		}
+		return true
+	})
 	c, _ := teamsJWKS.LoadOrStore(openIDURL, &teamsJWKSCache{keys: map[string]*rsa.PublicKey{}})
 	return c.(*teamsJWKSCache)
 }
@@ -77,9 +94,13 @@ func (c *teamsJWKSCache) getKey(cl *http.Client, allowPrivate bool, openIDURL, k
 	c.refreshMu.Lock()
 	c.mu.RLock()
 	stale := c.endpoint != openIDURL || time.Since(c.fetched) >= 30*time.Minute
-	recent := c.endpoint == openIDURL && time.Since(c.lastAttempt) < teamsJWKSMinRefresh
+	sinceLast := time.Since(c.lastAttempt)
 	c.mu.RUnlock()
-	if stale || !recent {
+	if stale && sinceLast < teamsJWKSRetry {
+		c.refreshMu.Unlock()
+		return nil, errors.New("teams signing keys are unavailable")
+	}
+	if stale || sinceLast >= teamsJWKSMinRefresh {
 		c.mu.Lock()
 		c.lastAttempt = time.Now()
 		c.mu.Unlock()
@@ -261,6 +282,10 @@ func verifyTeamsRS256JWT(cl *http.Client, allowPrivate bool, openIDURL, expected
 		return "", false
 	}
 	if claims.Nbf > 0 && now+30 < claims.Nbf {
+		return "", false
+	}
+	// Microsoft's tokens for a bot always name the service they come from.
+	if claims.ServiceURL == "" && openIDURL == DefaultTeamsOpenIDMetadataURL {
 		return "", false
 	}
 	return claims.ServiceURL, true

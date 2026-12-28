@@ -35,6 +35,8 @@ type Principal struct {
 	// a session works only in that organization, because its admins control the
 	// provider and could sign in as anyone on their domains.
 	SSOOrg string `json:"ssoOrg,omitempty"`
+	// SSORev is OrgSSO.ProviderRev when the session was opened.
+	SSORev string `json:"ssoRev,omitempty"`
 }
 
 type AuditEntry struct {

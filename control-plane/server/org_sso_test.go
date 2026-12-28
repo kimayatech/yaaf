@@ -391,3 +391,142 @@ func TestOrganizationSSOKeepsTheMemberLimit(t *testing.T) {
 		t.Errorf("a member couldn't sign in: %q", loc)
 	}
 }
+
+func TestRequiringSSONeedsTheProviderThatWasTried(t *testing.T) {
+	e, dns := orgEnv(t)
+	alice := e.signIn("alice@acme.test")
+	sso, start := alice.ssoPath(), "/v1/auth/sso/org/"+alice.org()+"/start"
+	idp := newFakeIdP(t, "c")
+	kept := func(extra map[string]any) map[string]any {
+		body := oidcSettings(idp, extra)
+		body["clientSecret"] = ""
+		return body
+	}
+	alice.must(200, "PUT", sso, oidcSettings(idp, nil), "")
+	alice.verify(dns, "acme.test")
+	idp.email = "alice@acme.test"
+	viaSSO, _ := e.orgLogin(idp, start)
+
+	// Not together with another provider.
+	viaSSO.must(400, "PUT", sso, kept(map[string]any{"enforceSso": true, "clientId": "typo"}), "")
+	// Nor after changing it, which ends the sessions it opened.
+	viaSSO.must(200, "PUT", sso, oidcSettings(idp, map[string]any{"clientSecret": "another"}), "")
+	viaSSO.must(401, "PUT", sso, kept(map[string]any{"enforceSso": true}), "")
+
+	viaSSO, _ = e.orgLogin(idp, start)
+	viaSSO.must(200, "PUT", sso, kept(map[string]any{"enforceSso": true, "displayName": "Acme"}), "")
+	for _, change := range []map[string]any{{"clientSecret": "wrong"}, {"allowUnverifiedEmail": true}, {"enabled": false}} {
+		body := kept(map[string]any{"enforceSso": true})
+		for k, v := range change {
+			body[k] = v
+		}
+		viaSSO.must(409, "PUT", sso, body, "")
+	}
+
+	// Sessions from before it was turned off don't come back with it.
+	alice2 := viaSSO
+	alice2.must(200, "PUT", sso, kept(map[string]any{"enabled": false}), "")
+	alice2.must(401, "GET", "/v1/me", nil, "")
+	alice.must(200, "PUT", sso, kept(nil), "")
+	alice2.must(401, "GET", "/v1/me", nil, "")
+}
+
+func TestOrganizationSSOSurvivesANewClient(t *testing.T) {
+	e, dns := orgEnv(t)
+	alice := e.signIn("alice@acme.test")
+	start := "/v1/auth/sso/org/" + alice.org() + "/start"
+	idp := newFakeIdP(t, "c")
+	alice.must(200, "PUT", alice.ssoPath(), oidcSettings(idp, nil), "")
+	alice.verify(dns, "acme.test")
+	idp.email, idp.sub = "bob@acme.test", "for-c"
+	if p, loc := e.orgLogin(idp, start); p.cookie == "" {
+		t.Fatal(loc)
+	}
+	idp.sub = "somebody else"
+	if p, _ := e.orgLogin(idp, start); p.cookie != "" {
+		t.Fatal("another person got bob's reused address")
+	}
+	idp.clientID, idp.sub = "c2", "for-c2"
+	alice.must(200, "PUT", alice.ssoPath(), oidcSettings(idp, nil), "")
+	if p, loc := e.orgLogin(idp, start); p.cookie == "" {
+		t.Fatalf("bob after the client changed: %s", loc)
+	}
+}
+
+func TestOrganizationSSOLinksDontSwapAccounts(t *testing.T) {
+	e, dns := orgEnv(t)
+	mallory, victim := e.signIn("mallory@evil.test"), e.signIn("victim@acme.test")
+	idp := newFakeIdP(t, "c")
+	mallory.must(200, "PUT", mallory.ssoPath(), oidcSettings(idp, nil), "")
+	mallory.verify(dns, "evil.test")
+	start := func(p person) string {
+		req, _ := http.NewRequest("GET", e.ts.URL+"/v1/auth/sso/org/"+mallory.org()+"/start", nil)
+		req.Header.Set("Cookie", p.cookie)
+		resp, err := noFollowClient(t).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.Header.Get("Location")
+	}
+	if loc := start(victim); !strings.HasPrefix(loc, "/signin?error=") {
+		t.Errorf("the victim is sent to %s", loc)
+	}
+	if loc := start(mallory); !strings.HasPrefix(loc, idp.ts.URL) {
+		t.Errorf("mallory is sent to %s", loc)
+	}
+}
+
+func TestOrganizationSCIMLeavesGuestsAlone(t *testing.T) {
+	e, dns := orgEnv(t)
+	alice := e.signIn("alice@acme.test")
+	alice.verify(dns, "acme.test")
+	guest := alice.must(201, "POST", "/v1/members", map[string]any{"email": "guest@other.test", "role": "viewer"}, "")["id"].(string)
+	tok := alice.must(201, "POST", alice.ssoPath()+"/scim-token", nil, "")["token"].(string)
+	scim := func(method, path string, body any) (int, map[string]any) {
+		resp, out := e.do(method, "/scim/v2/Users"+path, "", body, "Authorization", "Bearer "+tok)
+		return resp.StatusCode, out
+	}
+	if _, list := scim("GET", "", nil); list["totalResults"] != float64(1) {
+		t.Errorf("list: %v", list)
+	}
+	for _, m := range []string{"GET", "DELETE", "PUT"} {
+		if code, _ := scim(m, "/"+guest, map[string]any{"userName": "guest@acme.test"}); code != 404 {
+			t.Errorf("%s a guest: %d", m, code)
+		}
+	}
+}
+
+func TestSCIMReportsWhatItCouldNotSave(t *testing.T) {
+	e, dns := orgEnv(t)
+	mem := e.srv.Governance.Persistence()
+	alice := e.signIn("alice@acme.test")
+	alice.verify(dns, "acme.test")
+	tok := alice.must(201, "POST", alice.ssoPath()+"/scim-token", nil, "")["token"].(string)
+	scim := func(method, path string, body any) (int, map[string]any) {
+		resp, out := e.do(method, "/scim/v2/Users"+path, "", body, "Authorization", "Bearer "+tok)
+		return resp.StatusCode, out
+	}
+	_, bob := scim("POST", "", map[string]any{"userName": "bob@acme.test"})
+	id := bob["id"].(string)
+
+	e.persistIn(unsavedKind{mem, enterprise.StateMember})
+	if code, _ := scim("DELETE", "/"+id, nil); code != 503 {
+		t.Errorf("a deactivation that wasn't saved: %d", code)
+	}
+	e.persistIn(mem)
+	if code, _ := scim("DELETE", "/"+id, nil); code != 204 {
+		t.Errorf("trying again: %d", code)
+	}
+	if _, out := scim("GET", "/"+id, nil); out["active"] != false {
+		t.Errorf("bob: %v", out)
+	}
+
+	// A refused change leaves nothing behind.
+	if code, _ := scim("PUT", "/"+alice.member.ID, map[string]any{"userName": "new@acme.test", "active": false}); code != 409 {
+		t.Errorf("the last admin: %d", code)
+	}
+	if me := alice.must(200, "GET", "/v1/me", nil, ""); me["email"] != "alice@acme.test" {
+		t.Errorf("alice: %v", me["email"])
+	}
+}

@@ -67,6 +67,8 @@ func channelReply(err error) string {
 	return ""
 }
 
+const defaultSlackAPI = "https://slack.com/api"
+
 type SlackConfig struct {
 	SigningSecret  string `json:"signingSecret"`
 	BotToken       string `json:"botToken"`
@@ -284,7 +286,7 @@ func (g *Gateway) ConfigureSlackFor(ws string, cfg SlackConfig) (SlackConfig, er
 func (g *Gateway) configureSlack(ws string, cfg SlackConfig) (SlackConfig, error) {
 	cfg.workspace = ws
 	if cfg.APIBaseURL == "" {
-		cfg.APIBaseURL = "https://slack.com/api"
+		cfg.APIBaseURL = defaultSlackAPI
 	}
 	cfg.APIBaseURL = strings.TrimRight(cfg.APIBaseURL, "/")
 	g.mu.Lock()
@@ -295,6 +297,9 @@ func (g *Gateway) configureSlack(ws string, cfg SlackConfig) (SlackConfig, error
 		}
 	}
 	if old := g.slack[ws]; old != nil {
+		if cfg.APIBaseURL != old.APIBaseURL && cfg.APIBaseURL != defaultSlackAPI && (cfg.BotToken == "" || (cfg.SocketMode && cfg.AppToken == "")) {
+			return SlackConfig{}, errors.New("enter the tokens again to send them to another apiBaseUrl")
+		}
 		if cfg.SigningSecret == "" {
 			cfg.SigningSecret = old.SigningSecret
 		}
@@ -334,7 +339,12 @@ func (g *Gateway) ConfigureTeamsFor(ws string, cfg TeamsConfig) (TeamsConfig, er
 	cfg.workspace = ws
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	cfg.OpenIDMetadataURL = strings.TrimSpace(cfg.OpenIDMetadataURL)
 	if old := g.teams[ws]; old != nil {
+		// Whoever signs requests decides where the bot's access token goes.
+		if cfg.OpenIDMetadataURL != old.OpenIDMetadataURL && cfg.OpenIDMetadataURL != "" && cfg.AppPassword == "" && old.AppPassword != "" {
+			return TeamsConfig{}, errors.New("enter the app password again to change openIdMetadataUrl")
+		}
 		if cfg.AppPassword == "" {
 			cfg.AppPassword = old.AppPassword
 		}
@@ -361,11 +371,10 @@ func (g *Gateway) ConfigureTeamsFor(ws string, cfg TeamsConfig) (TeamsConfig, er
 		}
 		cfg.RequireRS256 = true
 	}
-	if raw := strings.TrimSpace(cfg.OpenIDMetadataURL); raw != "" {
-		if err := g.checkPublicURLLocked("openIdMetadataUrl", raw); err != nil {
+	if cfg.OpenIDMetadataURL != "" {
+		if err := g.checkPublicURLLocked("openIdMetadataUrl", cfg.OpenIDMetadataURL); err != nil {
 			return TeamsConfig{}, err
 		}
-		cfg.OpenIDMetadataURL = raw
 	}
 	routes, err := cleanRoutes(cfg.Routes)
 	if err != nil {
@@ -964,7 +973,7 @@ func (g *Gateway) postSlackMessage(cfg SlackConfig, channel, threadTS, text stri
 	var out struct {
 		TS string `json:"ts"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(io.LimitReader(resp.Body, maxChannelBody)).Decode(&out)
 	return out.TS
 }
 

@@ -13,8 +13,10 @@ export const ProviderFields: React.FC<{
   callback: string;
   /** Whether the sign-in page shows a button for this provider. */
   showLabel?: boolean;
+  /** Replaces the hint under the client secret. */
+  secretHint?: string;
   serviceProvider: { entityId: string; acsUrl: string; metadataUrl: string };
-}> = ({ form, set, secret, setSecret, callback, serviceProvider, showLabel }) => (
+}> = ({ form, set, secret, setSecret, callback, serviceProvider, showLabel, secretHint }) => (
   <>
     <div className="grid gap-4 md:grid-cols-2">
       <Field label="Protocol" htmlFor="sso-protocol">
@@ -65,7 +67,7 @@ export const ProviderFields: React.FC<{
         <Field label="Client ID" htmlFor="sso-client">
           <Input id="sso-client" data-testid="sso-client-id" className="font-mono" value={form.clientId ?? ""} onChange={(e) => set({ clientId: e.target.value })} />
         </Field>
-        <Field label="Client secret" htmlFor="sso-secret" hint={form.clientSecretSet ? "A secret is saved. Leave empty to keep it." : "Write-only."}>
+        <Field label="Client secret" htmlFor="sso-secret" hint={secretHint ?? (form.clientSecretSet ? "A secret is saved. Leave empty to keep it." : "Write-only.")}>
           <Input id="sso-secret" type="password" autoComplete="off" placeholder={form.clientSecretSet ? "••••••••" : ""} value={secret} onChange={(e) => setSecret(e.target.value)} />
         </Field>
         <Field label="Redirect URI" htmlFor="sso-redirect" hint="Register this in your identity provider." className="md:col-span-2">

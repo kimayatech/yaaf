@@ -140,11 +140,11 @@ func (c *SlackSocketModeClient) connectOnce(ctx context.Context) error {
 		URL   string `json:"url"`
 		Error string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&openResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxChannelBody)).Decode(&openResp); err != nil {
 		return err
 	}
 	if !openResp.OK || openResp.URL == "" {
-		return fmt.Errorf("apps.connections.open failed: %s", openResp.Error)
+		return fmt.Errorf("apps.connections.open failed: %q", shorten(openResp.Error))
 	}
 
 	ws, err := dialRFC6455(ctx, c.gateway.dialerFor(c.ws), openResp.URL)
@@ -165,6 +165,7 @@ func (c *SlackSocketModeClient) connectOnce(ctx context.Context) error {
 		}
 	}()
 
+	handling := make(chan struct{}, maxSocketEvents)
 	for {
 		opcode, payload, err := ws.readFrame()
 		if err != nil {
@@ -188,15 +189,29 @@ func (c *SlackSocketModeClient) connectOnce(ctx context.Context) error {
 				ack, _ := json.Marshal(map[string]string{"envelope_id": env.EnvelopeID})
 				_ = ws.writeFrame(0x1, ack)
 			}
+			// The agents and links may have changed since the connection opened.
+			c.gateway.mu.RLock()
+			cfg := c.gateway.slack[c.ws]
+			c.gateway.mu.RUnlock()
+			if cfg == nil {
+				return errors.New("slack was disconnected")
+			}
+			handle := func(f func()) {
+				handling <- struct{}{}
+				go func() {
+					defer func() { <-handling }()
+					f()
+				}()
+			}
 			switch env.Type {
 			case "events_api":
-				go func() {
+				handle(func() {
 					if err := c.gateway.dispatchSlackEventPayload(cfg, env.Payload); err != nil {
 						log.Printf("slack event of workspace %s: %v", c.ws, err)
 					}
-				}()
+				})
 			case "interactive":
-				go func() { _ = c.gateway.dispatchSlackInteractionPayload(cfg, env.Payload) }()
+				handle(func() { _ = c.gateway.dispatchSlackInteractionPayload(cfg, env.Payload) })
 			case "disconnect":
 				return errors.New("slack requested socket reconnect")
 			}
@@ -205,6 +220,20 @@ func (c *SlackSocketModeClient) connectOnce(ctx context.Context) error {
 }
 
 // --- Minimal Zero-Dependency RFC 6455 WebSocket Client ---
+
+const (
+	maxSocketEvents  = 32 // handled at once for one connection
+	handshakeTimeout = 15 * time.Second
+	maxHandshake     = 16 << 10
+)
+
+// shorten keeps text from another server out of the way in logs.
+func shorten(s string) string {
+	if len(s) > 200 {
+		return s[:200] + "…"
+	}
+	return s
+}
 
 type wsConn struct {
 	conn net.Conn
@@ -218,7 +247,7 @@ func (g *Gateway) dialerFor(ws string) *net.Dialer {
 	return netguard.Dialer(10*time.Second, ws != DefaultWorkspace && !g.allowPrivateURLs, errPrivateChannelURL)
 }
 
-func dialRFC6455(ctx context.Context, d *net.Dialer, rawURL string) (*wsConn, error) {
+func dialRFC6455(ctx context.Context, d *net.Dialer, rawURL string) (_ *wsConn, err error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -232,14 +261,26 @@ func dialRFC6455(ctx context.Context, d *net.Dialer, rawURL string) (*wsConn, er
 			host += ":80"
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
 	conn, err := d.DialContext(ctx, "tcp", host)
 	if err != nil {
 		return nil, err
 	}
+	// Give up on a server that doesn't answer, or when the client is stopped.
+	raw := conn
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer func() {
+		if !stop() && err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			_ = raw.Close()
+		}
+	}()
 	if isTLS {
 		tlsConn := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			_ = conn.Close()
 			return nil, err
 		}
 		conn = tlsConn
@@ -257,24 +298,28 @@ func dialRFC6455(ctx context.Context, d *net.Dialer, rawURL string) (*wsConn, er
 		path, u.Host, wsKey,
 	)
 	if _, err := conn.Write([]byte(handshake)); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	r := bufio.NewReader(conn)
-	statusLine, err := r.ReadString('\n')
+	left := maxHandshake
+	readLine := func() (string, error) { // at most as long as r's buffer
+		b, err := r.ReadSlice('\n')
+		if left -= len(b); err == nil && left < 0 {
+			err = errors.New("websocket handshake too large")
+		}
+		return strings.TrimSpace(string(b)), err
+	}
+	statusLine, err := readLine()
 	if err != nil || !strings.Contains(statusLine, "101") {
-		_ = conn.Close()
-		return nil, fmt.Errorf("websocket upgrade failed: %q (%v)", strings.TrimSpace(statusLine), err)
+		return nil, fmt.Errorf("websocket upgrade failed: %q (%v)", shorten(statusLine), err)
 	}
 	expectedAccept := wsAcceptKey(wsKey)
 	gotAccept := ""
 	for {
-		line, err := r.ReadString('\n')
+		line, err := readLine()
 		if err != nil {
-			_ = conn.Close()
 			return nil, err
 		}
-		line = strings.TrimSpace(line)
 		if line == "" {
 			break
 		}
@@ -283,7 +328,6 @@ func dialRFC6455(ctx context.Context, d *net.Dialer, rawURL string) (*wsConn, er
 		}
 	}
 	if gotAccept != expectedAccept {
-		_ = conn.Close()
 		return nil, fmt.Errorf("websocket accept mismatch")
 	}
 	return &wsConn{conn: conn, r: r}, nil

@@ -3,7 +3,6 @@ package enterprise
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -24,8 +23,11 @@ type OrgSSO struct {
 	// SSOConfig without ClientSecret, which is kept in the vault, and without the
 	// settings that make sense only for the operator.
 	SSOConfig
-	ClientSecretSet bool        `json:"clientSecretSet,omitempty"`
-	OwnDomains      []OrgDomain `json:"ownDomains,omitempty"`
+	ClientSecretSet bool `json:"clientSecretSet,omitempty"`
+	// ProviderRev changes with every setting that sign-ins depend on, and when single
+	// sign-on is turned off. Sessions opened before that end.
+	ProviderRev string      `json:"providerRev,omitempty"`
+	OwnDomains  []OrgDomain `json:"ownDomains,omitempty"`
 }
 
 // OrgDomain is an email domain an organization says it owns.
@@ -152,7 +154,7 @@ func (g *Governance) outsideOrgLocked(ms []*Member, org string) []*Member {
 }
 
 // orgSessionValid reports whether a session opened by an organization's own provider
-// is still good: turning the provider off or removing the domain ends it.
+// is still good: changing or turning off the provider, or removing the domain, ends it.
 func (g *Governance) orgSessionValid(s *Session) bool {
 	if s.Principal.SSOOrg == "" {
 		return true
@@ -161,7 +163,7 @@ func (g *Governance) orgSessionValid(s *Session) bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	c, ok := g.orgSSO[s.Principal.SSOOrg]
-	return ok && c.Enabled && c.verified(emailDomain(s.Email))
+	return ok && c.Enabled && c.ProviderRev == s.Principal.SSORev && c.verified(emailDomain(s.Email))
 }
 
 // ---------------------------------------------------------------------------
@@ -193,15 +195,19 @@ func (g *Governance) editOrgSSO(org string, edit func(c *OrgSSO) error) (OrgSSO,
 }
 
 // UpdateOrgSSO replaces the provider settings of org. in.ClientSecret says only whether
-// there is one now; the caller stores it.
-func (g *Governance) UpdateOrgSSO(org string, in SSOConfig) (OrgSSO, error) {
+// there is one now; the caller stores it, and says with newSecret whether it is another.
+// With tried, single sign-on can only be made required for the provider as it is, which
+// the caller has signed in with.
+func (g *Governance) UpdateOrgSSO(org string, in SSOConfig, newSecret, tried bool) (OrgSSO, error) {
 	in.Domains, in.OpenSignup, in.RedirectURL = nil, false, ""
 	in, err := normalizeSSO(in)
 	if err != nil {
 		return OrgSSO{}, err
 	}
 	return g.editOrgSSO(org, func(c *OrgSSO) error {
-		if c.Enabled && c.EnforceSSO && in.EnforceSSO && (!in.Enabled || !c.SameProvider(in)) {
+		same := in.Enabled == c.Enabled && !newSecret && c.SameProvider(in) &&
+			c.AllowUnverifiedEmail == in.AllowUnverifiedEmail && c.ClientSecretSet == (in.ClientSecret != "")
+		if c.Enabled && c.EnforceSSO && in.EnforceSSO && !same {
 			return ErrSSOEnforced
 		}
 		if in.EnforceSSO && !in.Enabled {
@@ -209,6 +215,12 @@ func (g *Governance) UpdateOrgSSO(org string, in SSOConfig) (OrgSSO, error) {
 		}
 		if in.EnforceSSO && !slices.ContainsFunc(c.OwnDomains, func(d OrgDomain) bool { return d.VerifiedAt != nil }) {
 			return errors.New("verify a domain before requiring single sign-on")
+		}
+		if in.EnforceSSO && tried && !same {
+			return errors.New("save the changes to the identity provider and sign in with it before you require it, so you know that it works")
+		}
+		if !same {
+			c.ProviderRev = randomToken(8)
 		}
 		c.ClientSecretSet = in.ClientSecret != ""
 		in.ClientSecret, in.SCIMTokenHash, in.Org = "", c.SCIMTokenHash, org
@@ -240,6 +252,9 @@ func (g *Governance) AddOrgDomain(org, domain string) (OrgSSO, error) {
 		return nil
 	})
 }
+
+// Covers reports whether the organization has verified the domain of email.
+func (c OrgSSO) Covers(email string) bool { return c.verified(emailDomain(email)) }
 
 // VerifyOrgDomain marks a domain as proven. The caller has seen its DNS record.
 func (g *Governance) VerifyOrgDomain(org, domain string) (OrgSSO, error) {
@@ -306,11 +321,6 @@ func (g *Governance) SignInOrgSSO(org string, id SSOIdentity, maxPeople int) (Si
 	if at := strings.LastIndex(email, "@"); at <= 0 {
 		return SignInResult{}, errors.New("identity provider did not return an email address")
 	}
-	issuer := strings.TrimRight(id.Issuer, "/") + "|"
-	externalID := ""
-	if id.Subject != "" {
-		externalID = issuer + id.Subject
-	}
 	if err := g.reloadState(true); err != nil {
 		return SignInResult{}, errors.New("couldn't load your account; please try again")
 	}
@@ -323,6 +333,12 @@ func (g *Governance) SignInOrgSSO(org string, id SSOIdentity, maxPeople int) (Si
 	}
 	if !c.verified(emailDomain(email)) {
 		return SignInResult{}, fmt.Errorf("%s is not on a domain your organization has verified", email)
+	}
+	// Some providers, such as Entra ID, give a person another subject for each client.
+	issuer := strings.TrimRight(id.Issuer, "/") + "|" + c.ClientID + "|"
+	externalID := ""
+	if id.Subject != "" {
+		externalID = issuer + id.Subject
 	}
 	now := time.Now().UTC()
 	members := g.membershipsInOrgLocked(org, email)
@@ -363,17 +379,11 @@ func (g *Governance) SignInOrgSSO(org string, id SSOIdentity, maxPeople int) (Si
 		if i == 0 {
 			next.LastActiveAt = now
 		}
-		if g.persist != nil {
-			b, err := json.Marshal(next)
-			if err == nil {
-				err = g.persist.SaveState(StateMember, next.ID, b)
-			}
-			if err != nil {
-				return SignInResult{}, fmt.Errorf("save member: %w", err)
-			}
+		if err := g.saveMemberLocked(next); err != nil {
+			return SignInResult{}, err
 		}
 		*m = next
 		g.members[m.ID] = m
 	}
-	return g.openSessionLocked(members[0], org, signedUp, now), nil
+	return g.openSessionLocked(members[0], org, c.ProviderRev, signedUp, now), nil
 }

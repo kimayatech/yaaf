@@ -3,6 +3,7 @@ package server
 // Studio and API in step: workspace switching and the environment label.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -309,7 +310,7 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 		}
 		// Data goes before the record: if a step fails the workspace is still there to
 		// delete again, and a later workspace with this id can never inherit anything.
-		if err := s.purgeWorkspace(id); err != nil {
+		if err := s.purgeWorkspace(r.Context(), id); err != nil {
 			log.Printf("deleting workspace %s: %v", id, err)
 			writeErr(w, http.StatusInternalServerError, "couldn't remove all of the workspace's data, so it was kept; try again")
 			return
@@ -348,8 +349,8 @@ func (s *Server) authorizeWorkspaceID(w http.ResponseWriter, r *http.Request, id
 
 // purgeWorkspace deletes everything stored for a workspace apart from what
 // workspaceInUse already made the caller remove, and the workspace record itself.
-func (s *Server) purgeWorkspace(id string) error {
-	if err := s.purgeChannels(id); err != nil {
+func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
+	if err := s.purgeChannels(ctx, id); err != nil {
 		return fmt.Errorf("channels: %w", err)
 	}
 	if s.Vault != nil {

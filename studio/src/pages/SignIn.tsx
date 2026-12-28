@@ -20,8 +20,19 @@ export const SignInPage: React.FC = () => {
   const router = useRouter();
   useEffect(() => {
     // returnTo is a full href (path + search), so hand it to history rather than route matching.
-    if (signedIn) router.history.replace(returnTo);
-  }, [signedIn, returnTo, router]);
+    // An error explains why the account didn't change, so it stays until the person goes on.
+    if (signedIn && !search.error) router.history.replace(returnTo);
+  }, [signedIn, search.error, returnTo, router]);
+  if (signedIn && search.error) {
+    return (
+      <div className="flex h-full items-center justify-center bg-canvas px-4">
+        <div role="alert" className="flex w-full max-w-sm flex-col gap-4 rounded-md border border-line bg-surface p-6 shadow-sm" data-testid="signin-stayed">
+          <p className="text-[13px] text-fg">{search.error}</p>
+          <Button onClick={() => router.history.replace(returnTo)}>Back to Studio</Button>
+        </div>
+      </div>
+    );
+  }
   if (signedIn) {
     return (
       <div className="flex h-full items-center justify-center bg-canvas text-fg-muted" role="status">

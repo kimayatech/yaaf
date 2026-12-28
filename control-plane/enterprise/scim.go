@@ -99,17 +99,22 @@ type SCIMUser struct {
 	Role       Role // optional; "" keeps the current role (or the SSO default for new users)
 }
 
+// managesLocked reports whether m is within the scope. Guests on other domains are not
+// the business of an organization's identity provider.
+func (s SCIMScope) managesLocked(m *Member) bool {
+	return m != nil && m.TenantID == s.tenantLocked() && (s.Org == "" || s.g.orgSSO[s.Org].verified(emailDomain(m.Email)))
+}
+
 // Member returns a member by id.
 func (s SCIMScope) Member(id string) (Member, bool) {
 	g := s.g
 	g.refresh()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	m, ok := g.members[id]
-	if !ok || m.TenantID != s.tenantLocked() {
-		return Member{}, false
+	if m := g.members[id]; s.managesLocked(m) {
+		return *m, true
 	}
-	return *m, true
+	return Member{}, false
 }
 
 // FindByUserName returns the member with that email, if any.
@@ -118,7 +123,7 @@ func (s SCIMScope) FindByUserName(userName string) (Member, bool) {
 	g.refresh()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	if m := g.memberInTenantLocked(s.tenantLocked(), userName); m != nil {
+	if m := g.memberInTenantLocked(s.tenantLocked(), userName); s.managesLocked(m) {
 		return *m, true
 	}
 	return Member{}, false
@@ -147,10 +152,12 @@ func (s SCIMScope) UpsertWithLimit(id string, u SCIMUser, maxPeople int) (Member
 	if s.Org != "" {
 		defaultRole = g.orgSSO[s.Org].DefaultRole
 	}
+	if s.Org != "" && !g.orgSSO[s.Org].verified(emailDomain(email)) {
+		return Member{}, false, fmt.Errorf("%s is not on a domain your organization has verified", email)
+	}
 	var m *Member
 	if id != "" {
-		m = g.members[id]
-		if m == nil || m.TenantID != tenant {
+		if m = g.members[id]; !s.managesLocked(m) {
 			return Member{}, false, ErrNotFound
 		}
 		if other := g.memberInTenantLocked(tenant, email); other != nil && other.ID != m.ID {
@@ -159,75 +166,93 @@ func (s SCIMScope) UpsertWithLimit(id string, u SCIMUser, maxPeople int) (Member
 	} else {
 		m = g.memberInTenantLocked(tenant, email)
 	}
-	if s.Org != "" && (m == nil || m.Email != email) && !g.orgSSO[s.Org].verified(emailDomain(email)) {
-		return Member{}, false, fmt.Errorf("%s is not on a domain your organization has verified", email)
-	}
-	created := false
-	if m == nil {
+	created := m == nil
+	if created {
 		if err := g.roomForLocked(s.Org, email, maxPeople); err != nil {
 			return Member{}, false, err
 		}
-		role := u.Role
-		if role == "" {
-			role = defaultRole
-		}
-		if role == "" {
-			role = RoleViewer
+		if defaultRole == "" {
+			defaultRole = RoleViewer
 		}
 		m = &Member{
 			ID: newGovID("mem"), TenantID: tenant, Email: email, Name: u.Name,
-			Role: role, Status: "invited", Source: "scim", CreatedAt: time.Now().UTC(),
-		}
-		g.members[m.ID] = m
-		created = true
-	}
-	// The same person's memberships in the organization's other workspaces.
-	var others []*Member
-	if s.Org != "" {
-		others = slices.DeleteFunc(g.membershipsInOrgLocked(s.Org, m.Email), func(o *Member) bool { return o.ID == m.ID })
-	}
-	if m.Email != email {
-		for _, o := range append([]*Member{m}, others...) {
-			if o != m && g.memberInTenantLocked(o.TenantID, email) != nil {
-				continue // the new address is a member there already
-			}
-			g.endSessionsLocked(o.TenantID, o.Email)
-			o.Email = email
-			o.ExternalID, o.SSOExternalID = "", "" // re-bound at the next SSO sign-in
+			Role: defaultRole, Status: "invited", Source: "scim", CreatedAt: time.Now().UTC(),
 		}
 	}
+
+	// Work on a copy, so that nothing happens unless everything is allowed and saved.
+	next := *m
 	if u.Name != "" {
-		m.Name = u.Name
+		next.Name = u.Name
 	}
-	if u.Role != "" && u.Role != m.Role {
-		if err := g.setRoleLocked(m, u.Role); err != nil {
+	if u.Role != "" {
+		next.Role = u.Role
+	}
+	if !u.Active {
+		next.Status = "suspended"
+	} else if m.Status == "suspended" {
+		next.Status = "invited" // becomes active at the next sign-in
+	}
+	if m.Role == RoleAdmin && m.Status == "active" && (next.Role != RoleAdmin || next.Status == "suspended") &&
+		g.adminCountForTenantLocked(tenant) <= 1 {
+		return Member{}, false, ErrLastAdmin
+	}
+	type change struct {
+		m    *Member
+		next Member
+	}
+	var changes []change
+	if s.Org != "" { // the same person in the organization's other workspaces
+		for _, o := range g.membershipsInOrgLocked(s.Org, m.Email) {
+			if o.ID == m.ID {
+				continue
+			}
+			on := *o
+			if next.Status == "suspended" {
+				on.Status = "suspended"
+			} else if m.Status == "suspended" && on.Status == "suspended" {
+				on.Status = "invited"
+			}
+			changes = append(changes, change{o, on})
+		}
+	}
+	// This member goes last: until it is saved, a retry does the rest again.
+	changes = append(changes, change{m, next})
+	for i := range changes {
+		c := &changes[i]
+		if c.m.Email != email && (c.m == m || g.memberInTenantLocked(c.m.TenantID, email) == nil) {
+			c.next.Email = email
+			c.next.ExternalID, c.next.SSOExternalID = "", "" // re-bound at the next SSO sign-in
+		}
+	}
+	for _, c := range changes {
+		if !created && c.next == *c.m {
+			continue
+		}
+		if err := g.saveMemberLocked(c.next); err != nil {
 			return Member{}, false, err
 		}
 	}
-	if !u.Active && m.Status != "suspended" {
-		if m.Role == RoleAdmin && m.Status == "active" && g.adminCountForTenantLocked(tenant) <= 1 {
-			return Member{}, false, ErrLastAdmin
+	for _, c := range changes {
+		old := *c.m
+		*c.m = c.next
+		if old.Email != c.next.Email || (c.next.Status == "suspended" && old.Status != "suspended") {
+			g.endSessionsLocked(old.TenantID, old.Email)
 		}
-		for _, o := range append([]*Member{m}, others...) {
-			o.Status = "suspended"
-			g.endSessionsLocked(o.TenantID, o.Email)
-		}
-	} else if u.Active && m.Status == "suspended" {
-		for _, o := range append([]*Member{m}, others...) {
-			if o.Status == "suspended" {
-				o.Status = "invited" // becomes active at the next sign-in
-			}
+		if old.Role != c.next.Role {
+			g.roleChangedLocked(c.m)
 		}
 	}
-	for _, o := range append([]*Member{m}, others...) {
-		g.persistState(StateMember, o.ID, o)
-	}
+	g.members[m.ID] = m
 	return *m, created, nil
 }
 
 // List returns members sorted by creation time.
 func (s SCIMScope) List() []Member {
 	out := s.g.ListMembersForTenant(s.Tenant())
+	s.g.mu.RLock()
+	out = slices.DeleteFunc(out, func(m Member) bool { return !s.managesLocked(&m) })
+	s.g.mu.RUnlock()
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }

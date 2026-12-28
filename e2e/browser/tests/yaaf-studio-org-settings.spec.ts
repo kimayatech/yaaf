@@ -83,7 +83,8 @@ async function asOrgAdmin(page: Page, isOrgAdmin = true) {
       sso.domains[0].verified = true;
     } else if (route.request().method() === "PUT") {
       saved.push(body!);
-      Object.assign(sso, body);
+      const { clientSecret, ...rest } = body!;
+      Object.assign(sso, rest, clientSecret ? { clientSecretSet: true } : {});
     }
     return route.fulfill({ json: sso });
   });
@@ -111,6 +112,13 @@ test("an organization admin verifies a domain and sets up single sign-on", async
   expect(saved).toHaveLength(1);
   expect(saved[0]).toMatchObject({ enabled: true, issuer: "https://idp.acme.test", clientId: "yaaf", enforceSso: false });
   expect(saved[0]).not.toHaveProperty("domains");
+
+  // A saved secret isn't kept for another client.
+  await page.locator("#sso-secret").fill("shh");
+  await page.getByTestId("org-sso-save").click();
+  await expect(page.getByText("A secret is saved. Leave empty to keep it.")).toBeVisible();
+  await page.getByTestId("sso-client-id").fill("another");
+  await expect(page.getByText("Enter the secret of the new client.")).toBeVisible();
 
   await page.getByTestId("sso-scim-create").click();
   await expect(page.getByTestId("sso-scim-token")).toContainText("yaaf_scim_spec");
@@ -140,4 +148,11 @@ test("the sign-in page finds a company's identity provider by email", async ({ p
   await page.getByTestId("company-sso-continue").click();
   await expect(page.getByText("identity provider")).toBeVisible();
   expect(new URL(started).searchParams.get("email")).toBe("alice+spec@acme.test");
+});
+
+test("someone who is signed in stays so when a sign-in link is refused", async ({ page }) => {
+  await page.goto("/signin?error=You%27re%20signed%20in%20as%20alice");
+  await expect(page.getByTestId("signin-stayed")).toContainText("You're signed in as alice");
+  await page.getByRole("button", { name: "Back to Studio" }).click();
+  await expect(page.getByTestId("workspace-switcher")).toBeVisible();
 });

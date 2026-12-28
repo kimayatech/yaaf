@@ -4,7 +4,6 @@ package server
 // workspace keeps the webhook paths and storage keys from before there were others.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,7 +71,7 @@ func (s *Server) handleChannelConfig(w http.ResponseWriter, r *http.Request, cha
 	}
 	ws := s.ownTenant(p)
 	if r.Method == http.MethodDelete {
-		if err := s.removeChannel(ws, channel); err != nil {
+		if err := s.removeChannel(r.Context(), ws, channel); err != nil {
 			log.Printf("server: disconnecting %s of workspace %s: %v", channel, ws, err)
 			writeErr(w, http.StatusServiceUnavailable, "couldn't disconnect the channel; try again")
 			return
@@ -89,7 +88,7 @@ func (s *Server) handleChannelConfig(w http.ResponseWriter, r *http.Request, cha
 	if !s.channelAgentsExist(w, p, defaultAgent, routes) {
 		return
 	}
-	if err := s.changeChannel(ws, channel, func() error { return configure(ws) }); err != nil {
+	if err := s.changeChannel(r.Context(), ws, channel, func() error { return configure(ws) }); err != nil {
 		s.writeChannelErr(w, err)
 		return
 	}
@@ -143,7 +142,7 @@ func (s *Server) handleChannelRoutes(w http.ResponseWriter, r *http.Request) {
 	if !s.channelAgentsExist(w, p, def, body.Routes) {
 		return
 	}
-	if err := s.changeChannel(ws, channel, func() error {
+	if err := s.changeChannel(r.Context(), ws, channel, func() error {
 		return s.Channels.SetRoutes(ws, channel, body.DefaultAgentID, body.Routes)
 	}); err != nil {
 		s.writeChannelErr(w, err)
@@ -221,18 +220,45 @@ func (s *Server) saveChannelLocked(pst enterprise.Persistence, ws, channel strin
 	if err := pst.SaveState(stateChannel, id, b); err != nil {
 		return err
 	}
-	s.channelsApplied[id] = string(b)
+	s.channelsApplied[id] = canonicalJSON(b)
 	return nil
 }
 
+// canonicalJSON makes stored JSON comparable: Postgres doesn't keep its formatting.
+func canonicalJSON(b []byte) string {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return string(b)
+	}
+	out, _ := json.Marshal(v)
+	return string(out)
+}
+
+// lockChannel lets one instance at a time change a channel.
+func (s *Server) lockChannel(ctx context.Context, ws, channel string) (unlock func(), err error) {
+	unlock, err = s.Broker.LockThread(ctx, "channel-config:"+channelStateID(ws, channel))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errChannelStore, err)
+	}
+	return unlock, nil
+}
+
 // changeChannel changes a workspace's Slack or Teams config and stores it.
-func (s *Server) changeChannel(ws, channel string, change func() error) error {
+func (s *Server) changeChannel(ctx context.Context, ws, channel string, change func() error) error {
+	unlock, err := s.lockChannel(ctx, ws, channel)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.channelsMu.Lock()
 	defer s.channelsMu.Unlock()
 	s.Channels.SetAllowPrivateURLs(s.AllowPrivateProbes)
 	pst := s.Governance.Persistence()
 	if pst != nil {
-		s.restoreChannelsLocked(pst) // another instance may have changed it since
+		// Another instance may have changed it since.
+		if err := s.restoreChannelsLocked(pst, channelStateID(ws, channel)); err != nil {
+			return fmt.Errorf("%w: %v", errChannelStore, err)
+		}
 	}
 	before := s.currentChannel(ws, channel)
 	if err := change(); err != nil {
@@ -242,7 +268,18 @@ func (s *Server) changeChannel(ws, channel string, change func() error) error {
 		return nil
 	}
 	if err := s.saveChannelLocked(pst, ws, channel); err != nil {
-		// Not saved, so not in use either.
+		// Not saved, so not in use either, nor after a restart.
+		if ws != channels.DefaultWorkspace && s.Vault != nil {
+			var undo error
+			if before == nil {
+				_, undo = s.Vault.RemoveWorkspaceSecret(channelSecretName(ws, channel))
+			} else {
+				undo = s.Vault.StoreWorkspaceSecret(channelSecretName(ws, channel), string(before), "")
+			}
+			if undo != nil {
+				log.Printf("server: undoing a change to the stored %s of workspace %s: %v", channel, ws, undo)
+			}
+		}
 		if before == nil {
 			s.Channels.Remove(ws, channel)
 		} else if err := s.applyChannel(ws, channel, before); err != nil {
@@ -254,7 +291,12 @@ func (s *Server) changeChannel(ws, channel string, change func() error) error {
 }
 
 // removeChannel disconnects a channel and deletes its credentials.
-func (s *Server) removeChannel(ws, channel string) error {
+func (s *Server) removeChannel(ctx context.Context, ws, channel string) error {
+	unlock, err := s.lockChannel(ctx, ws, channel)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.channelsMu.Lock()
 	defer s.channelsMu.Unlock()
 	id := channelStateID(ws, channel)
@@ -274,9 +316,9 @@ func (s *Server) removeChannel(ws, channel string) error {
 }
 
 // purgeChannels removes the Slack and Teams setup of a workspace being deleted.
-func (s *Server) purgeChannels(ws string) error {
+func (s *Server) purgeChannels(ctx context.Context, ws string) error {
 	for _, ch := range []string{"slack", "teams"} {
-		if err := s.removeChannel(ws, ch); err != nil {
+		if err := s.removeChannel(ctx, ws, ch); err != nil {
 			return err
 		}
 	}
@@ -285,7 +327,7 @@ func (s *Server) purgeChannels(ws string) error {
 
 // applyChannel puts a stored config into use.
 func (s *Server) applyChannel(ws, channel string, raw []byte) error {
-	if cur := s.currentChannel(ws, channel); cur != nil && bytes.Equal(cur, raw) {
+	if cur := s.currentChannel(ws, channel); cur != nil && canonicalJSON(cur) == canonicalJSON(raw) {
 		return nil
 	}
 	// nil routes and empty secrets would keep the current ones.
@@ -320,18 +362,20 @@ func (s *Server) RestoreChannels() {
 	}
 	s.channelsMu.Lock()
 	defer s.channelsMu.Unlock()
-	s.restoreChannelsLocked(pst)
+	_ = s.restoreChannelsLocked(pst, "") // logged, and tried again on the next refresh
 }
 
-func (s *Server) restoreChannelsLocked(pst enterprise.Persistence) {
+// restoreChannelsLocked applies what is stored. It returns an error when that can't be
+// read, for one channel only if it is the one named by want.
+func (s *Server) restoreChannelsLocked(pst enterprise.Persistence, want string) (failed error) {
 	s.Channels.SetAllowPrivateURLs(s.AllowPrivateProbes)
 	all, err := pst.ListState(stateChannel)
 	if err != nil {
 		log.Printf("server: reading the channels: %v", err)
-		return
+		return err
 	}
 	for id, b := range all {
-		if s.channelsApplied[id] == string(b) {
+		if s.channelsApplied[id] == canonicalJSON(b) {
 			continue
 		}
 		channel, ws, ok := strings.Cut(id, "/")
@@ -349,6 +393,9 @@ func (s *Server) restoreChannelsLocked(pst enterprise.Persistence) {
 			v, found, err := s.Vault.GetWorkspaceSecretStrict(context.Background(), channelSecretName(ws, channel))
 			if err != nil || !found {
 				log.Printf("server: reading %s of workspace %s: found %v, %v", channel, ws, found, err)
+				if err != nil && id == want {
+					failed = err
+				}
 				continue // tried again on the next refresh
 			}
 			raw = []byte(v)
@@ -356,7 +403,7 @@ func (s *Server) restoreChannelsLocked(pst enterprise.Persistence) {
 		if err := s.applyChannel(ws, channel, raw); err != nil {
 			log.Printf("server: restoring %s of workspace %s: %v", channel, ws, err)
 		}
-		s.channelsApplied[id] = string(b)
+		s.channelsApplied[id] = canonicalJSON(b)
 	}
 	for id := range s.channelsApplied {
 		if _, ok := all[id]; ok {
@@ -369,6 +416,7 @@ func (s *Server) restoreChannelsLocked(pst enterprise.Persistence) {
 		s.Channels.Remove(ws, channel) // disconnected on another instance
 		delete(s.channelsApplied, id)
 	}
+	return failed
 }
 
 // channelRefresh is how often WatchChannels looks.
