@@ -91,9 +91,9 @@ curl -X POST "https://yaaf.example.com/v1/organizations/$ORG_ID/delete" \
   -d '{"name": "Acme"}'
 ```
 
-Its members and API keys lose access and its running turns are stopped. Then yaaf deletes its workspaces, agents, conversations, files, runs, evals, secrets, Slack and Teams settings, single sign-on, clusters, usage and audit log. People who also belong to another organization keep that membership. If the answer is a 503, the organization is already closed but some data is left: send the same request again.
+Its members and API keys lose access and its running turns are stopped. Then yaaf deletes its workspaces, agents, conversations, files, runs, evals, secrets, Slack and Teams settings, single sign-on, clusters, usage and audit log. People who also belong to another organization keep that membership. If the answer is a 503, or the server restarts before it answers, the organization is already closed but some data is left: send the same request again.
 
-The operator's audit log keeps one entry with the organization's id, who deleted it and how many workspaces, agents and clusters it had. The ids of its workspaces are kept for 24 hours so that other instances stop using them.
+The operator's audit log keeps one entry with the organization's id, who deleted it and how many workspaces, agents and clusters it had. The ids of what was deleted are kept for a day. A request that was under way during the deletion may still store something, and yaaf looks for that every 5 minutes and deletes it.
 
 yaaf can't delete what it doesn't hold:
 

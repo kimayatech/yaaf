@@ -175,6 +175,11 @@ func TestVertexDeployCreatesAnEngine(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 	waitForStatus(t, m2, c.ID, "draining")
+	// Its owner is being deleted: only an engine that yaaf lost access to is left behind.
+	f.set(func() { f.deleteCode = http.StatusServiceUnavailable })
+	if left, err := m2.DropCluster(c.ID); err == nil || left != "" {
+		t.Fatalf("drop while Google is down: %q %v", left, err)
+	}
 	f.set(func() { f.deleteCode = http.StatusNotFound }) // already gone
 	if err := m2.DeleteCluster(c.ID); err != nil {
 		t.Fatal(err)

@@ -356,6 +356,18 @@ func (s *Store) AgentThreadIDs(agentID string) ([]string, error) {
 	return out, nil
 }
 
+func (s *Store) MissingThreads(ids []string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, id := range ids {
+		if _, ok := s.state.Threads[id]; !ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) GetAgent(id string) (AgentRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

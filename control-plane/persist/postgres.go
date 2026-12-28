@@ -169,7 +169,7 @@ func (p *Postgres) OrgUsage(orgID string, tenants []string, since, until time.Ti
 // PurgeLedger deletes audit entries and usage for good.
 func (p *Postgres) PurgeLedger(orgID string, tenants, resources []string) error {
 	tenants, resources = append([]string{}, tenants...), append([]string{}, resources...) // never NULL
-	if _, err := p.DB.Exec(`DELETE FROM audit_logs WHERE tenant_id = ANY($1) OR resource_id = ANY($2)`, tenants, resources); err != nil {
+	if _, err := p.DB.Exec(`DELETE FROM audit_logs WHERE tenant_id = ANY($1) OR resource_id = ANY($2) OR details_json->>'agentId' = ANY($2)`, tenants, resources); err != nil {
 		return err
 	}
 	_, err := p.DB.Exec(`DELETE FROM usage_metering WHERE tenant_id = ANY($1) OR (org_id <> '' AND org_id = $2)`, tenants, orgID)

@@ -427,18 +427,47 @@ func (s *Scheduler) SetEnabled(id string, enabled bool) (Schedule, bool) {
 	return cp, true
 }
 
-func (s *Scheduler) Delete(id string) bool {
+func (s *Scheduler) Delete(id string) error {
 	s.mu.Lock()
-	_, ok := s.schedules[id]
-	if ok {
-		delete(s.schedules, id)
-	}
 	p := s.persist
 	s.mu.Unlock()
-	if ok && p != nil {
-		_ = p.DeleteState(StateSchedule, id)
+	if p != nil {
+		if err := p.DeleteState(StateSchedule, id); err != nil {
+			return err
+		}
 	}
-	return ok
+	s.mu.Lock()
+	delete(s.schedules, id)
+	s.mu.Unlock()
+	return nil
+}
+
+// DeleteTenant deletes a workspace's schedules, including those that other instances made
+// and this one hasn't read yet.
+func (s *Scheduler) DeleteTenant(tenantID string) error {
+	return s.deleteWhere("tenantId", tenantID, func(sc *Schedule) bool { return sc.TenantID == tenantID })
+}
+
+// DeleteAgent deletes an agent's schedules, like DeleteTenant.
+func (s *Scheduler) DeleteAgent(agentID string) error {
+	return s.deleteWhere("agentId", agentID, func(sc *Schedule) bool { return sc.AgentID == agentID })
+}
+
+func (s *Scheduler) deleteWhere(field, value string, match func(*Schedule) bool) error {
+	// Under the lock, so that a Tick can't save one back in between.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.persist != nil {
+		if err := enterprise.DeleteStateWhere(s.persist, StateSchedule, field, value); err != nil {
+			return err
+		}
+	}
+	for id, sc := range s.schedules {
+		if match(sc) {
+			delete(s.schedules, id)
+		}
+	}
+	return nil
 }
 
 // reloadLocked refreshes the in-memory schedules from persistence so that
@@ -515,7 +544,10 @@ func (s *Scheduler) Tick(now time.Time) int {
 				cur.LastJobID = jobID
 			}
 			if p != nil {
-				if b, err := json.Marshal(*cur); err == nil {
+				// Another instance may have deleted it.
+				if _, stored, err := p.GetState(StateSchedule, cur.ID); err == nil && !stored {
+					delete(s.schedules, cur.ID)
+				} else if b, err := json.Marshal(*cur); err == nil {
 					_ = p.SaveState(StateSchedule, cur.ID, b)
 				}
 			}

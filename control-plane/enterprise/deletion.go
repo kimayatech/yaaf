@@ -34,6 +34,8 @@ func (d DeletedWorkspace) forgotten() bool { return d.ForgottenAt != nil }
 
 type orgDeletion struct {
 	Resources []string `json:"resources"`
+	// LeftEngines are engines that couldn't be deleted, for the answer at the end.
+	LeftEngines []string `json:"leftEngines,omitempty"`
 }
 
 // LedgerPurger is implemented by a Persistence that can delete audit entries and usage.
@@ -72,9 +74,11 @@ func DeleteStateWhere(p Persistence, kind, field, value string) error {
 }
 
 // BelongsTo reports whether an entry was recorded in one of tenants or is about one of
-// resources.
+// resources, or an agent among them.
 func (e AuditEntry) BelongsTo(tenants, resources []string) bool {
-	return slices.Contains(tenants, e.TenantID) || slices.Contains(resources, e.ResourceID)
+	agent, _ := e.Details["agentId"].(string)
+	return slices.Contains(tenants, e.TenantID) || slices.Contains(resources, e.ResourceID) ||
+		(agent != "" && slices.Contains(resources, agent))
 }
 
 // BelongsTo reports whether usage is the organization's or one of tenants'.
@@ -176,7 +180,15 @@ func (g *Governance) BeginOrganizationDeletion(orgID string) (Organization, erro
 	}
 	g.mu.Lock()
 	delete(g.orgSSO, orgID)
+	p := g.persist
 	g.mu.Unlock()
+	if p != nil {
+		for _, kind := range []string{StateOIDCPending, StateSAMLPending} {
+			if err := DeleteStateWhere(p, kind, "org", orgID); err != nil {
+				return Organization{}, err
+			}
+		}
+	}
 	return org, nil
 }
 
@@ -185,7 +197,11 @@ func (g *Governance) BeginOrganizationDeletion(orgID string) (Organization, erro
 func (g *Governance) NoteDeleted(orgID string, resources ...string) error {
 	g.mu.RLock()
 	p := g.persist
+	_, known := g.organizations[orgID]
 	g.mu.RUnlock()
+	if !known {
+		return nil // it is deleted, and this is what came in late
+	}
 	if p == nil {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -206,6 +222,16 @@ func (g *Governance) NoteDeleted(orgID string, resources ...string) error {
 		return nil
 	}
 	return g.saveStateErr(stateOrgDeletion, orgID, d)
+}
+
+// NoteLeftEngines remembers engines that couldn't be deleted, and returns all of them.
+func (g *Governance) NoteLeftEngines(orgID string, engines ...string) ([]string, error) {
+	d, err := g.orgDeletion(orgID)
+	if err != nil || len(engines) == 0 {
+		return d.LeftEngines, err
+	}
+	d.LeftEngines = append(d.LeftEngines, engines...)
+	return d.LeftEngines, g.saveStateErr(stateOrgDeletion, orgID, d)
 }
 
 func (g *Governance) orgDeletion(orgID string) (d orgDeletion, err error) {
@@ -386,7 +412,7 @@ func (g *Governance) ForgetOrganization(orgID string) error {
 		return fmt.Errorf("audit log and usage: %w", err)
 	}
 	g.mu.Lock()
-	g.dropLedgerLocked(orgID, tenants, resources)
+	g.dropLedgerLocked(orgID, tenants, resources, now)
 	g.mu.Unlock()
 	g.costMu.Lock()
 	delete(g.orgUsage, orgID)
@@ -414,9 +440,12 @@ func (g *Governance) ForgetOrganization(orgID string) error {
 }
 
 // dropLedgerLocked drops audit entries and usage from memory, in new slices because
-// readers may still use the old ones.
-func (g *Governance) dropLedgerLocked(orgID string, tenants, resources []string) {
-	audit := func(e AuditEntry) bool { return e.BelongsTo(tenants, resources) }
+// readers may still use the old ones. What others recorded about resources after the
+// deletion stays, first of all that it happened.
+func (g *Governance) dropLedgerLocked(orgID string, tenants, resources []string, at time.Time) {
+	audit := func(e AuditEntry) bool {
+		return e.BelongsTo(tenants, nil) || (!e.Timestamp.After(at) && e.BelongsTo(nil, resources))
+	}
 	if slices.ContainsFunc(g.audit, audit) {
 		g.audit = slices.DeleteFunc(slices.Clone(g.audit), audit)
 	}
@@ -449,7 +478,7 @@ func (g *Governance) loadDeletedLocked(raw map[string][]byte) {
 		}
 		if d.forgotten() && !g.deletedWorkspaces[id].forgotten() {
 			forgotten = append(forgotten, id)
-			g.dropLedgerLocked(d.OrgID, []string{id}, d.Resources)
+			g.dropLedgerLocked(d.OrgID, []string{id}, d.Resources, *d.ForgottenAt)
 			for sid, s := range g.sessions {
 				if s.Principal.TenantID == id {
 					delete(g.sessions, sid)
@@ -458,6 +487,9 @@ func (g *Governance) loadDeletedLocked(raw map[string][]byte) {
 		}
 	}
 	for id, d := range g.deletedWorkspaces {
+		if _, exists := g.workspaces[id]; exists {
+			continue
+		}
 		// Marked here while the stored marks were being read.
 		if _, ok := next[id]; !ok && time.Since(d.At) < time.Minute {
 			next[id] = d
@@ -469,6 +501,30 @@ func (g *Governance) loadDeletedLocked(raw map[string][]byte) {
 	if len(forgotten) > 0 && g.onForget != nil {
 		go g.onForget(forgotten)
 	}
+}
+
+// Forgotten lists the deleted workspaces whose organization was deleted with them.
+func (g *Governance) Forgotten() (out []DeletedWorkspace) {
+	g.refresh()
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, d := range g.deletedWorkspaces {
+		if d.forgotten() {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// PurgeLate deletes the usage and audit entries that came in after a workspace was deleted.
+func (g *Governance) PurgeLate(d DeletedWorkspace) error {
+	g.mu.RLock()
+	lp, ok := g.persist.(LedgerPurger)
+	g.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	return lp.PurgeLedger(d.OrgID, []string{d.ID}, nil)
 }
 
 // ExpireDeleted drops the marks of organizations deleted more than a day ago, the last

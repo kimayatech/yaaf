@@ -83,6 +83,9 @@ type Repository interface {
 	AgentTenants() (map[string]string, error)
 	// AgentThreadIDs lists an agent's threads.
 	AgentThreadIDs(agentID string) ([]string, error)
+	// MissingThreads returns those of ids that no thread has. Unlike GetThread it reports
+	// a failed read.
+	MissingThreads(ids []string) ([]string, error)
 }
 
 // Compile-time assertions that both Store and PostgresStore implement Repository.
@@ -369,6 +372,23 @@ func (p *PostgresStore) AgentTenants() (map[string]string, error) {
 
 func (p *PostgresStore) AgentThreadIDs(agentID string) ([]string, error) {
 	rows, err := p.db.Query(`SELECT id FROM threads WHERE agent_id = $1`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) MissingThreads(ids []string) ([]string, error) {
+	rows, err := p.db.Query(`SELECT id FROM unnest($1::text[]) id WHERE NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = id.id)`, append([]string{}, ids...))
 	if err != nil {
 		return nil, err
 	}

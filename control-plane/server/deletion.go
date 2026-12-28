@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 // schedules) follows when its turns have stopped, which other instances may be running,
 // so it is written down first and tried again until it is done.
 
-const stateAgentDeletion = "agent_deletion" // agent id -> agentData, until it is deleted
+const stateAgentDeletion = "agent_deletion" // agent id -> agentData
 
 var errOwnerDeleted = errors.New("the agent or its workspace was deleted")
 
@@ -28,7 +29,13 @@ type agentData struct {
 	AgentID  string   `json:"agentId"`
 	TenantID string   `json:"tenantId"`
 	Threads  []string `json:"threads"`
+	// DoneAt is when its data was deleted. A request that was already past its checks may
+	// still store something, so the deletion is repeated until lateWrites later.
+	DoneAt *time.Time `json:"doneAt,omitempty"`
 }
+
+// lateWrites is how long a request can take, at most.
+const lateWrites = time.Hour
 
 // agentDataTimeout bounds one attempt at deleting an agent's data.
 const agentDataTimeout = 5 * time.Minute
@@ -93,40 +100,115 @@ func (s *Server) recheckOwners() {
 	}
 }
 
+// agentDeleted reports whether an agent was deleted and none has its id again.
 func (s *Server) agentDeleted(agentID string) bool {
-	p := s.runPersistence()
-	if p == nil {
+	if s.runPersistence() == nil {
 		_, ok := s.deletedAgents.Load(agentID)
 		return ok
 	}
-	_, ok, err := p.GetState(stateAgentDeletion, agentID)
+	_, ok, err := s.agentDeletion(agentID)
 	return err == nil && ok
 }
 
+func (s *Server) agentDeletion(agentID string) (d agentData, ok bool, err error) {
+	raw, ok, err := s.runPersistence().GetState(stateAgentDeletion, agentID)
+	if err != nil || !ok {
+		return d, false, err
+	}
+	return d, true, json.Unmarshal(raw, &d)
+}
+
+func (s *Server) saveAgentDeletion(d agentData) error {
+	b, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	return s.runPersistence().SaveState(stateAgentDeletion, d.AgentID, b)
+}
+
+// lockDeletion keeps an agent from being deleted twice at once, or created again while the
+// data of the last one with its id is being deleted.
+func (s *Server) lockDeletion(ctx context.Context, agentID string) (unlock func(), err error) {
+	return s.Broker.LockThread(ctx, "agent-deletion:"+agentID)
+}
+
+var errStillDeleting = errors.New("its data is still being deleted")
+
+// freeAgentID lets an id be used again whose last agent is deleted with its data. The
+// caller creates the agent before it calls release.
+func (s *Server) freeAgentID(ctx context.Context, id string) (release func(), err error) {
+	if !s.agentDeleted(id) {
+		return func() {}, nil
+	}
+	if s.runPersistence() == nil {
+		return nil, errStillDeleting
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	unlock, err := s.lockDeletion(ctx, id)
+	if err != nil {
+		return nil, errStillDeleting
+	}
+	d, ok, err := s.agentDeletion(id)
+	if err == nil && ok && d.DoneAt == nil {
+		err = errStillDeleting
+	}
+	if err == nil && ok {
+		err = s.runPersistence().DeleteState(stateAgentDeletion, id)
+	}
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
 // deleteAgent deletes an agent and its threads. deleteAgentData must delete the rest.
-func (s *Server) deleteAgent(id, tenant string) (agentData, error) {
+func (s *Server) deleteAgent(ctx context.Context, id, tenant string) (agentData, error) {
 	d := agentData{AgentID: id, TenantID: tenant}
-	var err error
-	if d.Threads, err = s.Store.AgentThreadIDs(id); err != nil {
+	unlock, err := s.lockDeletion(ctx, id)
+	if err != nil {
 		return d, err
 	}
-	p := s.runPersistence()
+	defer unlock()
+	p, pending := s.runPersistence(), false
 	if p != nil {
-		b, _ := json.Marshal(d)
-		if err := p.SaveState(stateAgentDeletion, id, b); err != nil {
+		before, ok, err := s.agentDeletion(id)
+		if err != nil {
+			return d, err
+		}
+		pending, d.Threads = ok, before.Threads
+	}
+	tenants, err := s.Store.AgentTenants()
+	if err != nil {
+		return d, err
+	}
+	now, exists := tenants[id]
+	if !exists {
+		return d, nil // someone else just did
+	}
+	if now != tenant && !(now == "" && tenant == defaultTenant) {
+		return d, fmt.Errorf("agent %s belongs to another workspace", id)
+	}
+	threads, err := s.Store.AgentThreadIDs(id)
+	if err != nil {
+		return d, err
+	}
+	for _, t := range threads {
+		if !slices.Contains(d.Threads, t) {
+			d.Threads = append(d.Threads, t)
+		}
+	}
+	if p != nil {
+		if err := s.saveAgentDeletion(d); err != nil {
 			return d, err
 		}
 	} else {
 		s.deletedAgents.Store(id, true)
 	}
 	if err := s.Store.DeleteAgent(id); err != nil {
-		if tenants, lerr := s.Store.AgentTenants(); lerr == nil {
-			if _, exists := tenants[id]; !exists {
-				return d, nil // someone else just did
-			}
-		}
 		s.deletedAgents.Delete(id)
-		if p != nil {
+		if p != nil && !pending {
 			_ = p.DeleteState(stateAgentDeletion, id)
 		}
 		return d, err
@@ -138,8 +220,21 @@ func (s *Server) deleteAgent(id, tenant string) (agentData, error) {
 // deleteAgentData deletes what is left of a deleted agent. It can be repeated. Usage and
 // audit entries stay: they belong to the workspace.
 func (s *Server) deleteAgentData(ctx context.Context, d agentData) error {
-	for _, sc := range s.Scheduler.List("", d.AgentID) {
-		s.Scheduler.Delete(sc.ID)
+	unlock, err := s.lockDeletion(ctx, d.AgentID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	p := s.runPersistence()
+	if p != nil {
+		var ok bool
+		// What the caller read may be old: another agent may have the id by now.
+		if d, ok, err = s.agentDeletion(d.AgentID); err != nil || !ok {
+			return err
+		}
+	}
+	if err := s.Scheduler.DeleteAgent(d.AgentID); err != nil {
+		return fmt.Errorf("schedules: %w", err)
 	}
 	if err := s.Jobs.Delete("", d.AgentID); err != nil {
 		return fmt.Errorf("jobs: %w", err)
@@ -164,12 +259,18 @@ func (s *Server) deleteAgentData(ctx context.Context, d agentData) error {
 	if err := s.deleteRuns("agentId", d.AgentID); err != nil {
 		return fmt.Errorf("runs: %w", err)
 	}
-	if p := s.runPersistence(); p != nil {
-		if err := p.DeleteState(stateAgentDeletion, d.AgentID); err != nil {
-			return err
-		}
+	if p == nil {
+		s.deletedAgents.Delete(d.AgentID)
+		return nil
 	}
-	s.deletedAgents.Delete(d.AgentID)
+	if d.DoneAt == nil {
+		now := time.Now().UTC()
+		d.DoneAt = &now
+		return s.saveAgentDeletion(d)
+	}
+	if time.Since(*d.DoneAt) > lateWrites {
+		return p.DeleteState(stateAgentDeletion, d.AgentID)
+	}
 	return nil
 }
 
@@ -287,8 +388,10 @@ func (s *Server) FinishDeletions(ctx context.Context) {
 		defer t.Stop()
 		for {
 			s.finishDeletions(ctx)
+			if s.sweepDeleted(ctx) {
+				s.Governance.ExpireDeleted(time.Now())
+			}
 			s.dropFileCopies(ctx)
-			s.Governance.ExpireDeleted(time.Now())
 			select {
 			case <-ctx.Done():
 				return
@@ -320,7 +423,10 @@ func (s *Server) finishDeletions(ctx context.Context) {
 		}
 		if _, exists := tenants[id]; exists {
 			// Interrupted before the agent itself was deleted.
-			if d, err = s.deleteAgent(id, d.TenantID); err != nil {
+			if d.DoneAt != nil {
+				continue
+			}
+			if d, err = s.deleteAgent(ctx, id, d.TenantID); err != nil {
 				log.Printf("deletions: agent %s: %v", id, err)
 				continue
 			}
@@ -329,6 +435,70 @@ func (s *Server) finishDeletions(ctx context.Context) {
 			log.Printf("deletions: data of agent %s: %v", id, err)
 		}
 	}
+}
+
+// sweepDeleted deletes what requests that were already past their checks stored for the
+// workspaces of a deleted organization.
+func (s *Server) sweepDeleted(ctx context.Context) (clean bool) {
+	clean = true
+	for _, d := range s.Governance.Forgotten() {
+		err := s.removeAccess(d.OrgID, d.ID)
+		if err == nil {
+			_, err = s.deleteWorkspaceAgents(ctx, d.OrgID, d.ID)
+		}
+		if err == nil {
+			_, _, err = s.dropClusters(d.OrgID, d.ID)
+		}
+		if err == nil {
+			err = s.purgeWorkspace(ctx, d.ID)
+		}
+		if err == nil {
+			err = s.Governance.PurgeLate(d)
+		}
+		if err != nil {
+			clean = false
+			log.Printf("deletions: late data of workspace %s: %v", d.ID, err)
+		}
+	}
+	return clean
+}
+
+// removeAccess is Governance.RemoveAccess with the secrets of the workspace's webhooks.
+func (s *Server) removeAccess(orgID, tenant string) error {
+	if err := s.Governance.Reload(); err != nil {
+		return err
+	}
+	if s.Vault != nil {
+		for _, w := range s.Governance.ListWebhooks(tenant) {
+			if _, err := s.Vault.RemoveWorkspaceSecret(webhookSecretName(w.ID)); err != nil {
+				return fmt.Errorf("webhook secrets: %w", err)
+			}
+		}
+	}
+	return s.Governance.RemoveAccess(orgID, tenant)
+}
+
+// dropClusters removes the clusters of a workspace that is being deleted.
+func (s *Server) dropClusters(orgID, tenant string) (n int, leftEngines []string, err error) {
+	clusters, err := s.Fleet.ClustersOwnedBy(tenant)
+	if err != nil {
+		return 0, nil, fmt.Errorf("clusters of %s: %w", tenant, err)
+	}
+	if err := s.Governance.NoteDeleted(orgID, clusters...); err != nil {
+		return 0, nil, err
+	}
+	for _, c := range clusters {
+		left, err := s.Fleet.DropCluster(c)
+		if err != nil {
+			return n, leftEngines, fmt.Errorf("cluster %s: %w", c, err)
+		}
+		if left != "" {
+			leftEngines = append(leftEngines, left)
+		}
+		s.Governance.ForgetCluster(c)
+		n++
+	}
+	return n, leftEngines, nil
 }
 
 // dropFileCopies removes the files this machine still has of threads that were deleted on
@@ -342,9 +512,14 @@ func (s *Server) dropFileCopies(ctx context.Context) {
 		log.Printf("deletions: listing thread files: %v", err)
 		return
 	}
-	for _, id := range ids {
-		if _, ok := s.Store.GetThread(id); ok || ctx.Err() != nil {
-			continue
+	missing, err := s.Store.MissingThreads(ids)
+	if err != nil {
+		log.Printf("deletions: looking up threads: %v", err)
+		return
+	}
+	for _, id := range missing {
+		if ctx.Err() != nil {
+			return
 		}
 		lctx, cancel := context.WithTimeout(ctx, time.Second)
 		unlock, err := s.Broker.LockThread(lctx, id)
@@ -352,7 +527,6 @@ func (s *Server) dropFileCopies(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		// If the database merely didn't answer, the copy comes back from the snapshot.
 		if err := s.DataPlane.DropFileCopy(id); err != nil {
 			log.Printf("deletions: files of thread %s: %v", id, err)
 		}
@@ -419,7 +593,7 @@ func (s *Server) handleDeleteOrganization(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.Governance.RecordAudit(p, "organization.deleted", id, map[string]any{
-		"workspaces": done.Workspaces, "agents": done.Agents, "clusters": done.Clusters,
+		"workspaces": done.Workspaces, "agents": done.Agents, "clusters": done.Clusters, "leftEngines": done.LeftEngines,
 	})
 	writeJSON(w, http.StatusOK, done)
 }
@@ -439,7 +613,8 @@ type deletedOrganization struct {
 // the organization stays closed, and calling it again goes on.
 func (s *Server) deleteOrganization(ctx context.Context, id string) (deletedOrganization, error) {
 	out := deletedOrganization{Deleted: true, ID: id}
-	if _, err := s.Governance.BeginOrganizationDeletion(id); err != nil {
+	_, err := s.Governance.BeginOrganizationDeletion(id)
+	if err != nil {
 		return out, err
 	}
 	workspaces := func() (ids []string) {
@@ -450,7 +625,7 @@ func (s *Server) deleteOrganization(ctx context.Context, id string) (deletedOrga
 	}
 	tenants := workspaces()
 	for _, t := range tenants {
-		if err := s.Governance.RemoveAccess(id, t); err != nil {
+		if err := s.removeAccess(id, t); err != nil {
 			return out, fmt.Errorf("members and keys of %s: %w", t, err)
 		}
 		if err := s.purgeChannels(ctx, t); err != nil {
@@ -473,7 +648,7 @@ func (s *Server) deleteOrganization(ctx context.Context, id string) (deletedOrga
 		}
 		tenants = workspaces()
 		for _, t := range tenants {
-			if err := s.Governance.RemoveAccess(id, t); err != nil {
+			if err := s.removeAccess(id, t); err != nil {
 				return out, fmt.Errorf("members and keys of %s: %w", t, err)
 			}
 		}
@@ -485,24 +660,19 @@ func (s *Server) deleteOrganization(ctx context.Context, id string) (deletedOrga
 		if err != nil {
 			return out, err
 		}
-		clusters, err := s.Fleet.ClustersOwnedBy(t)
-		if err != nil {
-			return out, fmt.Errorf("clusters of %s: %w", t, err)
+		clusters, left, err := s.dropClusters(id, t)
+		out.Clusters += clusters
+		if len(left) > 0 {
+			if _, nerr := s.Governance.NoteLeftEngines(id, left...); nerr != nil {
+				return out, nerr
+			}
 		}
-		if err := s.Governance.NoteDeleted(id, clusters...); err != nil {
+		if err != nil {
 			return out, err
 		}
-		for _, c := range clusters {
-			left, err := s.Fleet.DropCluster(c)
-			if err != nil {
-				return out, fmt.Errorf("cluster %s: %w", c, err)
-			}
-			if left != "" {
-				out.LeftEngines = append(out.LeftEngines, left)
-			}
-			s.Governance.ForgetCluster(c)
-			out.Clusters++
-		}
+	}
+	if out.LeftEngines, err = s.Governance.NoteLeftEngines(id); err != nil {
+		return out, err
 	}
 
 	// The primary workspace goes last.
@@ -561,7 +731,7 @@ func (s *Server) deleteWorkspaceAgents(ctx context.Context, orgID, tenant string
 	for _, id := range ids {
 		d, gone := pending[id]
 		if !gone {
-			if d, err = s.deleteAgent(id, tenant); err != nil {
+			if d, err = s.deleteAgent(ctx, id, tenant); err != nil {
 				return n, fmt.Errorf("agent %s: %w", id, err)
 			}
 			n++

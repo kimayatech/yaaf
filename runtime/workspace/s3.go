@@ -155,8 +155,11 @@ func (s *S3ObjectStore) DeleteObject(ctx context.Context, key string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		if resp.StatusCode == http.StatusNotFound && !strings.Contains(string(body), "NoSuchBucket") {
+			return nil // it is gone already
+		}
 		return fmt.Errorf("s3 DELETE %s returned %d: %s", key, resp.StatusCode, body)
 	}
 	return nil

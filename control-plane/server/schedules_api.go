@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -188,7 +189,11 @@ func (s *Server) handleScheduleByID(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "schedule not found")
 			return
 		}
-		s.Scheduler.Delete(id)
+		if err := s.Scheduler.Delete(id); err != nil {
+			log.Printf("deleting schedule %s: %v", id, err)
+			writeErr(w, http.StatusInternalServerError, "couldn't delete the schedule; try again")
+			return
+		}
 		s.Governance.RecordAudit(p, "schedule.delete", id, nil)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 	default:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -71,7 +72,7 @@ func fileStorage(t *testing.T) storage {
 	e.srv.Channels.AttachState(p)
 	return storage{env: e, turn: d, find: func(text string) (out []string) {
 		err := filepath.WalkDir(dir, func(path string, f fs.DirEntry, err error) error {
-			if err != nil || strings.Contains(path, enterprise.StateDeletedWorkspace) {
+			if err != nil || strings.Contains(path, enterprise.StateDeletedWorkspace) || strings.Contains(path, stateAgentDeletion) {
 				return err
 			}
 			if strings.Contains(path, text) {
@@ -163,7 +164,7 @@ func postgresStorage(t *testing.T) storage {
 		for _, table := range tables {
 			where := ""
 			if table == "control_plane_state" {
-				where = " AND kind <> '" + enterprise.StateDeletedWorkspace + "'"
+				where = " AND kind NOT IN ('" + enterprise.StateDeletedWorkspace + "', '" + stateAgentDeletion + "')"
 			}
 			var n int
 			if err := db.QueryRow(`SELECT count(*) FROM `+table+` t WHERE position($1 in t::text) > 0`+where, text).Scan(&n); err != nil {
@@ -297,6 +298,15 @@ func TestDeleteOrganization(t *testing.T) {
 			e.srv.launchRun(gone.thread, rec.ActiveSpec(), "still working", "")
 			st.turn.nextStart(t)
 
+			// A schedule that another instance made a moment ago.
+			other := jobs.NewScheduler(nil)
+			if err := other.UsePersistence(e.srv.runPersistence()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.Create(jobs.Schedule{TenantID: gone.tenant[0], AgentID: gone.agent, Prompt: "p", CronExpr: "@daily", Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+
 			resp, out := e.do("POST", path, "root", body)
 			if resp.StatusCode != 200 || out["workspaces"] != 2.0 || out["agents"] != 2.0 || out["clusters"] != 2.0 {
 				t.Fatalf("delete: %d %v", resp.StatusCode, out)
@@ -342,6 +352,49 @@ func TestDeleteOrganization(t *testing.T) {
 			}
 			if told != 1 {
 				t.Errorf("%d audit entries about the deletion", told)
+			}
+
+			if hooks, err := e.srv.Vault.WorkspaceSecretNames(webhookSecretName("")); err != nil || len(hooks) != 2 {
+				t.Errorf("webhook secrets, of which the other organization has 2: %v %v", hooks, err)
+			}
+
+			// What a request that was already past its checks stores is swept away.
+			spec := rec.ActiveSpec()
+			spec.Metadata.ID, spec.Metadata.Labels = "", map[string]string{"tenantId": gone.tenant[0]}
+			lateAgent, err := e.srv.Store.CreateAgent(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.srv.Store.CreateThread(lateAgent.ID, "late"); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.srv.Vault.StoreWorkspaceSecretForTenant(gone.tenant[0], "LATE", "x", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.srv.Scheduler.Create(jobs.Schedule{TenantID: gone.tenant[0], AgentID: gone.agent, Prompt: "late", CronExpr: "@daily"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range e.srv.Governance.ListMembers() { // a copy of one, in the deleted workspace
+				m.ID, m.TenantID, m.Email = "mem_late", gone.tenant[0], "late@acmecorp.test"
+				b, _ := json.Marshal(m)
+				if err := e.srv.runPersistence().SaveState(enterprise.StateMember, m.ID, b); err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+			if len(st.find(gone.tenant[0])) == 0 {
+				t.Fatal("nothing came in late")
+			}
+			if !e.srv.sweepDeleted(t.Context()) {
+				t.Fatal("the sweep failed")
+			}
+			for _, text := range []string{gone.tenant[0], lateAgent.ID, "late@acmecorp"} {
+				if where := st.find(text); len(where) > 0 {
+					t.Errorf("%q came in late and is still in %v", text, where)
+				}
+			}
+			if where := st.find("organization.deleted"); len(where) != 1 {
+				t.Errorf("the audit entry after the sweep: %v", where)
 			}
 
 			// Late writes leave nothing, and the workspace's id can't be taken over.
@@ -416,7 +469,7 @@ func TestInterruptedDeletionGoesOn(t *testing.T) {
 		t.Fatalf("the second time: %d", got)
 	}
 	objects.m.Range(func(key, _ any) bool { t.Errorf("file %v is left", key); return true })
-	for _, kind := range []string{enterprise.StateOrganization, enterprise.StateRun, stateAgentDeletion, "org_deletion", enterprise.StateMember} {
+	for _, kind := range []string{enterprise.StateOrganization, enterprise.StateRun, "org_deletion", enterprise.StateMember} {
 		if left, _ := state.ListState(kind); len(left) > 0 {
 			t.Errorf("%s: %s", kind, left)
 		}
@@ -487,7 +540,8 @@ func TestDeletionOnAnotherInstanceStopsTurns(t *testing.T) {
 	for {
 		p := b.srv.runPersistence()
 		_, listed, _ := p.GetState(enterprise.StateRun, run.ID)
-		_, pending, _ := p.GetState(stateAgentDeletion, "agt_default")
+		d, _, _ := b.srv.agentDeletion("agt_default")
+		pending := d.DoneAt == nil
 		if !listed && !pending {
 			break
 		}
@@ -503,5 +557,77 @@ func TestDeletionOnAnotherInstanceStopsTurns(t *testing.T) {
 		if ids, _ = a.srv.DataPlane.FileCopies(); len(ids) > 0 {
 			t.Errorf("A keeps the files of %v", ids)
 		}
+	}
+}
+
+func TestAgentDeletedTwice(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := &failingObjects{}
+	e, _ := heldInstance(t, st, broker.New(), objects)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	if err := e.srv.Scheduler.UsePersistence(e.srv.runPersistence()); err != nil {
+		t.Fatal(err)
+	}
+	s, ctx := e.srv, t.Context()
+	create := func() int {
+		resp, _ := e.do("POST", "/v1/agents", "root", map[string]any{
+			"metadata": map[string]any{"id": "support", "name": "support"}, "instructions": map[string]any{"system": "help"},
+			"runtime": map[string]any{"harness": "claude-agent-sdk", "model": "m"},
+		})
+		return resp.StatusCode
+	}
+	if got := create(); got != 201 {
+		t.Fatalf("create: %d", got)
+	}
+	tr, err := s.Store.CreateThread("support", "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.DataPlane.WorkspaceDir(tr.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DataPlane.SaveFiles(tr.ID); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.deleteAgent(ctx, "support", defaultTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteAgentData(ctx, first); err == nil {
+		t.Fatal("the bucket is down")
+	}
+	// The second time doesn't lose the list of files.
+	second, err := s.deleteAgent(ctx, "support", defaultTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := create(); got != 409 {
+		t.Fatalf("create while its files are still there: %d", got)
+	}
+	objects.works = true
+	if err := s.deleteAgentData(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	objects.m.Range(func(key, _ any) bool { t.Errorf("file %v is left", key); return true })
+
+	// A deletion with an old list leaves the next agent with this id alone.
+	if got := create(); got != 201 {
+		t.Fatalf("create again: %d", got)
+	}
+	if _, err := s.Scheduler.Create(jobs.Schedule{TenantID: defaultTenant, AgentID: "support", Prompt: "p", CronExpr: "@daily"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteAgentData(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	s.finishDeletions(ctx)
+	if _, ok := s.Store.GetAgent("support"); !ok || len(s.Scheduler.List("", "support")) != 1 {
+		t.Error("the new agent lost its data")
+	}
+	if _, err := s.deleteAgent(ctx, "support", "someone-else"); err == nil {
+		t.Error("deleted another workspace's agent")
 	}
 }

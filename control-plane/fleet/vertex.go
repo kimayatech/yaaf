@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/kimayatech/yaaf/runtime/drivers"
 )
 
@@ -477,7 +479,7 @@ func (m *Manager) deleteVertex(id string, leaveEngine bool) (leftEngine string, 
 		defer cancel()
 		code, _, err := m.callVertex(ctx, vc, http.MethodDelete, engine+"?force=true", nil)
 		if err != nil && code != http.StatusNotFound {
-			if !leaveEngine {
+			if !leaveEngine || !withdrawn(code, err) {
 				return "", true, fmt.Errorf("the engine wasn't deleted, so the cluster was kept: %w", err)
 			}
 			log.Printf("fleet: leaving engine %s of cluster %s: %v", engine, id, err)
@@ -502,6 +504,16 @@ func (m *Manager) deleteVertex(id string, leaveEngine bool) (leftEngine string, 
 	delete(m.clusters, id)
 	m.mu.Unlock()
 	return leftEngine, true, nil
+}
+
+// withdrawn reports whether a call failed because the project's owner took away yaaf's
+// access, and not for a reason that may pass.
+func withdrawn(code int, err error) bool {
+	var refused *oauth2.RetrieveError
+	if errors.As(err, &refused) {
+		return refused.Response != nil && refused.Response.StatusCode < 500 && refused.Response.StatusCode != http.StatusTooManyRequests
+	}
+	return code == http.StatusUnauthorized || code == http.StatusForbidden
 }
 
 /* ---- Google's API ---- */

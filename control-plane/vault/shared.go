@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"time"
 )
+
+var errUnknownState = errors.New("unknown or expired oauth state")
 
 // With Postgres attached, several control-plane instances share the vault: one starts a
 // sign-in, another gets the user's browser, and the run that waits for it may be on a
@@ -57,13 +60,12 @@ func (v *Vault) saveState(st pendingOAuthState) error {
 }
 
 func (v *Vault) loadState(ctx context.Context, state string) (pendingOAuthState, error) {
-	unknown := fmt.Errorf("unknown or expired oauth state")
 	if v.database() == nil {
 		v.mu.RLock()
 		defer v.mu.RUnlock()
 		st, ok := v.pendingStates[state]
 		if !ok {
-			return st, unknown
+			return st, errUnknownState
 		}
 		return st, nil
 	}
@@ -73,7 +75,7 @@ func (v *Vault) loadState(ctx context.Context, state string) (pendingOAuthState,
 		return st, err
 	}
 	if !ok || json.Unmarshal([]byte(raw), &st) != nil || time.Since(st.CreatedAt) > oauthStateTTL {
-		return st, unknown
+		return st, errUnknownState
 	}
 	return st, nil
 }
@@ -88,14 +90,14 @@ func (v *Vault) takeState(ctx context.Context, state string) (pendingOAuthState,
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if _, ok := v.pendingStates[state]; !ok {
-			return st, fmt.Errorf("unknown or expired oauth state")
+			return st, errUnknownState
 		}
 		delete(v.pendingStates, state)
 		return st, nil
 	}
 	ok, err := v.RemoveWorkspaceSecret(oauthStatePrefix + state)
 	if err == nil && !ok {
-		err = fmt.Errorf("unknown or expired oauth state")
+		err = errUnknownState
 	}
 	return st, err
 }
@@ -118,9 +120,13 @@ func (v *Vault) purgeStates(userPrefix string) error {
 	}
 	for _, name := range names {
 		st, err := v.loadState(context.Background(), strings.TrimPrefix(name, oauthStatePrefix))
-		if err != nil || !strings.HasPrefix(st.EndUserID, userPrefix) {
+		if err != nil && !errors.Is(err, errUnknownState) {
+			return err
+		}
+		if err == nil && !strings.HasPrefix(st.EndUserID, userPrefix) {
 			continue
 		}
+		// Expired ones go too, whoever they were for.
 		if _, err := v.RemoveWorkspaceSecret(name); err != nil {
 			return err
 		}

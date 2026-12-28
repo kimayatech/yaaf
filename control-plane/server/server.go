@@ -645,9 +645,18 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if a.Metadata.ID != "" && s.agentDeleted(a.Metadata.ID) {
-			writeErr(w, http.StatusConflict, "an agent with this id was just deleted, and its data is still being deleted; try again in a minute")
-			return
+		if a.Metadata.ID != "" {
+			release, err := s.freeAgentID(r.Context(), a.Metadata.ID)
+			if errors.Is(err, errStillDeleting) {
+				writeErr(w, http.StatusConflict, "an agent with this id was just deleted, and its data is still being deleted; try again in a minute")
+				return
+			}
+			if err != nil {
+				log.Printf("creating agent %q: %v", a.Metadata.ID, err)
+				writeErr(w, http.StatusInternalServerError, "could not create the agent; try again")
+				return
+			}
+			defer release()
 		}
 		// A chosen id must be new: creating never replaces an agent (which
 		// may belong to another tenant). The repository checks and inserts
@@ -899,7 +908,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		data, err := s.deleteAgent(id, agentTenant(rec))
+		data, err := s.deleteAgent(r.Context(), id, agentTenant(rec))
 		if err != nil {
 			log.Printf("deleting agent %s: %v", id, err)
 			writeErr(w, http.StatusInternalServerError, "the agent wasn't deleted; try again")

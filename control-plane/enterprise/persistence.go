@@ -221,7 +221,7 @@ func (g *Governance) refreshLedger() {
 	// What was just read may be older than a deletion.
 	for _, d := range g.deletedWorkspaces {
 		if d.forgotten() {
-			g.dropLedgerLocked(d.OrgID, []string{d.ID}, d.Resources)
+			g.dropLedgerLocked(d.OrgID, []string{d.ID}, d.Resources, *d.ForgottenAt)
 		}
 	}
 }

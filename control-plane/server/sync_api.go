@@ -369,8 +369,8 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 	if err := s.Fleet.PurgeTenant(id); err != nil {
 		return fmt.Errorf("deployments: %w", err)
 	}
-	for _, sc := range s.Scheduler.List(id, "") {
-		s.Scheduler.Delete(sc.ID)
+	if err := s.Scheduler.DeleteTenant(id); err != nil {
+		return fmt.Errorf("schedules: %w", err)
 	}
 	if err := s.Jobs.Delete(id, ""); err != nil {
 		return fmt.Errorf("jobs: %w", err)
