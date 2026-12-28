@@ -259,20 +259,24 @@ func (p *Peers) renewLeases(ctx context.Context) {
 func (p *Peers) Call(ctx context.Context, peer, method string, payload []byte) ([]byte, error) {
 	id := randomPeerID()
 	msg := peerMessage{ID: id, From: p.ID, Method: method, Payload: payload}
+	// The call may have arrived whatever went wrong here, so tell the peer to stop.
+	giveUp := func(err error) error {
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = p.send(cctx, peer, peerMessage{ID: id, Cancel: true})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
 	if err := p.send(ctx, peer, msg); err != nil {
-		return nil, err
+		return nil, giveUp(err)
 	}
 	sent, tries, acked := time.Now(), 1, false
 	for {
 		raw, err := p.rc.blockingPop(ctx, replyKey(id), p.times.poll)
-		if ctx.Err() != nil {
-			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = p.send(cctx, peer, peerMessage{ID: id, Cancel: true})
-			return nil, ctx.Err()
-		}
-		if err != nil {
-			return nil, err
+		if err != nil || ctx.Err() != nil {
+			return nil, giveUp(err)
 		}
 		if raw != "" {
 			var rep peerReply
@@ -289,7 +293,7 @@ func (p *Peers) Call(ctx context.Context, peer, method string, payload []byte) (
 			return rep.Payload, nil
 		}
 		if _, alive, err := p.Leased(ctx, peerKey(peer)); err != nil {
-			return nil, err
+			return nil, giveUp(err)
 		} else if !alive {
 			return nil, ErrPeerGone
 		}
@@ -300,7 +304,7 @@ func (p *Peers) Call(ctx context.Context, peer, method string, payload []byte) (
 				return nil, fmt.Errorf("the server instance running this turn did not answer")
 			}
 			if err := p.send(ctx, peer, msg); err != nil {
-				return nil, err
+				return nil, giveUp(err)
 			}
 			sent = time.Now()
 		}
@@ -350,6 +354,10 @@ func (p *Peers) receive(ctx context.Context) {
 		stop, known := p.calls[msg.ID]
 		h := p.handlers[msg.Method]
 		if msg.Cancel {
+			if !known { // the call itself may still arrive
+				p.calls[msg.ID] = func() {}
+				p.forgetCall(msg.ID)
+			}
 			p.mu.Unlock()
 			if known {
 				stop()
@@ -367,12 +375,17 @@ func (p *Peers) receive(ctx context.Context) {
 	}
 }
 
-func (p *Peers) answer(ctx context.Context, cancel context.CancelFunc, h PeerHandler, msg peerMessage) {
-	defer time.AfterFunc(time.Minute, func() {
+// forgetCall drops a call once no second copy of it can arrive.
+func (p *Peers) forgetCall(id string) {
+	time.AfterFunc(time.Minute, func() {
 		p.mu.Lock()
-		delete(p.calls, msg.ID)
+		delete(p.calls, id)
 		p.mu.Unlock()
 	})
+}
+
+func (p *Peers) answer(ctx context.Context, cancel context.CancelFunc, h PeerHandler, msg peerMessage) {
+	defer p.forgetCall(msg.ID)
 	defer cancel()
 	reply := func(r peerReply) {
 		for try := 0; try < 3; try++ {

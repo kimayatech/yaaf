@@ -18,6 +18,8 @@ export type {
   RunRecord,
   SSOConfig,
   SSOSummary,
+  OrgSSOConfig,
+  OrgDomain,
   UsageBreakdown,
   UsagePoint,
   VersionMeta,

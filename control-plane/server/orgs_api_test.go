@@ -13,10 +13,6 @@ import (
 	"github.com/kimayatech/yaaf/protocol"
 )
 
-func (p person) org() string {
-	return p.e.srv.workspaceRecord(p.home).OrgID
-}
-
 func TestOrganizationLimitsOverrideTheDefaults(t *testing.T) {
 	e := signupEnv(t, enterprise.SSOConfig{})
 	none, two := 0, 2

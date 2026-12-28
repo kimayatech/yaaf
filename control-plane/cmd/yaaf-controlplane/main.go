@@ -287,6 +287,7 @@ func main() {
 	srv.Scheduler.Start(bgCtx, 15*time.Second)
 	srv.OIDC.Pending = srv.Governance.OIDCPendingStore()
 	srv.SAML.Pending = srv.Governance.SAMLPendingStore()
+	srv.OrgOIDC.Pending, srv.OrgSAML.Pending = srv.OIDC.Pending, srv.SAML.Pending
 	srv.Channels.AttachState(gp)
 	srv.RestoreChannels()
 	if pgDB != nil {

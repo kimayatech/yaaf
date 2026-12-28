@@ -428,7 +428,7 @@ func TestSCIMEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || patched["active"] != false {
 		t.Fatalf("SCIM deactivate: %d %v", resp.StatusCode, patched)
 	}
-	if m, _ := e.srv.Governance.SCIMMember(id); m.Status != "suspended" {
+	if m, _ := e.srv.Governance.SCIM("").Member(id); m.Status != "suspended" {
 		t.Errorf("member status after deactivation: %s", m.Status)
 	}
 	resp, _ = e.do(http.MethodDelete, "/scim/v2/Users/"+id, "", nil, "Authorization", bearer)

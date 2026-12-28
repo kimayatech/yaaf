@@ -11,7 +11,7 @@ import (
 // Unlimited is the OrgLimits value for no limit.
 const Unlimited = -1
 
-// ErrMemberLimit is returned for an invitation past the organization's member limit.
+// ErrMemberLimit is returned for adding someone past the organization's member limit.
 var ErrMemberLimit = errors.New("the organization has as many members as it may have")
 
 // OrgLimits caps what a customer organization can use. A nil field inherits the
@@ -134,6 +134,17 @@ func (g *Governance) OrgMemberCount(orgID string) int {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return len(g.orgPeopleLocked(orgID))
+}
+
+// roomForLocked refuses someone new once the organization has maxPeople.
+func (g *Governance) roomForLocked(orgID, email string, maxPeople int) error {
+	if maxPeople < 0 {
+		return nil
+	}
+	if people := g.orgPeopleLocked(orgID); !people[email] && len(people) >= maxPeople {
+		return fmt.Errorf("%w (%d)", ErrMemberLimit, maxPeople)
+	}
+	return nil
 }
 
 func (g *Governance) orgPeopleLocked(orgID string) map[string]bool {

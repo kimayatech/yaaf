@@ -336,6 +336,8 @@ export interface SSOSummary {
   displayName?: string;
   enforceSso: boolean;
   openSignup?: boolean;
+  /** Some organization signs its people in with its own identity provider: see ssoStartUrl's email. */
+  orgSso?: boolean;
 }
 
 export interface SSOConfig extends SSOSummary {
@@ -353,6 +355,28 @@ export interface SSOConfig extends SSOSummary {
   oidcRedirectUrl?: string;
   allowedDomains: string[];
   defaultRole: Role;
+  /** Admits identity providers that don't say whether an email address is verified. */
+  allowUnverifiedEmail?: boolean;
+  /** Read-only: a SCIM token exists. */
+  scimEnabled?: boolean;
+}
+
+/** An email domain that an organization owns, or has yet to prove it owns. */
+export interface OrgDomain {
+  domain: string;
+  verified: boolean;
+  verifiedAt?: string | null;
+  /** The DNS TXT record that proves it. */
+  recordName: string;
+  recordValue: string;
+}
+
+/** The single sign-on an organization set up for its own people. */
+export interface OrgSSOConfig extends Omit<SSOConfig, "allowedDomains" | "openSignup" | "redirectUrl" | "orgSso"> {
+  /** Read-only: change them with addOrgDomain, verifyOrgDomain and removeOrgDomain. */
+  domains: OrgDomain[];
+  /** Read-only: opens the identity provider right away. */
+  signInUrl: string;
 }
 
 export interface Me {
@@ -393,8 +417,8 @@ export interface Member {
   email: string;
   name?: string;
   role: Role;
-  status: "active" | "invited";
-  source: "sso" | "invite" | "signup";
+  status: "active" | "invited" | "suspended";
+  source: "sso" | "invite" | "signup" | "scim";
   invitedBy?: string;
   createdAt: string;
   lastActiveAt?: string;
@@ -423,8 +447,12 @@ export interface UsagePoint {
 export interface ChannelStatus {
   channel: "web" | "slack" | "teams";
   configured: boolean;
+  /** Path the platform sends this workspace's events to, without its last segment ("/events", "/messages"). */
+  webhookPath?: string;
   defaultAgentId?: string;
   appId?: string;
+  /** Teams: the Microsoft Entra directory of a single-tenant bot. */
+  tenantId?: string;
   apiBaseUrl?: string;
   socketMode?: boolean;
   requireRs256?: boolean;
@@ -801,9 +829,14 @@ export class YaafClient {
     await this.json("/v1/auth/logout", "POST", {});
   }
 
-  /** URL that starts an SSO sign-in and returns the browser to `returnTo`. */
-  ssoStartUrl(returnTo = "/"): string {
-    return this.url(`/v1/auth/sso/start?returnTo=${encodeURIComponent(returnTo)}`);
+  /**
+   * URL that starts an SSO sign-in and returns the browser to `returnTo`. With an email address it
+   * goes to the identity provider of the organization that owns the address's domain.
+   */
+  ssoStartUrl(returnTo = "/", email?: string): string {
+    const q = new URLSearchParams({ returnTo });
+    if (email) q.set("email", email);
+    return this.url(`/v1/auth/sso/start?${q.toString()}`);
   }
 
   async getSSOConfig(): Promise<SSOConfig> {
@@ -812,6 +845,40 @@ export class YaafClient {
 
   async updateSSOConfig(cfg: Partial<SSOConfig>): Promise<SSOConfig> {
     return this.json<SSOConfig>("/v1/auth/sso", "PUT", cfg);
+  }
+
+  async getOrgSSO(orgId: string): Promise<OrgSSOConfig> {
+    return this.json<OrgSSOConfig>(this.orgSSOPath(orgId));
+  }
+
+  async updateOrgSSO(orgId: string, cfg: Partial<OrgSSOConfig>): Promise<OrgSSOConfig> {
+    return this.json<OrgSSOConfig>(this.orgSSOPath(orgId), "PUT", cfg);
+  }
+
+  /** Returns the DNS record to create for the domain in `domains`. */
+  async addOrgDomain(orgId: string, domain: string): Promise<OrgSSOConfig> {
+    return this.json<OrgSSOConfig>(this.orgSSOPath(orgId, "/domains"), "POST", { domain });
+  }
+
+  async verifyOrgDomain(orgId: string, domain: string): Promise<OrgSSOConfig> {
+    return this.json<OrgSSOConfig>(this.orgSSOPath(orgId, `/domains/${encodeURIComponent(domain)}/verify`), "POST", {});
+  }
+
+  async removeOrgDomain(orgId: string, domain: string): Promise<OrgSSOConfig> {
+    return this.json<OrgSSOConfig>(this.orgSSOPath(orgId, `/domains/${encodeURIComponent(domain)}`), "DELETE");
+  }
+
+  /** Creates or replaces the organization's SCIM token. The token is returned only here. */
+  async createOrgSCIMToken(orgId: string): Promise<{ token: string; baseUrl: string }> {
+    return this.json(this.orgSSOPath(orgId, "/scim-token"), "POST", {});
+  }
+
+  async revokeOrgSCIMToken(orgId: string): Promise<void> {
+    await this.json(this.orgSSOPath(orgId, "/scim-token"), "DELETE");
+  }
+
+  private orgSSOPath(orgId: string, rest = ""): string {
+    return `/v1/organizations/${encodeURIComponent(orgId)}/sso${rest}`;
   }
 
   async getWorkspace(): Promise<Workspace> {
@@ -953,12 +1020,18 @@ export class YaafClient {
   async configureTeams(cfg: {
     appId: string;
     appPassword?: string;
+    tenantId?: string;
     openIdMetadataUrl?: string;
     requireRs256?: boolean;
     defaultAgentId: string;
     routes?: ChannelRoute[];
   }): Promise<void> {
     await this.json("/v1/channels/teams/config", "POST", cfg);
+  }
+
+  /** Disconnects the workspace's Slack or Teams app and deletes its credentials. */
+  async disconnectChannel(channel: "slack" | "teams"): Promise<void> {
+    await this.json(`/v1/channels/${encodeURIComponent(channel)}/config`, "DELETE");
   }
 
   /** Replace the agent links on a configured Slack or Teams channel. */

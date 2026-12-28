@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -73,7 +74,13 @@ type Server struct {
 	JWTSecret  []byte
 	OIDC       *enterprise.OIDCClient
 	SAML       *enterprise.SAMLProvider
-	mux        *http.ServeMux
+	// OrgOIDC and OrgSAML sign people in through the identity providers that
+	// organizations set up themselves. They reach only public https addresses.
+	OrgOIDC *enterprise.OIDCClient
+	OrgSAML *enterprise.SAMLProvider
+	// LookupTXT finds the DNS record that proves an organization owns a domain.
+	LookupTXT func(ctx context.Context, name string) ([]string, error)
+	mux       *http.ServeMux
 
 	// TrustProxyHeaders makes request origin and scheme come from X-Forwarded-Proto and
 	// X-Forwarded-Host. Turn it on only behind a proxy that sets them (YAAF_TRUST_PROXY_HEADERS).
@@ -148,7 +155,8 @@ type Server struct {
 	webhookPool     *webhookPool
 	webhookClients  map[bool]*http.Client
 	probeClients    map[bool]*http.Client
-	channelsMu      sync.Mutex // one RestoreChannels at a time
+	channelsMu      sync.Mutex        // one RestoreChannels at a time
+	channelsApplied map[string]string // stored channel configs now in use, by state id
 }
 
 func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.AgentPlane, jwtSecret string) *Server {
@@ -165,6 +173,8 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		fl.RegisterEmbeddedLocal(dp.DriverName())
 	}
 	s := &Server{
+		channelsApplied: map[string]string{},
+
 		Store:      st,
 		Vault:      v,
 		Broker:     br,
@@ -189,6 +199,10 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	}
 	s.SAML = enterprise.NewSAMLProvider()
 	s.SAML.Keys = s.Governance.SAMLKeyPair
+	s.OrgOIDC, s.OrgSAML = enterprise.NewOIDCClient(), enterprise.NewSAMLProvider()
+	s.OrgOIDC.HTTP, s.OrgSAML.HTTP = s.idpClient(), s.idpClient()
+	s.OrgSAML.Keys = s.Governance.SAMLKeyPair
+	s.LookupTXT = net.DefaultResolver.LookupTXT
 	s.Channels = channels.NewGateway(st, br, s)
 	s.Jobs = jobs.NewQueue(s.executeBackgroundJob, 500*time.Millisecond)
 	s.Scheduler = jobs.NewScheduler(func(sc jobs.Schedule) (string, error) {
@@ -320,7 +334,7 @@ func (s *Server) withCSRF(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.URL.Path == enterprise.SAMLACSPath {
+		if enterprise.IsSAMLACSPath(r.URL.Path) {
 			// The IdP posts here cross-site. The response is signed and must answer a
 			// login this browser started; Finish checks the browser binding.
 			next.ServeHTTP(w, r)
@@ -399,6 +413,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/memory", s.handleMemory)
 	s.mux.HandleFunc("/v1/channels/slack/config", s.handleSlackConfig)
 	s.mux.HandleFunc("/v1/channels/slack/events", s.Channels.HandleSlackEvents)
+	s.mux.HandleFunc("/v1/channels/slack/{workspace}/events", s.Channels.HandleSlackEvents)
+	s.mux.HandleFunc("/v1/channels/slack/{workspace}/interactions", s.Channels.HandleSlackInteractions)
+	s.mux.HandleFunc("/v1/channels/teams/{workspace}/messages", s.Channels.HandleTeamsMessages)
 	s.mux.HandleFunc("/v1/channels/slack/interactions", s.Channels.HandleSlackInteractions)
 	s.mux.HandleFunc("/v1/channels/teams/config", s.handleTeamsConfig)
 	s.mux.HandleFunc("/v1/channels/slack/routes", s.handleChannelRoutes)
@@ -424,6 +441,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc(enterprise.SAMLACSPath, s.handleSAMLACS)
 	s.mux.HandleFunc(enterprise.SAMLFinishPath, s.handleSAMLFinish)
 	s.mux.HandleFunc("/v1/auth/sso/scim-token", s.handleSCIMToken)
+	s.mux.HandleFunc("GET /v1/auth/sso/org/{org}/start", s.handleOrgSSOStart)
+	s.mux.HandleFunc("GET /v1/auth/sso/org/{org}/callback", s.handleOrgSSOCallback)
+	s.mux.HandleFunc("GET /v1/auth/sso/org/{org}/saml/metadata", s.handleOrgSAMLMetadata)
+	s.mux.HandleFunc("POST /v1/auth/sso/org/{org}/saml/acs", s.handleOrgSAMLACS)
+	s.mux.HandleFunc("GET /v1/auth/sso/org/{org}/saml/finish", s.handleOrgSAMLFinish)
+	s.mux.HandleFunc("GET /v1/organizations/{org}/sso", s.handleOrgSSO)
+	s.mux.HandleFunc("PUT /v1/organizations/{org}/sso", s.handleOrgSSO)
+	s.mux.HandleFunc("POST /v1/organizations/{org}/sso/domains", s.handleOrgDomains)
+	s.mux.HandleFunc("DELETE /v1/organizations/{org}/sso/domains/{domain}", s.handleOrgDomains)
+	s.mux.HandleFunc("POST /v1/organizations/{org}/sso/domains/{domain}/verify", s.handleOrgDomains)
+	s.mux.HandleFunc("POST /v1/organizations/{org}/sso/scim-token", s.handleOrgSCIMToken)
+	s.mux.HandleFunc("DELETE /v1/organizations/{org}/sso/scim-token", s.handleOrgSCIMToken)
 	s.mux.HandleFunc("/scim/v2/ServiceProviderConfig", s.handleSCIMConfig)
 	s.mux.HandleFunc("/scim/v2/Users", s.handleSCIMUsers)
 	s.mux.HandleFunc("/scim/v2/Users/", s.handleSCIMUsers)
@@ -1152,6 +1181,18 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		"model":    agentSpec.Runtime.Model,
 		"version":  agentSpec.Metadata.Version,
 	})
+}
+
+// RunTenant implements channels.RunStarter.
+func (s *Server) RunTenant(runID string) string {
+	rec, ok := s.getRun(runID)
+	if !ok {
+		return ""
+	}
+	if rec.TenantID == "" {
+		return defaultTenant
+	}
+	return rec.TenantID
 }
 
 // StartThreadRun implements channels.RunStarter so Slack/Teams launch runs cleanly.
@@ -1907,57 +1948,6 @@ func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
 		entries = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
-}
-
-func (s *Server) handleSlackConfig(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
-	if !ok {
-		return
-	}
-	var cfg channels.SlackConfig
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !s.channelAgentsExist(w, cfg.DefaultAgentID, cfg.Routes) {
-		return
-	}
-	if err := s.changeChannels(func() error { _, err := s.Channels.ConfigureSlack(cfg); return err }); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.Governance.RecordAudit(p, "channel.configured", "slack", map[string]any{"defaultAgentId": cfg.DefaultAgentID})
-	writeJSON(w, http.StatusOK, map[string]any{"status": "configured", "channel": "slack"})
-}
-
-func (s *Server) handleTeamsConfig(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
-	if !ok {
-		return
-	}
-	var cfg channels.TeamsConfig
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !s.channelAgentsExist(w, cfg.DefaultAgentID, cfg.Routes) {
-		return
-	}
-	s.Channels.SetAllowPrivateURLs(s.AllowPrivateProbes)
-	if err := s.changeChannels(func() error { _, err := s.Channels.ConfigureTeams(cfg); return err }); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.Governance.RecordAudit(p, "channel.configured", "teams", map[string]any{"defaultAgentId": cfg.DefaultAgentID})
-	writeJSON(w, http.StatusOK, map[string]any{"status": "configured", "channel": "teams"})
 }
 
 func (s *Server) handleFleetClusterAction(w http.ResponseWriter, r *http.Request) {

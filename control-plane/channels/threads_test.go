@@ -53,7 +53,7 @@ func TestAConversationKeepsItsThread(t *testing.T) {
 	if got := c.ChannelForThread(id); got != "slack" {
 		t.Fatalf("channel of the thread: %q", got)
 	}
-	if n := c.Status()[0].Threads; n != 1 {
+	if n := c.Status(DefaultWorkspace)[0].Threads; n != 1 {
 		t.Fatalf("%d slack threads", n)
 	}
 }

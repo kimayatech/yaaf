@@ -37,6 +37,25 @@ func (s *Server) tenantLimits(tenant string) (orgID string, l enterprise.OrgLimi
 	return ws.OrgID, s.orgLimits(org)
 }
 
+// addingPeople returns how many people the tenant's organization may have. Where there is
+// a limit, callers add people one at a time across instances until unlock, each seeing
+// the ones before it.
+func (s *Server) addingPeople(ctx context.Context, tenant string) (maxPeople int, unlock func(), err error) {
+	orgID, l := s.tenantLimits(tenant)
+	if l.MaxMembers == nil || *l.MaxMembers < 0 {
+		return enterprise.Unlimited, func() {}, nil
+	}
+	unlock, err = s.Broker.LockThread(ctx, "members:"+orgID)
+	if err != nil {
+		return 0, nil, errors.New("try again")
+	}
+	if err := s.Governance.Reload(); err != nil {
+		unlock()
+		return 0, nil, errors.New("the workspace store is unavailable; try again")
+	}
+	return *l.MaxMembers, unlock, nil
+}
+
 func (s *Server) orgLimits(org enterprise.Organization) enterprise.OrgLimits {
 	var own enterprise.OrgLimits
 	if org.Limits != nil {
@@ -182,7 +201,7 @@ func (s *Server) authorizeMetering(w http.ResponseWriter, r *http.Request, orgID
 	if s.isOperator(p) && (p.Role == enterprise.RoleAdmin || p.Role == enterprise.RoleMetering) {
 		return p, true
 	}
-	if orgID != "" && r.Method == http.MethodGet && p.Email != "" && s.Governance.IsOrgAdmin(orgID, p.Email) {
+	if orgID != "" && r.Method == http.MethodGet && p.Email != "" && s.Governance.IsOrgAdmin(orgID, p) {
 		return p, true
 	}
 	writeErr(w, http.StatusForbidden, "organizations are managed by admins of the operator's workspace")
@@ -318,7 +337,7 @@ func NewAccountPage(rawURL, label, secret string) (*AccountPage, error) {
 
 // accountPageLabel names the account page if p may open it for orgID, else "".
 func (s *Server) accountPageLabel(p enterprise.Principal, orgID string) string {
-	if s.AccountPage == nil || orgID == "" || s.operatorOrg(orgID) || p.Email == "" || !s.Governance.IsOrgAdmin(orgID, p.Email) {
+	if s.AccountPage == nil || orgID == "" || s.operatorOrg(orgID) || p.Email == "" || !s.Governance.IsOrgAdmin(orgID, p) {
 		return ""
 	}
 	return s.AccountPage.Label

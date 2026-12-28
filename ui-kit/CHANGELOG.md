@@ -1,5 +1,18 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `YaafClient` manages an organization's own single sign-on: `getOrgSSO()`,
+  `updateOrgSSO()`, `addOrgDomain()`, `verifyOrgDomain()`, `removeOrgDomain()`,
+  `createOrgSCIMToken()` and `revokeOrgSCIMToken()`. New types `OrgSSOConfig`
+  and `OrgDomain`.
+- `YaafClient.ssoStartUrl()` takes an email address, to sign in with the
+  identity provider of that person's organization.
+- `YaafClient.disconnectChannel()` removes a workspace's Slack or Teams app.
+  `ChannelStatus` has `webhookPath` and `tenantId`.
+- `Member.status` includes `"suspended"` and `Member.source` includes
+  `"scim"`. **Type change:** code that handles every value must add them.
+
 ## 0.2.0-alpha.1
 
 - `suggestedPrompts` is empty by default. `<YaafChat>` used to show four demo

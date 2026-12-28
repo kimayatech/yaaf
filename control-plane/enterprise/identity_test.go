@@ -198,17 +198,17 @@ func TestDemotionCapsKeysAndSessions(t *testing.T) {
 
 func TestSCIMProvisioning(t *testing.T) {
 	g := ssoGov(t, nil)
-	if g.VerifySCIMToken("yaaf_scim_nope") {
+	if _, ok := g.SCIMForToken("yaaf_scim_nope"); ok {
 		t.Fatal("no token is valid before one is minted")
 	}
-	tok := g.RotateSCIMToken()
-	if !g.VerifySCIMToken(tok) {
+	tok, _ := g.SCIM("").RotateToken()
+	if sc, ok := g.SCIMForToken(tok); !ok || sc.Org != "" {
 		t.Fatal("minted token should verify")
 	}
 	if _, err := g.SignInSSOIdentity(SSOIdentity{Issuer: "https://idp.test", Subject: "1", Email: "pat@acme.io"}); err != nil {
 		t.Fatal(err) // pat becomes the admin
 	}
-	m, created, err := g.SCIMUpsert("", SCIMUser{UserName: "Lee@acme.io", Name: "Lee", Active: true})
+	m, created, err := g.SCIM("").Upsert("", SCIMUser{UserName: "Lee@acme.io", Name: "Lee", Active: true})
 	if err != nil || !created || m.Status != "invited" || m.Source != "scim" {
 		t.Fatalf("create: %+v %v %v", m, created, err)
 	}
@@ -216,7 +216,7 @@ func TestSCIMProvisioning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := g.SCIMUpsert(m.ID, SCIMUser{UserName: "lee@acme.io", Active: false}); err != nil {
+	if _, _, err := g.SCIM("").Upsert(m.ID, SCIMUser{UserName: "lee@acme.io", Active: false}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := g.SessionFromRequest(sessionRequest(s.ID)); ok {
@@ -225,8 +225,8 @@ func TestSCIMProvisioning(t *testing.T) {
 	if _, err := g.SignInSSOIdentity(SSOIdentity{Issuer: "https://idp.test", Subject: "lee", Email: "lee@acme.io"}); err == nil {
 		t.Fatal("a suspended member can't sign in")
 	}
-	g.RevokeSCIMToken()
-	if g.VerifySCIMToken(tok) {
+	_ = g.SCIM("").RevokeToken()
+	if _, ok := g.SCIMForToken(tok); ok {
 		t.Fatal("revoked token must not verify")
 	}
 }

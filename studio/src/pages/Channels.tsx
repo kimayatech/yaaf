@@ -1,10 +1,10 @@
 import React, { useState } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { useWizardClose } from "../lib/useWizardClose";
-import { useCan, useIsOperator } from "../auth";
+import { useCan, useCurrentUser } from "../auth";
 import type { ChannelRoute, ChannelStatus } from "@yaaf-ai/react";
-import { Globe, Hash, MessageSquareText, Pencil, Plus, Route, Settings2, Trash2 } from "lucide-react";
-import { activeSpecOf, useAgents, useChannels, useConfigureChannel, useUpdateChannelRoutes } from "../api/hooks";
+import { Globe, Hash, MessageSquareText, Pencil, Plus, Route, Settings2, Trash2, Unplug } from "lucide-react";
+import { activeSpecOf, useAgents, useChannels, useConfigureChannel, useDisconnectChannel, useUpdateChannelRoutes } from "../api/hooks";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import { Badge, Button, Card, CardHeader, CopyButton, Dialog, DialogContent, Field, IconButton, Input, KeyValue, Select, Skeleton, SwitchRow, Wizard, useToast } from "../ui";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
@@ -22,7 +22,8 @@ const META = {
 export const ChannelsPage: React.FC = () => {
   const channels = useChannels();
   const names = useAgentNames();
-  const isOperator = useIsOperator();
+  const can = useCan();
+  const [disconnecting, setDisconnecting] = useState<"slack" | "teams" | null>(null);
   return (
     <Page>
       <PageHeader title="Channels" description="Where end users talk to your agents." />
@@ -63,15 +64,15 @@ export const ChannelsPage: React.FC = () => {
                                     ? c.appId || "—"
                                     : c.socketMode
                                       ? "Socket Mode (outbound WebSocket)"
-                                      : `${API_BASE}/v1/channels/slack/events`}
+                                      : `${webhookBase(c)}/events`}
                                 </span>,
                               ],
                             ] as [React.ReactNode, React.ReactNode][])
                           : ([["Endpoint", <span className="break-all font-mono text-xs">{API_BASE}/v1</span>]] as [React.ReactNode, React.ReactNode][])),
                       ]}
                     />
-                    {c.channel !== "web" && isOperator && (
-                      <div className="mt-auto">
+                    {c.channel !== "web" && (
+                      <div className="mt-auto flex gap-2">
                         <RoleGate min="admin">
                           <Button asChild data-testid={`configure-${c.channel}`}>
                             <Link to="/channels/$channel/setup" params={{ channel: c.channel }}>
@@ -79,6 +80,11 @@ export const ChannelsPage: React.FC = () => {
                             </Link>
                           </Button>
                         </RoleGate>
+                        {c.configured && can("admin") && (
+                          <Button variant="ghost" onClick={() => setDisconnecting(c.channel as "slack" | "teams")} data-testid={`disconnect-${c.channel}`}>
+                            <Unplug /> Disconnect
+                          </Button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -88,8 +94,51 @@ export const ChannelsPage: React.FC = () => {
           </div>
         )}
         {channels.data && <RoutingCard channels={channels.data} names={names} />}
+        <DisconnectDialog channel={disconnecting} onClose={() => setDisconnecting(null)} />
       </PageBody>
     </Page>
+  );
+};
+
+/** Where the platform sends this workspace's events, without the last segment. */
+const webhookBase = (c: ChannelStatus) => `${API_BASE}${c.webhookPath ?? `/v1/channels/${c.channel}`}`;
+
+const DisconnectDialog: React.FC<{ channel: "slack" | "teams" | null; onClose: () => void }> = ({ channel, onClose }) => {
+  const disconnect = useDisconnectChannel();
+  const toast = useToast();
+  const title = channel ? META[channel].title : "";
+  return (
+    <Dialog open={!!channel} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        size="sm"
+        title={`Disconnect ${title}?`}
+        description="Agents stop answering there, and the saved credentials and links are deleted. Past threads stay."
+        footer={
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button
+              variant="danger"
+              loading={disconnect.isPending}
+              data-testid="confirm-disconnect"
+              onClick={() =>
+                channel &&
+                disconnect.mutate(channel, {
+                  onSuccess: () => {
+                    toast({ title: `${title} disconnected`, tone: "success" });
+                    onClose();
+                  },
+                  onError: (e) => toast({ title: "Couldn't disconnect", description: friendlyMessage(e), tone: "danger" }),
+                })
+              }
+            >
+              Disconnect
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-fg-secondary">To connect again, you'll need to enter the credentials again.</p>
+      </DialogContent>
+    </Dialog>
   );
 };
 
@@ -131,7 +180,6 @@ const MATCH_HINT = {
 
 /** Which agent answers in each channel: links for specific Slack channels or Teams teams, then the default. */
 const RoutingCard: React.FC<{ channels: ChannelStatus[]; names: Record<string, string> }> = ({ channels, names }) => {
-  const isOperator = useIsOperator();
   const routed = channels.filter((c): c is ChannelStatus & { channel: "slack" | "teams" } => c.channel !== "web");
   const [editing, setEditing] = useState<(ChannelStatus & { channel: "slack" | "teams" }) | null>(null);
   return (
@@ -182,7 +230,7 @@ const RoutingCard: React.FC<{ channels: ChannelStatus[]; names: Record<string, s
                   {c.configured && c.defaultAgentId ? <AgentLink id={c.defaultAgentId} names={names} /> : <span className="text-fg-muted">Not set up</span>}
                 </td>
                 <td className="px-4 py-2.5 text-right">
-                  {c.configured && isOperator && (
+                  {c.configured && (
                     <RoleGate min="admin">
                       <Button size="sm" onClick={() => setEditing(c)} data-testid={`edit-routes-${c.channel}`}>
                         <Pencil /> Edit links
@@ -335,7 +383,7 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
   const toast = useToast();
   const [f, setF] = useState<Record<string, string>>({});
   const [socketMode, setSocketMode] = useState<boolean>(!!channel?.socketMode);
-  const [requireRs256, setRequireRs256] = useState<boolean>(!!channel?.requireRs256);
+  const [requireRs256, setRequireRs256] = useState<boolean>(channel.configured ? !!channel.requireRs256 : true);
   const [toggled, setToggled] = useState(false);
   const [step, setStep] = useState(0);
   const [visited, setVisited] = useState<number[]>([0]);
@@ -347,10 +395,12 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
   const isSlack = channel?.channel === "slack";
   const steps = isSlack ? SLACK_STEPS : TEAMS_STEPS;
   const editing = !!channel?.configured;
+  // Other workspaces always verify requests.
+  const isDefaultWorkspace = useCurrentUser().workspace.id === "default";
   // When editing, empty secret fields keep the stored ones.
   const credsValid = isSlack
     ? editing || (socketMode ? !!(v("botToken") && v("appToken")) : !!(v("signingSecret") && v("botToken")))
-    : !!v("appId", channel?.appId ?? "");
+    : !!v("appId", channel?.appId ?? "") && (editing || !!v("appPassword"));
   const valid = credsValid && !!defaultAgent;
   const stepValid = steps[step]?.id === "creds" ? credsValid : steps[step]?.id === "agent" ? valid : true;
   const last = step === steps.length - 1;
@@ -370,6 +420,7 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
           channel: "teams" as const,
           appId: v("appId", channel?.appId ?? ""),
           appPassword: v("appPassword") || undefined,
+          tenantId: v("tenantId", channel?.tenantId ?? "").trim() || undefined,
           openIdMetadataUrl: v("openIdMetadataUrl", channel?.openIdMetadataUrl ?? "") || undefined,
           requireRs256,
           defaultAgentId: defaultAgent,
@@ -408,11 +459,11 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
               In <span className="font-medium text-fg">Event Subscriptions</span>, turn events on, paste the request URL and subscribe the bot to{" "}
               <span className="font-mono text-xs">app_mention</span> and <span className="font-mono text-xs">message.im</span>.
             </p>
-            <CopyRow label="Request URL" value={`${API_BASE}/v1/channels/slack/events`} />
+            <CopyRow label="Request URL" value={`${webhookBase(channel)}/events`} />
             <p>
               In <span className="font-medium text-fg">Interactivity &amp; Shortcuts</span>, turn interactivity on so approval and Connect buttons work.
             </p>
-            <CopyRow label="Interactivity URL" value={`${API_BASE}/v1/channels/slack/interactions`} />
+            <CopyRow label="Interactivity URL" value={`${webhookBase(channel)}/interactions`} />
           </div>
         );
       if (id === "creds")
@@ -459,7 +510,7 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
         return (
           <div className="flex flex-col gap-4 text-[13px] text-fg-secondary">
             <p>Set the bot's messaging endpoint to:</p>
-            <CopyRow label="Messaging endpoint" value={`${API_BASE}/v1/channels/teams/messages`} />
+            <CopyRow label="Messaging endpoint" value={`${webhookBase(channel)}/messages`} />
           </div>
         );
       if (id === "creds")
@@ -471,17 +522,22 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
             <Field label="App password" htmlFor="teams-pass" hint={editing ? "Leave empty to keep the current password." : "The client secret value."}>
               <Input id="teams-pass" type="password" autoComplete="off" value={v("appPassword")} onChange={set("appPassword")} />
             </Field>
-            <SwitchRow
-              id="teams-rs256"
-              data-testid="teams-rs256-switch"
-              label="Enforce RS256 JWKS verification"
-              description="Checks the bearer token on each incoming request against Microsoft's signing keys."
-              checked={requireRs256}
-              onCheckedChange={(on) => {
-                setRequireRs256(on);
-                setToggled(true);
-              }}
-            />
+            <Field label="Directory (tenant) ID" htmlFor="teams-tenant" hint="Only for a single-tenant bot. Leave empty for a multi-tenant one.">
+              <Input id="teams-tenant" data-testid="teams-tenant-input" className="font-mono" value={v("tenantId", channel?.tenantId ?? "")} onChange={set("tenantId")} />
+            </Field>
+            {isDefaultWorkspace && (
+              <SwitchRow
+                id="teams-rs256"
+                data-testid="teams-rs256-switch"
+                label="Enforce RS256 JWKS verification"
+                description="Checks the bearer token on each incoming request against Microsoft's signing keys. Turn it off only for a local emulator."
+                checked={requireRs256}
+                onCheckedChange={(on) => {
+                  setRequireRs256(on);
+                  setToggled(true);
+                }}
+              />
+            )}
             <Field label="OpenID metadata URL" htmlFor="teams-openid-url" hint="Optional. Leave empty for Microsoft Bot Framework's own.">
               <Input
                 id="teams-openid-url"

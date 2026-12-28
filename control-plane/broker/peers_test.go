@@ -39,10 +39,11 @@ func TestPeersCallEachOther(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	cancelled := make(chan struct{})
+	started, cancelled := make(chan struct{}), make(chan struct{})
 	b.Peers().Handle("echo", func(_ context.Context, p []byte) ([]byte, error) { return append([]byte("b:"), p...), nil })
 	b.Peers().Handle("fail", func(context.Context, []byte) ([]byte, error) { return nil, errors.New("no luck") })
 	b.Peers().Handle("wait", func(ctx context.Context, _ []byte) ([]byte, error) {
+		close(started)
 		<-ctx.Done()
 		close(cancelled)
 		return nil, ctx.Err()
@@ -58,9 +59,12 @@ func TestPeersCallEachOther(t *testing.T) {
 	if _, err := a.Peers().Call(ctx, b.Peers().ID, "nothing", nil); err == nil {
 		t.Fatal("a call nobody handles succeeded")
 	}
-	short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer stop()
-	if _, err := a.Peers().Call(short, b.Peers().ID, "wait", nil); !errors.Is(err, context.DeadlineExceeded) {
+	short, stop := context.WithCancel(ctx)
+	go func() {
+		<-started
+		stop()
+	}()
+	if _, err := a.Peers().Call(short, b.Peers().ID, "wait", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a call given up on: %v", err)
 	}
 	select {

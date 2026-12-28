@@ -33,7 +33,7 @@ func (s *Server) withLocalBrowserGuard(next http.Handler) http.Handler {
 			return
 		}
 		// The SAML IdP posts here cross-site; Finish checks the browser binding.
-		if r.URL.Path != enterprise.SAMLACSPath && !s.trustedOrigin(r) {
+		if !enterprise.IsSAMLACSPath(r.URL.Path) && !s.trustedOrigin(r) {
 			writeErr(w, http.StatusForbidden, "cross-site request refused while authentication is off: add the origin to YAAF_ALLOWED_ORIGINS or set YAAF_ENFORCE_AUTH=1")
 			return
 		}

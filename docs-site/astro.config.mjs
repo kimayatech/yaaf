@@ -23,6 +23,7 @@ export default defineConfig({
         { label: "Start", items: ["index", "getting-started", "concepts"] },
         { label: "Build an agent", items: ["guides/harnesses", "guides/tools", "guides/tool-rules", "guides/user-accounts", "guides/evals"] },
         { label: "Reach your users", items: ["guides/embed", "guides/channels", "guides/background-runs"] },
+        { label: "Manage your organization", items: ["guides/single-sign-on"] },
         { label: "Run it yourself", items: ["self-hosting", "vertex-ai", "architecture"] },
         { label: "Reference", items: ["reference/agent-spec", "reference/events", "reference/cli", "reference/react", "reference/python", ...openAPISidebarGroups] },
       ],

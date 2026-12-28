@@ -55,6 +55,7 @@ const (
 	StateSession      = "session"
 	StateWorkspace    = "workspace"
 	StateSSO          = "sso"
+	StateOrgSSO       = "org_sso"
 	StateOIDCPending  = "oidc_pending"
 )
 
@@ -109,6 +110,22 @@ func (g *Governance) saveStateErr(kind, id string, v any) error {
 		return err
 	}
 	return p.SaveState(kind, id, b)
+}
+
+// saveMemberLocked is saveStateErr for a member, for callers that hold the lock.
+func (g *Governance) saveMemberLocked(m Member) error {
+	if g.persist == nil {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err == nil {
+		err = g.persist.SaveState(StateMember, m.ID, b)
+	}
+	if err != nil {
+		log.Printf("governance: persisting member %s: %v", m.ID, err)
+		return ErrMemberNotSaved
+	}
+	return nil
 }
 
 func (g *Governance) deleteStateErr(kind, id string) error {
@@ -264,6 +281,10 @@ func (g *Governance) reloadState(force bool) error {
 	if err != nil {
 		return err
 	}
+	orgSSORaw, err := p.ListState(StateOrgSSO)
+	if err != nil {
+		return err
+	}
 	mcpRaw, err := p.ListState(StateMCPServer)
 	if err != nil {
 		return err
@@ -349,6 +370,16 @@ func (g *Governance) reloadState(force bool) error {
 			}
 		}
 	}
+	nextOrgSSO := make(map[string]OrgSSO, len(orgSSORaw))
+	for id, raw := range orgSSORaw {
+		var c OrgSSO
+		// Settings can outlive their organization when deleting them failed.
+		if _, ok := nextOrgs[id]; ok && json.Unmarshal(raw, &c) == nil {
+			c.Org = id
+			nextOrgSSO[id] = c
+		}
+	}
+	g.orgSSO = nextOrgSSO
 	nextMCP := make(map[string]*MCPServerRecord, len(mcpRaw))
 	for id, raw := range mcpRaw {
 		var r MCPServerRecord

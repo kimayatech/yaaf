@@ -5,7 +5,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { API_BASE, selectWorkspace } from "../api/client";
 import { useSpend, useApiKeys, useCreateApiKey, useDeleteWorkspace, useRevokeApiKey, useRotateVaultKey, useSSOConfig, useUpdateSSO, useUpdateWorkspace, useWorkspace } from "../api/hooks";
-import { ROLE_DESCRIPTION, ROLE_LABEL, useCan, useIsOperator } from "../auth";
+import { ROLE_DESCRIPTION, ROLE_LABEL, useCan, useCurrentUser, useIsOperator } from "../auth";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import {
   Badge,
@@ -20,7 +20,6 @@ import {
   Field,
   Input,
   Select,
-  Textarea,
   Skeleton,
   SwitchRow,
   Tabs,
@@ -34,6 +33,8 @@ import { ReadOnlyNotice } from "../components/app/common";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
 import { ClusterSelect } from "../components/app/ClusterSelect";
 import { friendlyMessage } from "../lib/errors";
+import { ProviderFields } from "./settings/ProviderFields";
+import { OrgSSOSettings } from "./settings/OrgSSOSettings";
 
 const TABS = ["general", "limits", "auth"] as const;
 type SettingsTab = (typeof TABS)[number];
@@ -42,17 +43,20 @@ const ROLES: Role[] = ["admin", "developer", "viewer"];
 
 export const SettingsPage: React.FC = () => {
   const can = useCan();
-  const isOperator = useIsOperator();
+  const me = useCurrentUser();
+  // The default organization's settings are the server's own; other organizations have theirs.
+  const ownOrg = me.orgId && me.orgId !== "org_default" ? me.orgId : undefined;
+  const showAuth = ownOrg ? !!me.isOrgAdmin : me.isOperator !== false;
   // The selected tab is in the URL (?tab=keys) so it survives reloads and can be linked.
   const search = useSearch({ from: "/shell/settings" });
   const navigate = useNavigate({ from: "/settings" });
   const rawTab: SettingsTab = (TABS as readonly string[]).includes(search.tab ?? "") ? (search.tab as SettingsTab) : "general";
-  const tab: SettingsTab = !isOperator && rawTab === "auth" ? "general" : rawTab;
+  const tab: SettingsTab = !showAuth && rawTab === "auth" ? "general" : rawTab;
   return (
     <Page>
       <PageHeader
         title="Settings"
-        description={isOperator ? "Workspace defaults, spend controls and single sign-on." : "Workspace defaults and spend controls."}
+        description={showAuth ? "Workspace defaults, spend controls and single sign-on." : "Workspace defaults and spend controls."}
       />
       <PageBody>
         <Tabs value={tab} onValueChange={(v) => void navigate({ search: { tab: v === "general" ? undefined : v }, replace: true })}>
@@ -63,7 +67,7 @@ export const SettingsPage: React.FC = () => {
             <TabsTrigger value="limits" data-testid="settings-tab-limits">
               Limits & budget
             </TabsTrigger>
-            {isOperator && (
+            {showAuth && (
               <TabsTrigger value="auth" data-testid="settings-tab-auth">
                 Authentication
               </TabsTrigger>
@@ -72,9 +76,9 @@ export const SettingsPage: React.FC = () => {
           <TabsContent value="general" className="pt-6">
             <GeneralSettings />
           </TabsContent>
-          {isOperator && (
+          {showAuth && (
             <TabsContent value="auth" className="pt-6">
-              {can("admin") ? <SSOSettings /> : <ReadOnlyNotice min="admin" what="that SSO is managed by admins" />}
+              {can("admin") ? ownOrg ? <OrgSSOSettings key={ownOrg} orgId={ownOrg} /> : <SSOSettings /> : <ReadOnlyNotice min="admin" what="that SSO is managed by admins" />}
             </TabsContent>
           )}
           <TabsContent value="limits" className="pt-6">
@@ -524,64 +528,7 @@ const SSOSettings: React.FC = () => {
         />
         <CardBody className="flex flex-col gap-4">
           <SwitchRow id="sso-enabled" label="Enable SSO" checked={form.enabled} onCheckedChange={(v) => set({ enabled: v })} />
-          <div className="grid gap-4 md:grid-cols-2">
-            <Field label="Protocol" htmlFor="sso-protocol">
-              <Select id="sso-protocol" value={form.protocol} onChange={(e) => set({ protocol: e.target.value as SSOConfig["protocol"] })}>
-                <option value="oidc">OpenID Connect</option>
-                <option value="saml">SAML 2.0</option>
-              </Select>
-            </Field>
-            <Field label="Button label" htmlFor="sso-display" hint='Shown as "Continue with …" on the sign-in page.'>
-              <Input id="sso-display" placeholder="Okta" value={form.displayName ?? ""} onChange={(e) => set({ displayName: e.target.value })} />
-            </Field>
-          </div>
-          {form.protocol === "saml" ? (
-            <div className="grid gap-4 md:grid-cols-2" data-testid="sso-saml">
-              <Field label="IdP metadata URL" htmlFor="sso-saml" hint="From your identity provider, for example the Federation metadata URL in Entra ID." className="md:col-span-2">
-                <Input id="sso-saml" data-testid="sso-saml-url" className="font-mono" placeholder="https://your-org.okta.com/app/…/sso/saml/metadata" value={form.samlMetadataUrl ?? ""} onChange={(e) => set({ samlMetadataUrl: e.target.value })} />
-              </Field>
-              <Field label="Or paste the IdP metadata XML" htmlFor="sso-saml-xml" hint="Used instead of the URL when set." className="md:col-span-2">
-                <Textarea id="sso-saml-xml" data-testid="sso-saml-xml" className="font-mono text-[12px]" rows={4} value={form.samlMetadataXml ?? ""} onChange={(e) => set({ samlMetadataXml: e.target.value })} />
-              </Field>
-              <Field label="Entity ID (audience)" htmlFor="sso-sp-entity" hint="Register these in your identity provider.">
-                <div className="flex items-center gap-2">
-                  <Input id="sso-sp-entity" className="font-mono" value={spInfo.entityId} readOnly />
-                  <CopyButton value={spInfo.entityId} label="Copy entity ID" />
-                </div>
-              </Field>
-              <Field label="ACS URL (reply URL)" htmlFor="sso-sp-acs">
-                <div className="flex items-center gap-2">
-                  <Input id="sso-sp-acs" className="font-mono" value={spInfo.acsUrl} readOnly />
-                  <CopyButton value={spInfo.acsUrl} label="Copy ACS URL" />
-                </div>
-              </Field>
-              <p className="text-[13px] text-fg-muted md:col-span-2">
-                Your identity provider can also import{" "}
-                <a className="text-accent underline-offset-2 hover:underline" href={`${spInfo.metadataUrl}?download=1`}>
-                  yaaf's SP metadata
-                </a>
-                . Send the user's email as an attribute (email or mail) or as the NameID.
-              </p>
-            </div>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Issuer URL" htmlFor="sso-issuer" className="md:col-span-2">
-                <Input id="sso-issuer" data-testid="sso-issuer" className="font-mono" placeholder="https://your-org.okta.com" value={form.issuer ?? ""} onChange={(e) => set({ issuer: e.target.value })} />
-              </Field>
-              <Field label="Client ID" htmlFor="sso-client">
-                <Input id="sso-client" data-testid="sso-client-id" className="font-mono" value={form.clientId ?? ""} onChange={(e) => set({ clientId: e.target.value })} />
-              </Field>
-              <Field label="Client secret" htmlFor="sso-secret" hint={form.clientSecretSet ? "A secret is saved. Leave empty to keep it." : "Write-only."}>
-                <Input id="sso-secret" type="password" autoComplete="off" placeholder={form.clientSecretSet ? "••••••••" : ""} value={secret} onChange={(e) => setSecret(e.target.value)} />
-              </Field>
-              <Field label="Redirect URI" htmlFor="sso-redirect" hint="Register this in your identity provider." className="md:col-span-2">
-                <div className="flex items-center gap-2">
-                  <Input id="sso-redirect" className="font-mono" value={callback} readOnly />
-                  <CopyButton value={callback} label="Copy redirect URI" />
-                </div>
-              </Field>
-            </div>
-          )}
+          <ProviderFields form={form} set={set} secret={secret} setSecret={setSecret} callback={callback} serviceProvider={spInfo} showLabel />
         </CardBody>
       </Card>
 

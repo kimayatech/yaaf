@@ -2,7 +2,7 @@
 
 The same agents can answer in Slack and Microsoft Teams. Each Slack thread or Teams conversation becomes a yaaf thread. Approvals and account connections appear as buttons in the chat.
 
-Channels run the agent's `prod` version, so promote one first. Setting up a channel needs the `admin` role.
+Channels run the agent's `prod` version, so promote one first. Each workspace connects its own Slack and Teams apps, and setting one up needs the `admin` role there.
 
 ## Slack
 
@@ -14,8 +14,7 @@ Channels run the agent's `prod` version, so promote one first. Setting up a chan
 | --- | --- | --- |
 | Use it when | yaaf has a public HTTPS address | yaaf is on a laptop or a private network |
 | You also need | The app's signing secret | An app-level token with `connections:write`, which starts with `xapp-` |
-| Events URL | `https://<your yaaf address>/v1/channels/slack/events` | Not needed |
-| Interactivity URL | `https://<your yaaf address>/v1/channels/slack/interactions` | Not needed |
+| Request URLs for events and interactivity | Shown in the setup steps | Not needed |
 
 4. Subscribe the app to the bot events `app_mention` and `message.im`.
 5. Mention the bot in a channel, or send it a direct message.
@@ -23,13 +22,29 @@ Channels run the agent's `prod` version, so promote one first. Setting up a chan
 ## Microsoft Teams
 
 1. In the Teams Developer Portal or Azure Bot Service, register a bot. Create a client secret and copy the app ID and the secret's value.
-2. Set the bot's messaging endpoint to `https://<your yaaf address>/v1/channels/teams/messages`.
+2. Set the bot's messaging endpoint to the address shown under **Channels → Microsoft Teams → Set up**.
 3. Add the bot to a Teams app and install it for your team.
-4. In Studio, open **Channels → Microsoft Teams → Set up** and enter the app ID and password. Turn on **Enforce RS256 JWKS verification** so only Microsoft can call the endpoint.
+4. In Studio, open **Channels → Microsoft Teams → Set up** and enter the app ID and password. For a single-tenant bot, also enter the directory (tenant) ID.
+
+yaaf checks each request against Microsoft's signing keys, or those of the **OpenID metadata URL** if you set one. In the home workspace of your own control plane, the **Enforce RS256 JWKS verification** switch controls this check. Leave it on unless you test with a local emulator.
 
 ## Use different agents in different channels
 
 The default agent answers everywhere. To send one channel to another agent, open **Channels → Routing → Edit links** and add the channel's ID. In Slack that looks like `C0123ABCD`, and you'll find it under the channel's details. In Teams, use a channel or team ID such as `19:…@thread.tacv2`.
+
+## Webhook addresses
+
+Each workspace has its own addresses, and Studio shows the full ones:
+
+| | Home workspace | Any other workspace |
+| --- | --- | --- |
+| Slack events | `/v1/channels/slack/events` | `/v1/channels/slack/<workspace ID>/events` |
+| Slack interactivity | `/v1/channels/slack/interactions` | `/v1/channels/slack/<workspace ID>/interactions` |
+| Teams messages | `/v1/channels/teams/messages` | `/v1/channels/teams/<workspace ID>/messages` |
+
+## Disconnect an app
+
+**Channels → Disconnect** deletes the app's credentials and channel links from yaaf. Agents stop answering there, and past threads stay.
 
 ## Who the user is
 
