@@ -167,6 +167,7 @@ type Gateway struct {
 	threadsSynced time.Time
 	relays        sync.WaitGroup
 	relaying      atomic.Int32
+	relaySlots    map[string]int // answers under way, by workspace
 
 	// TeamsLoginURL is where bots get their access tokens; empty is Microsoft's.
 	TeamsLoginURL string
@@ -198,6 +199,7 @@ func NewGateway(st store.Repository, br *broker.Broker, starter RunStarter) *Gat
 		slack:            make(map[string]*SlackConfig),
 		teams:            make(map[string]*TeamsConfig),
 		sockets:          make(map[string]*SlackSocketModeClient),
+		relaySlots:       make(map[string]int),
 		teamsTokens:      make(map[string]teamsToken),
 		threadMap:        make(map[string]string),
 		threadChan:       make(map[string]string),
@@ -297,7 +299,8 @@ func (g *Gateway) configureSlack(ws string, cfg SlackConfig) (SlackConfig, error
 		}
 	}
 	if old := g.slack[ws]; old != nil {
-		if cfg.APIBaseURL != old.APIBaseURL && cfg.APIBaseURL != defaultSlackAPI && (cfg.BotToken == "" || (cfg.SocketMode && cfg.AppToken == "")) {
+		if cfg.APIBaseURL != old.APIBaseURL && cfg.APIBaseURL != defaultSlackAPI &&
+			(cfg.BotToken == "" || (cfg.AppToken == "" && old.AppToken != "")) {
 			return SlackConfig{}, errors.New("enter the tokens again to send them to another apiBaseUrl")
 		}
 		if cfg.SigningSecret == "" {
@@ -616,13 +619,41 @@ func (g *Gateway) syncThreads() {
 	}
 }
 
-// relay runs f, which posts a run's outcome to its conversation, in the background.
-func (g *Gateway) relay(f func()) {
+// maxRelays is how many messages of one workspace can wait for their answer at once.
+const maxRelays = 200
+
+var errTooManyMessages = errors.New("too many messages are waiting for an answer")
+
+// relaySlot reserves the place of one message until release. The operator's workspace
+// has no limit.
+func (g *Gateway) relaySlot(ws string) (release func(), err error) {
+	if ws == DefaultWorkspace {
+		return func() {}, nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.relaySlots[ws] >= maxRelays {
+		return nil, errTooManyMessages
+	}
+	g.relaySlots[ws]++
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.relaySlots[ws]--; g.relaySlots[ws] <= 0 {
+			delete(g.relaySlots, ws)
+		}
+	}, nil
+}
+
+// relay runs f, which posts a run's outcome to its conversation, in the background. It
+// then gives back the message's slot.
+func (g *Gateway) relay(release, f func()) {
 	g.relays.Add(1)
 	g.relaying.Add(1)
 	go func() {
 		defer g.relays.Done()
 		defer g.relaying.Add(-1)
+		defer release()
 		f()
 	}()
 	if g.OnRelay != nil {
@@ -802,8 +833,13 @@ func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error 
 			extKey := conversationKey(cfg.workspace, "slack", envelope.Event.Channel+":"+threadTS)
 			endUserID := "slack:" + envelope.Event.User
 			agentID := agentFor(cfg.Routes, cfg.DefaultAgentID, envelope.Event.Channel)
+			release, err := g.relaySlot(cfg.workspace)
+			if err != nil {
+				return err
+			}
 			threadID, err := g.getOrCreateThread(extKey, agentID, endUserID)
 			if err != nil {
+				release()
 				return err
 			}
 			// Subscribe BEFORE starting the run so no events are missed.
@@ -811,14 +847,15 @@ func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error 
 			runID, err := g.starter.StartThreadRun(threadID, prompt)
 			if msg := channelReply(err); msg != "" {
 				unsub()
-				g.relay(func() { g.postSlackMessage(*cfg, envelope.Event.Channel, threadTS, msg, nil) })
+				g.relay(release, func() { g.postSlackMessage(*cfg, envelope.Event.Channel, threadTS, msg, nil) })
 				return nil
 			}
 			if err != nil {
 				unsub()
+				release()
 				return err
 			}
-			g.relay(func() { g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
+			g.relay(release, func() { g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
 		}
 	}
 	return nil
@@ -1099,8 +1136,14 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		endUserID := "teams:" + act.From.ID
 		conv, _, _ := strings.Cut(act.Conversation.ID, ";")
 		agentID := agentFor(cfg.Routes, cfg.DefaultAgentID, act.ChannelData.Channel.ID, act.ChannelData.Team.ID, conv)
+		release, err := g.relaySlot(cfg.workspace)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			return
+		}
 		threadID, err := g.getOrCreateThread(extKey, agentID, endUserID)
 		if err != nil {
+			release()
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -1108,7 +1151,7 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		runID, err := g.starter.StartThreadRun(threadID, strings.TrimSpace(act.Text))
 		if msg := channelReply(err); msg != "" {
 			unsub()
-			g.relay(func() {
+			g.relay(release, func() {
 				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": msg,
@@ -1119,10 +1162,11 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			unsub()
+			release()
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		g.relay(func() { g.relayRunToTeams(to, runID, ch, unsub) })
+		g.relay(release, func() { g.relayRunToTeams(to, runID, ch, unsub) })
 	}
 
 	w.WriteHeader(http.StatusAccepted)

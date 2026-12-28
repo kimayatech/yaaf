@@ -356,16 +356,25 @@ func (s *Server) orgSSO(w http.ResponseWriter, r *http.Request, protocol string)
 	return c.SSOConfig, true
 }
 
+// keepsOtherSession answers the request of a browser that is signed in as someone org
+// has no say over. Whoever runs an organization can sign a browser in as its people, so
+// a link must not swap the account of somebody else.
+func (s *Server) keepsOtherSession(w http.ResponseWriter, r *http.Request, org string) bool {
+	sess, ok := s.Governance.SessionFromRequest(r)
+	if !ok || s.Governance.OrgSSO(org).Covers(sess.Email) {
+		return false
+	}
+	signInErrorRedirect(w, r, "You're signed in as "+sess.Email+". Sign out before you use another organization's single sign-on.")
+	return true
+}
+
 // GET /v1/auth/sso/org/{org}/start?returnTo=/agents
 func (s *Server) handleOrgSSOStart(w http.ResponseWriter, r *http.Request) {
 	cfg, ok := s.orgSSO(w, r, "")
 	if !ok {
 		return
 	}
-	// Whoever runs an organization can sign a browser in as its people. Don't let a link
-	// swap the account of someone who is signed in as somebody else.
-	if sess, ok := s.Governance.SessionFromRequest(r); ok && !s.Governance.OrgSSO(cfg.Org).Covers(sess.Email) {
-		signInErrorRedirect(w, r, "You're signed in as "+sess.Email+". Sign out before you use another organization's single sign-on.")
+	if s.keepsOtherSession(w, r, cfg.Org) {
 		return
 	}
 	var authURL, state string
@@ -407,6 +416,9 @@ func (s *Server) handleOrgSSOCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) completeOrgSSOLogin(w http.ResponseWriter, r *http.Request, org string, ident enterprise.SSOIdentity, returnTo string) {
+	if s.keepsOtherSession(w, r, org) { // signed in since the start
+		return
+	}
 	rec, _ := s.Governance.OrganizationByID(org)
 	maxPeople, unlock, err := s.addingPeople(r.Context(), rec.PrimaryWorkspaceID)
 	if err != nil {

@@ -99,6 +99,13 @@ func TestSavedTokensStayWithTheirAddress(t *testing.T) {
 	if _, err := g.ConfigureSlackFor("ws", SlackConfig{APIBaseURL: "https://evil.example"}); err == nil {
 		t.Error("the saved bot token would go to another address")
 	}
+	slack.AppToken = "xapp-1"
+	if _, err := g.ConfigureSlackFor("ws", slack); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.ConfigureSlackFor("ws", SlackConfig{APIBaseURL: "https://evil.example", SigningSecret: "s", BotToken: "mine"}); err == nil {
+		t.Error("the saved app token would go to another address once Socket Mode is on")
+	}
 	slack.APIBaseURL = "https://proxy.example"
 	if _, err := g.ConfigureSlackFor("ws", slack); err != nil {
 		t.Error(err)
@@ -128,5 +135,27 @@ func TestTeamsKeysAreNotFetchedOnEveryFailure(t *testing.T) {
 	}
 	if fetches != 1 {
 		t.Errorf("%d fetches", fetches)
+	}
+}
+
+func TestMessagesWaitingForAnswersAreLimited(t *testing.T) {
+	g := NewGateway(nil, nil, noRuns{})
+	var release func()
+	for range maxRelays {
+		var err error
+		if release, err = g.relaySlot("ws"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := g.relaySlot("ws"); err == nil {
+		t.Error("no limit")
+	}
+	if _, err := g.relaySlot("other"); err != nil {
+		t.Error("another workspace has to wait")
+	}
+	g.relay(release, func() {})
+	g.WaitRelays(context.Background())
+	if _, err := g.relaySlot("ws"); err != nil {
+		t.Error("the slot wasn't given back")
 	}
 }

@@ -220,7 +220,12 @@ func (s SCIMScope) UpsertWithLimit(id string, u SCIMUser, maxPeople int) (Member
 	changes = append(changes, change{m, next})
 	for i := range changes {
 		c := &changes[i]
-		if c.m.Email != email && (c.m == m || g.memberInTenantLocked(c.m.TenantID, email) == nil) {
+		if c.m.Email == email {
+			continue
+		}
+		if c.m != m && g.memberInTenantLocked(c.m.TenantID, email) != nil {
+			c.next.Status = "suspended" // the new address is a member there already
+		} else {
 			c.next.Email = email
 			c.next.ExternalID, c.next.SSOExternalID = "", "" // re-bound at the next SSO sign-in
 		}

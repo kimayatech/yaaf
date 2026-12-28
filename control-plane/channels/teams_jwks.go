@@ -29,6 +29,13 @@ const DefaultTeamsIssuer = "https://api.botframework.com"
 // metadata on every call.
 const teamsJWKSMinRefresh = time.Minute
 
+// Limits on what is kept: workspaces choose the metadata URL.
+const (
+	maxTeamsJWKS     = 200
+	maxTeamsKeys     = 50
+	maxTeamsKeyBytes = 1024 // of the modulus
+)
+
 // teamsJWKSRetry is the shortest gap after a refresh that failed.
 const teamsJWKSRetry = 10 * time.Second
 
@@ -50,7 +57,8 @@ func teamsJWKSFor(openIDURL string) *teamsJWKSCache {
 	if c, ok := teamsJWKS.Load(openIDURL); ok {
 		return c.(*teamsJWKSCache)
 	}
-	// Forget the ones that settings no longer point to.
+	// Forget the ones that settings no longer point to, and the oldest past the limit.
+	n, oldest, oldestUsed := 0, any(nil), time.Now()
 	teamsJWKS.Range(func(k, v any) bool {
 		c := v.(*teamsJWKSCache)
 		c.mu.RLock()
@@ -58,9 +66,17 @@ func teamsJWKSFor(openIDURL string) *teamsJWKSCache {
 		c.mu.RUnlock()
 		if !last.IsZero() && time.Since(last) > time.Hour {
 			teamsJWKS.Delete(k)
+			return true
+		}
+		n++
+		if last.Before(oldestUsed) {
+			oldest, oldestUsed = k, last
 		}
 		return true
 	})
+	if n >= maxTeamsJWKS && oldest != nil {
+		teamsJWKS.Delete(oldest)
+	}
 	c, _ := teamsJWKS.LoadOrStore(openIDURL, &teamsJWKSCache{keys: map[string]*rsa.PublicKey{}})
 	return c.(*teamsJWKSCache)
 }
@@ -170,7 +186,7 @@ func (c *teamsJWKSCache) refresh(cl *http.Client, allowPrivate bool, openIDURL s
 			continue
 		}
 		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
-		if err != nil {
+		if err != nil || len(nBytes) > maxTeamsKeyBytes || len(parsed) >= maxTeamsKeys {
 			continue
 		}
 		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)

@@ -475,6 +475,19 @@ func TestOrganizationSSOLinksDontSwapAccounts(t *testing.T) {
 	if loc := start(mallory); !strings.HasPrefix(loc, idp.ts.URL) {
 		t.Errorf("mallory is sent to %s", loc)
 	}
+
+	// Nor when the victim signs in elsewhere while the link waits.
+	c := noFollowClient(t)
+	u, _ := url.Parse(follow(t, e, c, "/v1/auth/sso/org/"+mallory.org()+"/start").Header.Get("Location"))
+	idp.email, idp.nonce, idp.chal = "mallory@evil.test", u.Query().Get("nonce"), u.Query().Get("code_challenge")
+	back, _ := url.Parse(u.Query().Get("redirect_uri"))
+	name, value, _ := strings.Cut(victim.cookie, "=")
+	here, _ := url.Parse(e.ts.URL)
+	c.Jar.SetCookies(here, []*http.Cookie{{Name: name, Value: value, Path: "/"}})
+	resp := follow(t, e, c, back.Path+"?code=c&state="+u.Query().Get("state"))
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/signin?error=") || e.personFrom(resp).cookie != "" {
+		t.Errorf("the waiting link ended at %s", loc)
+	}
 }
 
 func TestOrganizationSCIMLeavesGuestsAlone(t *testing.T) {

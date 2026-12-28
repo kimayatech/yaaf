@@ -197,7 +197,11 @@ func (c *SlackSocketModeClient) connectOnce(ctx context.Context) error {
 				return errors.New("slack was disconnected")
 			}
 			handle := func(f func()) {
-				handling <- struct{}{}
+				select {
+				case handling <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
 				go func() {
 					defer func() { <-handling }()
 					f()
@@ -206,7 +210,7 @@ func (c *SlackSocketModeClient) connectOnce(ctx context.Context) error {
 			switch env.Type {
 			case "events_api":
 				handle(func() {
-					if err := c.gateway.dispatchSlackEventPayload(cfg, env.Payload); err != nil {
+					if err := c.gateway.dispatchSlackEventPayload(cfg, env.Payload); err != nil && !errors.Is(err, errTooManyMessages) {
 						log.Printf("slack event of workspace %s: %v", c.ws, err)
 					}
 				})
