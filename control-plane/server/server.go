@@ -118,13 +118,13 @@ type Server struct {
 	MaxSchedulesPerWorkspace int
 	MinScheduleInterval      time.Duration
 
-	background atomic.Int32 // see inBackground
-	turns      *turnSlots
-	clock      *runClock
+	background  atomic.Int32 // see inBackground
+	turns       *turnSlots
+	clock       *runClock
 	clusterRuns clusterRuns
-	life       *lifecycle
-	wake       *waker   // nil unless EnableWake was called
-	files      sync.Map // thread id -> *openFiles
+	life        *lifecycle
+	wake        *waker   // nil unless EnableWake was called
+	files       sync.Map // thread id -> *openFiles
 
 	// Environment names this deployment (YAAF_ENVIRONMENT, e.g. "production"). Studio
 	// shows it in its header.
