@@ -574,3 +574,19 @@ func TestMultiTenantPersistenceSurvivesRestart(t *testing.T) {
 		t.Fatalf("tenant tool governance bled into default after restart: %+v", defGov)
 	}
 }
+
+func TestSSOPublicNamesGoogle(t *testing.T) {
+	for _, c := range []struct{ issuer, displayName, want string }{
+		{"https://accounts.google.com", "", "Google"},
+		{"https://accounts.google.com", "Acme", "Acme"},
+		{"https://idp.example.com", "", ""},
+	} {
+		gov := enterprise.NewGovernance()
+		if _, err := gov.UpdateSSO(enterprise.SSOConfig{Protocol: "oidc", Issuer: c.issuer, DisplayName: c.displayName, ClientID: "id", ClientSecret: "secret"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := (&Server{Governance: gov}).ssoPublic()["displayName"]; got != c.want {
+			t.Errorf("issuer %s, name %q: got %q, want %q", c.issuer, c.displayName, got, c.want)
+		}
+	}
+}

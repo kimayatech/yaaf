@@ -101,10 +101,14 @@ const ssoStateCookie = "yaaf_sso_state"
 
 func (s *Server) ssoPublic() map[string]any {
 	c := s.Governance.SSO()
+	name := c.DisplayName
+	if name == "" && c.Protocol != "saml" && strings.TrimRight(c.Issuer, "/") == "https://accounts.google.com" {
+		name = "Google"
+	}
 	return map[string]any{
 		"enabled":     c.Enabled,
 		"protocol":    c.Protocol,
-		"displayName": c.DisplayName,
+		"displayName": name,
 		"enforceSso":  c.EnforceSSO,
 		"openSignup":  c.OpenSignup,
 	}

@@ -17,4 +17,4 @@ The mark is a "y" made of two parts. The long stroke is the agent, which stays. 
 - Don't make the full logo shorter than 20 px. Use the icon below that.
 - Don't close the gap between the two parts, or recolour, tilt or outline them.
 
-The website and docs site copy these files when they build. `studio/public/favicon.svg` is a copy of `icon.svg`, so update both.
+The docs site copies these files when it builds. `studio/public/favicon.svg` is a copy of `icon.svg`, so update both.
