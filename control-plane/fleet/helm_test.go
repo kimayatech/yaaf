@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/kimayatech/yaaf/runtime/helmchart"
+	"github.com/kimayatech/yaaf/runtime/version"
 )
 
 func helmBin(t *testing.T) string {
@@ -153,7 +156,12 @@ func TestFleetDeployInstallsAgentPlane(t *testing.T) {
 			checkAgentPlane(t, fromValues, "agents", target, runtimeClass, "1.2.3")
 
 			// The command shown in Studio, as a dry run without a cluster.
+			published := helmchart.Ref + " --version " + version.Version
+			if !strings.Contains(job.Commands["helm"], published) {
+				t.Fatalf("command doesn't install %s:\n%s", published, job.Commands["helm"])
+			}
 			script := strings.Replace(job.Commands["helm"], "helm upgrade --install", "helm template", 1)
+			script = strings.Replace(script, published, "./deploy/helm/yaaf-dataplane", 1)
 			cmd := exec.Command("sh", "-c", script)
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "YAAF_CLUSTER_TOKEN="+token)

@@ -22,7 +22,9 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
+	"golang.org/x/mod/semver"
 )
 
 // ClusterInfo describes a connected or provisioned Data Plane cluster.
@@ -39,10 +41,15 @@ type ClusterInfo struct {
 	// with its own keys. Nil means it didn't say (an older agent plane, or a
 	// cloud runtime with its own credentials); empty means it has none.
 	Providers []string `json:"providers,omitzero"`
-	Status    string   `json:"status"` // online | offline | provisioning | draining | error
-	Draining  bool     `json:"draining,omitempty"`
-	Namespace string   `json:"namespace,omitempty"`
-	Endpoint  string   `json:"endpoint,omitempty"`
+	// Version is the yaaf version a connected agent plane reports. Older ones don't.
+	Version string `json:"version,omitempty"`
+	// UpgradeTo is the control plane's version, when a connected agent plane runs another
+	// one or doesn't say. It is set in listings only.
+	UpgradeTo string `json:"upgradeTo,omitempty"`
+	Status    string `json:"status"` // online | offline | provisioning | draining | error
+	Draining  bool   `json:"draining,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
 	// Engine is a Vertex AI Agent Engine cluster's resource name. OwnsEngine:
 	// yaaf created it, so deleting the cluster deletes it.
 	Engine       string            `json:"engine,omitempty"`
@@ -511,6 +518,9 @@ func (m *Manager) CountClustersOwnedBy(tenantID string) (int, error) {
 // the embedded "local" plane plus clusters belonging to their own tenant.
 func (m *Manager) ListClustersForTenant(tenantID string) []ClusterInfo {
 	all := m.ListClusters()
+	for i := range all {
+		all[i].UpgradeTo = upgradeTo(all[i])
+	}
 	t := normalizeFleetTenant(tenantID)
 	if t == "default" {
 		return all
@@ -1008,6 +1018,23 @@ var streamHeartbeat = 15 * time.Second
 
 const streamMaxStoreErrors = 3
 
+// reportedVersion keeps what an agent plane says its version is only if it can be one.
+func reportedVersion(v string) string {
+	if !imageTagPattern.MatchString(v) {
+		return ""
+	}
+	return v
+}
+
+// upgradeTo returns the version c should move to, if it is a connected agent plane that
+// runs an older version than this control plane, or one that doesn't say.
+func upgradeTo(c ClusterInfo) string {
+	if c.Mode != "byoc" || (c.Status != "online" && c.Status != "draining") || semver.Compare("v"+c.Version, "v"+version.Version) >= 0 {
+		return ""
+	}
+	return version.Version
+}
+
 // HandleClusterStream serves GET /v1/fleet/clusters/{clusterId}/stream.
 // A remote BYOC yaaf-dataplane dials OUT to this endpoint (zero inbound ports needed in customer VPC).
 func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, clusterID string) {
@@ -1071,6 +1098,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		Mode:         "byoc",
 		Harnesses:    harnesses,
 		Providers:    providers,
+		Version:      reportedVersion(q.Get("version")),
 		Status:       "online",
 		Draining:     prev.Draining,
 		Namespace:    prev.Namespace,

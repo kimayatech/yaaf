@@ -10,6 +10,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/fleet"
+	"github.com/kimayatech/yaaf/runtime/version"
 )
 
 // handleFleetClusters serves:
@@ -22,7 +23,11 @@ func (s *Server) handleFleetClusters(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"clusters": s.Fleet.ListClustersForTenant(s.ownTenant(p))})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"clusters": s.Fleet.ListClustersForTenant(s.ownTenant(p)),
+			// The version agent planes should run.
+			"version": version.Version,
+		})
 
 	case http.MethodPost:
 		p, ok := s.authorize(w, r, enterprise.RoleAdmin)

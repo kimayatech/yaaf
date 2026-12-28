@@ -44,10 +44,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "yaaf dev:", err)
 			os.Exit(1)
 		}
-	case "init", "push", "promote", "agents", "chat", "logs", "eval":
+	case "login", "logout", "cluster", "init", "push", "promote", "agents", "chat", "logs", "eval":
 		cmds := map[string]func([]string) error{
 			"init": runInit, "push": runPush, "promote": runPromote,
 			"agents": runAgents, "chat": runChat, "logs": runLogs, "eval": runEval,
+			"login": runLogin, "logout": runLogout, "cluster": runCluster,
 		}
 		if err := cmds[os.Args[1]](os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "yaaf %s: %v\n", os.Args[1], err)
@@ -69,13 +70,25 @@ func usage() {
 	fmt.Println("  yaaf init [name] [-harness h]   Write a starter agent.json")
 	fmt.Println("  yaaf validate <file>            Validate an agent spec")
 	fmt.Println()
-	fmt.Println("Against a control plane (YAAF_URL, default http://127.0.0.1:8080; YAAF_API_KEY):")
+	fmt.Println("Connect to a control plane:")
+	fmt.Println("  yaaf login [url]                Save the address and an API key (default https://app.yaaf.ai)")
+	fmt.Println("  yaaf logout                     Forget them")
+	fmt.Println("  YAAF_URL and YAAF_API_KEY       Used instead of the saved ones when set")
+	fmt.Println()
+	fmt.Println("Against that control plane (http://127.0.0.1:8080 if there is none):")
 	fmt.Println("  yaaf push <file>                Create the agent, or publish a new version to dev")
 	fmt.Println("  yaaf promote <agentId>          Point prod at the dev version (-version N, -env)")
 	fmt.Println("  yaaf agents                     List agents and their environments")
 	fmt.Println("  yaaf chat <agentId> [message]   Chat, streaming replies (-env prod, -thread id)")
 	fmt.Println("  yaaf logs [agentId]             Recent runs (-n 20, -status failed)")
 	fmt.Println("  yaaf eval <agentId> <cases.json> Compare versions, harnesses or models on a test set")
+	fmt.Println()
+	fmt.Println("Run agents in your own cloud:")
+	fmt.Println("  yaaf cluster create <name>      Register a cluster and show how to install it (-apply runs Helm)")
+	fmt.Println("  yaaf cluster list")
+	fmt.Println("  yaaf cluster status <id>        Status, version and model keys (-wait until it is online)")
+	fmt.Println("  yaaf cluster upgrade <id>       Move it to the control plane's version (-apply runs Helm)")
+	fmt.Println("  yaaf cluster delete <id>        Disconnect it and revoke its token")
 	fmt.Println()
 	fmt.Println("  yaaf version                    Print the CLI version")
 }
