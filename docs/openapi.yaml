@@ -37,6 +37,7 @@ tags:
   - name: Schedules & Jobs
   - name: Security
   - name: Workspace
+  - name: Organizations
 paths:
   /healthz:
     get:
@@ -535,6 +536,103 @@ paths:
                   monthStart: { type: string, format: date-time }
                   monthlyBudgetUsd: { type: number, description: 0 means no budget }
                   spentThisMonthUsd: { type: number }
+  /v1/organizations:
+    get:
+      operationId: listOrganizations
+      tags: [Organizations]
+      summary: Every organization, with its limits
+      description: Operator admins and `metering` API keys.
+      responses:
+        "200":
+          description: Organizations, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  organizations: { type: array, items: { $ref: "#/components/schemas/Organization" } }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/organizations/{organizationId}:
+    parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getOrganization
+      tags: [Organizations]
+      summary: One organization, with its limits
+      description: Operator admins, `metering` API keys, and signed-in admins of the organization.
+      responses:
+        "200": { description: The organization, content: { application/json: { schema: { $ref: "#/components/schemas/Organization" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/organizations/{organizationId}/limits:
+    parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
+    put:
+      operationId: setOrganizationLimits
+      tags: [Organizations]
+      summary: Replace an organization's own limits
+      description: |
+        Operator admins and `metering` API keys. The body replaces all of the
+        organization's own limits; a limit left out goes back to the server's default.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/OrganizationLimits" } } }
+      responses:
+        "200": { description: The organization with its new limits, content: { application/json: { schema: { $ref: "#/components/schemas/Organization" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/organizations/{organizationId}/usage:
+    parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getOrganizationUsage
+      tags: [Organizations]
+      summary: What an organization's runs used
+      description: |
+        Operator admins, `metering` API keys, and signed-in admins of the organization.
+        Runs count when they finish. Without Postgres, only the latest 100,000 runs on
+        the server are counted.
+      parameters:
+        - { name: since, in: query, schema: { type: string, format: date-time }, description: Defaults to the start of the current limit period }
+        - { name: until, in: query, schema: { type: string, format: date-time }, description: Defaults to the end of the current limit period }
+      responses:
+        "200":
+          description: Usage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  organizationId: { type: string }
+                  since: { type: string, format: date-time }
+                  until: { type: string, format: date-time }
+                  usage:
+                    type: object
+                    properties:
+                      builtIn: { $ref: "#/components/schemas/UsageTotals" }
+                      connected: { $ref: "#/components/schemas/UsageTotals" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/organizations/{organizationId}/account-token:
+    parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: createAccountToken
+      tags: [Organizations]
+      summary: A token that opens the operator's account page
+      description: |
+        Signed-in admins of the organization, when the server has `YAAF_ACCOUNT_URL`.
+        The token is an HS256 JWT that expires after 2 minutes.
+      responses:
+        "200":
+          description: Send `token` to `url` as a form field
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string }
+                  token: { type: string }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/workspace:
     get:
       operationId: getWorkspace
@@ -586,6 +684,7 @@ paths:
                   isOrgAdmin: { type: boolean, description: The caller administers the selected workspace's organization }
                   invitations: { type: array, items: { $ref: "#/components/schemas/Invitation" } }
                   orgId: { type: string }
+                  accountPage: { type: string, description: Name of the operator's account page if the caller may open it for this organization }
                   workspace: { $ref: "#/components/schemas/Workspace" }
                   sso:
                     type: object
@@ -749,12 +848,44 @@ components:
         Retry-After: { schema: { type: integer } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
+    Organization:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        primaryWorkspaceId: { type: string }
+        createdAt: { type: string, format: date-time }
+        limits: { $ref: "#/components/schemas/OrganizationLimits" }
+        effectiveLimits: { $ref: "#/components/schemas/OrganizationLimits" }
+        workspaces: { type: integer }
+        members: { type: integer, description: "People, each counted once, invited ones included" }
+    OrganizationLimits:
+      type: object
+      description: "-1 is unlimited. A limit left out has the server's default."
+      additionalProperties: false
+      properties:
+        maxWorkspaces: { type: integer, minimum: -1 }
+        maxMembers: { type: integer, minimum: -1 }
+        maxClusters: { type: integer, minimum: -1, description: Clusters the organization can connect }
+        maxConcurrentTurns: { type: integer, minimum: -1, description: "Turns all of its workspaces run at once on the built-in cluster. 0 is not allowed." }
+        monthlyClusterRuns: { type: integer, minimum: -1, description: Runs a month on clusters it connected }
+        monthlyBuiltInMinutes: { type: integer, minimum: -1, description: "Run time a month on the built-in cluster, without time spent waiting for approvals" }
+        periodAnchor: { type: string, format: date-time, description: "The monthly limits start over each month at this day and time. Defaults to the first of the month, UTC." }
+    UsageTotals:
+      type: object
+      properties:
+        runs: { type: integer }
+        activeMs: { type: integer, description: Run time without time spent waiting for approvals }
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        estimatedCostUsd: { type: number }
     Error:
       type: object
       properties: { error: { type: string } }
     Role:
       type: string
-      enum: [viewer, developer, admin]
+      enum: [viewer, developer, admin, metering]
+      description: "`metering` is only for API keys of the operator's workspace"
     Invitation:
       type: object
       properties:

@@ -29,6 +29,10 @@ type PendingApproval struct {
 // Broker provides thread-scoped live event fan-out (in-process or multi-replica via Redis RESP2)
 // and interactive HITL tool approval coordination.
 type Broker struct {
+	// OnApprovalWait, if set before use, hears when a run on this instance starts and
+	// stops waiting for an approval.
+	OnApprovalWait func(runID string, waiting bool)
+
 	mu          sync.RWMutex
 	subs        map[string]map[chan protocol.CanonicalEvent]struct{}
 	approvals   map[string]*PendingApproval // key: runID + "|" + callID
@@ -255,6 +259,10 @@ func (b *Broker) RequestApproval(ctx context.Context, runID, callID, toolName st
 func (b *Broker) RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (bool, string, map[string]any, error) {
 	k := approvalKey(runID, callID)
 	pa := b.ensureApprovalSlot(runID, callID, toolName, args)
+	if b.OnApprovalWait != nil {
+		b.OnApprovalWait(runID, true)
+		defer b.OnApprovalWait(runID, false)
+	}
 
 	defer func() {
 		b.mu.Lock()

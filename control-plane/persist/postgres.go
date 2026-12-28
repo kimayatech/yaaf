@@ -119,9 +119,9 @@ func (p *Postgres) AppendUsage(u enterprise.UsageRecord) error {
 		cluster = "local"
 	}
 	_, err := p.DB.Exec(`INSERT INTO usage_metering
-		(run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		u.RunID, tenant, u.AgentID, u.Harness, u.Model, cluster, u.InputTokens, u.OutputTokens, u.DurationMs, u.EstimatedCostUSD, u.Timestamp)
+		(run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at, org_id, idle_ms)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		u.RunID, tenant, u.AgentID, u.Harness, u.Model, cluster, u.InputTokens, u.OutputTokens, u.DurationMs, u.EstimatedCostUSD, u.Timestamp, u.OrgID, u.IdleMs)
 	return err
 }
 
@@ -134,6 +134,35 @@ func (p *Postgres) CostSince(tenant string, since time.Time) (float64, error) {
 	err := p.DB.QueryRow(`SELECT COALESCE(SUM(estimated_cost_usd), 0) FROM usage_metering WHERE tenant_id = $1 AND created_at >= $2`,
 		tenant, since).Scan(&sum)
 	return sum, err
+}
+
+// OrgUsage totals an organization's usage from since up to until across every replica.
+func (p *Postgres) OrgUsage(orgID string, tenants []string, since, until time.Time) (enterprise.OrgUsage, error) {
+	var out enterprise.OrgUsage
+	if tenants == nil {
+		tenants = []string{}
+	}
+	rows, err := p.DB.Query(`SELECT cluster_id = 'local', COUNT(*), SUM(duration_ms - idle_ms), SUM(input_tokens), SUM(output_tokens), SUM(estimated_cost_usd)
+		FROM usage_metering
+		WHERE created_at >= $1 AND created_at < $2 AND ((org_id <> '' AND org_id = $3) OR (org_id = '' AND tenant_id = ANY($4)))
+		GROUP BY 1`, since, until, orgID, tenants)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var builtIn bool
+		var t enterprise.UsageTotals
+		if err := rows.Scan(&builtIn, &t.Runs, &t.ActiveMs, &t.InputTokens, &t.OutputTokens, &t.EstimatedCostUSD); err != nil {
+			return out, err
+		}
+		if builtIn {
+			out.BuiltIn = t
+		} else {
+			out.Connected = t
+		}
+	}
+	return out, rows.Err()
 }
 
 // LoadAudit returns the newest limit entries at or after since, oldest first.
@@ -164,7 +193,7 @@ func (p *Postgres) LoadAudit(since time.Time, limit int) ([]enterprise.AuditEntr
 
 // LoadUsage returns the newest limit records at or after since, oldest first.
 func (p *Postgres) LoadUsage(since time.Time, limit int) ([]enterprise.UsageRecord, error) {
-	rows, err := p.DB.Query(`SELECT run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at
+	rows, err := p.DB.Query(`SELECT run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at, org_id, idle_ms
 		FROM (SELECT * FROM usage_metering WHERE created_at >= $1 ORDER BY created_at DESC LIMIT $2) recent
 		ORDER BY created_at ASC`, since, limit)
 	if err != nil {
@@ -175,7 +204,7 @@ func (p *Postgres) LoadUsage(since time.Time, limit int) ([]enterprise.UsageReco
 	for rows.Next() {
 		var u enterprise.UsageRecord
 		if err := rows.Scan(&u.RunID, &u.TenantID, &u.AgentID, &u.Harness, &u.Model, &u.ClusterID,
-			&u.InputTokens, &u.OutputTokens, &u.DurationMs, &u.EstimatedCostUSD, &u.Timestamp); err != nil {
+			&u.InputTokens, &u.OutputTokens, &u.DurationMs, &u.EstimatedCostUSD, &u.Timestamp, &u.OrgID, &u.IdleMs); err != nil {
 			return nil, err
 		}
 		u.Timestamp = u.Timestamp.UTC()
