@@ -190,6 +190,17 @@ OTEL_SERVICE_NAME=yaaf-controlplane                           # optional
 
 Each trace has an `invoke_agent <agent name>` span with the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` for the thread, `gen_ai.usage.input_tokens` and `output_tokens`), plus `yaaf.run.id`, `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id`, `yaaf.end_user.id` and `yaaf.cost_usd`. It has an `execute_tool <name>` child span per tool call and an `approval <tool>` child span for each wait on a person. Trace ids derive from run ids, so a trace can be found from Studio's run id. Prompts, tool arguments and outputs are never exported; set `YAAF_OTEL_REDACT=1` to also leave out end-user ids and error text.
 
+## Studio analytics
+
+Studio sends no usage data by default. To send it to your own [PostHog](https://posthog.com) project, set both of these on the control plane:
+
+```bash
+YAAF_STUDIO_POSTHOG_KEY=phc_...                    # the project token
+YAAF_STUDIO_POSTHOG_HOST=https://us.i.posthog.com  # or your region's API host
+```
+
+Studio then reports page views, clicks and page speed, and stores a PostHog cookie in the browser. IDs and search parameters are removed from page addresses, and the text and attributes of what people click are left out. Sessions aren't recorded. People who sign in with SSO are told apart by a SHA-256 hash of their email address.
+
 ## Spend controls
 
 - **Monthly budget:** `PUT /v1/workspace` with `{"monthlyBudgetUsd": 500}` stops new runs once the month's estimated model spend (UTC calendar month) reaches it. API calls get a 402 and Slack/Teams users get a message. A budget on the operator workspace applies to each tenant separately (it is not a shared pool); set one tenant's own budget with `X-Yaaf-Workspace: <tenant>`. Sending `0` removes a budget, and a tenant without its own falls back to the operator's. Failed runs count too; models yaaf has no price for count as $0, so set budgets only where list prices are known.

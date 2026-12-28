@@ -13,6 +13,7 @@ import { ShortcutsDialog } from "./ShortcutsDialog";
 import { InvitationBanner } from "./InvitationBanner";
 import { NewAgentProvider } from "./NewAgentDialog";
 import { ALL_NAV_ITEMS } from "./nav";
+import { identifyUser } from "../lib/analytics";
 import { friendlyError } from "../lib/errors";
 import { ErrorDetails } from "../components/app/ErrorState";
 
@@ -26,6 +27,10 @@ function isTypingTarget(t: EventTarget | null): boolean {
 /** Loads the signed-in principal, then renders the console chrome around the active route. */
 export const AppShell: React.FC = () => {
   const me = useMe();
+  const user = me.data;
+  useEffect(() => {
+    if (user) void identifyUser(user);
+  }, [user]);
   // 401s (from this or any other query) are handled globally in main.tsx: the cached principal is
   // removed and the router goes to /signin. Here we only avoid flashing the console meanwhile.
   const unauthenticated = me.error instanceof YaafApiError && me.error.status === 401;

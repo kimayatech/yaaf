@@ -15,7 +15,8 @@
   "dependencies": {
     "@fontsource-variable/instrument-sans": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "astro": "^7.5.3"
+    "astro": "^7.5.3",
+    "posthog-js": "^1.467.13"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",

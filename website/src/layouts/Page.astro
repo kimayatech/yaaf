@@ -1,5 +1,6 @@
 ---
 import "../styles/site.css";
+import Analytics from "../components/Analytics.astro";
 import Logo from "../components/Logo.astro";
 import { APP, REPO, docs, href } from "../lib/site";
 interface Props { title: string; description: string }
@@ -31,6 +32,7 @@ const here = Astro.url.pathname.replace(/\/$/, "");
     {canonical && <meta property="og:url" content={canonical} />}
     {card && <meta property="og:image" content={card} />}
     {card && <meta name="twitter:card" content="summary_large_image" />}
+    <Analytics />
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>

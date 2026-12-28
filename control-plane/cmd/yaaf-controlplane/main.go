@@ -33,6 +33,19 @@ import (
 	"github.com/kimayatech/yaaf/runtime/workspace"
 )
 
+// studioConfig turns on PostHog analytics in Studio when both of its settings are there.
+func studioConfig() server.StudioConfig {
+	key, host := os.Getenv("YAAF_STUDIO_POSTHOG_KEY"), os.Getenv("YAAF_STUDIO_POSTHOG_HOST")
+	if key == "" && host == "" {
+		return server.StudioConfig{}
+	}
+	if key == "" || host == "" {
+		log.Printf("WARNING: Studio analytics are off: set both YAAF_STUDIO_POSTHOG_KEY and YAAF_STUDIO_POSTHOG_HOST")
+		return server.StudioConfig{}
+	}
+	return server.StudioConfig{PostHog: &server.PostHogConfig{Key: key, Host: host}}
+}
+
 func main() {
 	addr := flag.String("addr", envOr("YAAF_ADDR", ":8080"), "Control plane HTTP listen address")
 	dataDir := flag.String("data-dir", envOr("YAAF_DATA_DIR", ".yaaf"), "Data directory for local state, workspaces, and snapshots")
@@ -277,7 +290,7 @@ func main() {
 	}
 	var handler http.Handler = srv.Handler()
 	if *studioDir != "" {
-		handler = server.WithStudio(handler, *studioDir)
+		handler = server.WithStudio(handler, *studioDir, studioConfig())
 	}
 
 	httpSrv := &http.Server{
