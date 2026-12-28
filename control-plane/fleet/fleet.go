@@ -24,6 +24,7 @@ import (
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
+	"golang.org/x/mod/semver"
 )
 
 // ClusterInfo describes a connected or provisioned Data Plane cluster.
@@ -1026,9 +1027,9 @@ func reportedVersion(v string) string {
 }
 
 // upgradeTo returns the version c should move to, if it is a connected agent plane that
-// runs another version than this control plane.
+// runs an older version than this control plane, or one that doesn't say.
 func upgradeTo(c ClusterInfo) string {
-	if c.Mode != "byoc" || (c.Status != "online" && c.Status != "draining") || c.Version == version.Version {
+	if c.Mode != "byoc" || (c.Status != "online" && c.Status != "draining") || semver.Compare("v"+c.Version, "v"+version.Version) >= 0 {
 		return ""
 	}
 	return version.Version

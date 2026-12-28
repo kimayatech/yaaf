@@ -423,6 +423,9 @@ func (m *Manager) DeployCluster(
 	if req.Namespace == "" {
 		req.Namespace = "yaaf"
 	}
+	if len(req.Namespace) > 63 || !namespacePattern.MatchString(req.Namespace) {
+		return ClusterInfo{}, DeploymentJob{}, "", fmt.Errorf("namespace %q is not a valid Kubernetes namespace (lower-case letters, digits and -)", req.Namespace)
+	}
 	req.ImageTag = strings.TrimSpace(req.ImageTag)
 	if req.ImageTag == "" {
 		req.ImageTag = version.Version
@@ -959,6 +962,9 @@ func buildInstallCommands(req DeployClusterRequest, clusterID, driver, _ string)
 	}
 	return map[string]string{"helm": helmCmd, "cli": cliCmd}
 }
+
+// namespacePattern is a DNS label, as Kubernetes requires.
+var namespacePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 

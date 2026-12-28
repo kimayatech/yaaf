@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,6 +93,9 @@ func runLogin(args []string) error {
 	if u, err := url.Parse(base); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return fmt.Errorf("%q is not a URL like %s", base, cloudURL)
 	}
+	if strings.HasPrefix(base, "http://") && !isLoopback(base) {
+		fmt.Fprintf(os.Stderr, "warning: %s is not encrypted, so others on the network can read the key\n", base)
+	}
 	fmt.Fprintf(os.Stderr, "Create an API key at %s/developers and paste it here: ", base)
 	key, err := readSecret(os.Stdin)
 	fmt.Fprintln(os.Stderr)
@@ -101,7 +105,7 @@ func runLogin(args []string) error {
 	if key == "" {
 		return errors.New("no API key given")
 	}
-	c := &apiClient{base: base, key: key, http: &http.Client{Timeout: 60 * time.Second}}
+	c := &apiClient{base: base, key: key, http: newHTTPClient(60 * time.Second)}
 	var me struct {
 		Workspace struct {
 			Name string `json:"name"`
@@ -119,6 +123,16 @@ func runLogin(args []string) error {
 		fmt.Fprintln(os.Stderr, "note: YAAF_URL or YAAF_API_KEY is set, and is used instead")
 	}
 	return nil
+}
+
+// isLoopback reports whether a URL points at this machine.
+func isLoopback(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Hostname() == "localhost" || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified()))
 }
 
 func runLogout([]string) error {

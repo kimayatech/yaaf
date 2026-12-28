@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -115,11 +116,11 @@ func TestClusterCreateAndUpgradeRunHelm(t *testing.T) {
 		return string(b)
 	}
 
-	if err := runCluster([]string{"create", "Prod, EU", "-namespace", "agents", "-apply"}); err != nil {
+	if err := runCluster([]string{"create", "Prod, EU", "-namespace", "agents", "-apply", "-control-plane-url", "https://yaaf.example.com", "-context", "prod"}); err != nil {
 		t.Fatal(err)
 	}
 	args := read("args")
-	if !strings.Contains(args, "upgrade --install yaaf-dataplane-cls-1 oci://ghcr.io/kimayatech/charts/yaaf-dataplane --version 9.9.9 --namespace agents") {
+	if !strings.Contains(args, "upgrade --install yaaf-dataplane-cls-1 oci://ghcr.io/kimayatech/charts/yaaf-dataplane --version 9.9.9 --namespace agents") || !strings.Contains(args, "--kube-context prod") {
 		t.Errorf("helm %s", args)
 	}
 	if strings.Contains(args, "tok-secret") {
@@ -129,10 +130,13 @@ func TestClusterCreateAndUpgradeRunHelm(t *testing.T) {
 		Cluster      struct{ Name, Driver string }
 		ControlPlane struct{ URL, ClusterToken string }
 	}
-	if err := json.Unmarshal([]byte(read("stdin")), &values); err != nil || values.Cluster.Name != "Prod, EU" || values.ControlPlane.ClusterToken != "tok-secret" || values.ControlPlane.URL != srv.URL {
+	if err := json.Unmarshal([]byte(read("stdin")), &values); err != nil || values.Cluster.Name != "Prod, EU" || values.ControlPlane.ClusterToken != "tok-secret" || values.ControlPlane.URL != "https://yaaf.example.com" {
 		t.Errorf("values %+v, %v", values, err)
 	}
 
+	if err := runCluster([]string{"create", "x", "-apply"}); err == nil || !strings.Contains(err.Error(), "-control-plane-url") {
+		t.Errorf("installed an agent plane that dials its own pod: %v", err)
+	}
 	if err := runCluster([]string{"upgrade", "cls-1", "-apply"}); err != nil {
 		t.Fatal(err)
 	}
@@ -141,5 +145,68 @@ func TestClusterCreateAndUpgradeRunHelm(t *testing.T) {
 	}
 	if err := withStdin(t, "n\n", func() error { return runCluster([]string{"delete", "cls-1"}) }); err == nil {
 		t.Error("deleted without a yes")
+	}
+}
+
+func TestKeyDoesNotFollowRedirects(t *testing.T) {
+	tempLogin(t)
+	leaked := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = true
+		io.WriteString(w, `{}`)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusMovedPermanently))
+	defer srv.Close()
+
+	login := withStdin(t, "key\n", func() error { return runLogin([]string{srv.URL}) })
+	t.Setenv("YAAF_URL", srv.URL)
+	t.Setenv("YAAF_API_KEY", "key")
+	for name, err := range map[string]error{
+		"login":  login,
+		"create": runCluster([]string{"create", "x", "-target", "docker"}),
+		"stream": newAPIClient().streamRun("t", "r", 0, io.Discard),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "redirects to "+other.URL) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if leaked {
+		t.Error("a request followed the redirect")
+	}
+}
+
+func TestPrintedCommandsQuoteOtherPeoplesText(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	words := []string{"a b", "x; touch y #", "it's", "$(id)", "", "plain-1.2"}
+	out, err := exec.Command("sh", "-c", "printf '%s\\n' "+shellLine(words...)).Output()
+	if err != nil || string(out) != strings.Join(words, "\n")+"\n" {
+		t.Errorf("sh read %q back as %q, %v", shellLine(words...), out, err)
+	}
+
+	tempLogin(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"clusters": []any{map[string]any{"id": "cls-1", "name": "\x1b]0;owned\x07Prod\u202e", "mode": "byoc", "namespace": "yaaf; touch y #"}}})
+	}))
+	defer srv.Close()
+	t.Setenv("YAAF_URL", srv.URL)
+	cl, err := newAPIClient().cluster("cls-1")
+	if err != nil || cl.Name != "]0;ownedProd" {
+		t.Errorf("name %q, %v", cl.Name, err)
+	}
+	stdout := os.Stdout
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = wr
+	err = runCluster([]string{"delete", "cls-1", "-yes"})
+	os.Stdout = stdout
+	wr.Close()
+	printed, _ := io.ReadAll(rd)
+	if err != nil || !strings.Contains(string(printed), "--namespace 'yaaf; touch y #'") {
+		t.Errorf("printed %q, %v", printed, err)
 	}
 }

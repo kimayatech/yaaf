@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/kimayatech/yaaf/control-plane/vault"
@@ -103,13 +104,14 @@ func TestTenantKubernetesDeployIsRefused(t *testing.T) {
 	}
 }
 
-func TestUpgradeToOnlyForOtherVersions(t *testing.T) {
+func TestUpgradeToOnlyForOlderVersions(t *testing.T) {
 	for _, c := range []struct {
 		info ClusterInfo
 		want string
 	}{
 		{ClusterInfo{Mode: "byoc", Status: "online", Version: version.Version}, ""},
 		{ClusterInfo{Mode: "byoc", Status: "online", Version: "0.0.1"}, version.Version},
+		{ClusterInfo{Mode: "byoc", Status: "online", Version: "999.0.0"}, ""},
 		{ClusterInfo{Mode: "byoc", Status: "online"}, version.Version}, // too old to say
 		{ClusterInfo{Mode: "byoc", Status: "provisioning"}, ""},
 		{ClusterInfo{Mode: "embedded", Status: "online"}, ""},
@@ -121,5 +123,14 @@ func TestUpgradeToOnlyForOtherVersions(t *testing.T) {
 	}
 	if v := reportedVersion("<script>"); v != "" {
 		t.Errorf("kept %q", v)
+	}
+}
+
+func TestDeployRefusesNamespacesKubernetesWould(t *testing.T) {
+	m := NewManager("", nil, nil, nil)
+	for _, ns := range []string{"yaaf; touch x #", "Yaaf", "-n", "a.b", strings.Repeat("a", 64)} {
+		if _, _, _, err := m.DeployCluster(DeployClusterRequest{Name: "k", Target: TargetKubernetes, Namespace: ns}, "x", nil); err == nil {
+			t.Errorf("accepted namespace %q", ns)
+		}
 	}
 }

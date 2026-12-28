@@ -45,7 +45,23 @@ func newAPIClient() *apiClient {
 	if key == "" && base == saved.URL {
 		key = saved.APIKey // never sent to another control plane
 	}
-	return &apiClient{base: base, key: key, http: &http.Client{Timeout: 60 * time.Second}}
+	return &apiClient{base: base, key: key, http: newHTTPClient(60 * time.Second)}
+}
+
+// redirectError is a control plane address that redirects.
+type redirectError struct{ from, to string }
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("%s redirects to %s; if you trust that address, use it instead (`yaaf login %s`, or YAAF_URL)", e.from, e.to, e.to)
+}
+
+// newHTTPClient returns a client that doesn't follow redirects. Go would send the API
+// key's header on to another host, and would turn a POST into a GET.
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		origin := func(u *url.URL) string { return u.Scheme + "://" + u.Host }
+		return &redirectError{from: origin(via[0].URL), to: origin(req.URL)}
+	}}
 }
 
 func (c *apiClient) newRequest(method, path string, body any) (*http.Request, error) {
@@ -76,6 +92,10 @@ func (c *apiClient) do(method, path string, body, out any) error {
 		return err
 	}
 	resp, err := c.http.Do(req)
+	var redirect *redirectError
+	if errors.As(err, &redirect) {
+		return redirect
+	}
 	if err != nil {
 		return fmt.Errorf("can't reach the control plane at %s (set YAAF_URL, or start one with `yaaf dev`): %w", c.base, err)
 	}
@@ -434,7 +454,7 @@ func (c *apiClient) streamRun(threadID, runID string, afterSeq int64, w io.Write
 		return err
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := newHTTPClient(0).Do(req)
 	if err != nil {
 		return err
 	}

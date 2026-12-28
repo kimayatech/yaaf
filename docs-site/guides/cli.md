@@ -108,7 +108,9 @@ Registers the cluster and installs its agent plane with Helm, in the current `ku
 | `-target` | `kubernetes` | `kubernetes`, `gke-gvisor` for sandboxed pods, or `docker` for a single host |
 | `-region` | The control plane's default | A label, shown in Studio |
 | `-namespace` | `yaaf` | Kubernetes namespace to install in |
+| `-control-plane-url` | The address in `YAAF_URL` or your login | Where the cluster reaches the control plane. A Kubernetes cluster can't use `127.0.0.1`. |
 | `-apply` | off | Run Helm now |
+| `-context` | The current one | `kubectl` context to install in, with `-apply` |
 
 ### yaaf cluster list and status
 
@@ -125,7 +127,7 @@ yaaf cluster status cls-... -wait
 yaaf cluster upgrade cls-... -apply
 ```
 
-Moves a Helm install to the control plane's version and keeps its settings. Without `-apply` it prints the command. It needs Helm 3.14 or later.
+Moves a Helm install to the control plane's version and keeps its settings. Without `-apply` it prints the command. It needs Helm 3.14 or later. `-context` picks another `kubectl` context, as in `create`.
 
 ### yaaf cluster delete
 
