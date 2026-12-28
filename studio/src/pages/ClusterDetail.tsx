@@ -229,6 +229,17 @@ export const ClusterDetailPage: React.FC = () => {
                       ],
                       ["Mode", clusterModeLabel(c.mode)],
                       ["Region", c.region],
+                      ...(c.version || c.upgradeTo
+                        ? [
+                            [
+                              "yaaf version",
+                              <span className="flex flex-wrap items-center gap-1.5" data-testid="cluster-version">
+                                <span className="font-mono text-xs">{c.version ?? "Not reported"}</span>
+                                {c.upgradeTo && <Badge tone="warning">Upgrade to {c.upgradeTo}</Badge>}
+                              </span>,
+                            ] as [string, React.ReactNode],
+                          ]
+                        : []),
                       ["Driver", <span className="font-mono text-xs">{c.driver}</span>],
                       ...(c.namespace ? [["Namespace", <span className="font-mono text-xs">{c.namespace}</span>] as [string, React.ReactNode]] : []),
                       ...(c.engine ? [["Engine", <span className="break-all font-mono text-xs">{c.engine}</span>] as [string, React.ReactNode]] : []),
@@ -244,6 +255,15 @@ export const ClusterDetailPage: React.FC = () => {
                       ["Connected", dateTime(c.connectedAt)],
                     ]}
                   />
+                  {c.upgradeTo && isAdmin && (
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-medium text-fg-secondary">Upgrade a Helm install</span>
+                      <span className="flex items-center gap-1.5 rounded-sm border border-line bg-canvas px-2.5 py-1.5">
+                        <code className="min-w-0 flex-1 truncate font-mono text-xs text-fg-secondary">yaaf cluster upgrade {c.id}</code>
+                        <CopyButton value={`yaaf cluster upgrade ${c.id}`} label="Copy upgrade command" />
+                      </span>
+                    </div>
+                  )}
                   <div className="flex flex-col gap-1.5">
                     <span className="text-xs font-medium text-fg-secondary">Harnesses</span>
                     <div className="flex flex-wrap gap-1.5">

@@ -85,7 +85,7 @@ yaaf promote agt_...               # points prod at the dev version
 yaaf logs agt_...                  # recent runs with status, tokens and cost
 ```
 
-It talks to `YAAF_URL` with `YAAF_API_KEY`. The default address is `http://127.0.0.1:8080`; for yaaf Cloud, set it to `https://app.yaaf.ai`.
+It talks to a local control plane by default. For another one, run `yaaf login <url>`, or `yaaf login` for yaaf Cloud.
 
 From backend code, use the API ([OpenAPI spec](openapi.yaml)), the TypeScript `YaafClient` in `@yaaf-ai/react`, or the [Python client](../clients/python). For work that should finish without a user watching, start a run with `POST /v1/agents/{id}/runs` and subscribe a [webhook](events.md#webhooks) to `run.completed` and `approval.required` instead of polling.
 

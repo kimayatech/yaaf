@@ -34,7 +34,9 @@ To change the version, edit `runtime/version/version.go`, `ui-kit/package.json`,
 
 Tag from `main` after CI is green, with the tag equal to `ui-kit/package.json`'s version (the workflow checks this before publishing anything): `git tag v0.3.0 && git push origin v0.3.0`. Tags with a suffix (`v0.3.0-rc.1`) are published as prereleases: a GitHub prerelease, no `latest` image tag, and npm dist-tag `next`.
 
-After the first release, make all seven packages public (`yaaf-controlplane`, `yaaf-dataplane`, and `yaaf-worker-claude`, `-openai`, `-pi`, `-python` and `-antigravity`) in **GitHub → Packages → Package settings**: packages created by Actions start private, so `docker pull` fails for everyone else until then.
+The release also publishes the agent plane chart to `oci://ghcr.io/kimayatech/charts/yaaf-dataplane` under the same version. The Helm command in Studio and `yaaf cluster` install that chart, so a control plane built from an unreleased version shows a command that doesn't work yet.
+
+After the first release, make all eight packages public (`charts/yaaf-dataplane`, `yaaf-controlplane`, `yaaf-dataplane`, and `yaaf-worker-claude`, `-openai`, `-pi`, `-python` and `-antigravity`) in **GitHub → Packages → Package settings**: packages created by Actions start private, so `docker pull` fails for everyone else until then.
 
 ## Live model tests
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kimayatech/yaaf/control-plane/vault"
+	"github.com/kimayatech/yaaf/runtime/version"
 )
 
 // A restarted control plane knows a cluster only by its stored token, which must be
@@ -99,5 +100,26 @@ func TestTenantKubernetesDeployIsRefused(t *testing.T) {
 	_, _, _, err := m.DeployCluster(DeployClusterRequest{Name: "k", Target: TargetKubernetes, Mode: DeployModeControlPlane, TenantID: "ws_a"}, "x", nil)
 	if !errors.Is(err, ErrOperatorOnly) {
 		t.Fatalf("got %v, want ErrOperatorOnly", err)
+	}
+}
+
+func TestUpgradeToOnlyForOtherVersions(t *testing.T) {
+	for _, c := range []struct {
+		info ClusterInfo
+		want string
+	}{
+		{ClusterInfo{Mode: "byoc", Status: "online", Version: version.Version}, ""},
+		{ClusterInfo{Mode: "byoc", Status: "online", Version: "0.0.1"}, version.Version},
+		{ClusterInfo{Mode: "byoc", Status: "online"}, version.Version}, // too old to say
+		{ClusterInfo{Mode: "byoc", Status: "provisioning"}, ""},
+		{ClusterInfo{Mode: "embedded", Status: "online"}, ""},
+		{ClusterInfo{Mode: "managed-cloud", Status: "online"}, ""},
+	} {
+		if got := upgradeTo(c.info); got != c.want {
+			t.Errorf("%+v: got %q, want %q", c.info, got, c.want)
+		}
+	}
+	if v := reportedVersion("<script>"); v != "" {
+		t.Errorf("kept %q", v)
 	}
 }

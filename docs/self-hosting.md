@@ -140,15 +140,19 @@ Turns run in Google's managed runtime. Add it in Studio next to the built-in clu
 ## BYOC clusters
 
 1. In Studio, **Fleet → Deploy cluster** creates the cluster and shows a scoped join token **once**.
-2. On the target network: `export YAAF_CLUSTER_TOKEN=<token>` and run one of the install commands Studio shows: Helm for a Kubernetes cluster, Docker for a single host, or the `yaaf-dataplane` binary. Run the Helm command from a checkout of this repository. For a Kubernetes cluster, operators can also give Studio a kubeconfig, and the control plane runs Helm for them.
+2. On the target network: `export YAAF_CLUSTER_TOKEN=<token>` and run one of the install commands Studio shows: Helm for a Kubernetes cluster, Docker for a single host, or the `yaaf-dataplane` binary. For a Kubernetes cluster, operators can also give Studio a kubeconfig, and the control plane runs Helm for them.
 3. Give the agent plane its model provider keys. It doesn't receive the control plane's: turns use the keys in its own environment. It reports which providers have a key (names only, never the keys), and Studio shows that on the cluster's page.
 4. Point an agent at it with `runtime.clusterId`. To start every agent created in Studio there, make it the default cluster under **Settings** or in the *Get started* card. Existing agents, and agents created with the API or CLI, keep the cluster in their own spec.
 
 The control plane URL has to be reachable from the target network. Studio uses the address you opened it at, so `localhost` only works for an agent plane on the same machine.
 
+From a terminal, [`yaaf cluster create`](../docs-site/guides/cli.md#clusters) does steps 1 and 2 for Kubernetes and Docker.
+
+Keep agent planes on the control plane's version. Studio and `yaaf cluster status` show the version each one runs, and `yaaf cluster upgrade` moves a Helm install to the right one.
+
 ### The agent plane chart
 
-`deploy/helm/yaaf-dataplane` installs one agent plane, and no control plane. Each release is named after its cluster ID, so several can share a namespace. With the `gke-gvisor` driver (or `kubernetes`, for clusters without gVisor) it also creates a sandbox namespace, `yaaf-sandboxes-<cluster id>`, where the agent plane may manage pods, and a `NetworkPolicy` that limits sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
+`deploy/helm/yaaf-dataplane` is published with each release as `oci://ghcr.io/kimayatech/charts/yaaf-dataplane`. It installs one agent plane, and no control plane. Each release is named after its cluster ID, so several can share a namespace. With the `gke-gvisor` driver (or `kubernetes`, for clusters without gVisor) it also creates a sandbox namespace, `yaaf-sandboxes-<cluster id>`, where the agent plane may manage pods, and a `NetworkPolicy` that limits sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
 
 Provider keys come from an optional Secret in the release namespace, `yaaf-provider-keys` by default (`providerKeysSecret`):
 

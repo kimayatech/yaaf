@@ -23,6 +23,7 @@ import (
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/dataplane"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -134,6 +135,7 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("name", c.cfg.ClusterName)
 	q.Set("region", c.cfg.Region)
 	q.Set("driver", c.dp.DriverName())
+	q.Set("version", version.Version)
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.
 		q.Set("providers", strings.Join(ps, ","))

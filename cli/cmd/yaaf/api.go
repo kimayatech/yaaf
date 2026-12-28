@@ -18,8 +18,8 @@ import (
 	"github.com/kimayatech/yaaf/spec"
 )
 
-// apiClient talks to a control plane named by YAAF_URL (default
-// http://127.0.0.1:8080) with the API key in YAAF_API_KEY, if any.
+// apiClient talks to the control plane in YAAF_URL with the key in YAAF_API_KEY,
+// else to the one saved by `yaaf login`, else to http://127.0.0.1:8080.
 type apiClient struct {
 	base string
 	key  string
@@ -34,11 +34,18 @@ type apiError struct {
 func (e *apiError) Error() string { return fmt.Sprintf("%d: %s", e.Status, e.Message) }
 
 func newAPIClient() *apiClient {
-	base := strings.TrimRight(os.Getenv("YAAF_URL"), "/")
+	base, key := strings.TrimRight(os.Getenv("YAAF_URL"), "/"), os.Getenv("YAAF_API_KEY")
+	saved := readLogin()
+	if base == "" {
+		base = saved.URL
+	}
 	if base == "" {
 		base = "http://127.0.0.1:8080"
 	}
-	return &apiClient{base: base, key: os.Getenv("YAAF_API_KEY"), http: &http.Client{Timeout: 60 * time.Second}}
+	if key == "" && base == saved.URL {
+		key = saved.APIKey // never sent to another control plane
+	}
+	return &apiClient{base: base, key: key, http: &http.Client{Timeout: 60 * time.Second}}
 }
 
 func (c *apiClient) newRequest(method, path string, body any) (*http.Request, error) {
@@ -83,7 +90,7 @@ func (c *apiClient) do(method, path string, body, out any) error {
 			e.Error = strings.TrimSpace(string(raw))
 		}
 		if resp.StatusCode == http.StatusUnauthorized && c.key == "" {
-			e.Error += " (set YAAF_API_KEY)"
+			e.Error += " (run `yaaf login`, or set YAAF_API_KEY)"
 		}
 		return &apiError{Status: resp.StatusCode, Message: e.Error}
 	}
