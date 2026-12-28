@@ -531,6 +531,10 @@ export interface ClusterInfo {
   harnesses: string[];
   /** Model providers this cluster has keys for. Absent when the cluster doesn't report them. */
   providers?: string[];
+  /** The yaaf version a connected agent plane reports. */
+  version?: string;
+  /** The control plane's version, when a connected agent plane runs another one. */
+  upgradeTo?: string;
   status: "online" | "offline" | "provisioning" | "draining" | "error";
   draining?: boolean;
   namespace?: string;

@@ -22,6 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/kimayatech/yaaf/runtime/helmchart"
 	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -324,12 +325,7 @@ func (m *Manager) SetKubeExecutor(execFn KubeDeployExecutor) {
 // helmReleaseName names a cluster's Helm release. Helm allows 53 characters and
 // cluster IDs can have 48, so long IDs are shortened with a hash to stay unique.
 func helmReleaseName(clusterID string) string {
-	name := "yaaf-dataplane-" + clusterID
-	if len(name) <= 53 {
-		return name
-	}
-	sum := sha256.Sum256([]byte(clusterID))
-	return strings.TrimRight(name[:44], "-") + "-" + hex.EncodeToString(sum[:4])
+	return helmchart.ReleaseName(clusterID)
 }
 
 // isLoopbackURL reports whether raw points at the machine it is used on.
@@ -426,6 +422,9 @@ func (m *Manager) DeployCluster(
 	}
 	if req.Namespace == "" {
 		req.Namespace = "yaaf"
+	}
+	if len(req.Namespace) > 63 || !namespacePattern.MatchString(req.Namespace) {
+		return ClusterInfo{}, DeploymentJob{}, "", fmt.Errorf("namespace %q is not a valid Kubernetes namespace (lower-case letters, digits and -)", req.Namespace)
 	}
 	req.ImageTag = strings.TrimSpace(req.ImageTag)
 	if req.ImageTag == "" {
@@ -937,8 +936,8 @@ func buildInstallCommands(req DeployClusterRequest, clusterID, driver, _ string)
 		imageTag = version.Version
 	}
 	helmCmd := fmt.Sprintf(
-		"helm upgrade --install %s ./deploy/helm/yaaf-dataplane \\\n  --namespace %s --create-namespace \\\n  --set-string cluster.id=%s \\\n  --set-string cluster.name=%s \\\n  --set-string cluster.region=%s \\\n  --set-string cluster.driver=%s \\\n  --set-string controlPlane.url=%s \\\n  --set-string controlPlane.clusterToken=%s \\\n  --set-string image.tag=%s",
-		q(helmReleaseName(clusterID)), q(req.Namespace), q(clusterID), q(helmEscape(req.Name)), q(helmEscape(req.Region)), q(driver), q(helmEscape(req.ControlPlaneURL)), tok, q(imageTag),
+		"helm upgrade --install %s %s --version %s \\\n  --namespace %s --create-namespace \\\n  --set-string cluster.id=%s \\\n  --set-string cluster.name=%s \\\n  --set-string cluster.region=%s \\\n  --set-string cluster.driver=%s \\\n  --set-string controlPlane.url=%s \\\n  --set-string controlPlane.clusterToken=%s \\\n  --set-string image.tag=%s",
+		q(helmReleaseName(clusterID)), helmchart.Ref, version.Version, q(req.Namespace), q(clusterID), q(helmEscape(req.Name)), q(helmEscape(req.Region)), q(driver), q(helmEscape(req.ControlPlaneURL)), tok, q(imageTag),
 	)
 	if runtimeClass != "" {
 		helmCmd += fmt.Sprintf(" \\\n  --set-string sandbox.runtimeClassName=%s", q(helmEscape(runtimeClass)))
@@ -963,6 +962,9 @@ func buildInstallCommands(req DeployClusterRequest, clusterID, driver, _ string)
 	}
 	return map[string]string{"helm": helmCmd, "cli": cliCmd}
 }
+
+// namespacePattern is a DNS label, as Kubernetes requires.
+var namespacePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 

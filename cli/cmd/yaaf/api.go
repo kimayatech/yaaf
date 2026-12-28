@@ -18,8 +18,8 @@ import (
 	"github.com/kimayatech/yaaf/spec"
 )
 
-// apiClient talks to a control plane named by YAAF_URL (default
-// http://127.0.0.1:8080) with the API key in YAAF_API_KEY, if any.
+// apiClient talks to the control plane in YAAF_URL with the key in YAAF_API_KEY,
+// else to the one saved by `yaaf login`, else to http://127.0.0.1:8080.
 type apiClient struct {
 	base string
 	key  string
@@ -34,11 +34,34 @@ type apiError struct {
 func (e *apiError) Error() string { return fmt.Sprintf("%d: %s", e.Status, e.Message) }
 
 func newAPIClient() *apiClient {
-	base := strings.TrimRight(os.Getenv("YAAF_URL"), "/")
+	base, key := strings.TrimRight(os.Getenv("YAAF_URL"), "/"), os.Getenv("YAAF_API_KEY")
+	saved := readLogin()
+	if base == "" {
+		base = saved.URL
+	}
 	if base == "" {
 		base = "http://127.0.0.1:8080"
 	}
-	return &apiClient{base: base, key: os.Getenv("YAAF_API_KEY"), http: &http.Client{Timeout: 60 * time.Second}}
+	if key == "" && base == saved.URL {
+		key = saved.APIKey // never sent to another control plane
+	}
+	return &apiClient{base: base, key: key, http: newHTTPClient(60 * time.Second)}
+}
+
+// redirectError is a control plane address that redirects.
+type redirectError struct{ from, to string }
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("%s redirects to %s; if you trust that address, use it instead (`yaaf login %s`, or YAAF_URL)", e.from, e.to, e.to)
+}
+
+// newHTTPClient returns a client that doesn't follow redirects. Go would send the API
+// key's header on to another host, and would turn a POST into a GET.
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		origin := func(u *url.URL) string { return u.Scheme + "://" + u.Host }
+		return &redirectError{from: origin(via[0].URL), to: origin(req.URL)}
+	}}
 }
 
 func (c *apiClient) newRequest(method, path string, body any) (*http.Request, error) {
@@ -69,6 +92,10 @@ func (c *apiClient) do(method, path string, body, out any) error {
 		return err
 	}
 	resp, err := c.http.Do(req)
+	var redirect *redirectError
+	if errors.As(err, &redirect) {
+		return redirect
+	}
 	if err != nil {
 		return fmt.Errorf("can't reach the control plane at %s (set YAAF_URL, or start one with `yaaf dev`): %w", c.base, err)
 	}
@@ -83,7 +110,7 @@ func (c *apiClient) do(method, path string, body, out any) error {
 			e.Error = strings.TrimSpace(string(raw))
 		}
 		if resp.StatusCode == http.StatusUnauthorized && c.key == "" {
-			e.Error += " (set YAAF_API_KEY)"
+			e.Error += " (run `yaaf login`, or set YAAF_API_KEY)"
 		}
 		return &apiError{Status: resp.StatusCode, Message: e.Error}
 	}
@@ -427,7 +454,7 @@ func (c *apiClient) streamRun(threadID, runID string, afterSeq int64, w io.Write
 		return err
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := newHTTPClient(0).Do(req)
 	if err != nil {
 		return err
 	}

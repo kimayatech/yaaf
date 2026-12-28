@@ -4,10 +4,19 @@ The `yaaf` command runs yaaf locally and manages agents on any control plane. Do
 
 ## Connect to a control plane
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `YAAF_URL` | `http://127.0.0.1:8080` | The control plane to talk to |
-| `YAAF_API_KEY` | none | An API key, needed when authentication is on |
+```bash
+yaaf login                            # yaaf Cloud
+yaaf login https://yaaf.example.com   # your own control plane
+```
+
+It asks for an API key, which an admin creates in Studio under **Developers → API keys**, checks it and saves it in your user configuration folder. `yaaf logout` removes it. Without a login, the CLI talks to `http://127.0.0.1:8080`.
+
+In CI, set variables instead. They win over a saved login:
+
+| Variable | Purpose |
+| --- | --- |
+| `YAAF_URL` | The control plane to talk to |
+| `YAAF_API_KEY` | An API key. A saved key is only sent to the control plane it was saved for. |
 
 ## Local commands
 
@@ -81,3 +90,49 @@ Runs an [eval](evals.md) and exits with an error if a target does badly.
 | `-min-pass` | `1.0` | Lowest acceptable pass rate, from 0 to 1 |
 | `-name` | none | A name for the eval |
 | `-timeout` | `30m` | How long to wait |
+
+## Clusters
+
+A [cluster](../../docs/self-hosting.md#byoc-clusters) runs agents in your own cloud. These commands need an admin's API key.
+
+### yaaf cluster create
+
+```bash
+yaaf cluster create prod-eu -region eu-west-1 -apply
+```
+
+Registers the cluster and installs its agent plane with Helm, in the current `kubectl` context. Without `-apply` it prints the commands for you to run. It then shows how to give the cluster a model key, which stays there.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-target` | `kubernetes` | `kubernetes`, `gke-gvisor` for sandboxed pods, or `docker` for a single host |
+| `-region` | The control plane's default | A label, shown in Studio |
+| `-namespace` | `yaaf` | Kubernetes namespace to install in |
+| `-control-plane-url` | The address in `YAAF_URL` or your login | Where the cluster reaches the control plane. A Kubernetes cluster can't use `127.0.0.1`. |
+| `-apply` | off | Run Helm now |
+| `-context` | The current one | `kubectl` context to install in, with `-apply` |
+
+### yaaf cluster list and status
+
+```bash
+yaaf cluster list
+yaaf cluster status cls-... -wait
+```
+
+`status` shows whether the cluster is connected, its version and which model providers it has keys for. `-wait` waits up to five minutes for it to connect.
+
+### yaaf cluster upgrade
+
+```bash
+yaaf cluster upgrade cls-... -apply
+```
+
+Moves a Helm install to the control plane's version and keeps its settings. Without `-apply` it prints the command. It needs Helm 3.14 or later. `-context` picks another `kubectl` context, as in `create`.
+
+### yaaf cluster delete
+
+```bash
+yaaf cluster delete cls-...
+```
+
+Disconnects the cluster, revokes its token and prints the command that uninstalls it. `-yes` skips the question.
