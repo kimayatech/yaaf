@@ -10,6 +10,7 @@ import type {
   ModelProviderID,
   Role,
   RunRecord,
+  OrgSSOConfig,
   SSOConfig,
   ToolPolicyRule,
   Workspace,
@@ -343,6 +344,42 @@ export function useUpdateSSO() {
   });
 }
 
+export const useOrgSSO = (orgId: string) => useQuery({ queryKey: ["sso", orgId], queryFn: () => client.getOrgSSO(orgId) });
+
+/** Runs a change to an organization's single sign-on, then reloads what depends on it. */
+export function useOrgSSOChange(orgId: string) {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (
+      a:
+        | { do: "save"; config: Partial<OrgSSOConfig> }
+        | { do: "add-domain" | "verify-domain" | "remove-domain"; domain: string },
+    ) => {
+      switch (a.do) {
+        case "save":
+          return client.updateOrgSSO(orgId, a.config);
+        case "add-domain":
+          return client.addOrgDomain(orgId, a.domain);
+        case "verify-domain":
+          return client.verifyOrgDomain(orgId, a.domain);
+        case "remove-domain":
+          return client.removeOrgDomain(orgId, a.domain);
+      }
+    },
+    onSuccess: () => inv(["sso"], ["me"], ["audit"]),
+  });
+}
+
+export function useCreateOrgSCIMToken(orgId: string) {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: () => client.createOrgSCIMToken(orgId), onSuccess: () => inv(["sso"], ["audit"]) });
+}
+
+export function useRevokeOrgSCIMToken(orgId: string) {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: () => client.revokeOrgSCIMToken(orgId), onSuccess: () => inv(["sso"], ["audit"]) });
+}
+
 export function useDisconnectProvider() {
   const inv = useInvalidate();
   return useMutation({
@@ -369,6 +406,7 @@ export function useConfigureChannel() {
             channel: "teams";
             appId: string;
             appPassword?: string;
+            tenantId?: string;
             openIdMetadataUrl?: string;
             requireRs256?: boolean;
             defaultAgentId: string;
@@ -382,6 +420,14 @@ export function useConfigureChannel() {
       return client.configureTeams(cfg);
     },
     onSuccess: () => inv(["channels"]),
+  });
+}
+
+export function useDisconnectChannel() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (channel: "slack" | "teams") => client.disconnectChannel(channel),
+    onSuccess: () => inv(["channels"], ["audit"]),
   });
 }
 

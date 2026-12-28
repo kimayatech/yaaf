@@ -97,9 +97,13 @@ export const MembersPage: React.FC = () => {
         id: "status",
         header: "Status",
         accessorKey: "status",
-        cell: ({ getValue }) => (getValue<string>() === "active" ? <Badge tone="success" dot>Active</Badge> : <Badge tone="warning" dot>Invited</Badge>),
+        cell: ({ getValue }) => {
+          const s = getValue<string>();
+          if (s === "active") return <Badge tone="success" dot>Active</Badge>;
+          return s === "suspended" ? <Badge tone="danger" dot>Suspended</Badge> : <Badge tone="warning" dot>Invited</Badge>;
+        },
       },
-      { id: "source", header: "Source", accessorKey: "source", cell: ({ getValue }) => <span className="text-xs text-fg-secondary">{getValue<string>() === "sso" ? "SSO" : "Invite"}</span> },
+      { id: "source", header: "Source", accessorKey: "source", cell: ({ getValue }) => <span className="text-xs text-fg-secondary">{({ sso: "SSO", scim: "SCIM", signup: "Signup" } as Record<string, string>)[getValue<string>()] ?? "Invite"}</span> },
       {
         id: "last",
         header: "Last active",
