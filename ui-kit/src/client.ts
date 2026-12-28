@@ -235,7 +235,7 @@ export interface RunRecord {
   updatedAt: string;
 }
 
-export type Role = "admin" | "developer" | "viewer";
+export type Role = "admin" | "developer" | "viewer" | "metering";
 
 export interface Principal {
   tenantId: string;

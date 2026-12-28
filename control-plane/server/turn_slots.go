@@ -144,13 +144,13 @@ func (s *Server) allowTurn(w http.ResponseWriter, sp spec.AgentSpec) bool {
 		return true
 	}
 	w.Header().Set("Retry-After", "30")
-	writeErr(w, http.StatusTooManyRequests, "this workspace has too many turns waiting on the shared cluster; retry when some have finished, or connect your own cluster under Fleet")
+	writeErr(w, http.StatusTooManyRequests, "too many turns are already waiting on the shared cluster; retry when some have finished, or connect your own cluster under Fleet")
 	return false
 }
 
 func (s *Server) channelTurnError(sp spec.AgentSpec) error {
 	if s.turnQueueFull(sp) {
-		return fmt.Errorf("%w: too many turns waiting in this workspace", channels.ErrRateLimited)
+		return fmt.Errorf("%w: too many turns waiting", channels.ErrRateLimited)
 	}
 	return nil
 }

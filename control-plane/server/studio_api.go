@@ -842,9 +842,9 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	role := enterprise.Role(q.Get("role"))
 	switch role {
-	case "", enterprise.RoleAdmin, enterprise.RoleDeveloper, enterprise.RoleViewer:
+	case "", enterprise.RoleAdmin, enterprise.RoleDeveloper, enterprise.RoleViewer, enterprise.RoleMetering:
 	default:
-		writeErr(w, http.StatusBadRequest, "role must be admin, developer or viewer")
+		writeErr(w, http.StatusBadRequest, "role must be admin, developer, viewer or metering")
 		return
 	}
 	csvOut := q.Get("format") == "csv"

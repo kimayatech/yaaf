@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -182,6 +183,92 @@ func TestLaunchedRunHonoursUsageLimit(t *testing.T) {
 	run := e.launch(e.tenantAgent("agent_over", p.home))
 	d.noStart(t, "the organization has no minutes")
 	e.waitStatus(run.ID, "failed")
+}
+
+// Runs that wait for a turn must not start once the others have used up the month.
+func TestQueuedTurnHonoursUsageLimit(t *testing.T) {
+	e, d := heldEnv(t)
+	openSignup(t, e, enterprise.SSOConfig{})
+	p := e.signIn("a@one.test")
+	one := 1
+	if _, err := e.srv.Governance.SetOrganizationLimits(p.org(), enterprise.OrgLimits{MaxConcurrentTurns: &one, MonthlyBuiltInMinutes: &one}); err != nil {
+		t.Fatal(err)
+	}
+	sp := e.tenantAgent("agent_queue", p.home)
+	first := e.launch(sp)
+	d.nextStart(t)
+	queued := e.launch(sp)
+	d.noStart(t, "one turn at a time")
+	e.srv.Governance.RecordUsage(enterprise.UsageRecord{RunID: "other", TenantID: p.home, DurationMs: 60_000})
+	close(d.finish)
+	e.waitStatus(first.ID, "completed")
+	if rec := e.waitStatus(queued.ID, "failed"); !strings.Contains(rec.Error, "used its 1 minutes") {
+		t.Errorf("queued turn: %s", rec.Error)
+	}
+}
+
+func TestConnectedClusterRunsUnderWayCount(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	p := e.signIn("a@one.test")
+	limit := 3
+	if _, err := e.srv.Governance.SetOrganizationLimits(p.org(), enterprise.OrgLimits{MonthlyClusterRuns: &limit}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var running []func()
+	for range 30 {
+		wg.Go(func() {
+			if done, err := e.srv.admitRun(context.Background(), p.home, p.org(), "cls-1"); err == nil {
+				mu.Lock()
+				running = append(running, done)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if len(running) != limit {
+		t.Fatalf("%d runs started at once, want %d", len(running), limit)
+	}
+	if e.srv.usageLimitError(p.home, "cls-1") == nil {
+		t.Error("a new run isn't refused while others use up the month")
+	}
+	running[0]()
+	if _, err := e.srv.admitRun(context.Background(), p.home, p.org(), "cls-1"); err != nil {
+		t.Errorf("a run that never counted holds its place: %v", err)
+	}
+}
+
+// Neither deleting the workspace nor failing without a word on tokens makes a run free.
+func TestRunCountsForItsOrganizationWhateverHappens(t *testing.T) {
+	e, d := heldEnv(t)
+	openSignup(t, e, enterprise.SSOConfig{})
+	p := e.signIn("a@one.test")
+	unlimited := enterprise.Unlimited
+	if _, err := e.srv.Governance.SetOrganizationLimits(p.org(), enterprise.OrgLimits{MaxConcurrentTurns: &unlimited}); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.srv.Governance.CreateWorkspace(enterprise.Workspace{ID: "ws_second", OrgID: p.org(), Name: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := e.launch(e.tenantAgent("agent_gone", ws.ID))
+	d.nextStart(t)
+	if err := e.srv.Governance.DeleteWorkspace(ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	d.finish <- struct{}{}
+	e.waitStatus(gone.ID, "completed")
+
+	sp := e.tenantAgent("agent_slow", p.home)
+	sp.Policies.Budgets.SandboxTimeoutSec = 1
+	slow := e.launch(sp)
+	d.nextStart(t)
+	e.waitStatus(slow.ID, "failed")
+	u := e.srv.orgUsage(p.org(), time.Now().Add(-time.Hour), time.Now().Add(time.Hour)).BuiltIn
+	if u.Runs != 2 || u.ActiveMs < 900 {
+		t.Errorf("usage: %+v", u)
+	}
 }
 
 func TestOrganizationSharesItsConcurrentTurns(t *testing.T) {

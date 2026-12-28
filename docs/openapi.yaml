@@ -684,6 +684,7 @@ paths:
                   isOrgAdmin: { type: boolean, description: The caller administers the selected workspace's organization }
                   invitations: { type: array, items: { $ref: "#/components/schemas/Invitation" } }
                   orgId: { type: string }
+                  accountPage: { type: string, description: Name of the operator's account page if the caller may open it for this organization }
                   workspace: { $ref: "#/components/schemas/Workspace" }
                   sso:
                     type: object
@@ -883,7 +884,8 @@ components:
       properties: { error: { type: string } }
     Role:
       type: string
-      enum: [viewer, developer, admin]
+      enum: [viewer, developer, admin, metering]
+      description: "`metering` is only for API keys of the operator's workspace"
     Invitation:
       type: object
       properties:

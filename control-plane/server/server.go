@@ -120,6 +120,8 @@ type Server struct {
 
 	background atomic.Int32 // see inBackground
 	turns      *turnSlots
+	clock      *runClock
+	clusterRuns clusterRuns
 	life       *lifecycle
 	wake       *waker   // nil unless EnableWake was called
 	files      sync.Map // thread id -> *openFiles
@@ -175,11 +177,15 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		runs:       make(map[string]*RunRecord),
 		limiter:    newEndUserLimiter(),
 		turns:      newTurnSlots(),
+		clock:      newRunClock(),
 		life:       newLifecycle(),
 
 		MaxTurnsPerWorkspace:     defaultMaxTurnsPerWorkspace,
 		MaxSchedulesPerWorkspace: 10,
 		MinScheduleInterval:      15 * time.Minute,
+	}
+	if br != nil {
+		br.OnApprovalWait = s.clock.approval
 	}
 	s.SAML = enterprise.NewSAMLProvider()
 	s.SAML.Keys = s.Governance.SAMLKeyPair
@@ -1345,12 +1351,14 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	// nothing follows run.completed or run.failed.
 	var stateMu sync.Mutex
 	finished := false
+	heard := false // from the worker
 	onWorkerEvent := func(ev protocol.CanonicalEvent) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		if finished {
 			return
 		}
+		heard = true
 		// The worker's own failure message says what went wrong (missing key,
 		// refused flag, provider error). Keep it and report one run.failed with
 		// it, instead of a second, generic "exited with error" event. A
@@ -1419,17 +1427,26 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		// Checked here too for schedules, delegated runs and evals.
 		err = s.usageLimitError(runTenantID, targetCluster)
 	}
-	// Time in a turn that another run holds is counted there.
-	inParentTurn := s.turns.family(ctx) != nil
-	ran := false
-	stopWaits := s.Broker.TrackWaits(runID)
+	// Read before the run waits or works: its workspace may be deleted meanwhile.
+	runOrgID, _ := s.tenantLimits(runTenantID)
 	if err == nil {
 		var release func()
 		if release, err = s.acquireTurn(ctx, runID, effectiveSpec); err == nil {
 			defer release()
-			startedAt = time.Now()
-			ran = true
+			// Others may have used up the month while this one waited for its turn.
+			var done func()
+			if done, err = s.admitRun(ctx, runTenantID, runOrgID, targetCluster); err == nil {
+				defer done()
+			}
 		}
+	}
+	onBuiltIn := targetCluster == "" || targetCluster == "local"
+	ran := err == nil
+	stopClock := func() (total, idle time.Duration) { return time.Since(startedAt), 0 }
+	if ran {
+		startedAt = time.Now()
+		parentRunID, _ := ctx.Value(parentRunKey{}).(string)
+		stopClock = s.clock.start(runID, parentRunID, !onBuiltIn)
 	}
 	if err == nil {
 		var closeFiles func()
@@ -1457,11 +1474,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 	}
 
-	duration := time.Since(startedAt)
-	idle := min(stopWaits(), duration)
-	if inParentTurn {
-		idle = duration
-	}
+	duration, idle := stopClock()
 
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -1485,13 +1498,15 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		if hint := runFailureHint(agentSpec.Runtime.Harness, hintSrc); hint != "" {
 			payload["hint"] = hint
 		}
-		if inTokens > 0 || outTokens > 0 || (ran && s.usesTurnSlot(effectiveSpec)) {
-			// Failed runs still spent tokens: count them toward usage and budgets. A turn
-			// stopped before it reported any still held a place on the shared cluster.
+		if inTokens > 0 || outTokens > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
+			// Failed runs still spent tokens: count them toward usage and budgets. A
+			// customer's counts without any too: it used the shared cluster's time, or
+			// their own cluster ran it and said nothing of tokens.
 			s.Governance.RecordUsage(enterprise.UsageRecord{
 				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
 				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
 				InputTokens: inTokens, OutputTokens: outTokens, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				OrgID: runOrgID,
 			})
 		}
 		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
@@ -1530,6 +1545,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		OutputTokens: outTokens,
 		DurationMs:   duration.Milliseconds(),
 		IdleMs:       idle.Milliseconds(),
+		OrgID:        runOrgID,
 	})
 	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
 	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)

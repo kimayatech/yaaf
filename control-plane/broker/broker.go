@@ -29,10 +29,13 @@ type PendingApproval struct {
 // Broker provides thread-scoped live event fan-out (in-process or multi-replica via Redis RESP2)
 // and interactive HITL tool approval coordination.
 type Broker struct {
+	// OnApprovalWait, if set before use, hears when a run on this instance starts and
+	// stops waiting for an approval.
+	OnApprovalWait func(runID string, waiting bool)
+
 	mu          sync.RWMutex
 	subs        map[string]map[chan protocol.CanonicalEvent]struct{}
 	approvals   map[string]*PendingApproval // key: runID + "|" + callID
-	waits       map[string]*approvalWait    // key: runID, while TrackWaits follows it
 	threadLocks sync.Map                    // map[threadID]chan struct{}
 	redis       *RedisRESPClient
 	peers       *Peers
@@ -48,52 +51,6 @@ func New() *Broker {
 	return &Broker{
 		subs:      make(map[string]map[chan protocol.CanonicalEvent]struct{}),
 		approvals: make(map[string]*PendingApproval),
-		waits:     make(map[string]*approvalWait),
-	}
-}
-
-// approvalWait adds up the time in which at least one approval of a run was pending.
-type approvalWait struct {
-	pending int
-	since   time.Time
-	total   time.Duration
-}
-
-// TrackWaits starts measuring how long a run waits for approvals on this instance. The
-// returned func stops and reports it.
-func (b *Broker) TrackWaits(runID string) (stop func() time.Duration) {
-	w := &approvalWait{}
-	b.mu.Lock()
-	b.waits[runID] = w
-	b.mu.Unlock()
-	return func() time.Duration {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		delete(b.waits, runID)
-		if w.pending > 0 {
-			return w.total + time.Since(w.since)
-		}
-		return w.total
-	}
-}
-
-func (b *Broker) approvalStarted(runID string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if w := b.waits[runID]; w != nil {
-		if w.pending++; w.pending == 1 {
-			w.since = time.Now()
-		}
-	}
-}
-
-func (b *Broker) approvalEnded(runID string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if w := b.waits[runID]; w != nil && w.pending > 0 {
-		if w.pending--; w.pending == 0 {
-			w.total += time.Since(w.since)
-		}
 	}
 }
 
@@ -302,8 +259,10 @@ func (b *Broker) RequestApproval(ctx context.Context, runID, callID, toolName st
 func (b *Broker) RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (bool, string, map[string]any, error) {
 	k := approvalKey(runID, callID)
 	pa := b.ensureApprovalSlot(runID, callID, toolName, args)
-	b.approvalStarted(runID)
-	defer b.approvalEnded(runID)
+	if b.OnApprovalWait != nil {
+		b.OnApprovalWait(runID, true)
+		defer b.OnApprovalWait(runID, false)
+	}
 
 	defer func() {
 		b.mu.Lock()

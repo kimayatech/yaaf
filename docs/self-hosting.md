@@ -65,11 +65,11 @@ curl -X PUT "$YAAF_URL/v1/organizations/$ORG_ID/limits" \
 | `maxMembers` | People across its workspaces, invited ones included. |
 | `maxClusters` | Agent planes it connects. |
 | `maxConcurrentTurns` | Turns all its workspaces run at once on your built-in cluster. It replaces `YAAF_MAX_TURNS_PER_WORKSPACE`. |
-| `monthlyClusterRuns` | Runs a month on agent planes it connected. |
-| `monthlyBuiltInMinutes` | Minutes a month its agents run on your built-in cluster. Time spent waiting for an approval doesn't count. |
+| `monthlyClusterRuns` | Runs a month on agent planes it connected. A run counts from its start. |
+| `monthlyBuiltInMinutes` | Minutes a month its agents run on your built-in cluster. Time spent waiting for an approval doesn't count, though the sandbox stays up meanwhile. |
 | `periodAnchor` | The date and time from which the months of the two limits above are counted, such as `2026-01-15T00:00:00Z`. By default they are calendar months in UTC. |
 
-`-1` is unlimited. Each request replaces all of the organization's own limits. One you leave out comes from `YAAF_DEFAULT_ORG_LIMITS`, which takes the same JSON, and then from the variables above. Once a monthly limit is used up, new runs get a 402 until the next month. Runs under way finish, so usage can end a little above the limit. Lowering a limit removes nothing the organization already has.
+`-1` is unlimited. Each request replaces all of the organization's own limits. One you leave out comes from `YAAF_DEFAULT_ORG_LIMITS`, which takes the same JSON, and then from the variables above. Once a monthly limit is used up, new runs get a 402 until the next month, and turns still waiting for a place fail. Runs under way finish, so minutes can end above the limit. Keep `maxConcurrentTurns` low to bound by how much. Lowering a limit removes nothing the organization already has.
 
 `GET /v1/organizations` lists organizations, and `GET /v1/organizations/{id}/usage` returns what one has used. To let another service of yours do this, create an API key in your workspace with the role `metering`. It can read organizations and their usage and set their limits, and can't reach anything else:
 

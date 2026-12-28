@@ -1,7 +1,7 @@
 import React, { createContext, useContext } from "react";
 import type { Me, Role } from "@yaaf-ai/react";
 
-const RANK: Record<Role, number> = { viewer: 1, developer: 2, admin: 3 };
+const RANK: Record<Role, number> = { metering: -1, viewer: 1, developer: 2, admin: 3 };
 
 const MeContext = createContext<Me | null>(null);
 
@@ -27,11 +27,12 @@ export function useIsOperator(): boolean {
   return me ? me.isOperator !== false : false;
 }
 
-export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", developer: "Developer", viewer: "Viewer" };
+export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", developer: "Developer", viewer: "Viewer", metering: "Metering" };
 export const ROLE_DESCRIPTION: Record<Role, string> = {
   admin: "Manage members, SSO, API keys, deployments and audit",
   developer: "Build, test and publish agents",
   viewer: "Read-only access to agents, threads and usage",
+  metering: "Read organizations' usage and set their limits",
 };
 
 /** Explains why an action is unavailable instead of silently disabling it. */

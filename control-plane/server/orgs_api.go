@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
@@ -23,6 +27,9 @@ func (s *Server) tenantLimits(tenant string) (orgID string, l enterprise.OrgLimi
 		return "", s.serverLimits()
 	}
 	ws, ok := s.Governance.WorkspaceByID(tenant)
+	if !ok && s.Governance.Reload() == nil { // another instance may have just created it
+		ws, ok = s.Governance.WorkspaceByID(tenant)
+	}
 	if !ok || ws.OrgID == "" || ws.OrgID == enterprise.DefaultOrgID || ws.OrgID == s.Governance.Workspace().OrgID {
 		return "", s.serverLimits()
 	}
@@ -58,8 +65,8 @@ func (s *Server) orgUsage(orgID string, since, until time.Time) enterprise.OrgUs
 }
 
 // usageLimitError reports whether the tenant's organization has used what it may this
-// month on the kind of cluster a run is for. Like the budget, usage is known only once a
-// run finishes, so runs in flight can take it past the limit.
+// month on the kind of cluster a run is for. The time of runs on the built-in cluster is
+// known only once they finish, so those under way can take it past the limit.
 func (s *Server) usageLimitError(tenant, cluster string) error {
 	orgID, l := s.tenantLimits(tenant)
 	builtIn := cluster == "" || cluster == "local"
@@ -82,10 +89,62 @@ func (s *Server) usageLimitError(tenant, cluster string) error {
 	if builtIn && u.BuiltIn.ActiveMs >= int64(*limit)*time.Minute.Milliseconds() {
 		return fmt.Errorf("this organization has used its %d minutes on the built-in cluster for this month; more are available from %s", *limit, resets)
 	}
-	if !builtIn && u.Connected.Runs >= int64(*limit) {
+	if !builtIn && u.Connected.Runs+s.clusterRuns.of(orgID).n.Load() >= int64(*limit) {
 		return fmt.Errorf("this organization has used its %d runs on connected clusters for this month; more are available from %s", *limit, resets)
 	}
 	return nil
+}
+
+// clusterRuns counts the runs under way on connected clusters, by organization. With
+// Redis, all instances share one count.
+type clusterRuns struct{ orgs sync.Map }
+
+type orgRuns struct {
+	admit sync.Mutex
+	n     atomic.Int64
+}
+
+func (c *clusterRuns) of(orgID string) *orgRuns {
+	r, _ := c.orgs.LoadOrStore(orgID, &orgRuns{})
+	return r.(*orgRuns)
+}
+
+// admitRun checks the monthly limits right before a run starts. A run on a connected
+// cluster counts at once, until done, so that many at a time can't pass the limit. owner
+// is the organization the run was launched for.
+func (s *Server) admitRun(ctx context.Context, tenant, owner, cluster string) (done func(), err error) {
+	orgID, l := s.tenantLimits(tenant)
+	if orgID != owner {
+		return nil, errors.New("the run's workspace no longer exists")
+	}
+	if cluster == "" || cluster == "local" || orgID == "" || l.MonthlyClusterRuns == nil || *l.MonthlyClusterRuns < 0 {
+		return func() {}, s.usageLimitError(tenant, cluster)
+	}
+	runs := s.clusterRuns.of(orgID)
+	runs.admit.Lock()
+	defer runs.admit.Unlock()
+	if err := s.usageLimitError(tenant, cluster); err != nil {
+		return nil, err
+	}
+	leave := func() {}
+	if peers := s.peers(); peers != nil {
+		start, end := l.Period(time.Now())
+		left := *l.MonthlyClusterRuns - int(s.orgUsage(orgID, start, end).Connected.Runs)
+		release, ok, err := peers.TakeSlot(ctx, "yaaf:cluster-runs:"+orgID, left)
+		switch {
+		case ok:
+			leave = release
+		case err != nil:
+			log.Printf("redis: counting runs on connected clusters: %v", err) // this instance's own count holds
+		default:
+			return nil, fmt.Errorf("the runs under way use up this organization's %d runs on connected clusters for this month", *l.MonthlyClusterRuns)
+		}
+	}
+	runs.n.Add(1)
+	return func() {
+		leave()
+		runs.n.Add(-1)
+	}, nil
 }
 
 // organizationView is an organization as GET /v1/organizations shows it.
