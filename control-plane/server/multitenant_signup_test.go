@@ -576,17 +576,20 @@ func TestMultiTenantPersistenceSurvivesRestart(t *testing.T) {
 }
 
 func TestSSOPublicNamesGoogle(t *testing.T) {
-	for _, c := range []struct{ issuer, displayName, want string }{
-		{"https://accounts.google.com", "", "Google"},
-		{"https://accounts.google.com", "Acme", "Acme"},
-		{"https://idp.example.com", "", ""},
+	for _, c := range []struct{ protocol, issuer, displayName, want string }{
+		{"oidc", "https://accounts.google.com", "", "Google"},
+		{"oidc", "https://accounts.google.com/", "", "Google"},
+		{"oidc", "https://accounts.google.com", "Acme", "Acme"},
+		{"oidc", "https://idp.example.com", "", ""},
+		{"oidc", "https://accounts.google.com.example.com", "", ""},
+		{"saml", "https://accounts.google.com", "", ""},
 	} {
 		gov := enterprise.NewGovernance()
-		if _, err := gov.UpdateSSO(enterprise.SSOConfig{Protocol: "oidc", Issuer: c.issuer, DisplayName: c.displayName, ClientID: "id", ClientSecret: "secret"}); err != nil {
+		if _, err := gov.UpdateSSO(enterprise.SSOConfig{Protocol: c.protocol, Issuer: c.issuer, DisplayName: c.displayName, ClientID: "id", ClientSecret: "secret"}); err != nil {
 			t.Fatal(err)
 		}
 		if got := (&Server{Governance: gov}).ssoPublic()["displayName"]; got != c.want {
-			t.Errorf("issuer %s, name %q: got %q, want %q", c.issuer, c.displayName, got, c.want)
+			t.Errorf("%s issuer %s, name %q: got %q, want %q", c.protocol, c.issuer, c.displayName, got, c.want)
 		}
 	}
 }

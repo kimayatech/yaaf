@@ -38,7 +38,7 @@ Open Studio at http://127.0.0.1:8080. Locally, with authentication off, everyone
 
 ## 3. Connect a model
 
-Add a key under **Integrations → Model providers** (stored encrypted in the vault), or set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` on the control plane. For local models, point the **Pi** harness at an OpenAI-compatible endpoint such as Ollama.
+Add a key under **Integrations → Model providers** (stored encrypted in the vault). If you host yaaf yourself, you can also set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` on the control plane, or point the **Pi** harness at a local OpenAI-compatible endpoint such as Ollama.
 
 If your agents run on [your own cluster](self-hosting.md#byoc-clusters), set the keys there instead: it never receives keys saved in Studio.
 
@@ -85,7 +85,7 @@ yaaf promote agt_...               # points prod at the dev version
 yaaf logs agt_...                  # recent runs with status, tokens and cost
 ```
 
-It talks to `YAAF_URL` (default `http://127.0.0.1:8080`, or `https://app.yaaf.ai` for yaaf Cloud) with `YAAF_API_KEY`.
+It talks to `YAAF_URL` with `YAAF_API_KEY`. The default address is `http://127.0.0.1:8080`; for yaaf Cloud, set it to `https://app.yaaf.ai`.
 
 From backend code, use the API ([OpenAPI spec](openapi.yaml)), the TypeScript `YaafClient` in `@yaaf-ai/react`, or the [Python client](../clients/python). For work that should finish without a user watching, start a run with `POST /v1/agents/{id}/runs` and subscribe a [webhook](events.md#webhooks) to `run.completed` and `approval.required` instead of polling.
 
