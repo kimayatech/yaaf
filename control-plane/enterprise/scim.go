@@ -127,6 +127,11 @@ func (s SCIMScope) FindByUserName(userName string) (Member, bool) {
 // Upsert creates or updates a member from the IdP. id may be empty to create or
 // match by userName.
 func (s SCIMScope) Upsert(id string, u SCIMUser) (Member, bool, error) {
+	return s.UpsertWithLimit(id, u, Unlimited)
+}
+
+// UpsertWithLimit is Upsert that adds nobody once the organization has maxPeople.
+func (s SCIMScope) UpsertWithLimit(id string, u SCIMUser, maxPeople int) (Member, bool, error) {
 	g := s.g
 	email := strings.ToLower(strings.TrimSpace(u.UserName))
 	if !strings.Contains(email, "@") {
@@ -159,6 +164,9 @@ func (s SCIMScope) Upsert(id string, u SCIMUser) (Member, bool, error) {
 	}
 	created := false
 	if m == nil {
+		if err := g.roomForLocked(s.Org, email, maxPeople); err != nil {
+			return Member{}, false, err
+		}
 		role := u.Role
 		if role == "" {
 			role = defaultRole

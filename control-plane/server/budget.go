@@ -50,11 +50,18 @@ func (s *Server) budgetError(tenant string) error {
 	return fmt.Errorf("monthly budget of $%.2f reached ($%.2f spent this month); an admin can raise monthlyBudgetUsd on the workspace", budget, spent)
 }
 
-// allowBudget writes a 402 and returns false when the tenant's budget is spent.
-func (s *Server) allowBudget(w http.ResponseWriter, tenant string) bool {
+// allowBudget writes a 402 and returns false when the tenant's budget is spent, or its
+// organization has used what it may this month on the kinds of clusters the runs are for.
+func (s *Server) allowBudget(w http.ResponseWriter, tenant string, clusters ...string) bool {
 	if err := s.budgetError(tenant); err != nil {
 		writeErr(w, http.StatusPaymentRequired, err.Error())
 		return false
+	}
+	for _, cluster := range clusters {
+		if err := s.usageLimitError(tenant, cluster); err != nil {
+			writeErr(w, http.StatusPaymentRequired, err.Error())
+			return false
+		}
 	}
 	return true
 }

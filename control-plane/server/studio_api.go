@@ -179,6 +179,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"workspace":   wsRec,
 		"sso":         s.ssoPublic(),
 		"environment": s.Environment,
+		"accountPage": s.accountPageLabel(p, wsRec.OrgID),
 	})
 }
 
@@ -553,7 +554,14 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
-		m, err := s.Governance.InviteMemberForTenant(s.ownTenant(p), body.Email, body.Name, body.Role, p.Subject)
+		tenant := s.ownTenant(p)
+		maxPeople, unlock, err := s.addingPeople(r.Context(), tenant)
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		defer unlock()
+		m, err := s.Governance.InviteMemberWithLimit(tenant, body.Email, body.Name, body.Role, p.Subject, maxPeople)
 		if err != nil {
 			writeErr(w, memberErrStatus(err), err.Error())
 			return
@@ -657,7 +665,7 @@ func memberErrStatus(err error) int {
 	switch {
 	case errors.Is(err, enterprise.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, enterprise.ErrLastAdmin):
+	case errors.Is(err, enterprise.ErrLastAdmin), errors.Is(err, enterprise.ErrMemberLimit):
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest
@@ -857,9 +865,9 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	role := enterprise.Role(q.Get("role"))
 	switch role {
-	case "", enterprise.RoleAdmin, enterprise.RoleDeveloper, enterprise.RoleViewer:
+	case "", enterprise.RoleAdmin, enterprise.RoleDeveloper, enterprise.RoleViewer, enterprise.RoleMetering:
 	default:
-		writeErr(w, http.StatusBadRequest, "role must be admin, developer or viewer")
+		writeErr(w, http.StatusBadRequest, "role must be admin, developer, viewer or metering")
 		return
 	}
 	csvOut := q.Get("format") == "csv"

@@ -120,7 +120,7 @@ func scimStatusFor(err error) int {
 	switch {
 	case errors.Is(err, enterprise.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, enterprise.ErrLastAdmin):
+	case errors.Is(err, enterprise.ErrLastAdmin), errors.Is(err, enterprise.ErrMemberLimit):
 		return http.StatusConflict
 	}
 	return http.StatusBadRequest
@@ -245,7 +245,17 @@ func (s *Server) scimWrite(w http.ResponseWriter, r *http.Request, sc enterprise
 			return
 		}
 	}
-	m, created, err := sc.Upsert(id, in)
+	maxPeople := enterprise.Unlimited
+	if id == "" {
+		limit, unlock, err := s.addingPeople(r.Context(), sc.Tenant())
+		if err != nil {
+			scimErr(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		defer unlock()
+		maxPeople = limit
+	}
+	m, created, err := sc.UpsertWithLimit(id, in, maxPeople)
 	if err != nil {
 		scimErr(w, scimStatusFor(err), err.Error())
 		return

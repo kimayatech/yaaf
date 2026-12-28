@@ -359,3 +359,35 @@ func TestOrganizationSSOAddressesArePublic(t *testing.T) {
 		}
 	}
 }
+
+func TestOrganizationSSOKeepsTheMemberLimit(t *testing.T) {
+	e, dns := orgEnv(t)
+	alice := e.signIn("alice@acme.test")
+	idp := newFakeIdP(t, "c")
+	alice.must(200, "PUT", alice.ssoPath(), oidcSettings(idp, nil), "")
+	alice.verify(dns, "acme.test")
+	tok := alice.must(201, "POST", alice.ssoPath()+"/scim-token", nil, "")["token"].(string)
+	provision := func(email string) int {
+		resp, _ := e.do("POST", "/scim/v2/Users", "", map[string]any{"userName": email}, "Authorization", "Bearer "+tok)
+		return resp.StatusCode
+	}
+	if resp, out := e.do("PUT", "/v1/organizations/"+alice.org()+"/limits", "root", map[string]any{"maxMembers": 2}); resp.StatusCode != 200 {
+		t.Fatalf("set the limit: %d %v", resp.StatusCode, out)
+	}
+
+	start := "/v1/auth/sso/org/" + alice.org() + "/start"
+	if code := provision("bob@acme.test"); code != 201 {
+		t.Fatalf("the second person: %d", code)
+	}
+	if code := provision("carol@acme.test"); code != 409 {
+		t.Errorf("SCIM past the limit: %d", code)
+	}
+	idp.email = "carol@acme.test"
+	if p, loc := e.orgLogin(idp, start); p.cookie != "" || !strings.HasPrefix(loc, "/signin?error=") {
+		t.Errorf("signed in past the limit: %q", loc)
+	}
+	idp.email = "bob@acme.test" // counted already
+	if p, loc := e.orgLogin(idp, start); p.cookie == "" {
+		t.Errorf("a member couldn't sign in: %q", loc)
+	}
+}

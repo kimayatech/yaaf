@@ -41,7 +41,7 @@ func (s *Server) handleFleetClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		tenant := s.ownTenant(p)
 		req.TenantID = tenant
-		if tenant != defaultTenant && s.MaxClustersPerOrg > 0 {
+		if tenant != defaultTenant {
 			req.CheckLimit = func() error { return s.checkClusterLimit(tenant) }
 		}
 		if !s.isOperator(p) {
@@ -94,7 +94,7 @@ func (s *Server) handleFleetClusters(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkClusterLimit refuses another cluster for tenant's organization once its
-// workspaces together have MaxClustersPerOrg of them.
+// workspaces together have as many as its organization may have.
 func (s *Server) checkClusterLimit(tenant string) error {
 	workspaces := []string{tenant}
 	if org := s.workspaceRecord(tenant).OrgID; org != "" && org != enterprise.DefaultOrgID {
@@ -102,6 +102,11 @@ func (s *Server) checkClusterLimit(tenant string) error {
 		for _, ws := range s.Governance.ListWorkspacesForOrg(org) {
 			workspaces = append(workspaces, ws.ID)
 		}
+	}
+	_, limits := s.tenantLimits(tenant)
+	limit := *limits.MaxClusters
+	if limit < 0 {
+		return nil
 	}
 	total := 0
 	for _, id := range workspaces {
@@ -111,8 +116,8 @@ func (s *Server) checkClusterLimit(tenant string) error {
 		}
 		total += n
 	}
-	if total >= s.MaxClustersPerOrg {
-		return fmt.Errorf("%w (at most %d per organization)", fleet.ErrClusterLimit, s.MaxClustersPerOrg)
+	if total >= limit {
+		return fmt.Errorf("%w (at most %d per organization)", fleet.ErrClusterLimit, limit)
 	}
 	return nil
 }

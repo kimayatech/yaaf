@@ -299,8 +299,9 @@ func (g *Governance) membershipsInOrgLocked(org, email string) []*Member {
 }
 
 // SignInOrgSSO opens a session for someone the organization's own provider vouched
-// for. People it doesn't know yet join the primary workspace with the default role.
-func (g *Governance) SignInOrgSSO(org string, id SSOIdentity) (SignInResult, error) {
+// for. People it doesn't know yet join the primary workspace with the default role, while
+// the organization has fewer than maxPeople.
+func (g *Governance) SignInOrgSSO(org string, id SSOIdentity, maxPeople int) (SignInResult, error) {
 	email := strings.ToLower(strings.TrimSpace(id.Email))
 	if at := strings.LastIndex(email, "@"); at <= 0 {
 		return SignInResult{}, errors.New("identity provider did not return an email address")
@@ -336,6 +337,9 @@ func (g *Governance) SignInOrgSSO(org string, id SSOIdentity) (SignInResult, err
 	}
 	signedUp := len(members) == 0
 	if signedUp {
+		if err := g.roomForLocked(org, email, maxPeople); err != nil {
+			return SignInResult{}, err
+		}
 		// The id follows from the person, so two instances create the same member.
 		sum := sha256.Sum256([]byte(org + "\x00" + email))
 		memberID := "mem_" + hex.EncodeToString(sum[:12])

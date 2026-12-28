@@ -70,6 +70,8 @@ type Organization struct {
 	// in it and may add new ones. Everyone else has only the roles they were given.
 	PrimaryWorkspaceID string    `json:"primaryWorkspaceId,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
+	// Limits are the organization's own, set by the operator. Nil inherits the server's.
+	Limits *OrgLimits `json:"limits,omitempty"`
 }
 
 // DefaultOrgID is the organization owning the operator's default workspace.
@@ -342,11 +344,11 @@ func validWorkspaceID(id string) bool {
 
 // CreateWorkspace creates and persists a new workspace (tenant) with its own defaults.
 func (g *Governance) CreateWorkspace(w Workspace) (Workspace, error) {
-	return g.CreateWorkspaceWithLimit(w, 0)
+	return g.CreateWorkspaceWithLimit(w, Unlimited)
 }
 
 // CreateWorkspaceWithLimit is CreateWorkspace that refuses to take the organization
-// past maxPerOrg workspaces (0 = no limit). The count and the insert happen under one
+// past maxPerOrg workspaces (Unlimited = no limit). The count and the insert happen under one
 // lock, so concurrent requests can't slip past the limit.
 func (g *Governance) CreateWorkspaceWithLimit(w Workspace, maxPerOrg int) (Workspace, error) {
 	name := strings.TrimSpace(w.Name)
@@ -380,7 +382,7 @@ func (g *Governance) CreateWorkspaceWithLimit(w Workspace, maxPerOrg int) (Works
 			orgID = DefaultOrgID
 		}
 	}
-	if maxPerOrg > 0 {
+	if maxPerOrg >= 0 {
 		n := 0
 		for _, other := range g.workspaces {
 			if other.OrgID == orgID {
@@ -858,6 +860,13 @@ func (g *Governance) InviteMember(email, name string, role Role, invitedBy strin
 
 // InviteMemberForTenant adds (or re-invites) a member by email into tenantID.
 func (g *Governance) InviteMemberForTenant(tenantID, email, name string, role Role, invitedBy string) (Member, error) {
+	return g.InviteMemberWithLimit(tenantID, email, name, role, invitedBy, Unlimited)
+}
+
+// InviteMemberWithLimit is InviteMemberForTenant that refuses to take the workspace's
+// organization past maxPerOrg people. Someone who already belongs to one of its
+// workspaces can always be added to another.
+func (g *Governance) InviteMemberWithLimit(tenantID, email, name string, role Role, invitedBy string, maxPerOrg int) (Member, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if !strings.Contains(email, "@") {
 		return Member{}, fmt.Errorf("a valid email is required")
@@ -885,6 +894,9 @@ func (g *Governance) InviteMemberForTenant(tenantID, email, name string, role Ro
 		}
 		g.persistState(StateMember, m.ID, m)
 		return *m, nil
+	}
+	if err := g.roomForLocked(g.workspaces[targetTenant].OrgID, email, maxPerOrg); err != nil {
+		return Member{}, err
 	}
 	m := &Member{
 		ID:        newGovID("mem"),
@@ -980,7 +992,7 @@ func (g *Governance) capKeysLocked(m *Member) {
 			role, ok = cur.Role, true // invited or suspended: the role they'd have
 		}
 		switch {
-		case !ok:
+		case !ok, k.Role == RoleMetering && role != RoleAdmin:
 			delete(g.managedKeys, kid)
 			g.deleteState(StateAPIKey, kid)
 		case roleRank[k.Role] > roleRank[role]:
@@ -1519,7 +1531,7 @@ func (g *Governance) CreateAPIKeyForTenant(tenantID, name string, role Role, cre
 	if role == "" {
 		role = RoleDeveloper
 	}
-	if !ValidRole(role) {
+	if !ValidRole(role) && role != RoleMetering {
 		return APIKey{}, "", ErrInvalidRole
 	}
 	secret := "yaaf_sk_" + randomToken(24)
@@ -1536,6 +1548,10 @@ func (g *Governance) CreateAPIKeyForTenant(tenantID, name string, role Role, cre
 	tid := strings.TrimSpace(tenantID)
 	if tid == "" {
 		tid = g.workspace.ID
+	}
+	if role == RoleMetering && tid != g.workspace.ID {
+		g.mu.Unlock()
+		return APIKey{}, "", ErrInvalidRole
 	}
 	if _, ok := g.workspaces[tid]; !ok && tid != g.workspace.ID {
 		g.mu.Unlock()

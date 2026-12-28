@@ -19,6 +19,9 @@ const (
 	RoleAdmin     Role = "admin"
 	RoleDeveloper Role = "developer"
 	RoleViewer    Role = "viewer"
+	// RoleMetering is for API keys of the operator's workspace only. It can read
+	// organizations' usage and set their limits, and has no other access.
+	RoleMetering Role = "metering"
 )
 
 type Principal struct {
@@ -57,6 +60,11 @@ type UsageRecord struct {
 	DurationMs       int64     `json:"durationMs"`
 	EstimatedCostUSD float64   `json:"estimatedCostUsd"`
 	Timestamp        time.Time `json:"timestamp"`
+	// OrgID is the organization of the workspace at the time, "" for a tenant without one.
+	OrgID string `json:"orgId,omitempty"`
+	// IdleMs is the part of DurationMs in which the run waited for a person's approval, or
+	// ran inside another run's turn, whose time is already counted.
+	IdleMs int64 `json:"idleMs,omitempty"`
 }
 
 type HarnessUsage struct {
@@ -87,6 +95,7 @@ type Governance struct {
 	ledgerRead  time.Time
 	costMu      sync.Mutex
 	costCache   map[string]costCacheEntry // tenant -> shared-store spend total
+	orgUsage    map[string]orgUsageEntry  // organization -> shared-store usage; guarded by costMu
 	audit       []AuditEntry
 	usage       []UsageRecord
 
@@ -333,6 +342,9 @@ func (g *Governance) RecordUsage(rec UsageRecord) {
 		rec.EstimatedCostUSD = estimateCostUSD(rec.Model, rec.InputTokens, rec.OutputTokens)
 	}
 	g.mu.Lock()
+	if ws, ok := g.workspaces[rec.TenantID]; ok && rec.OrgID == "" {
+		rec.OrgID = ws.OrgID
+	}
 	g.usage = append(g.usage, rec)
 	if over := len(g.usage) - maxUsageInMemory; over > 0 {
 		g.usage = append([]UsageRecord(nil), g.usage[over:]...)
@@ -347,6 +359,7 @@ func (g *Governance) RecordUsage(rec UsageRecord) {
 	// This replica's own spend shows up in the next budget check at once.
 	g.costMu.Lock()
 	delete(g.costCache, rec.TenantID)
+	delete(g.orgUsage, rec.OrgID)
 	g.costMu.Unlock()
 }
 

@@ -397,7 +397,14 @@ func (s *Server) handleOrgSSOCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) completeOrgSSOLogin(w http.ResponseWriter, r *http.Request, org string, ident enterprise.SSOIdentity, returnTo string) {
-	res, err := s.Governance.SignInOrgSSO(org, ident)
+	rec, _ := s.Governance.OrganizationByID(org)
+	maxPeople, unlock, err := s.addingPeople(r.Context(), rec.PrimaryWorkspaceID)
+	if err != nil {
+		signInErrorRedirect(w, r, "Couldn't sign you in: "+err.Error())
+		return
+	}
+	defer unlock()
+	res, err := s.Governance.SignInOrgSSO(org, ident, maxPeople)
 	if err != nil {
 		signInErrorRedirect(w, r, err.Error())
 		return

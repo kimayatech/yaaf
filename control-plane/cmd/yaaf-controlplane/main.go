@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/json"
 	"flag"
 	"github.com/kimayatech/yaaf/runtime/hardening"
 	"log"
@@ -209,6 +210,23 @@ func main() {
 	srv.AllowProcessOpenSignup = envTrue("YAAF_ALLOW_PROCESS_OPEN_SIGNUP")
 	srv.MaxWorkspacesPerOrg = envLimit("YAAF_MAX_WORKSPACES_PER_ORG", srv.MaxWorkspacesPerOrg)
 	srv.MaxClustersPerOrg = envLimit("YAAF_MAX_CLUSTERS_PER_ORG", srv.MaxClustersPerOrg)
+	if v := strings.TrimSpace(os.Getenv("YAAF_DEFAULT_ORG_LIMITS")); v != "" {
+		dec := json.NewDecoder(strings.NewReader(v))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&srv.DefaultOrgLimits); err != nil {
+			log.Fatalf("YAAF_DEFAULT_ORG_LIMITS: %v", err)
+		}
+		if err := srv.DefaultOrgLimits.Validate(); err != nil {
+			log.Fatalf("YAAF_DEFAULT_ORG_LIMITS: %v", err)
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("YAAF_ACCOUNT_URL")); v != "" {
+		page, err := server.NewAccountPage(v, os.Getenv("YAAF_ACCOUNT_LABEL"), os.Getenv("YAAF_ACCOUNT_SECRET"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv.AccountPage = page
+	}
 	srv.MaxTurnsPerWorkspace = envLimit("YAAF_MAX_TURNS_PER_WORKSPACE", srv.MaxTurnsPerWorkspace)
 	srv.MaxSchedulesPerWorkspace = envLimit("YAAF_MAX_SCHEDULES_PER_WORKSPACE", srv.MaxSchedulesPerWorkspace)
 	if v := strings.TrimSpace(os.Getenv("YAAF_MIN_SCHEDULE_INTERVAL")); v != "" {
