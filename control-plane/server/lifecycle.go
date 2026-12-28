@@ -40,6 +40,8 @@ type lifecycle struct {
 	mu       sync.Mutex
 	draining bool
 	live     int
+	watched  map[int64]func() // turns on this instance -> look whether they must stop
+	watchSeq int64
 	unlisted map[string]bool // runs whose registration failed, so only we know them
 
 	// How often instances report in, and how long one may be silent before the others
@@ -49,7 +51,7 @@ type lifecycle struct {
 
 func newLifecycle() *lifecycle {
 	ctx, stop := context.WithCancelCause(context.Background())
-	l := &lifecycle{instance: newRandID("inst"), ctx: ctx, stop: stop, unlisted: map[string]bool{}}
+	l := &lifecycle{instance: newRandID("inst"), ctx: ctx, stop: stop, unlisted: map[string]bool{}, watched: map[int64]func(){}}
 	l.setSilence(time.Minute)
 	return l
 }
@@ -73,8 +75,9 @@ func (l *lifecycle) liveRuns() int {
 }
 
 // beginRun registers a turn on this instance. The returned context also ends when the
-// instance has to stop; done must be called when the turn is over.
-func (s *Server) beginRun(ctx context.Context, runID string) (runCtx context.Context, done func()) {
+// instance has to stop or the agent or its workspace is deleted; done must be called when
+// the turn is over.
+func (s *Server) beginRun(ctx context.Context, runID, tenant, agentID string) (runCtx context.Context, done func()) {
 	l := s.life
 	l.mu.Lock()
 	l.live++
@@ -91,8 +94,10 @@ func (s *Server) beginRun(ctx context.Context, runID string) (runCtx context.Con
 	s.stayAwake()
 	ctx, cancel := context.WithCancelCause(ctx)
 	stop := context.AfterFunc(l.ctx, func() { cancel(context.Cause(l.ctx)) })
+	unwatch := s.watchOwner(ctx, cancel, tenant, agentID)
 	return ctx, func() {
 		stop()
+		unwatch()
 		cancel(nil)
 		l.mu.Lock()
 		l.live--

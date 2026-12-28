@@ -72,6 +72,9 @@ type Organization struct {
 	CreatedAt          time.Time `json:"createdAt"`
 	// Limits are the organization's own, set by the operator. Nil inherits the server's.
 	Limits *OrgLimits `json:"limits,omitempty"`
+	// DeletingAt is when the organization's deletion began. Its agents stop and nobody
+	// can use it from then on, though some of its data may not be deleted yet.
+	DeletingAt *time.Time `json:"deletingAt,omitempty"`
 }
 
 // DefaultOrgID is the organization owning the operator's default workspace.
@@ -383,6 +386,19 @@ func (g *Governance) CreateWorkspaceWithLimit(w Workspace, maxPerOrg int) (Works
 			orgID = DefaultOrgID
 		}
 	}
+	old, reused := g.deletedWorkspaces[id]
+	if reused && (old.OrgID != orgID || old.forgotten()) {
+		// Its audit log and usage belong to another organization.
+		g.mu.Unlock()
+		return Workspace{}, fmt.Errorf("workspace id %q was used before; choose another", id)
+	}
+	for _, d := range g.deletedWorkspaces {
+		if d.OrgID == orgID && d.forgotten() {
+			// Late data of the deleted one is still being looked for by this id.
+			g.mu.Unlock()
+			return Workspace{}, fmt.Errorf("organization id %q was used before; choose another", orgID)
+		}
+	}
 	if maxPerOrg >= 0 {
 		n := 0
 		for _, other := range g.workspaces {
@@ -426,9 +442,13 @@ func (g *Governance) CreateWorkspaceWithLimit(w Workspace, maxPerOrg int) (Works
 		g.workspaces = make(map[string]Workspace)
 	}
 	g.workspaces[id] = ws
+	delete(g.deletedWorkspaces, id)
 	g.mu.Unlock()
 
 	g.persistState(StateWorkspace, id, ws)
+	if reused {
+		g.deleteState(StateDeletedWorkspace, id)
+	}
 	return ws, nil
 }
 
@@ -560,15 +580,19 @@ func (g *Governance) DeleteWorkspace(id string) error {
 			}
 		}
 		dropOrg = ws.OrgID
-		delete(g.organizations, dropOrg)
-		delete(g.orgSSO, dropOrg)
 	}
+	g.mu.Unlock()
+	if err := g.saveDeleted(DeletedWorkspace{ID: id, OrgID: ws.OrgID, At: time.Now().UTC()}); err != nil {
+		return err
+	}
+	if err := g.deleteStateErr(StateWorkspace, id); err != nil {
+		return err
+	}
+	g.mu.Lock()
 	delete(g.workspaces, id)
 	g.mu.Unlock()
-	g.deleteState(StateWorkspace, id)
 	if dropOrg != "" {
-		g.deleteState(StateOrgSSO, dropOrg)
-		g.deleteState(StateOrganization, dropOrg)
+		return g.ForgetOrganization(dropOrg)
 	}
 	return nil
 }

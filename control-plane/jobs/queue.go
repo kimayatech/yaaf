@@ -201,6 +201,14 @@ func (q *Queue) executeClaimed(ctx context.Context, st JobStore, job *Job) {
 			job.RunAfter = now.Add(q.retryBackoff * time.Duration(job.Attempts))
 		}
 	}
+	if _, found, err := st.GetJob(job.ID); err == nil && !found {
+		// Deleted while it ran: saving it would bring it back.
+		q.mu.Lock()
+		delete(q.jobs, job.ID)
+		q.running--
+		q.mu.Unlock()
+		return
+	}
 	_ = st.SaveJob(*job)
 	q.mu.Lock()
 	saved := *job
@@ -364,8 +372,68 @@ func (q *Queue) List(tenantID string) []Job {
 	return out
 }
 
+// JobDeleter is implemented by stores that can delete jobs.
+type JobDeleter interface {
+	// DeleteJobs deletes the jobs of a workspace or of an agent; one of the two is "".
+	DeleteJobs(tenantID, agentID string) error
+}
+
+// Delete deletes the jobs of a workspace or of an agent; one of the two is "". Runs that
+// jobs already started go on.
+func (q *Queue) Delete(tenantID, agentID string) error {
+	if (tenantID == "") == (agentID == "") {
+		return errors.New("give a workspace or an agent")
+	}
+	q.mu.Lock()
+	st := q.store
+	for id, j := range q.jobs {
+		if (tenantID != "" && j.TenantID == tenantID) || (agentID != "" && j.AgentID == agentID) {
+			delete(q.jobs, id)
+			delete(q.expected, id)
+		}
+	}
+	q.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	d, ok := st.(JobDeleter)
+	if !ok {
+		return errors.New("this job store can't delete jobs")
+	}
+	return d.DeleteJobs(tenantID, agentID)
+}
+
+// Forget drops jobs from memory. The store keeps them.
+func (q *Queue) Forget(gone func(tenantID string) bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for id, j := range q.jobs {
+		if gone(j.TenantID) {
+			delete(q.jobs, id)
+			delete(q.expected, id)
+		}
+	}
+}
+
+func (s *PersistenceJobStore) DeleteJobs(tenantID, agentID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tenantID != "" {
+		return enterprise.DeleteStateWhere(s.persist, StateJob, "tenantId", tenantID)
+	}
+	return enterprise.DeleteStateWhere(s.persist, StateJob, "agentId", agentID)
+}
+
 func (q *Queue) process(job *Job) {
+	deleted := func() bool {
+		q.mu.RLock()
+		defer q.mu.RUnlock()
+		return q.jobs[job.ID] != job
+	}
 	for attempt := 1; attempt <= job.MaxAttempts; attempt++ {
+		if deleted() {
+			return
+		}
 		q.mu.Lock()
 		st := q.store
 		job.Status = StatusRunning
@@ -386,6 +454,9 @@ func (q *Queue) process(job *Job) {
 				job.ThreadID = snapshot.ThreadID
 			}
 			q.mu.Unlock()
+		}
+		if deleted() {
+			return
 		}
 		if errors.Is(err, ErrLater) {
 			attempt--

@@ -111,11 +111,14 @@ func (g *Governance) SetOrganizationLimits(orgID string, l OrgLimits) (Organizat
 	if err := l.Validate(); err != nil {
 		return Organization{}, err
 	}
-	g.refresh()
+	// Not from memory: another instance may have begun to delete it.
+	if err := g.reloadState(true); err != nil {
+		return Organization{}, err
+	}
 	g.mu.RLock()
 	org, ok := g.organizations[orgID]
 	g.mu.RUnlock()
-	if !ok {
+	if !ok || org.DeletingAt != nil {
 		return Organization{}, ErrNotFound
 	}
 	org.Limits = &l

@@ -499,18 +499,24 @@ func offlineCluster(id string, o clusterOwner) ClusterInfo {
 // CountClustersOwnedBy returns how many clusters belong to tenantID, including ones
 // that never connected or haven't since a restart.
 func (m *Manager) CountClustersOwnedBy(tenantID string) (int, error) {
+	ids, err := m.ClustersOwnedBy(tenantID)
+	return len(ids), err
+}
+
+// ClustersOwnedBy lists the clusters that CountClustersOwnedBy counts.
+func (m *Manager) ClustersOwnedBy(tenantID string) ([]string, error) {
 	t := normalizeFleetTenant(tenantID)
 	stored, err := m.tenantTokenClusters(t, true)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n := len(stored)
-	for _, c := range m.ListClusters() {
+	var ids []string
+	for _, c := range append(stored, m.ListClusters()...) {
 		if c.ID != "local" && normalizeFleetTenant(c.TenantID) == t {
-			n++
+			ids = append(ids, c.ID)
 		}
 	}
-	return n, nil
+	return ids, nil
 }
 
 // ListClustersForTenant returns the clusters visible to tenantID.
@@ -673,12 +679,28 @@ func (m *Manager) SetDraining(id string, draining bool) (ClusterInfo, error) {
 // only by its persisted token (offline since a restart, or deployed from
 // another replica) can be deleted too.
 func (m *Manager) DeleteCluster(id string) error {
+	_, err := m.deleteCluster(id, false)
+	return err
+}
+
+// DropCluster is DeleteCluster for an owner that is being deleted too. An engine on
+// Vertex AI that Google won't let us delete, because the owner withdrew our access, is
+// left where it is, and its name returned.
+func (m *Manager) DropCluster(id string) (leftEngine string, err error) {
+	return m.deleteCluster(id, true)
+}
+
+func (m *Manager) deleteCluster(id string, leaveEngine bool) (leftEngine string, err error) {
 	if id == "local" {
-		return fmt.Errorf("cannot delete the embedded local cluster")
+		return "", fmt.Errorf("cannot delete the embedded local cluster")
 	}
-	if handled, err := m.deleteVertex(id); handled {
-		return err
+	if left, handled, err := m.deleteVertex(id, leaveEngine); handled {
+		return left, err
 	}
+	return "", m.deleteJoined(id)
+}
+
+func (m *Manager) deleteJoined(id string) error {
 	m.syncClusters(true)
 	_, hasToken, err := m.tokenHash(id)
 	if err != nil {

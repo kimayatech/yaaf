@@ -218,6 +218,12 @@ func (g *Governance) refreshLedger() {
 	g.usage = mergeLedger(g.usage, usage, maxUsageInMemory,
 		func(u UsageRecord) time.Time { return u.Timestamp },
 		func(u UsageRecord) string { return u.RunID + u.Timestamp.UTC().Format(time.RFC3339Nano) })
+	// What was just read may be older than a deletion.
+	for _, d := range g.deletedWorkspaces {
+		if d.forgotten() {
+			g.dropLedgerLocked(d.OrgID, []string{d.ID}, d.Resources, *d.ForgottenAt)
+		}
+	}
 }
 
 // mergeLedger adds the entries of more that have lacks, in order of time. more is sorted.
@@ -294,6 +300,11 @@ func (g *Governance) reloadState(force bool) error {
 		return err
 	}
 	mpRaw, err := p.ListState(StateModelProvider)
+	if err != nil {
+		return err
+	}
+
+	deletedRaw, err := p.ListState(StateDeletedWorkspace)
 	if err != nil {
 		return err
 	}
@@ -430,6 +441,7 @@ func (g *Governance) reloadState(force bool) error {
 		}
 	}
 	g.tenantModelProviders = nextTenantMP
+	g.loadDeletedLocked(deletedRaw)
 	g.loadedAt = time.Now()
 	return nil
 }
@@ -455,13 +467,8 @@ func (g *Governance) PurgeTenant(tenantID string) error {
 		}
 		g.DeleteMCPServerForTenant(tenantID, srv.ID)
 	}
-	for _, e := range g.ListEvals(tenantID, "") {
-		if err := g.deleteStateErr(StateEval, e.ID); err != nil {
-			return err
-		}
-		g.mu.Lock()
-		delete(g.evals, e.ID)
-		g.mu.Unlock()
+	if err := g.DeleteEvals("tenantId", tenantID); err != nil {
+		return err
 	}
 	g.mu.Lock()
 	delete(g.toolPolicies, tenantID)

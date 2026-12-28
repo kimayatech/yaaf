@@ -78,6 +78,14 @@ type Repository interface {
 	RecordDeployment(id string, d Deployment) (AgentRecord, error)
 	SetArchived(id string, archived bool) (AgentRecord, error)
 	DeleteAgent(id string) error
+	// AgentTenants maps every agent to the tenantId label of its latest version ("" for
+	// none). Unlike ListAgents it reports a failed read, for callers that delete.
+	AgentTenants() (map[string]string, error)
+	// AgentThreadIDs lists an agent's threads.
+	AgentThreadIDs(agentID string) ([]string, error)
+	// MissingThreads returns those of ids that no thread has. Unlike GetThread it reports
+	// a failed read.
+	MissingThreads(ids []string) ([]string, error)
 }
 
 // Compile-time assertions that both Store and PostgresStore implement Repository.
@@ -342,6 +350,58 @@ func (p *PostgresStore) DeleteAgent(id string) error {
 		return fmt.Errorf("agent %q not found", id)
 	}
 	return tx.Commit()
+}
+
+func (p *PostgresStore) AgentTenants() (map[string]string, error) {
+	rows, err := p.db.Query(`SELECT a.id, COALESCE(v.spec_json->'metadata'->'labels'->>'tenantId', '')
+		FROM agents a LEFT JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.latest_version`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, tenant string
+		if err := rows.Scan(&id, &tenant); err != nil {
+			return nil, err
+		}
+		out[id] = tenant
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) AgentThreadIDs(agentID string) ([]string, error) {
+	rows, err := p.db.Query(`SELECT id FROM threads WHERE agent_id = $1`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) MissingThreads(ids []string) ([]string, error) {
+	rows, err := p.db.Query(`SELECT id FROM unnest($1::text[]) id WHERE NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = id.id)`, append([]string{}, ids...))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func (p *PostgresStore) ListRunEvents(threadID, runID string) []protocol.CanonicalEvent {

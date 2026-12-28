@@ -289,6 +289,7 @@ func main() {
 	srv.SAML.Pending = srv.Governance.SAMLPendingStore()
 	srv.OrgOIDC.Pending, srv.OrgSAML.Pending = srv.OIDC.Pending, srv.SAML.Pending
 	srv.Channels.AttachState(gp)
+	srv.FinishDeletions(bgCtx)
 	srv.RestoreChannels()
 	if pgDB != nil {
 		go srv.WatchChannels(bgCtx)

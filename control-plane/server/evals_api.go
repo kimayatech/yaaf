@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -210,7 +211,7 @@ func (s *Server) handleEvals(w http.ResponseWriter, r *http.Request) {
 		unlock()
 		s.Governance.RecordAudit(p, "eval.started", ev.ID, map[string]any{"agentId": rec.ID, "cases": len(ev.Cases), "targets": len(ev.Targets)})
 		// If this instance dies, another one records that the eval failed.
-		ctx, done := s.beginRun(context.Background(), ev.ID)
+		ctx, done := s.beginRun(context.Background(), ev.ID, ev.TenantID, ev.AgentID)
 		go func() {
 			defer done()
 			s.runEval(ctx, ev, specs)
@@ -378,9 +379,16 @@ func (s *Server) runEval(ctx context.Context, ev enterprise.Eval, specs []spec.A
 		ev.CompletedAt = &now
 		return ev.Clone()
 	}()
-	if s.claimOutcome(evalID) {
-		s.Governance.SaveEval(final)
+	if !s.claimOutcome(evalID) {
+		return
 	}
+	if errors.Is(context.Cause(ctx), errOwnerDeleted) {
+		if err := s.Governance.DeleteEval(evalID); err != nil {
+			log.Printf("eval %s: deleting it with its agent: %v", evalID, err)
+		}
+		return
+	}
+	s.Governance.SaveEval(final)
 }
 
 // runEvalJob runs one case and records its result. A panic while running or

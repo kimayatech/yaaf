@@ -166,3 +166,8 @@ func scanJob(r rowScanner) (*Job, error) {
 	j.Status = Status(status)
 	return &j, nil
 }
+
+func (p *PostgresJobStore) DeleteJobs(tenantID, agentID string) error {
+	_, err := p.db.Exec(`DELETE FROM background_jobs WHERE ($1 <> '' AND tenant_id = $1) OR ($2 <> '' AND agent_id = $2)`, tenantID, agentID)
+	return err
+}

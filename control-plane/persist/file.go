@@ -27,6 +27,7 @@ type File struct {
 
 var _ enterprise.Persistence = (*File)(nil)
 var _ enterprise.StateCreator = (*File)(nil)
+var _ enterprise.LedgerPurger = (*File)(nil)
 
 // NewFile creates the directories it needs under dir.
 func NewFile(dir string) (*File, error) {
@@ -190,6 +191,43 @@ func (f *File) appendLine(name string, v any) error {
 
 func (f *File) AppendAudit(e enterprise.AuditEntry) error  { return f.appendLine("audit.jsonl", e) }
 func (f *File) AppendUsage(u enterprise.UsageRecord) error { return f.appendLine("usage.jsonl", u) }
+
+// PurgeLedger rewrites the ledgers without the entries.
+func (f *File) PurgeLedger(orgID string, tenants, resources []string) error {
+	if err := dropLines(f, "audit.jsonl", func(e enterprise.AuditEntry) bool { return e.BelongsTo(tenants, resources) }); err != nil {
+		return err
+	}
+	return dropLines(f, "usage.jsonl", func(u enterprise.UsageRecord) bool { return u.BelongsTo(orgID, tenants) })
+}
+
+func dropLines[T any](f *File, name string, drop func(T) bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	path := filepath.Join(f.dir, name)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	kept := make([]byte, 0, len(b))
+	for _, line := range bytes.SplitAfter(b, []byte("\n")) {
+		var v T
+		if len(line) == 0 || (json.Unmarshal(line, &v) == nil && drop(v)) {
+			continue
+		}
+		kept = append(kept, line...)
+	}
+	if len(kept) == len(b) {
+		return nil
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, kept, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
 
 func readLines[T any](f *File, name string, since time.Time, limit int, ts func(T) time.Time) ([]T, error) {
 	f.mu.Lock()

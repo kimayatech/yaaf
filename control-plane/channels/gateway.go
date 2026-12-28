@@ -541,6 +541,41 @@ func conversationOwner(key string) (channel, ws string) {
 	return channel, ws
 }
 
+// ForgetThreads drops the conversations of deleted threads.
+func (g *Gateway) ForgetThreads(threadIDs []string) error {
+	gone := make(map[string]bool, len(threadIDs))
+	for _, id := range threadIDs {
+		gone[id] = true
+	}
+	g.mu.Lock()
+	st := g.state
+	for key, id := range g.threadMap {
+		if gone[id] {
+			delete(g.threadMap, key)
+		}
+	}
+	for id := range gone {
+		delete(g.threadChan, id)
+	}
+	g.mu.Unlock()
+	if st == nil || len(gone) == 0 {
+		return nil
+	}
+	all, err := st.ListState(stateChannelThread)
+	if err != nil {
+		return err
+	}
+	for key, raw := range all {
+		var stored storedThread
+		if json.Unmarshal(raw, &stored) == nil && gone[stored.ThreadID] {
+			if err := st.DeleteState(stateChannelThread, key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (g *Gateway) mapThreadLocked(externalKey, threadID string) {
 	g.threadMap[externalKey] = threadID
 	g.threadChan[threadID], _ = conversationOwner(externalKey)

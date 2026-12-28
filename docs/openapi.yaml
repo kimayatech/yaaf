@@ -117,6 +117,10 @@ paths:
       operationId: deleteAgent
       tags: [Agents]
       summary: Delete an agent
+      description: |
+        Deletes the agent, its versions and its threads. Its running turns are stopped,
+        then its files, runs, evals and schedules are deleted in the background. Usage
+        and audit entries stay.
       responses:
         "200": { description: Deleted, content: { application/json: { schema: { type: object } } } }
   /v1/agents/{agentId}/versions:
@@ -563,6 +567,44 @@ paths:
         "200": { description: The organization, content: { application/json: { schema: { $ref: "#/components/schemas/Organization" } } } }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/organizations/{organizationId}/delete:
+    parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: deleteOrganization
+      tags: [Organizations]
+      summary: Delete an organization and everything stored for it
+      description: |
+        Operator admins only. This can't be undone. The organization is closed at once:
+        its members, keys and running turns stop. The request returns when its data is
+        deleted. On a 503, send it again to go on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, description: "The organization's name, to confirm" }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  id: { type: string }
+                  workspaces: { type: integer }
+                  agents: { type: integer }
+                  clusters: { type: integer }
+                  leftEngines: { type: array, items: { type: string }, description: "Agent engines that yaaf created in the customer's Google Cloud project and could no longer delete" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/organizations/{organizationId}/limits:
     parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
     put:
@@ -855,6 +897,7 @@ components:
         name: { type: string }
         primaryWorkspaceId: { type: string }
         createdAt: { type: string, format: date-time }
+        deletingAt: { type: string, format: date-time, description: Set once the organization's deletion has begun }
         limits: { $ref: "#/components/schemas/OrganizationLimits" }
         effectiveLimits: { $ref: "#/components/schemas/OrganizationLimits" }
         workspaces: { type: integer }

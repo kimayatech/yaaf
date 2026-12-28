@@ -90,8 +90,13 @@ func heldInstance(t *testing.T, st store.Repository, br *broker.Broker, objects 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dp.Close(context.Background()) })
+	return heldServer(t, st, br, dp, vault.New("test-secret", "http://127.0.0.1"))
+}
+
+func heldServer(t *testing.T, st store.Repository, br *broker.Broker, dp *dataplane.AgentPlane, v *vault.Vault) (*testEnv, *heldDriver) {
+	t.Helper()
 	d := &heldDriver{started: make(chan string, 100), finish: make(chan struct{})}
-	s := New(st, vault.New("test-secret", "http://127.0.0.1"), br, dp.WithDriver(d, ""), "jwt")
+	s := New(st, v, br, dp.WithDriver(d, ""), "jwt")
 	t.Cleanup(func() { closeServer(t, s) })
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)

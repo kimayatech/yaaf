@@ -81,6 +81,29 @@ curl -X POST "$YAAF_URL/v1/api-keys" \
   -d '{"name": "limits", "role": "metering"}'
 ```
 
+### Deleting an organization
+
+An admin of the operator's workspace can delete a customer organization and everything stored for it. To confirm, send the organization's name; `GET /v1/organizations` lists names and ids. This can't be undone.
+
+```bash
+curl -X POST "https://yaaf.example.com/v1/organizations/$ORG_ID/delete" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Acme"}'
+```
+
+Its members and API keys lose access and its running turns are stopped. Then yaaf deletes its workspaces, agents, conversations, files, runs, evals, secrets, Slack and Teams settings, single sign-on, clusters, usage and audit log. People who also belong to another organization keep that membership. If the answer is a 503, or the server restarts before it answers, the organization is already closed but some data is left: send the same request again.
+
+The operator's audit log keeps one entry with the organization's id, who deleted it and how many workspaces, agents and clusters it had. The ids of what was deleted are kept for a day. A request that was under way during the deletion may still store something, and yaaf looks for that every 5 minutes and deletes it.
+
+yaaf can't delete what it doesn't hold:
+
+- database backups, and old object versions if your bucket keeps them
+- traces and logs you sent elsewhere, and events already delivered to webhooks
+- files that agents left on a cluster the customer connected with a token
+- an agent engine in the customer's Google Cloud project, if yaaf no longer has access to it. The answer names it in `leftEngines`.
+
+Deleting a single agent in Studio also deletes its threads, files, runs, evals and schedules. Its usage and audit entries stay with the workspace.
+
 ### Your own account page
 
 If you have a page where customers manage their account with you, Studio can open it from the user menu for the admins of a customer organization.

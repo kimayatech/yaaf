@@ -75,6 +75,11 @@ func TestE2E_S3ObjectStore_SigV4SignedSnapshotRoundTrip(t *testing.T) {
 				return
 			}
 			_, _ = w.Write(data)
+		case http.MethodDelete:
+			mu.Lock()
+			delete(objects, r.URL.Path)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
 	defer s3Sim.Close()
@@ -123,6 +128,14 @@ func TestE2E_S3ObjectStore_SigV4SignedSnapshotRoundTrip(t *testing.T) {
 	}
 	if !putSigned || !getSigned {
 		t.Fatalf("expected SigV4 signed PUT & GET: put=%v get=%v", putSigned, getSigned)
+	}
+	if err := mgrB.Delete(t.Context(), "thr_s3_01"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(objects) != 0 {
+		t.Fatalf("%d objects left after deleting the thread's files", len(objects))
 	}
 }
 

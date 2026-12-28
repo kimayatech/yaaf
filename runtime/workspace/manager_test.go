@@ -177,6 +177,11 @@ func (m memStore) GetObject(_ context.Context, key string) ([]byte, error) {
 	return nil, os.ErrNotExist
 }
 
+func (m memStore) DeleteObject(_ context.Context, key string) error {
+	delete(m, key)
+	return nil
+}
+
 type brokenStore struct{ memStore }
 
 func (brokenStore) GetObject(context.Context, string) ([]byte, error) {
@@ -230,5 +235,41 @@ func TestTurnsOnDifferentInstancesSeeTheSameFiles(t *testing.T) {
 	b.objects = brokenStore{shared}
 	if _, _, err := b.Prepare("thr_1", "claude", nil); err == nil {
 		t.Fatal("a turn started on files that may be out of date")
+	}
+}
+
+func TestDeletedFilesDontComeBack(t *testing.T) {
+	for name, objects := range map[string]ObjectStore{"local": nil, "shared": memStore{}} {
+		t.Run(name, func(t *testing.T) {
+			m, err := NewManagerWithStore(t.TempDir(), objects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"thr_1", "thr_2"} {
+				if err := os.MkdirAll(m.WorkspaceDir(id), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(m.WorkspaceDir(id), "f.txt"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := m.Snapshot(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 { // a second time is no error
+				if err := m.Delete(t.Context(), "thr_1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.Restore("thr_1"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the snapshot is still there: %v", err)
+			}
+			if ids, err := m.Copies(); err != nil || len(ids) != 1 || ids[0] != "thr_2" {
+				t.Errorf("copies: %v %v", ids, err)
+			}
+			if err := m.Restore("thr_2"); err != nil {
+				t.Errorf("another thread's snapshot: %v", err)
+			}
+		})
 	}
 }

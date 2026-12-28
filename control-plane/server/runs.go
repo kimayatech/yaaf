@@ -87,8 +87,11 @@ func (s *Server) updateRun(id string, fn func(*RunRecord)) (RunRecord, bool) {
 // in-memory runs, which win on conflicts because they are newest.
 func (s *Server) listRuns() []RunRecord {
 	byID := map[string]RunRecord{}
+	started := time.Now()
+	stored := false
 	if p := s.runPersistence(); p != nil {
 		if all, err := p.ListState(enterprise.StateRun); err == nil {
+			stored = true
 			for id, b := range all {
 				var rec RunRecord
 				if json.Unmarshal(b, &rec) == nil {
@@ -97,11 +100,15 @@ func (s *Server) listRuns() []RunRecord {
 			}
 		}
 	}
-	s.runsMu.RLock()
+	s.runsMu.Lock()
 	for id, rec := range s.runs {
+		if _, ok := byID[id]; stored && !ok && rec.Status != "running" && started.Sub(rec.CreatedAt) > time.Minute {
+			delete(s.runs, id) // another instance deleted it
+			continue
+		}
 		byID[id] = *rec
 	}
-	s.runsMu.RUnlock()
+	s.runsMu.Unlock()
 	out := make([]RunRecord, 0, len(byID))
 	for _, rec := range byID {
 		out = append(out, rec)
@@ -141,7 +148,7 @@ func (s *Server) runPersistence() enterprise.Persistence {
 
 func (s *Server) persistRun(rec RunRecord) {
 	p := s.runPersistence()
-	if p == nil {
+	if p == nil || s.Governance.WorkspaceDeleted(rec.TenantID) {
 		return
 	}
 	b, err := json.Marshal(rec)

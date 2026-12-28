@@ -118,6 +118,9 @@ type Governance struct {
 	webhooks             map[string]Webhook // memory-only fallback; Persistence is read through
 	evals                map[string]Eval    // memory copy; Persistence is read through
 
+	deletedWorkspaces map[string]DeletedWorkspace
+	onForget          func(workspaces []string)
+
 	persist     Persistence // nil: memory only
 	loadedAt    time.Time   // last reload from persist
 	staticAdmin bool        // an admin key for the workspace was registered at startup
@@ -245,6 +248,10 @@ func (g *Governance) RecordAudit(p Principal, action, resourceID string, details
 // appendAudit stores an entry in memory (bounded) and in the Persistence.
 func (g *Governance) appendAudit(entry AuditEntry) {
 	g.mu.Lock()
+	if g.deletedWorkspaces[entry.TenantID].forgotten() {
+		g.mu.Unlock()
+		return
+	}
 	g.audit = append(g.audit, entry)
 	if over := len(g.audit) - maxAuditInMemory; over > 0 {
 		g.audit = append([]AuditEntry(nil), g.audit[over:]...)
@@ -344,6 +351,10 @@ func (g *Governance) RecordUsage(rec UsageRecord) {
 		rec.EstimatedCostUSD = estimateCostUSD(rec.Model, rec.InputTokens, rec.OutputTokens)
 	}
 	g.mu.Lock()
+	if g.deletedWorkspaces[rec.TenantID].forgotten() {
+		g.mu.Unlock()
+		return
+	}
 	if ws, ok := g.workspaces[rec.TenantID]; ok && rec.OrgID == "" {
 		rec.OrgID = ws.OrgID
 	}
