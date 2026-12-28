@@ -3,7 +3,8 @@ package server
 // SCIM 2.0 provisioning (RFC 7643/7644), the subset IdPs use for users: list with a
 // userName filter, create, read, replace, PATCH active/name/userName, and delete
 // (which suspends, so the audit trail keeps the member). Authenticated with the
-// workspace SCIM token that an admin mints at POST /v1/auth/sso/scim-token.
+// SCIM token that an admin mints at POST /v1/auth/sso/scim-token, or for their own
+// organization at POST /v1/organizations/{org}/sso/scim-token.
 
 import (
 	"encoding/json"
@@ -24,7 +25,13 @@ const (
 )
 
 // scimPrincipal is how SCIM changes appear in the audit log.
-var scimPrincipal = enterprise.Principal{Subject: "scim", Role: enterprise.RoleAdmin}
+func scimPrincipal(sc enterprise.SCIMScope) enterprise.Principal {
+	p := enterprise.Principal{Subject: "scim", Role: enterprise.RoleAdmin}
+	if sc.Org != "" {
+		p.TenantID = sc.Tenant()
+	}
+	return p
+}
 
 func scimErr(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/scim+json")
@@ -40,13 +47,13 @@ func scimJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (s *Server) scimAuthorized(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) scimAuthorized(w http.ResponseWriter, r *http.Request) (enterprise.SCIMScope, bool) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if tok == "" || !s.Governance.VerifySCIMToken(tok) {
+	sc, ok := s.Governance.SCIMForToken(tok)
+	if !ok {
 		scimErr(w, http.StatusUnauthorized, "a valid SCIM bearer token is required")
-		return false
 	}
-	return true
+	return sc, ok
 }
 
 type scimUserResource struct {
@@ -121,7 +128,7 @@ func scimStatusFor(err error) int {
 
 // GET /scim/v2/ServiceProviderConfig
 func (s *Server) handleSCIMConfig(w http.ResponseWriter, r *http.Request) {
-	if !s.scimAuthorized(w, r) {
+	if _, ok := s.scimAuthorized(w, r); !ok {
 		return
 	}
 	scimJSON(w, http.StatusOK, map[string]any{
@@ -140,16 +147,18 @@ func (s *Server) handleSCIMConfig(w http.ResponseWriter, r *http.Request) {
 
 // /scim/v2/Users and /scim/v2/Users/{id}
 func (s *Server) handleSCIMUsers(w http.ResponseWriter, r *http.Request) {
-	if !s.scimAuthorized(w, r) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	sc, ok := s.scimAuthorized(w, r)
+	if !ok {
 		return
 	}
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/scim/v2/Users"), "/")
 	if id == "" {
 		switch r.Method {
 		case http.MethodGet:
-			s.scimList(w, r)
+			s.scimList(w, r, sc)
 		case http.MethodPost:
-			s.scimWrite(w, r, "")
+			s.scimWrite(w, r, sc, "")
 		default:
 			scimErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
@@ -157,35 +166,35 @@ func (s *Server) handleSCIMUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		m, ok := s.Governance.SCIMMember(id)
+		m, ok := sc.Member(id)
 		if !ok {
 			scimErr(w, http.StatusNotFound, "user not found")
 			return
 		}
 		scimJSON(w, http.StatusOK, memberToSCIM(m))
 	case http.MethodPut:
-		s.scimWrite(w, r, id)
+		s.scimWrite(w, r, sc, id)
 	case http.MethodPatch:
-		s.scimPatch(w, r, id)
+		s.scimPatch(w, r, sc, id)
 	case http.MethodDelete:
-		m, ok := s.Governance.SCIMMember(id)
+		m, ok := sc.Member(id)
 		if !ok {
 			scimErr(w, http.StatusNotFound, "user not found")
 			return
 		}
-		if _, _, err := s.Governance.SCIMUpsert(id, enterprise.SCIMUser{UserName: m.Email, Active: false}); err != nil {
+		if _, _, err := sc.Upsert(id, enterprise.SCIMUser{UserName: m.Email, Active: false}); err != nil {
 			scimErr(w, scimStatusFor(err), err.Error())
 			return
 		}
-		s.Governance.RecordAudit(scimPrincipal, "member.deprovisioned", m.Email, nil)
+		s.Governance.RecordAudit(scimPrincipal(sc), "member.deprovisioned", m.Email, nil)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		scimErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
-func (s *Server) scimList(w http.ResponseWriter, r *http.Request) {
-	members := s.Governance.SCIMListMembers()
+func (s *Server) scimList(w http.ResponseWriter, r *http.Request, sc enterprise.SCIMScope) {
+	members := sc.List()
 	if f := strings.TrimSpace(r.URL.Query().Get("filter")); f != "" {
 		// Only `userName eq "x"` is supported, which is what IdPs send.
 		attr, rest, _ := strings.Cut(f, " ")
@@ -196,7 +205,7 @@ func (s *Server) scimList(w http.ResponseWriter, r *http.Request) {
 		}
 		val = strings.Trim(strings.TrimSpace(val), `"`)
 		members = nil
-		if m, ok := s.Governance.SCIMFindByUserName(val); ok {
+		if m, ok := sc.FindByUserName(val); ok {
 			members = []enterprise.Member{m}
 		}
 	}
@@ -217,7 +226,7 @@ func (s *Server) scimList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) scimWrite(w http.ResponseWriter, r *http.Request, id string) {
+func (s *Server) scimWrite(w http.ResponseWriter, r *http.Request, sc enterprise.SCIMScope, id string) {
 	var u scimUserResource
 	if err := json.NewDecoder(r.Body).Decode(&u); err != nil {
 		scimErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -231,12 +240,12 @@ func (s *Server) scimWrite(w http.ResponseWriter, r *http.Request, id string) {
 		in.Role = enterprise.Role(u.Yaaf.Role)
 	}
 	if id == "" {
-		if _, exists := s.Governance.SCIMFindByUserName(u.UserName); exists {
+		if _, exists := sc.FindByUserName(u.UserName); exists {
 			scimErr(w, http.StatusConflict, "a user with that userName already exists")
 			return
 		}
 	}
-	m, created, err := s.Governance.SCIMUpsert(id, in)
+	m, created, err := sc.Upsert(id, in)
 	if err != nil {
 		scimErr(w, scimStatusFor(err), err.Error())
 		return
@@ -248,12 +257,12 @@ func (s *Server) scimWrite(w http.ResponseWriter, r *http.Request, id string) {
 	} else {
 		action = "member.updated"
 	}
-	s.Governance.RecordAudit(scimPrincipal, action, m.Email, map[string]any{"role": m.Role, "status": m.Status, "source": "scim"})
+	s.Governance.RecordAudit(scimPrincipal(sc), action, m.Email, map[string]any{"role": m.Role, "status": m.Status, "source": "scim"})
 	scimJSON(w, status, memberToSCIM(m))
 }
 
-func (s *Server) scimPatch(w http.ResponseWriter, r *http.Request, id string) {
-	m, ok := s.Governance.SCIMMember(id)
+func (s *Server) scimPatch(w http.ResponseWriter, r *http.Request, sc enterprise.SCIMScope, id string) {
+	m, ok := sc.Member(id)
 	if !ok {
 		scimErr(w, http.StatusNotFound, "user not found")
 		return
@@ -331,7 +340,7 @@ func (s *Server) scimPatch(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 	}
-	updated, _, err := s.Governance.SCIMUpsert(id, in)
+	updated, _, err := sc.Upsert(id, in)
 	if err != nil {
 		scimErr(w, scimStatusFor(err), err.Error())
 		return
@@ -340,7 +349,7 @@ func (s *Server) scimPatch(w http.ResponseWriter, r *http.Request, id string) {
 	if !in.Active && m.Status != "suspended" {
 		action = "member.deprovisioned"
 	}
-	s.Governance.RecordAudit(scimPrincipal, action, updated.Email, map[string]any{"role": updated.Role, "status": updated.Status, "source": "scim"})
+	s.Governance.RecordAudit(scimPrincipal(sc), action, updated.Email, map[string]any{"role": updated.Role, "status": updated.Status, "source": "scim"})
 	scimJSON(w, http.StatusOK, memberToSCIM(updated))
 }
 
@@ -353,7 +362,11 @@ func (s *Server) handleSCIMToken(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		tok := s.Governance.RotateSCIMToken()
+		tok, err := s.Governance.SCIM("").RotateToken()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		s.Governance.RecordAudit(p, "scim.token_rotated", "sso", nil)
 		writeJSON(w, http.StatusCreated, map[string]any{"token": tok, "baseUrl": s.requestOrigin(r) + "/scim/v2"})
 	case http.MethodDelete:
@@ -361,7 +374,10 @@ func (s *Server) handleSCIMToken(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		s.Governance.RevokeSCIMToken()
+		if err := s.Governance.SCIM("").RevokeToken(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		s.Governance.RecordAudit(p, "scim.token_revoked", "sso", nil)
 		w.WriteHeader(http.StatusNoContent)
 	default:

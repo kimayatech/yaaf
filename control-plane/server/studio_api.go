@@ -110,6 +110,8 @@ func (s *Server) ssoPublic() map[string]any {
 		"displayName": name,
 		"enforceSso":  c.EnforceSSO,
 		"openSignup":  c.OpenSignup,
+		// Some organization signs its people in with its own provider.
+		"orgSso": s.Governance.AnyOrgSSO(),
 	}
 }
 
@@ -162,7 +164,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	invitations := []enterprise.Invitation{}
 	if p.Email != "" {
-		invitations = s.Governance.ListInvitations(p.Email)
+		invitations = s.Governance.ListInvitations(p)
 	}
 	wsRec := s.workspaceRecord(current)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -171,7 +173,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"email":       email,
 		"authMethod":  method,
 		"isOperator":  isOp,
-		"isOrgAdmin":  isOp || s.Governance.IsOrgAdmin(wsRec.OrgID, p.Email),
+		"isOrgAdmin":  isOp || s.Governance.IsOrgAdmin(wsRec.OrgID, p),
 		"invitations": invitations,
 		"orgId":       wsRec.OrgID,
 		"workspace":   wsRec,
@@ -247,13 +249,22 @@ func signInErrorRedirect(w http.ResponseWriter, r *http.Request, msg string) {
 	http.Redirect(w, r, "/signin?error="+url.QueryEscape(msg), http.StatusFound)
 }
 
-// GET /v1/auth/sso/start?returnTo=/agents — begins an SSO login.
+// GET /v1/auth/sso/start?returnTo=/agents — begins an SSO login. With ?email= it goes
+// to the provider of the organization that has verified the address's domain.
 func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	cfg := s.Governance.SSO()
+	if email := r.URL.Query().Get("email"); email != "" {
+		if org := s.Governance.OrgForEmail(email); org != "" {
+			http.Redirect(w, r, enterprise.SSOPath(org, "start")+"?returnTo="+url.QueryEscape(r.URL.Query().Get("returnTo")), http.StatusFound)
+			return
+		}
+		signInErrorRedirect(w, r, "No organization uses single sign-on for that email address.")
+		return
+	}
 	if !cfg.Enabled {
 		signInErrorRedirect(w, r, "Single sign-on is not enabled for this workspace.")
 		return
@@ -269,6 +280,11 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 		signInErrorRedirect(w, r, "Couldn't reach the identity provider: "+err.Error())
 		return
 	}
+	s.redirectToIdP(w, r, authURL, state)
+}
+
+// redirectToIdP binds the login to this browser and sends it to the provider.
+func (s *Server) redirectToIdP(w http.ResponseWriter, r *http.Request, authURL, state string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     ssoStateCookie,
 		Value:    state,
@@ -315,6 +331,11 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 // completeSSOLogin signs in a verified IdP identity and sets the session cookie.
 func (s *Server) completeSSOLogin(w http.ResponseWriter, r *http.Request, ident enterprise.SSOIdentity, returnTo string) {
 	res, err := s.Governance.SignInSSOIdentityWithMeta(ident)
+	var own *enterprise.OrgSSORequiredError
+	if errors.As(err, &own) {
+		http.Redirect(w, r, enterprise.SSOPath(own.OrgID, "start")+"?returnTo="+url.QueryEscape(returnTo), http.StatusFound)
+		return
+	}
 	if err != nil {
 		signInErrorRedirect(w, r, err.Error())
 		return
@@ -332,7 +353,11 @@ func (s *Server) completeSSOLogin(w http.ResponseWriter, r *http.Request, ident 
 			"signedUpAt":    res.Member.CreatedAt,
 		})
 	}
-	sess := res.Session
+	s.openBrowserSession(w, r, res.Session, returnTo)
+}
+
+// openBrowserSession sets the session cookie and sends the browser to returnTo.
+func (s *Server) openBrowserSession(w http.ResponseWriter, r *http.Request, sess *enterprise.Session, returnTo string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     enterprise.SessionCookieName,
 		Value:    sess.ID,
@@ -363,7 +388,11 @@ func (s *Server) handleSAMLMetadata(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	b, err := s.SAML.Metadata(s.requestOrigin(r))
+	s.writeSAMLMetadata(w, r, s.SAML, "")
+}
+
+func (s *Server) writeSAMLMetadata(w http.ResponseWriter, r *http.Request, sp *enterprise.SAMLProvider, org string) {
+	b, err := sp.Metadata(s.requestOrigin(r), org)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -386,17 +415,22 @@ func (s *Server) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 		signInErrorRedirect(w, r, "Single sign-on is not enabled for this workspace.")
 		return
 	}
+	s.answerSAML(w, r, s.SAML, cfg)
+}
+
+// answerSAML checks the provider's response and moves on to the finish address.
+func (s *Server) answerSAML(w http.ResponseWriter, r *http.Request, sp *enterprise.SAMLProvider, cfg enterprise.SSOConfig) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := r.ParseForm(); err != nil {
 		signInErrorRedirect(w, r, "The identity provider's response could not be read.")
 		return
 	}
-	token, err := s.SAML.ACS(r, cfg, s.requestOrigin(r))
+	token, err := sp.ACS(r, cfg, s.requestOrigin(r))
 	if err != nil {
 		signInErrorRedirect(w, r, err.Error())
 		return
 	}
-	http.Redirect(w, r, enterprise.SAMLFinishPath+"?t="+url.QueryEscape(token), http.StatusSeeOther)
+	http.Redirect(w, r, enterprise.SSOPath(cfg.Org, "saml/finish")+"?t="+url.QueryEscape(token), http.StatusSeeOther)
 }
 
 // GET /v1/auth/sso/saml/finish?t= — binds the verified response to this browser and signs in.
@@ -406,7 +440,7 @@ func (s *Server) handleSAMLFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	browserState := s.clearSSOStateCookie(w, r)
-	ident, returnTo, err := s.SAML.Finish(r.URL.Query().Get("t"), browserState)
+	ident, returnTo, err := s.SAML.Finish("", r.URL.Query().Get("t"), browserState)
 	if err != nil {
 		signInErrorRedirect(w, r, err.Error())
 		return
@@ -592,7 +626,7 @@ func (s *Server) handleInvitations(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"invitations": s.Governance.ListInvitations(p.Email)})
+		writeJSON(w, http.StatusOK, map[string]any{"invitations": s.Governance.ListInvitations(p)})
 		return
 	}
 	id, action, _ := strings.Cut(rest, "/")
@@ -608,7 +642,7 @@ func (s *Server) handleInvitations(w http.ResponseWriter, r *http.Request) {
 	if action == "decline" {
 		answer, past = s.Governance.DeclineInvitation, "declined"
 	}
-	m, err := answer(p.Email, id)
+	m, err := answer(p, id)
 	if err != nil {
 		writeErr(w, memberErrStatus(err), "invitation not found")
 		return

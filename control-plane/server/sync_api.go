@@ -136,7 +136,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			if sess, ok := s.Governance.SessionFromRequest(r); ok {
 				home = sess.Principal.TenantID
 			}
-			roles = s.Governance.TenantRoles(p.Email)
+			roles = s.Governance.TenantRoles(p)
 			ids = make([]string, 0, len(roles))
 			for t := range roles {
 				ids = append(ids, t)
@@ -186,7 +186,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			orgID := s.workspaceRecord(current).OrgID
-			if !s.Governance.IsOrgAdmin(orgID, p.Email) {
+			if !s.Governance.IsOrgAdmin(orgID, p) {
 				writeErr(w, http.StatusForbidden, "only organization admins can create new workspaces")
 				return
 			}

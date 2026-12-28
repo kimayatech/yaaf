@@ -55,6 +55,7 @@ const (
 	StateSession      = "session"
 	StateWorkspace    = "workspace"
 	StateSSO          = "sso"
+	StateOrgSSO       = "org_sso"
 	StateOIDCPending  = "oidc_pending"
 )
 
@@ -264,6 +265,10 @@ func (g *Governance) reloadState(force bool) error {
 	if err != nil {
 		return err
 	}
+	orgSSORaw, err := p.ListState(StateOrgSSO)
+	if err != nil {
+		return err
+	}
 	mcpRaw, err := p.ListState(StateMCPServer)
 	if err != nil {
 		return err
@@ -349,6 +354,15 @@ func (g *Governance) reloadState(force bool) error {
 			}
 		}
 	}
+	nextOrgSSO := make(map[string]OrgSSO, len(orgSSORaw))
+	for id, raw := range orgSSORaw {
+		var c OrgSSO
+		if json.Unmarshal(raw, &c) == nil {
+			c.Org = id
+			nextOrgSSO[id] = c
+		}
+	}
+	g.orgSSO = nextOrgSSO
 	nextMCP := make(map[string]*MCPServerRecord, len(mcpRaw))
 	for id, raw := range mcpRaw {
 		var r MCPServerRecord

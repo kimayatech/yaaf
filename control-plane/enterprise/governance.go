@@ -28,6 +28,10 @@ type Principal struct {
 	// Email is set only for a person's browser session, whose other workspaces are
 	// looked up by it. API keys never carry one: they work in their workspace alone.
 	Email string `json:"-"`
+	// SSOOrg is the organization whose own identity provider opened the session. Such
+	// a session works only in that organization, because its admins control the
+	// provider and could sign in as anyone on their domains.
+	SSOOrg string `json:"ssoOrg,omitempty"`
 }
 
 type AuditEntry struct {
@@ -94,6 +98,7 @@ type Governance struct {
 	workspace            Workspace
 	workspaces           map[string]Workspace
 	sso                  SSOConfig
+	orgSSO               map[string]OrgSSO // by organization
 	mcpServers           map[string]*MCPServerRecord
 	toolPolicy           WorkspaceToolGovernance
 	toolPolicies         map[string]WorkspaceToolGovernance

@@ -52,6 +52,26 @@ const (
 	SAMLFinishPath   = "/v1/auth/sso/saml/finish"
 )
 
+// SSOPath is the address of a single sign-on endpoint ("start", "callback",
+// "saml/acs", ...), relative to the control plane's origin. Each organization with its
+// own identity provider has its own addresses, so that one provider's answer can never
+// be taken for another's.
+func SSOPath(org, endpoint string) string {
+	if org == "" {
+		return "/v1/auth/sso/" + endpoint
+	}
+	return "/v1/auth/sso/org/" + org + "/" + endpoint
+}
+
+// IsSAMLACSPath reports whether path is where an identity provider posts its answer.
+func IsSAMLACSPath(path string) bool {
+	if rest, ok := strings.CutPrefix(path, "/v1/auth/sso/org/"); ok {
+		org, endpoint, _ := strings.Cut(rest, "/")
+		return org != "" && endpoint == "saml/acs"
+	}
+	return path == SAMLACSPath
+}
+
 const (
 	samlPendingTTL  = 10 * time.Minute
 	samlFinishTTL   = 2 * time.Minute
@@ -86,6 +106,7 @@ type samlMeta struct {
 }
 
 type samlPending struct {
+	Org          string    `json:"org,omitempty"`
 	RequestID    string    `json:"requestId"`
 	ReturnTo     string    `json:"returnTo"`
 	BrowserState string    `json:"browserState"` // SHA-256 of the cookie value, hex
@@ -93,6 +114,7 @@ type samlPending struct {
 }
 
 type samlFinished struct {
+	Org          string      `json:"org,omitempty"`
 	Identity     SSOIdentity `json:"identity"`
 	ReturnTo     string      `json:"returnTo"`
 	BrowserState string      `json:"browserState"`
@@ -287,6 +309,9 @@ func (s *SAMLProvider) idpMetadata(ctx context.Context, cfg SSOConfig) (*saml.En
 		return nil, fmt.Errorf("fetching IdP metadata: %w", err)
 	}
 	s.mu.Lock()
+	if len(s.meta) >= maxCachedProviders {
+		clear(s.meta)
+	}
 	s.meta[raw] = samlMeta{ed: ed, fetched: time.Now()}
 	s.mu.Unlock()
 	return ed, nil
@@ -294,8 +319,9 @@ func (s *SAMLProvider) idpMetadata(ctx context.Context, cfg SSOConfig) (*saml.En
 
 // ServiceProvider builds the SP for this workspace. origin is the control plane's
 // external origin (scheme://host), which fixes the entity ID and ACS URL.
+// org is the organization whose identity provider it is, "" for the operator's.
 // idp may be nil when only the SP metadata is needed.
-func (s *SAMLProvider) ServiceProvider(origin string, idp *saml.EntityDescriptor) (*saml.ServiceProvider, error) {
+func (s *SAMLProvider) ServiceProvider(origin, org string, idp *saml.EntityDescriptor) (*saml.ServiceProvider, error) {
 	if s.Keys == nil {
 		return nil, errors.New("SAML keys are not configured")
 	}
@@ -303,11 +329,11 @@ func (s *SAMLProvider) ServiceProvider(origin string, idp *saml.EntityDescriptor
 	if err != nil {
 		return nil, err
 	}
-	mdURL, err := url.Parse(origin + SAMLMetadataPath)
+	mdURL, err := url.Parse(origin + SSOPath(org, "saml/metadata"))
 	if err != nil {
 		return nil, err
 	}
-	acsURL, _ := url.Parse(origin + SAMLACSPath)
+	acsURL, _ := url.Parse(origin + SSOPath(org, "saml/acs"))
 	return &saml.ServiceProvider{
 		EntityID:                         mdURL.String(),
 		Key:                              key,
@@ -323,8 +349,8 @@ func (s *SAMLProvider) ServiceProvider(origin string, idp *saml.EntityDescriptor
 }
 
 // Metadata returns the SP metadata XML for the admin to give the IdP.
-func (s *SAMLProvider) Metadata(origin string) ([]byte, error) {
-	sp, err := s.ServiceProvider(origin, nil)
+func (s *SAMLProvider) Metadata(origin, org string) ([]byte, error) {
+	sp, err := s.ServiceProvider(origin, org, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +364,7 @@ func (s *SAMLProvider) Start(ctx context.Context, cfg SSOConfig, origin, returnT
 	if err != nil {
 		return "", "", err
 	}
-	sp, err := s.ServiceProvider(origin, idp)
+	sp, err := s.ServiceProvider(origin, cfg.Org, idp)
 	if err != nil {
 		return "", "", err
 	}
@@ -353,6 +379,7 @@ func (s *SAMLProvider) Start(ctx context.Context, cfg SSOConfig, origin, returnT
 	relay := randomToken(24)
 	browser := randomToken(24)
 	if err := s.save(relay, samlPending{
+		Org:          cfg.Org,
 		RequestID:    req.ID,
 		ReturnTo:     SafeReturnTo(returnTo),
 		BrowserState: hashHex(browser),
@@ -377,14 +404,14 @@ func (s *SAMLProvider) ACS(r *http.Request, cfg SSOConfig, origin string) (strin
 	var p samlPending
 	if ok, err := s.take(relay, &p); err != nil {
 		return "", err
-	} else if !ok || time.Since(p.CreatedAt) > samlPendingTTL {
+	} else if !ok || p.Org != cfg.Org || time.Since(p.CreatedAt) > samlPendingTTL {
 		return "", errors.New("This sign-in attempt has expired. Start again.")
 	}
 	idp, err := s.idpMetadata(r.Context(), cfg)
 	if err != nil {
 		return "", err
 	}
-	sp, err := s.ServiceProvider(origin, idp)
+	sp, err := s.ServiceProvider(origin, cfg.Org, idp)
 	if err != nil {
 		return "", err
 	}
@@ -399,21 +426,22 @@ func (s *SAMLProvider) ACS(r *http.Request, cfg SSOConfig, origin string) (strin
 	id := samlIdentity(assertion, idp.EntityID)
 	token := randomToken(24)
 	if err := s.save("done:"+token, samlFinished{
-		Identity: id, ReturnTo: p.ReturnTo, BrowserState: p.BrowserState, CreatedAt: time.Now().UTC(),
+		Org: p.Org, Identity: id, ReturnTo: p.ReturnTo, BrowserState: p.BrowserState, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
-// Finish redeems the token from ACS. browserState is the cookie set at Start.
-func (s *SAMLProvider) Finish(token, browserState string) (SSOIdentity, string, error) {
+// Finish redeems the token from ACS. org is the one the login was started for, and
+// browserState the cookie set at Start.
+func (s *SAMLProvider) Finish(org, token, browserState string) (SSOIdentity, string, error) {
 	var f samlFinished
 	ok, err := s.take("done:"+token, &f)
 	if err != nil {
 		return SSOIdentity{}, "", err
 	}
-	if !ok || time.Since(f.CreatedAt) > samlFinishTTL {
+	if !ok || f.Org != org || time.Since(f.CreatedAt) > samlFinishTTL {
 		return SSOIdentity{}, "", errors.New("This sign-in attempt has expired. Start again.")
 	}
 	if browserState == "" || subtle.ConstantTimeCompare([]byte(hashHex(browserState)), []byte(f.BrowserState)) != 1 {

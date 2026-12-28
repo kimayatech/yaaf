@@ -51,7 +51,7 @@ func (s *Server) roleInWorkspace(p enterprise.Principal, wsID string) (enterpris
 		return p.Role, true
 	}
 	if p.Email != "" {
-		return s.Governance.RoleInTenant(wsID, p.Email)
+		return s.Governance.RoleInTenant(wsID, p)
 	}
 	if wsID == s.ownTenant(p) {
 		return p.Role, true

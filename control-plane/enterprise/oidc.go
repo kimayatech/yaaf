@@ -34,6 +34,7 @@ type OIDCClient struct {
 }
 
 type oidcPending struct {
+	Org          string    `json:"org,omitempty"`
 	Nonce        string    `json:"nonce"`
 	CodeVerifier string    `json:"codeVerifier"`
 	RedirectURI  string    `json:"redirectUri"`
@@ -96,6 +97,9 @@ type OIDCIdentity struct {
 
 const oidcPendingTTL = 10 * time.Minute
 
+// maxCachedProviders bounds what is remembered about identity providers.
+const maxCachedProviders = 1000
+
 func NewOIDCClient() *OIDCClient {
 	return &OIDCClient{
 		HTTP:    &http.Client{Timeout: 10 * time.Second},
@@ -131,6 +135,9 @@ func (c *OIDCClient) discover(ctx context.Context, issuer string) (oidcDiscovery
 		return d, errors.New("oidc discovery: missing endpoints")
 	}
 	c.mu.Lock()
+	if len(c.disc) >= maxCachedProviders {
+		clear(c.disc)
+	}
 	c.disc[issuer] = d
 	c.mu.Unlock()
 	return d, nil
@@ -157,6 +164,7 @@ func (c *OIDCClient) AuthURL(ctx context.Context, cfg SSOConfig, redirectURI, re
 		}
 	}
 	pend := oidcPending{
+		Org:          cfg.Org,
 		Nonce:        nonce,
 		CodeVerifier: verifier,
 		RedirectURI:  redirectURI,
@@ -226,7 +234,7 @@ func (c *OIDCClient) Exchange(ctx context.Context, cfg SSOConfig, state, browser
 		delete(c.pending, state)
 		c.mu.Unlock()
 	}
-	if !ok || time.Since(p.CreatedAt) > oidcPendingTTL {
+	if !ok || p.Org != cfg.Org || time.Since(p.CreatedAt) > oidcPendingTTL {
 		return OIDCIdentity{}, "", errors.New("sign-in expired or was already used; please try again")
 	}
 	d, err := c.discover(ctx, cfg.Issuer)
@@ -391,6 +399,9 @@ func (c *OIDCClient) key(ctx context.Context, jwksURI, kid string, refresh bool)
 			return nil, err
 		}
 		c.mu.Lock()
+		if len(c.jwks) >= maxCachedProviders {
+			clear(c.jwks)
+		}
 		c.jwks[jwksURI] = fetched
 		c.mu.Unlock()
 		keys = fetched

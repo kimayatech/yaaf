@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,17 +24,19 @@ const DefaultSessionTTL = 12 * time.Hour
 
 // Member is a person with access to a workspace (tenant), provisioned by SSO or invitation.
 type Member struct {
-	ID           string    `json:"id"`
-	TenantID     string    `json:"tenantId"`
-	Email        string    `json:"email"`
-	Name         string    `json:"name,omitempty"`
-	Role         Role      `json:"role"`
-	Status       string    `json:"status"`               // active | invited
-	Source       string    `json:"source"`               // sso | invite | scim
-	ExternalID   string    `json:"externalId,omitempty"` // IdP issuer + subject, bound at first SSO sign-in
-	InvitedBy    string    `json:"invitedBy,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
-	LastActiveAt time.Time `json:"lastActiveAt,omitempty"`
+	ID         string `json:"id"`
+	TenantID   string `json:"tenantId"`
+	Email      string `json:"email"`
+	Name       string `json:"name,omitempty"`
+	Role       Role   `json:"role"`
+	Status     string `json:"status"`               // active | invited
+	Source     string `json:"source"`               // sso | invite | scim
+	ExternalID string `json:"externalId,omitempty"` // IdP issuer + subject, bound at first SSO sign-in
+	// SSOExternalID is ExternalID for the organization's own identity provider.
+	SSOExternalID string    `json:"ssoExternalId,omitempty"`
+	InvitedBy     string    `json:"invitedBy,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+	LastActiveAt  time.Time `json:"lastActiveAt,omitempty"`
 }
 
 // APIKey is a workspace-scoped programmatic credential. Only a SHA-256 hash of the secret is kept.
@@ -173,6 +176,8 @@ type SSOConfig struct {
 	// SCIMTokenHash is the SHA-256 of the SCIM provisioning bearer token (hex). It is
 	// set only by RotateSCIMToken and never accepted from a settings update.
 	SCIMTokenHash string `json:"scimTokenHash,omitempty"`
+	// Org is the organization these settings belong to, "" for the operator's.
+	Org string `json:"-"`
 }
 
 // Redacted returns the config without the client secret, for API responses.
@@ -232,6 +237,7 @@ func (g *Governance) initIdentity() {
 		g.workspace.ID: g.workspace,
 	}
 	g.sso = SSOConfig{Protocol: "oidc", DefaultRole: RoleViewer}
+	g.orgSSO = make(map[string]OrgSSO)
 }
 
 // OrganizationByID returns an organization by ID.
@@ -552,11 +558,13 @@ func (g *Governance) DeleteWorkspace(id string) error {
 		}
 		dropOrg = ws.OrgID
 		delete(g.organizations, dropOrg)
+		delete(g.orgSSO, dropOrg)
 	}
 	delete(g.workspaces, id)
 	g.mu.Unlock()
 	g.deleteState(StateWorkspace, id)
 	if dropOrg != "" {
+		g.deleteState(StateOrgSSO, dropOrg)
 		g.deleteState(StateOrganization, dropOrg)
 	}
 	return nil
@@ -577,6 +585,26 @@ func (g *Governance) SSO() SSOConfig {
 
 // UpdateSSO replaces the SSO config. An empty ClientSecret keeps the stored one.
 func (g *Governance) UpdateSSO(c SSOConfig) (SSOConfig, error) {
+	c, err := normalizeSSO(c)
+	if err != nil {
+		return SSOConfig{}, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if c.ClientSecret == "" {
+		c.ClientSecret = g.sso.ClientSecret
+	}
+	c.SCIMTokenHash = g.sso.SCIMTokenHash // rotated only through RotateSCIMToken
+	g.sso = c
+	if c.Enabled && c.EnforceSSO {
+		g.EnforceAuth = true
+	}
+	g.persistState(StateSSO, "current", c)
+	return c, nil
+}
+
+// normalizeSSO fills in defaults and checks the settings.
+func normalizeSSO(c SSOConfig) (SSOConfig, error) {
 	if c.Protocol == "" {
 		c.Protocol = "oidc"
 	}
@@ -611,17 +639,6 @@ func (g *Governance) UpdateSSO(c SSOConfig) (SSOConfig, error) {
 			return SSOConfig{}, err
 		}
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if c.ClientSecret == "" {
-		c.ClientSecret = g.sso.ClientSecret
-	}
-	c.SCIMTokenHash = g.sso.SCIMTokenHash // rotated only through RotateSCIMToken
-	g.sso = c
-	if c.Enabled && c.EnforceSSO {
-		g.EnforceAuth = true
-	}
-	g.persistState(StateSSO, "current", c)
 	return c, nil
 }
 
@@ -704,49 +721,53 @@ func (g *Governance) roleInTenantLocked(tenantID, email string) (Role, bool) {
 	return "", false
 }
 
-// RoleInTenant is the role the person with that email holds in tenantID, if any.
-func (g *Governance) RoleInTenant(tenantID, email string) (Role, bool) {
-	if tenantID == "" || email == "" {
+// RoleInTenant is the role a signed-in person holds in tenantID, if any.
+func (g *Governance) RoleInTenant(tenantID string, p Principal) (Role, bool) {
+	if tenantID == "" || p.Email == "" {
 		return "", false
 	}
 	g.refresh()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return g.roleInTenantLocked(tenantID, email)
+	if !g.sessionReachesLocked(p, tenantID) {
+		return "", false
+	}
+	return g.roleInTenantLocked(tenantID, p.Email)
 }
 
-// TenantRoles maps every workspace the person can use to their role in it.
-func (g *Governance) TenantRoles(email string) map[string]Role {
+// TenantRoles maps every workspace a signed-in person can use to their role in it.
+func (g *Governance) TenantRoles(p Principal) map[string]Role {
+	email := p.Email
 	g.refresh()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	out := map[string]Role{}
 	for _, m := range g.membershipsLocked(email) {
-		if role, ok := g.roleInTenantLocked(m.TenantID, email); ok {
+		if role, ok := g.roleInTenantLocked(m.TenantID, email); ok && g.sessionReachesLocked(p, m.TenantID) {
 			out[m.TenantID] = role
 		}
 	}
 	for id := range g.workspaces {
-		if role, ok := g.roleInTenantLocked(id, email); ok {
+		if role, ok := g.roleInTenantLocked(id, email); ok && g.sessionReachesLocked(p, id) {
 			out[id] = role
 		}
 	}
 	return out
 }
 
-// IsOrgAdmin reports whether the person administers the organization orgID.
-func (g *Governance) IsOrgAdmin(orgID, email string) bool {
-	if orgID == "" || orgID == DefaultOrgID || email == "" {
+// IsOrgAdmin reports whether a signed-in person administers the organization orgID.
+func (g *Governance) IsOrgAdmin(orgID string, p Principal) bool {
+	if orgID == "" || orgID == DefaultOrgID || p.Email == "" {
 		return false
 	}
 	g.refresh()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	primary := g.organizations[orgID].PrimaryWorkspaceID
-	if primary == "" {
+	if primary == "" || !g.sessionReachesLocked(p, primary) {
 		return false
 	}
-	role, ok := g.roleInTenantLocked(primary, email)
+	role, ok := g.roleInTenantLocked(primary, p.Email)
 	return ok && role == RoleAdmin
 }
 
@@ -761,14 +782,14 @@ type Invitation struct {
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
-// ListInvitations returns the invitations waiting for email, oldest first.
-func (g *Governance) ListInvitations(email string) []Invitation {
+// ListInvitations returns the invitations waiting for a signed-in person, oldest first.
+func (g *Governance) ListInvitations(p Principal) []Invitation {
 	g.refresh()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	out := []Invitation{}
-	for _, m := range g.membershipsLocked(email) {
-		if m.Status != "invited" {
+	for _, m := range g.membershipsLocked(p.Email) {
+		if m.Status != "invited" || !g.mayAnswerLocked(p, m) {
 			continue
 		}
 		inv := Invitation{ID: m.ID, WorkspaceID: m.TenantID, WorkspaceName: m.TenantID, Role: m.Role, InvitedBy: m.InvitedBy, CreatedAt: m.CreatedAt}
@@ -782,12 +803,13 @@ func (g *Governance) ListInvitations(email string) []Invitation {
 }
 
 // AcceptInvitation activates a pending membership of the signed-in person.
-func (g *Governance) AcceptInvitation(email, id string) (Member, error) {
+func (g *Governance) AcceptInvitation(p Principal, id string) (Member, error) {
+	email := p.Email
 	g.refresh()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	m, ok := g.members[id]
-	if !ok || m.Email != strings.ToLower(strings.TrimSpace(email)) || m.Status != "invited" {
+	if !ok || m.Email != strings.ToLower(strings.TrimSpace(email)) || m.Status != "invited" || !g.mayAnswerLocked(p, m) {
 		return Member{}, ErrNotFound
 	}
 	now := time.Now().UTC()
@@ -806,7 +828,7 @@ func (g *Governance) AcceptInvitation(email, id string) (Member, error) {
 	if m.TenantID == g.workspace.ID {
 		// Operator members always work from the operator workspace.
 		for _, s := range g.sessions {
-			if s.Email == m.Email {
+			if s.Email == m.Email && s.Principal.SSOOrg == "" {
 				s.Principal = Principal{TenantID: m.TenantID, Subject: m.Email, Role: m.Role}
 				g.persistSessionLocked(s)
 			}
@@ -816,12 +838,12 @@ func (g *Governance) AcceptInvitation(email, id string) (Member, error) {
 }
 
 // DeclineInvitation removes a pending membership of the signed-in person.
-func (g *Governance) DeclineInvitation(email, id string) (Member, error) {
+func (g *Governance) DeclineInvitation(p Principal, id string) (Member, error) {
 	g.refresh()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	m, ok := g.members[id]
-	if !ok || m.Email != strings.ToLower(strings.TrimSpace(email)) || m.Status != "invited" {
+	if !ok || m.Email != strings.ToLower(strings.TrimSpace(p.Email)) || m.Status != "invited" || !g.mayAnswerLocked(p, m) {
 		return Member{}, ErrNotFound
 	}
 	delete(g.members, id)
@@ -1098,8 +1120,13 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 			return SignInResult{}, ErrIdentityMismatch
 		}
 	}
+	enforced := g.enforcedOrgLocked(email)
+	memberships = g.outsideOrgLocked(memberships, enforced)
 	m := g.homeMembershipLocked(memberships)
 	signedUp := false
+	if m == nil && enforced != "" && !slices.Contains(g.sso.Domains, domain) {
+		return SignInResult{}, &OrgSSORequiredError{OrgID: enforced}
+	}
 	if m == nil {
 		allowedDomain := false
 		for _, d := range g.sso.Domains {
@@ -1136,7 +1163,7 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 								return SignInResult{}, ErrIdentityMismatch
 							}
 						}
-						cand := g.homeMembershipLocked(reloaded)
+						cand := g.homeMembershipLocked(g.outsideOrgLocked(reloaded, enforced))
 						if cand != nil {
 							wsReady := cand.TenantID == "" || cand.TenantID == g.workspace.ID
 							if !wsReady {
@@ -1285,10 +1312,16 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 	}
 	m.LastActiveAt = now
 	g.persistState(StateMember, m.ID, m)
+	return g.openSessionLocked(m, "", signedUp, now), nil
+}
+
+// openSessionLocked opens a session for m and records it. ssoOrg is the organization
+// whose own identity provider vouched for them, if one did.
+func (g *Governance) openSessionLocked(m *Member, ssoOrg string, signedUp bool, now time.Time) SignInResult {
 	g.pruneSessionsLocked(now)
 	s := &Session{
 		ID:        randomToken(32),
-		Principal: Principal{TenantID: m.TenantID, Subject: m.Email, Role: m.Role},
+		Principal: Principal{TenantID: m.TenantID, Subject: m.Email, Role: m.Role, SSOOrg: ssoOrg},
 		Email:     m.Email,
 		Name:      m.Name,
 		ExpiresAt: now.Add(DefaultSessionTTL),
@@ -1325,7 +1358,7 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 		Member:    *m,
 		Workspace: ws,
 		SignedUp:  signedUp,
-	}, nil
+	}
 }
 
 // signupClaimTTL is how long a first sign-in may take to create its account. It takes
@@ -1419,6 +1452,14 @@ func (g *Governance) sessionLocked(id string) (*Session, bool) {
 
 // SessionFromRequest returns the live session carried by the request cookie, if any.
 func (g *Governance) SessionFromRequest(r *http.Request) (*Session, bool) {
+	s, ok := g.storedSession(r)
+	if ok && !g.orgSessionValid(s) {
+		return nil, false
+	}
+	return s, ok
+}
+
+func (g *Governance) storedSession(r *http.Request) (*Session, bool) {
 	c, err := r.Cookie(SessionCookieName)
 	if err != nil || c.Value == "" {
 		return nil, false

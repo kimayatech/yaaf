@@ -309,7 +309,8 @@ func TestRolesHoldPerWorkspace(t *testing.T) {
 func TestSCIMReachesOnlyTheOperatorWorkspace(t *testing.T) {
 	e := signupEnv(t, enterprise.SSOConfig{})
 	alice := e.signIn("alice@alpha.test")
-	auth := []string{"Authorization", "Bearer " + e.srv.Governance.RotateSCIMToken()}
+	tok, _ := e.srv.Governance.SCIM("").RotateToken()
+	auth := []string{"Authorization", "Bearer " + tok}
 	if _, l := e.do("GET", "/scim/v2/Users", "", nil, auth...); strings.Contains(toJSON(l), "alice") {
 		t.Errorf("SCIM lists a customer's member: %v", l)
 	}
