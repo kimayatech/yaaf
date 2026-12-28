@@ -1,0 +1,16 @@
+---
+// PostHog web analytics, only in builds that set PUBLIC_POSTHOG_KEY and PUBLIC_POSTHOG_HOST.
+// Keep the copy in docs-site/src/components the same.
+const on = import.meta.env.PUBLIC_POSTHOG_KEY && import.meta.env.PUBLIC_POSTHOG_HOST;
+---
+{on && <script>
+  import posthog from "posthog-js";
+  posthog.init(import.meta.env.PUBLIC_POSTHOG_KEY, {
+    api_host: import.meta.env.PUBLIC_POSTHOG_HOST,
+    defaults: "2026-08-30",
+    // The cookie covers subdomains, so a visit here and a signup on app.yaaf.ai are one person.
+    cross_subdomain_cookie: true,
+    disable_session_recording: true,
+    disable_surveys: true,
+  });
+</script>}

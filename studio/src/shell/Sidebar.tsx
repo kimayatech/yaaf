@@ -19,6 +19,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { client, selectWorkspace } from "../api/client";
 import { useCreateWorkspace, useHealth, useMe, useWorkspaces } from "../api/hooks";
+import { forgetUser } from "../lib/analytics";
 import { friendlyMessage } from "../lib/errors";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../lib/format";
 import { ROLE_LABEL, useCan, useCurrentUser, useIsOperator } from "../auth";
@@ -466,6 +467,7 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
   const signOut = async () => {
     try {
       await client.logout();
+      await forgetUser();
       qc.clear();
       window.location.assign("/signin");
     } catch (e) {

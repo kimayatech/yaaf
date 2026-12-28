@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path"
@@ -8,18 +9,38 @@ import (
 	"strings"
 )
 
+// StudioConfig is what Studio reads from /studio-config.json before anyone signs in, so
+// it must hold nothing secret.
+type StudioConfig struct {
+	// PostHog turns on usage analytics in Studio. Nil, the default, sends nothing.
+	PostHog *PostHogConfig `json:"posthog,omitempty"`
+}
+
+// PostHogConfig is a PostHog project token, which is public by design, and its API host.
+type PostHogConfig struct {
+	Key  string `json:"key"`
+	Host string `json:"host"`
+}
+
 // WithStudio serves a built Studio (studio/dist) alongside the API on one origin, which
 // SSO sessions need. API paths go to the control plane; client-side routes without a
 // file on disk get index.html so deep links work.
-func WithStudio(api http.Handler, distDir string) http.Handler {
+func WithStudio(api http.Handler, distDir string, cfg StudioConfig) http.Handler {
 	files := http.FileServer(http.Dir(distDir))
 	index := filepath.Join(distDir, "index.html")
+	config, _ := json.Marshal(cfg)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/healthz" {
 			api.ServeHTTP(w, r)
 			return
 		}
 		clean := path.Clean("/" + r.URL.Path)
+		if clean == "/studio-config.json" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(config)
+			return
+		}
 		if clean != "/" && path.Ext(clean) == "" {
 			if _, err := os.Stat(filepath.Join(distDir, filepath.FromSlash(clean))); os.IsNotExist(err) {
 				w.Header().Set("Cache-Control", "no-cache")

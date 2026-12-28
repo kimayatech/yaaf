@@ -18,6 +18,7 @@ import {
   cn,
   useToast,
 } from "../ui";
+import { forgetUser } from "../lib/analytics";
 import { friendlyMessage } from "../lib/errors";
 import { WHATS_NEW, WHATS_NEW_ID } from "./whatsNew";
 
@@ -114,6 +115,7 @@ const ProfileMenu: React.FC = () => {
   const signOut = async () => {
     try {
       await client.logout();
+      await forgetUser();
       qc.clear();
       window.location.assign("/signin");
     } catch (e) {

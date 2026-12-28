@@ -1,11 +1,13 @@
 ---
 import Default from "@astrojs/starlight/components/Head.astro";
+import Analytics from "./Analytics.astro";
 import { BASE } from "../../site.mjs";
 const card = Astro.site && new URL(`${BASE}/brand/social-card.png`, Astro.site).href;
 ---
 <Default />
 <link rel="apple-touch-icon" href={`${BASE}/brand/icon-180.png`} />
 {card && <meta property="og:image" content={card} />}
+<Analytics />
 <script>
   // Mermaid is large, so only pages with a diagram load it. Until then, and
   // without JavaScript, the diagram's source is shown.

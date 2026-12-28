@@ -9,6 +9,7 @@ import "./styles/studio.css";
 import { router } from "./router";
 import { queryClient, setUnauthorizedHandler } from "./queryClient";
 import { qk } from "./api/hooks";
+import { startAnalytics } from "./lib/analytics";
 import { ThemeProvider } from "./theme";
 import { ToastProvider, TooltipProvider } from "./ui";
 
@@ -20,6 +21,8 @@ setUnauthorizedHandler(() => {
   queryClient.removeQueries({ queryKey: qk.me });
   void router.navigate({ to: "/signin", search: { returnTo: loc.href }, replace: true });
 });
+
+void startAnalytics();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

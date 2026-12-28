@@ -18,6 +18,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "astro": "^7.5.3",
     "mermaid": "^13.0.0",
+    "posthog-js": "^1.467.13",
     "starlight-openapi": "^0.27.2"
   },
   "devDependencies": {

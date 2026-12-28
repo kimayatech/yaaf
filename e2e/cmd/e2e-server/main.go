@@ -165,7 +165,7 @@ func main() {
 	}
 	apiHandler := cp.Handler()
 	studioDist := filepath.Join(absRepo, "studio", "dist")
-	rootHandler := server.WithStudio(apiHandler, studioDist)
+	rootHandler := server.WithStudio(apiHandler, studioDist, server.StudioConfig{})
 
 	httpSrv := &http.Server{Addr: *addr, Handler: rootHandler}
 	go func() {

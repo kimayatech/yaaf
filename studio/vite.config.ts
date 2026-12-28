@@ -11,6 +11,7 @@ export default defineConfig({
     // session cookie then works exactly as in production.
     proxy: {
       "/v1": { target: process.env.YAAF_API_PROXY ?? "http://127.0.0.1:8080", changeOrigin: false },
+      "/studio-config.json": { target: process.env.YAAF_API_PROXY ?? "http://127.0.0.1:8080", changeOrigin: false },
       "/healthz": { target: process.env.YAAF_API_PROXY ?? "http://127.0.0.1:8080", changeOrigin: false },
     },
   },
