@@ -394,7 +394,7 @@ export const NewAgentPage: React.FC = () => {
                       >
                         <span className="flex flex-wrap items-center gap-1.5 font-mono font-medium text-fg">
                           {s.name}
-                          <Badge tone={s.accessMode === "all" ? "outline" : "info"}>
+                          <Badge tone="outline">
                             {s.accessMode === "all" ? "All agents" : "Opt-in"}
                           </Badge>
                           {requiresAdminOptIn && <Badge tone="warning">Needs an admin to opt in</Badge>}

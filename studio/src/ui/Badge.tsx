@@ -37,6 +37,40 @@ export const Badge: React.FC<BadgeProps> = ({ className, tone, size, dot, childr
   </span>
 );
 
+export type EnvKind = "production" | "staging" | "development" | "other";
+
+/** What sort of environment a name stands for. Unrecognised names (a hostname, say) are "other". */
+export function envKind(name: string): EnvKind {
+  const words = name.toLowerCase().split(/[^a-z]+/);
+  const has = (...names: string[]) => words.some((w) => names.includes(w));
+  if (has("stag", "stage", "staging", "preview", "preprod", "uat", "qa", "test", "testing") || (has("pre") && has("prod", "production"))) return "staging";
+  if (has("dev", "develop", "development", "local", "localhost")) return "development";
+  if (has("prod", "production")) return "production";
+  return "other";
+}
+
+const ENV_CLASS: Record<EnvKind, string> = {
+  production: "border-transparent bg-env-production-subtle text-env-production",
+  staging: "border-transparent bg-env-staging-subtle text-env-staging",
+  development: "border-line bg-subtle text-fg-secondary",
+  other: "border-line bg-transparent text-fg-secondary",
+};
+
+/**
+ * Names an environment, or a version running in one. An environment is a place, not a status,
+ * so it never uses the status tones. Production has a filled marker and the rest a hollow one,
+ * so the difference doesn't rest on colour alone. `empty` means nothing is deployed there.
+ */
+export const EnvBadge: React.FC<Omit<BadgeProps, "tone" | "dot"> & { env: string; empty?: boolean }> = ({ env, empty, className, children, ...props }) => {
+  const kind = envKind(env);
+  return (
+    <Badge tone="outline" className={cn("font-mono", empty ? "text-fg-muted" : ENV_CLASS[kind], className)} data-env={kind} {...props}>
+      {!empty && <span aria-hidden className={cn("size-1.5 rounded-full border border-current", kind === "production" && "bg-current")} />}
+      {children ?? env}
+    </Badge>
+  );
+};
+
 /** Neutral badge with a harness-coloured dot. Harness colours are data colours, never chrome. */
 export const HarnessBadge: React.FC<{ harness: string; className?: string }> = ({ harness, className }) => (
   <Badge tone="outline" className={cn("font-mono", className)}>

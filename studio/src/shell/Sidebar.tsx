@@ -540,7 +540,7 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
           </div>
         </div>
         <div className="flex items-center gap-1.5 px-2 pb-2">
-          <Badge tone="accent">{ROLE_LABEL[me.principal.role]}</Badge>
+          <Badge>{ROLE_LABEL[me.principal.role]}</Badge>
           <Badge tone="outline">{method}</Badge>
         </div>
         <DropdownMenuSeparator />

@@ -17,6 +17,7 @@ import {
 import { useTheme } from "../theme";
 import {
   Badge,
+  EnvBadge,
   Button,
   Dialog,
   DialogClose,
@@ -240,7 +241,7 @@ export const ComponentGallery: React.FC = () => {
           <Section id="badges" title="Badges">
             <Row label="Tones">
               <Badge>neutral</Badge>
-              <Badge tone="accent">v4</Badge>
+              <Badge tone="accent">accent</Badge>
               <Badge tone="success" dot>
                 online
               </Badge>
@@ -250,8 +251,16 @@ export const ComponentGallery: React.FC = () => {
               <Badge tone="danger" dot>
                 failed
               </Badge>
-              <Badge tone="info">awaiting approval</Badge>
-              <Badge tone="outline">dev: v3</Badge>
+              <Badge tone="info">running</Badge>
+              <Badge tone="outline">web</Badge>
+            </Row>
+            <Row label="Environments">
+              <EnvBadge env="production" />
+              <EnvBadge env="staging" />
+              <EnvBadge env="dev">dev: v3</EnvBadge>
+              <EnvBadge env="prod" empty>
+                prod: —
+              </EnvBadge>
             </Row>
             <Row label="Harness">
               <HarnessBadge harness="claude-agent-sdk" />

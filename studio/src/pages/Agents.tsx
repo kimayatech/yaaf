@@ -79,7 +79,7 @@ export const AgentsPage: React.FC = () => {
             <div className="flex min-w-0 flex-col">
               <span className="flex items-center gap-2 font-medium text-fg">
                 {nameOf(row.original)}
-                {row.original.archived && <Badge tone="warning">Archived</Badge>}
+                {row.original.archived && <Badge>Archived</Badge>}
               </span>
               <span className="truncate text-xs text-fg-muted">{s.metadata?.description || row.original.id}</span>
             </div>
@@ -274,7 +274,7 @@ const AgentCard: React.FC<{ agent: AgentRecord }> = ({ agent }) => {
           </Link>
           <span className="line-clamp-2 text-xs text-fg-muted">{s.metadata?.description || agent.id}</span>
         </div>
-        {agent.archived && <Badge tone="warning">Archived</Badge>}
+        {agent.archived && <Badge>Archived</Badge>}
         <div className="relative z-10">
           <RowActions agent={agent} />
         </div>

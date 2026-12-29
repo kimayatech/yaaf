@@ -364,7 +364,7 @@ const MCPCatalogTab: React.FC<{
                         ? `Vault secret · ${s.auth.secretRef || "?"}`
                         : "No auth"}
                   </Badge>
-                  {!s.enabled && <Badge tone="warning">Disabled</Badge>}
+                  {!s.enabled && <Badge>Disabled</Badge>}
                 </span>
               }
               description={
@@ -1568,9 +1568,9 @@ const ModelProvidersTab: React.FC<{
               />
               <CardBody className="flex flex-col gap-3 pt-0 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={p.source === "vault" ? "accent" : p.source === "env" ? "info" : "outline"}>{sourceLabel}</Badge>
+                  <Badge tone="outline">{sourceLabel}</Badge>
                   {p.keyPrefix && <Badge tone="outline" className="font-mono">{p.keyPrefix}</Badge>}
-                  {!p.enabled && <Badge tone="warning">Disabled</Badge>}
+                  {!p.enabled && <Badge>Disabled</Badge>}
                   {p.defaultModel && (
                     <span className="ml-auto font-mono text-fg-muted">default: {p.defaultModel}</span>
                   )}
