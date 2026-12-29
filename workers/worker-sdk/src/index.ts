@@ -83,6 +83,8 @@ export interface HandoffContext {
   fromHarness?: string;
   summary?: string;
   messages?: CanonicalMessage[];
+  /** How many messages the thread has; messages may hold only the latest. */
+  total?: number;
 }
 
 export interface StartRunCommand {

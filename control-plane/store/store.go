@@ -463,6 +463,42 @@ func (s *Store) ListUserThreads(endUserID, agentID string) ([]ThreadRecord, erro
 	return out, nil
 }
 
+// threadPreviewRunes is how much of a thread's last message a preview holds.
+const threadPreviewRunes = 200
+
+// ThreadPreview sums up a thread's messages for a list.
+type ThreadPreview struct {
+	MessageCount int
+	LastMessage  string // its beginning
+}
+
+func (s *Store) ThreadMessages(ids ...string) (map[string][]protocol.CanonicalMessage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := map[string][]protocol.CanonicalMessage{}
+	for _, id := range ids {
+		if msgs := s.state.Threads[id].Messages; len(msgs) > 0 {
+			out[id] = append([]protocol.CanonicalMessage{}, msgs...)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) ThreadPreviews(ids []string) (map[string]ThreadPreview, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := map[string]ThreadPreview{}
+	for _, id := range ids {
+		msgs := s.state.Threads[id].Messages
+		if len(msgs) == 0 {
+			continue
+		}
+		last := []rune(msgs[len(msgs)-1].Content)
+		out[id] = ThreadPreview{MessageCount: len(msgs), LastMessage: string(last[:min(len(last), threadPreviewRunes)])}
+	}
+	return out, nil
+}
+
 func (s *Store) AppendThreadMessage(threadID string, msg protocol.CanonicalMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
