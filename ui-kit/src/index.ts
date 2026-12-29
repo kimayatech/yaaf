@@ -6,6 +6,7 @@ export type {
   ConnectedApp,
   AgentRecord,
   AgentSpec,
+  AppActionSpec,
   AuditEntry,
   AuthMe,
   CanonicalMessage,

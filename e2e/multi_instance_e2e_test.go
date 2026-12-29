@@ -185,7 +185,8 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 				Name: "github", URL: sims.GitHubMCPURL(),
 				Auth: spec.MCPAuthSpec{Type: "end-user-oauth", Provider: "github", Scopes: []string{"repo:read", "issues:write"}},
 			}},
-			BuiltIn: spec.BuiltInToolsSpec{Memory: true, Workspace: spec.WorkspacePolicy{Enabled: true}},
+			BuiltIn:    spec.BuiltInToolsSpec{Memory: true, Workspace: spec.WorkspacePolicy{Enabled: true}},
+			AppActions: []spec.AppActionSpec{{Name: "open_record", Description: "Open a record in the app"}},
 		},
 		Policies: spec.PoliciesSpec{Approvals: spec.ApprovalPolicy{RequireApprovalFor: []string{"github:create_issue"}}},
 	}, http.StatusCreated)["id"].(string)
@@ -246,6 +247,25 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	}
 	if got := finalTextOf(waitForRunCompletion(t, events, run, nil)); !strings.Contains(got, "yaaf-dev/yaaf") {
 		t.Fatalf("after the sign-in: %s", got)
+	}
+
+	// A's turn calls the app, which answers on B. The app sent its message twice.
+	inApp := map[string]any{"content": "open record", "messageId": "m1", "appActions": []string{"open_record"}}
+	run = a.postJSON("/v1/threads/"+thread+"/messages", inApp, http.StatusAccepted)["runId"].(string)
+	action := waitFor(events, run, protocol.EventActionRequired)
+	if again := b.postJSON("/v1/threads/"+thread+"/messages", inApp, http.StatusAccepted)["runId"]; again != run {
+		t.Fatalf("one message started %s and %s", run, again)
+	}
+	b.postJSON("/v1/runs/"+run+"/actions/"+action.Payload["callId"].(string), map[string]any{"output": "opened"}, http.StatusOK)
+	if got := finalTextOf(waitForRunCompletion(t, events, run, nil)); !strings.Contains(got, "opened") {
+		t.Fatalf("after the app's answer: %s", got)
+	}
+
+	// The user's own list, from Postgres.
+	tok := b.postJSON("/v1/auth/end-user-token", map[string]any{"endUserId": "carol", "agentIds": []string{agent}}, http.StatusOK)["token"].(string)
+	_, _, listed := doJSONWithHeaders(t, http.MethodGet, b.cpSrv.URL+"/v1/threads", map[string]string{"Authorization": "Bearer " + tok}, nil)
+	if !strings.Contains(string(listed), `"id":"`+thread+`"`) || !strings.Contains(string(listed), `"firstMessage":"write file"`) {
+		t.Fatalf("carol's threads: %s", listed)
 	}
 
 	// A's turn waits for an approval, given on B, while A is shutting down.
@@ -481,7 +501,8 @@ func TestE2E_SeveralInstancesWithAConnectedCluster(t *testing.T) {
 				Name: "github", URL: sims.GitHubMCPURL(),
 				Auth: spec.MCPAuthSpec{Type: "end-user-oauth", Provider: "github", Scopes: []string{"repo:read", "issues:write"}},
 			}},
-			BuiltIn: spec.BuiltInToolsSpec{Memory: true, Workspace: spec.WorkspacePolicy{Enabled: true}},
+			BuiltIn:    spec.BuiltInToolsSpec{Memory: true, Workspace: spec.WorkspacePolicy{Enabled: true}},
+			AppActions: []spec.AppActionSpec{{Name: "open_record", Description: "Open a record in the app"}},
 		},
 		Policies: spec.PoliciesSpec{Approvals: spec.ApprovalPolicy{RequireApprovalFor: []string{"github:create_issue"}}},
 	}, http.StatusCreated)["id"].(string)
@@ -533,6 +554,12 @@ func TestE2E_SeveralInstancesWithAConnectedCluster(t *testing.T) {
 	run = send(a, "create issue")
 	approve(run, waitFor(run, protocol.EventApprovalRequired))
 	finish(run, "Created GitHub issue")
+	for _, in := range []*instance{a, b} { // the app the agent is embedded in answers on B
+		run = in.postJSON("/v1/threads/"+thread+"/messages", map[string]any{"content": "open record", "appActions": []string{"open_record"}}, http.StatusAccepted)["runId"].(string)
+		call := waitFor(run, protocol.EventActionRequired)
+		b.postJSON("/v1/runs/"+run+"/actions/"+call.Payload["callId"].(string), map[string]any{"output": "opened"}, http.StatusOK)
+		finish(run, "opened")
+	}
 
 	// The instance with the stream and the plane's open requests shuts down while B's turn
 	// waits for an approval. The plane moves to B.

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `useYaafChat`, `<YaafChat>` and the widget now run on the new package
+  [`@yaaf-ai/client`](https://github.com/kimayatech/yaaf/tree/main/clients/js),
+  which is a dependency. Props, exports and what the hook returns are the same.
+  Turns also have `messageId`, `userText`, `userFiles` and `actions`.
+  **Type change:** code that builds `ChatTurn` objects, such as test data, must
+  add the last three.
+- A message is sent again if yaaf is briefly unreachable, and never runs twice.
+- The stream closes while the page is hidden and nothing runs, and reopens when
+  the user comes back.
+- New type `AppActionSpec`, and `AgentSpec.tools.appActions`.
 - New default status colors, mixed to sit next to the indigo accent:
   `--yaaf-success` is pine, `--yaaf-warning` is ochre, `--yaaf-danger` is
   garnet and `--yaaf-info` is steel. All pass 4.5:1 as text in both themes. The

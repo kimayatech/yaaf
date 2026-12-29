@@ -227,7 +227,7 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	}
 	thrID := job.ThreadID
 	if thrID == "" {
-		thr, err := s.Store.CreateThread(job.AgentID, job.EndUserID)
+		thr, err := s.Store.CreateInternalThread(job.AgentID, job.EndUserID)
 		if err != nil {
 			return err
 		}

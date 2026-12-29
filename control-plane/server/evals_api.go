@@ -425,7 +425,7 @@ func safeSummarize(ev enterprise.Eval, specs []spec.AgentSpec) (out []enterprise
 func (s *Server) runEvalCase(evalID, agentID string, target, kase int, sp spec.AgentSpec, c enterprise.EvalCase) enterprise.EvalResult {
 	// Each case gets its own end-user identity, so memory written by one case
 	// can't change another's answer.
-	tr, err := s.Store.CreateThread(agentID, fmt.Sprintf("eval:%s:%d:%d", evalID, target, kase))
+	tr, err := s.Store.CreateInternalThread(agentID, fmt.Sprintf("eval:%s:%d:%d", evalID, target, kase))
 	if err != nil {
 		return enterprise.EvalResult{Status: "error", Failures: []string{err.Error()}}
 	}

@@ -99,7 +99,9 @@ func fileStorage(t *testing.T) storage {
 	}}
 }
 
-func postgresStorage(t *testing.T) storage {
+// testDatabase is a new, migrated Postgres database.
+func testDatabase(t *testing.T) *sql.DB {
+	t.Helper()
 	server := os.Getenv("YAAF_TEST_DATABASE_URL")
 	if server == "" {
 		t.Skip("set YAAF_TEST_DATABASE_URL")
@@ -108,7 +110,7 @@ func postgresStorage(t *testing.T) storage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("yaaf_deletion_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("yaaf_server_%d", time.Now().UnixNano())
 	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +131,11 @@ func postgresStorage(t *testing.T) storage {
 	if err := store.AutoMigrate(db); err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+func postgresStorage(t *testing.T) storage {
+	db := testDatabase(t)
 	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: store.SnapshotStore{DB: db}})
 	if err != nil {
 		t.Fatal(err)

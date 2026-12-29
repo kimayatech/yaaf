@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -71,12 +73,29 @@ type Repository interface {
 	GetAgent(id string) (AgentRecord, bool)
 	ListAgents() []AgentRecord
 	CreateThread(agentID, endUserID string) (ThreadRecord, error)
+	// CreateInternalThread is CreateThread for a conversation that the end user didn't
+	// start, such as one agent asking another. ListUserThreads leaves it out.
+	CreateInternalThread(agentID, endUserID string) (ThreadRecord, error)
+	// GetThread and ListThreads may leave Messages out; ThreadMessages has them.
 	GetThread(id string) (ThreadRecord, bool)
+	// ListUserThreads returns an end user's own threads, latest first. An empty agentID
+	// means every agent.
+	ListUserThreads(endUserID, agentID string) ([]ThreadRecord, error)
 	ListThreads() []ThreadRecord
+	// ThreadMessages returns what was said in each of ids, in order. A turn that failed
+	// has no reply.
+	ThreadMessages(ids ...string) (map[string][]protocol.CanonicalMessage, error)
+	// ThreadPreviews sums up the messages of those of ids that have any.
+	ThreadPreviews(ids []string) (map[string]ThreadPreview, error)
 	AppendThreadMessage(threadID string, msg protocol.CanonicalMessage) error
 	AppendEvent(ev protocol.CanonicalEvent) protocol.CanonicalEvent
 	ListEvents(threadID string, afterSeq int64) []protocol.CanonicalEvent
+	// ReadEvents is ListEvents for callers that must not miss an event: it reports a
+	// failed read.
+	ReadEvents(threadID string, afterSeq int64) ([]protocol.CanonicalEvent, error)
 	ListRunEvents(threadID, runID string) []protocol.CanonicalEvent
+	// FirstPrompt returns the first message of a thread, or "" if it has none.
+	FirstPrompt(threadID string) string
 	AnnotateVersion(id string, version int, meta VersionMeta) (AgentRecord, error)
 	RecordDeployment(id string, d Deployment) (AgentRecord, error)
 	SetArchived(id string, archived bool) (AgentRecord, error)
@@ -442,6 +461,14 @@ func (p *PostgresStore) ListAgents() []AgentRecord {
 }
 
 func (p *PostgresStore) CreateThread(agentID, endUserID string) (ThreadRecord, error) {
+	return p.createThread(agentID, endUserID, false)
+}
+
+func (p *PostgresStore) CreateInternalThread(agentID, endUserID string) (ThreadRecord, error) {
+	return p.createThread(agentID, endUserID, true)
+}
+
+func (p *PostgresStore) createThread(agentID, endUserID string, internal bool) (ThreadRecord, error) {
 	if endUserID == "" {
 		endUserID = "user_default"
 	}
@@ -449,13 +476,14 @@ func (p *PostgresStore) CreateThread(agentID, endUserID string) (ThreadRecord, e
 		ID:        newID("thr"),
 		AgentID:   agentID,
 		EndUserID: endUserID,
+		Internal:  internal,
 		Messages:  []protocol.CanonicalMessage{},
 		CreatedAt: time.Now().UTC(),
 		UpdatedAt: time.Now().UTC(),
 	}
 	_, err := p.db.Exec(
-		`INSERT INTO threads (id, agent_id, end_user_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`,
-		tr.ID, tr.AgentID, tr.EndUserID, tr.CreatedAt,
+		`INSERT INTO threads (id, agent_id, end_user_id, created_at, updated_at, internal) VALUES ($1, $2, $3, $4, $4, $5)`,
+		tr.ID, tr.AgentID, tr.EndUserID, tr.CreatedAt, internal,
 	)
 	return tr, err
 }
@@ -469,6 +497,58 @@ func (p *PostgresStore) GetThread(id string) (ThreadRecord, bool) {
 		return ThreadRecord{}, false
 	}
 	return tr, true
+}
+
+// saidInThreads selects the messages of the threads in $1 from their events: each turn's
+// prompt when it starts, and its reply when it completes.
+const saidInThreads = `
+	SELECT thread_id, seq, role, content, harness, model FROM (
+		SELECT thread_id, seq,
+			CASE event_type WHEN 'run.started' THEN 'user' ELSE 'assistant' END AS role,
+			CASE event_type WHEN 'run.started' THEN payload_json->>'prompt' ELSE payload_json->>'finalText' END AS content,
+			CASE event_type WHEN 'run.started' THEN '' ELSE harness END AS harness,
+			CASE event_type WHEN 'run.started' THEN '' ELSE model END AS model
+		FROM canonical_events
+		WHERE thread_id = ANY($1::text[]) AND event_type IN ('run.started', 'run.completed')
+	) e WHERE content <> ''`
+
+func (p *PostgresStore) ThreadMessages(ids ...string) (map[string][]protocol.CanonicalMessage, error) {
+	rows, err := p.db.Query(`SELECT thread_id, role, content, harness, model FROM (`+saidInThreads+`) m ORDER BY seq ASC`, append([]string{}, ids...))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]protocol.CanonicalMessage{}
+	for rows.Next() {
+		var id string
+		var m protocol.CanonicalMessage
+		if err := rows.Scan(&id, &m.Role, &m.Content, &m.Harness, &m.Model); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], m)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) ThreadPreviews(ids []string) (map[string]ThreadPreview, error) {
+	rows, err := p.db.Query(
+		`SELECT thread_id, count(*), (array_agg(left(content, $2) ORDER BY seq DESC))[1]
+		 FROM (`+saidInThreads+`) m GROUP BY thread_id`,
+		append([]string{}, ids...), threadPreviewRunes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ThreadPreview{}
+	for rows.Next() {
+		var id string
+		var tp ThreadPreview
+		if err := rows.Scan(&id, &tp.MessageCount, &tp.LastMessage); err != nil {
+			return nil, err
+		}
+		out[id] = tp
+	}
+	return out, rows.Err()
 }
 
 func (p *PostgresStore) ListThreads() []ThreadRecord {
@@ -487,12 +567,53 @@ func (p *PostgresStore) ListThreads() []ThreadRecord {
 	return out
 }
 
+func (p *PostgresStore) ListUserThreads(endUserID, agentID string) ([]ThreadRecord, error) {
+	rows, err := p.db.Query(
+		`SELECT id, agent_id, end_user_id, last_harness, last_model, created_at, updated_at FROM threads
+		 WHERE end_user_id=$1 AND ($2='' OR agent_id=$2) AND NOT internal ORDER BY updated_at DESC, id`,
+		endUserID, agentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ThreadRecord
+	for rows.Next() {
+		var tr ThreadRecord
+		if err := rows.Scan(&tr.ID, &tr.AgentID, &tr.EndUserID, &tr.LastHarness, &tr.LastModel, &tr.CreatedAt, &tr.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, tr)
+	}
+	return out, rows.Err()
+}
+
+// AppendThreadMessage notes who answered last. The text is already in the turn's events,
+// where ThreadMessages reads it.
 func (p *PostgresStore) AppendThreadMessage(threadID string, msg protocol.CanonicalMessage) error {
 	_, err := p.db.Exec(
 		`UPDATE threads SET last_harness = COALESCE(NULLIF($1,''), last_harness), last_model = COALESCE(NULLIF($2,''), last_model), updated_at=$3 WHERE id=$4`,
 		msg.Harness, msg.Model, time.Now().UTC(), threadID,
 	)
 	return err
+}
+
+// withoutNUL removes NUL characters, which jsonb can't hold.
+func withoutNUL(v any) any {
+	switch v := v.(type) {
+	case string:
+		return strings.ReplaceAll(v, "\x00", "")
+	case map[string]any:
+		for k, x := range v {
+			delete(v, k)
+			v[strings.ReplaceAll(k, "\x00", "")] = withoutNUL(x)
+		}
+	case []any:
+		for i, x := range v {
+			v[i] = withoutNUL(x)
+		}
+	}
+	return v
 }
 
 func (p *PostgresStore) AppendEvent(ev protocol.CanonicalEvent) protocol.CanonicalEvent {
@@ -502,35 +623,61 @@ func (p *PostgresStore) AppendEvent(ev protocol.CanonicalEvent) protocol.Canonic
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	pl, _ := json.Marshal(ev.Payload)
-	_ = p.db.QueryRow(
+	pl, err := json.Marshal(ev.Payload)
+	if bytes.Contains(pl, []byte(`\u0000`)) {
+		var v any
+		if json.Unmarshal(pl, &v) == nil {
+			pl, err = json.Marshal(withoutNUL(v))
+		}
+	}
+	if err != nil {
+		log.Printf("store: run %s: encoding its %s event: %v", ev.RunID, ev.Type, err)
+	}
+	if err := p.db.QueryRow(
 		`INSERT INTO canonical_events (id, run_id, thread_id, agent_id, harness, model, event_type, payload_json, created_at)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING seq`,
 		ev.ID, ev.RunID, ev.ThreadID, ev.AgentID, ev.Harness, ev.Model, ev.Type, pl, ev.Timestamp,
-	).Scan(&ev.Seq)
+	).Scan(&ev.Seq); err != nil {
+		log.Printf("store: run %s: saving its %s event: %v", ev.RunID, ev.Type, err)
+	}
 	return ev
 }
 
+func (p *PostgresStore) FirstPrompt(threadID string) string {
+	var prompt sql.NullString
+	_ = p.db.QueryRow(
+		`SELECT payload_json->>'prompt' FROM canonical_events WHERE thread_id=$1 AND event_type=$2 ORDER BY seq ASC LIMIT 1`,
+		threadID, protocol.EventRunStarted,
+	).Scan(&prompt)
+	return prompt.String
+}
+
 func (p *PostgresStore) ListEvents(threadID string, afterSeq int64) []protocol.CanonicalEvent {
+	out, _ := p.ReadEvents(threadID, afterSeq)
+	return out
+}
+
+func (p *PostgresStore) ReadEvents(threadID string, afterSeq int64) ([]protocol.CanonicalEvent, error) {
+	out := make([]protocol.CanonicalEvent, 0)
 	rows, err := p.db.Query(
 		`SELECT seq, id, run_id, thread_id, agent_id, harness, model, event_type, payload_json, created_at
 		 FROM canonical_events WHERE thread_id=$1 AND seq > $2 ORDER BY seq ASC`,
 		threadID, afterSeq,
 	)
 	if err != nil {
-		return []protocol.CanonicalEvent{}
+		return out, err
 	}
 	defer rows.Close()
-	out := make([]protocol.CanonicalEvent, 0)
 	for rows.Next() {
 		var ev protocol.CanonicalEvent
 		var pl []byte
-		if rows.Scan(&ev.Seq, &ev.ID, &ev.RunID, &ev.ThreadID, &ev.AgentID, &ev.Harness, &ev.Model, &ev.Type, &pl, &ev.Timestamp) == nil {
-			_ = json.Unmarshal(pl, &ev.Payload)
-			out = append(out, ev)
+		if err := rows.Scan(&ev.Seq, &ev.ID, &ev.RunID, &ev.ThreadID, &ev.AgentID, &ev.Harness, &ev.Model, &ev.Type, &pl, &ev.Timestamp); err != nil {
+			return out, err
 		}
+		_ = json.Unmarshal(pl, &ev.Payload)
+		out = append(out, ev)
 	}
-	return out
+	return out, rows.Err()
 }
 
 func (p *PostgresStore) PutMemory(entry mcpproxy.MemoryEntry) error {

@@ -71,6 +71,12 @@ var fieldDocs = map[string]fieldDoc{
 	"tools.builtIn.workspace.bash":        {Desc: "Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. `claude-agent-sdk` and `antigravity-sdk` only; `antigravity-sdk` leaves it off when the agent has tool rules."},
 	"tools.builtIn.delegateAgents":        {Desc: "Ids of the agents in the same workspace that this agent may call with the built-in `delegate_to_agent` MCP tool. It can't call any others."},
 
+	"tools.appActions":             {Desc: "Functions of the app the agent is embedded in, such as opening a record. The agent calls them as `app__name` tools, and the app runs them through [`@yaaf-ai/client`](../clients/js/README.md). They're offered only in turns sent by an app that handles them, so never in Slack, Teams, schedules or evals. Tool rules apply to them as `app:name`."},
+	"tools.appActions.name":        {Desc: "Action name. Letters, digits, `-` and `_`, starting with a letter; at most 48 characters, without `__`.", Required: true},
+	"tools.appActions.description": {Desc: "What the action does and when to use it, for the model.", Required: true},
+	"tools.appActions.inputSchema": {Desc: "JSON Schema of the arguments, with `type` `object`. Without one the action takes no arguments."},
+	"tools.appActions.timeoutSec":  {Desc: "How long the agent waits for the app's answer, up to 600 seconds. The run's `sandboxTimeoutSec` still applies.", Default: DefaultAppActionTimeoutSec},
+
 	"policies":                              {Desc: "Governance for tool calls and spend."},
 	"policies.approvals":                    {Desc: "Human-in-the-loop approvals."},
 	"policies.approvals.requireApprovalFor": {Desc: "Tool patterns that pause for approval. Prefer `toolRules` with action `approve`."},

@@ -71,7 +71,7 @@ Your server mints a short-lived end-user token with an API key; your frontend re
 npm install @yaaf-ai/react@next
 ```
 
-The [`@yaaf-ai/react` README](../ui-kit/README.md) shows both halves, and [`examples/embed-quickstart`](../examples/embed-quickstart) is a runnable app.
+The [`@yaaf-ai/react` README](../ui-kit/README.md) shows both halves, and [`examples/embed-quickstart`](../examples/embed-quickstart) is a runnable app. Without React, or for an interface of your own, use the [JavaScript SDK](../clients/js/README.md).
 
 ## 6. Work from the terminal or your backend
 

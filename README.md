@@ -21,6 +21,7 @@ You define an agent once. Its MCP tools, memory, users' connected accounts, appr
 | Worker and event protocol | `protocol/` | `yaaf.worker.v1`: NDJSON and SSE, for workers in any language | Apache 2.0 |
 | Agent plane and drivers | `runtime/` | Go. Runs the workers, and the LLM and MCP proxies that keep keys away from them. | Apache 2.0 |
 | Harness workers | `workers/` | TypeScript (`claude-agent-sdk`, `openai-agents-sdk`, `pi`) and Python (`google-adk`, `antigravity-sdk`) | Apache 2.0 |
+| JavaScript SDK | `clients/js/` | `@yaaf-ai/client`: sessions, streaming, approvals and in-app actions for any web app, without UI or dependencies | Apache 2.0 |
 | Chat components | `ui-kit/` | `@yaaf-ai/react`, themed with `--yaaf-*` CSS variables, and a floating `<script>` widget (`/yaaf-widget.js`) | Apache 2.0 |
 | CLI | `cli/` | Go. `yaaf dev`, `yaaf validate` and more | Apache 2.0 |
 | Control plane | `control-plane/` | Go. The API server, agent registry, vault, channels and schedules | BSL 1.1 |
@@ -63,7 +64,7 @@ Then open http://127.0.0.1:8080. [Getting started](docs/getting-started.md) take
 - The [agent spec reference](docs/agent-spec.md) lists every field.
 - The [OpenAPI spec](docs/openapi.yaml) and [events and webhooks](docs/events.md) cover the API.
 
-Clients: TypeScript (`YaafClient` in [`@yaaf-ai/react`](ui-kit/README.md)), [Python](clients/python), and the `yaaf` CLI (`yaaf init`, `push`, `chat`, `promote`, `logs`).
+Clients: [JavaScript](clients/js/README.md) for any web app, TypeScript for the whole API (`YaafClient` in [`@yaaf-ai/react`](ui-kit/README.md)), [Python](clients/python), and the `yaaf` CLI (`yaaf init`, `push`, `chat`, `promote`, `logs`).
 
 ### Develop yaaf
 

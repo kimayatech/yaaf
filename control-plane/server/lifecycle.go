@@ -74,6 +74,12 @@ func (l *lifecycle) liveRuns() int {
 	return l.live
 }
 
+// activeRunState is the registration of a turn on this instance.
+func (s *Server) activeRunState() []byte {
+	b, _ := json.Marshal(activeRun{Instance: s.life.instance})
+	return b
+}
+
 // beginRun registers a turn on this instance. The returned context also ends when the
 // instance has to stop or the agent or its workspace is deleted; done must be called when
 // the turn is over.
@@ -83,8 +89,7 @@ func (s *Server) beginRun(ctx context.Context, runID, tenant, agentID string) (r
 	l.live++
 	l.mu.Unlock()
 	if p := s.runPersistence(); p != nil {
-		b, _ := json.Marshal(activeRun{Instance: l.instance})
-		if err := p.SaveState(stateActiveRun, runID, b); err != nil {
+		if err := p.SaveState(stateActiveRun, runID, s.activeRunState()); err != nil {
 			log.Printf("runs: registering %s: %v", runID, err)
 			l.mu.Lock()
 			l.unlisted[runID] = true
@@ -182,7 +187,7 @@ func (s *Server) allowRun(w http.ResponseWriter) bool {
 		return true
 	}
 	w.Header().Set("Retry-After", "5")
-	writeErr(w, http.StatusServiceUnavailable, "the server is restarting; try again in a few seconds")
+	writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the server is restarting; try again in a few seconds")
 	return false
 }
 

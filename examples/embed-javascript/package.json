@@ -1,0 +1,12 @@
+{
+  "name": "@yaaf-ai/example-embed-javascript",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@yaaf-ai/client": "0.2.0-alpha.2"
+  }
+}
