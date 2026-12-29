@@ -1,25 +1,34 @@
-name: Live test of one provider
+name: Live tests with some of the keys
 
-# Called by live-tests.yml, once for each provider. Each call is handed one key,
-# so a job never has another provider's.
+# Called by live-tests.yml, once for each set of tests. Each call is handed only
+# the keys its tests need.
 on:
   workflow_call:
     inputs:
-      key-name:
-        description: The environment variable the test reads its key from
+      keys:
+        description: The names of the keys the tests need, separated by spaces
         required: true
         type: string
-      test:
-        description: The Go test to run
+      tests:
+        description: The Go tests to run, separated by spaces
         required: true
         type: string
       antigravity:
         description: Install Google's Antigravity SDK first
         default: false
         type: boolean
+      browser:
+        description: Also run the live browser spec
+        default: false
+        type: boolean
+    # A missing key fails below, with a message that says what to add.
     secrets:
-      key:
-        required: false # a missing one fails below, with a message that says what to add
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      GEMINI_API_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -28,21 +37,27 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
-      KEY_NAME: ${{ inputs.key-name }}
-      TEST: ${{ inputs.test }}
+      KEYS: ${{ inputs.keys }}
+      TESTS: ${{ inputs.tests }}
     steps:
-      # Only whether the key is set leaves this step. The key itself is given
-      # to the test step, not to npm ci or the builds.
-      - name: Check for the key
+      # Only whether a key is set leaves this step. The keys themselves are given
+      # to the steps that run tests, not to npm ci or the builds.
+      - name: Check for the keys
         env:
-          HAS_KEY: ${{ secrets.key != '' }}
+          HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
+          HAS_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
         run: |
-          if [ "$HAS_KEY" != true ]; then
-            echo "::error::Add a $KEY_NAME repository secret to run this test."
-            exit 1
-          fi
+          for key in $KEYS; do
+            has="HAS_$key"
+            if [ "${!has}" != true ]; then
+              echo "::error::Add a $key repository secret to run these tests."
+              missing=1
+            fi
+          done
+          [ -z "$missing" ]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -57,18 +72,33 @@ jobs:
       - name: Install Google's Antigravity SDK
         if: inputs.antigravity
         run: make antigravity
-      - name: Run the live test
+      - name: Run the live tests
         env:
-          KEY: ${{ secrets.key }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YAAF_LIVE_TESTS: "1"
-        # go test also succeeds when the test skips or no longer exists, so
-        # look for its PASS line.
+        # go test also succeeds when a test skips or no longer exists, so look
+        # for the PASS line of each.
         run: |
           set -o pipefail
-          export "$KEY_NAME=$KEY"
-          unset KEY
-          go test -v -count=1 -run "^$TEST\$" ./e2e | tee "$RUNNER_TEMP/live.txt"
-          if ! grep -q "^--- PASS: $TEST " "$RUNNER_TEMP/live.txt"; then
-            echo "::error::$TEST didn't run."
-            exit 1
-          fi
+          status=0
+          go test -v -count=1 -timeout 20m -run "^(${TESTS// /|})\$" ./e2e | tee "$RUNNER_TEMP/live.txt" || status=1
+          for test in $TESTS; do
+            if ! grep -q "^--- PASS: $test " "$RUNNER_TEMP/live.txt"; then
+              echo "::error::$test didn't pass, or didn't run."
+              status=1
+            fi
+          done
+          exit $status
+      - name: Build Studio and install Chromium
+        if: inputs.browser && !cancelled()
+        run: npm run build && npx playwright install --with-deps chromium
+      - name: Run the live browser spec
+        if: inputs.browser && !cancelled()
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YAAF_LIVE_TESTS: "1"
+        run: npm run test:browser

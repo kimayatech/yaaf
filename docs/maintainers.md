@@ -40,4 +40,6 @@ After the first release, make all eight packages public (`charts/yaaf-dataplane`
 
 ## Live model tests
 
-`.github/workflows/live-tests.yml` runs nightly and on demand. It calls the real Anthropic, OpenAI and Gemini APIs through yaaf's LLM proxy, which catches SDK changes the simulators cannot. It needs the repository secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY` (keys with a low spend limit). A job fails if its key is missing or its test does not run.
+`.github/workflows/live-tests.yml` runs nightly and on demand. It calls the real Anthropic, OpenAI and Gemini APIs through yaaf's LLM proxy, which catches SDK changes the simulators cannot. It needs the repository secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY` (keys with a low spend limit). A job fails if a key is missing or a test does not run.
+
+With each provider, an agent has a whole conversation: the user connects an account, the agent calls a tool, waits for an approval, is refused one, and recalls an earlier message. One more job moves a thread between the providers, has an agent ask an agent on another model, runs an eval, checks that a refused key ends the run with an error, and chats in Studio in a browser. The GitHub account and its tool server are simulated in all of them. Gemini on Vertex AI is not part of the nightly run: `TestE2E_LiveVertexGemini` needs Google Cloud credentials and `YAAF_LIVE_VERTEX_PROJECT`.

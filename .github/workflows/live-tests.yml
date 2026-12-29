@@ -2,8 +2,8 @@ name: Live model tests
 
 # Runs the end-to-end tests that call real model providers through yaaf's
 # proxies. Needs the repository secrets ANTHROPIC_API_KEY, OPENAI_API_KEY and
-# GEMINI_API_KEY. A job fails if its key is missing or its test doesn't run, so
-# a skipped test can't look like a passing one.
+# GEMINI_API_KEY. A job fails if a key is missing or a test doesn't run, so a
+# skipped test can't look like a passing one.
 on:
   schedule:
     - cron: "17 3 * * *" # nightly, 03:17 UTC
@@ -19,26 +19,39 @@ jobs:
     if: github.repository == 'kimayatech/yaaf'
     uses: ./.github/workflows/live-test-provider.yml
     with:
-      key-name: ANTHROPIC_API_KEY
-      test: TestE2E_LiveAnthropicRealAPI
+      keys: ANTHROPIC_API_KEY
+      tests: TestE2E_LiveAnthropicRealAPI TestE2E_LiveFlowClaude
     secrets:
-      key: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
   openai:
     name: OpenAI Agents SDK (live)
     if: github.repository == 'kimayatech/yaaf'
     uses: ./.github/workflows/live-test-provider.yml
     with:
-      key-name: OPENAI_API_KEY
-      test: TestE2E_LiveOpenAIRealAPI
+      keys: OPENAI_API_KEY
+      tests: TestE2E_LiveOpenAIRealAPI TestE2E_LiveFlowOpenAI
     secrets:
-      key: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
   gemini:
-    name: Gemini with the Antigravity SDK (live)
+    name: Gemini with the Antigravity SDK, and Pi (live)
     if: github.repository == 'kimayatech/yaaf'
     uses: ./.github/workflows/live-test-provider.yml
     with:
-      key-name: GEMINI_API_KEY
-      test: TestE2E_LiveGeminiRealAPI
+      keys: GEMINI_API_KEY
+      tests: TestE2E_LiveGeminiRealAPI TestE2E_LiveFlowGemini TestE2E_LiveFlowPi
       antigravity: true
     secrets:
-      key: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+  together:
+    name: All providers together, and Studio (live)
+    if: github.repository == 'kimayatech/yaaf'
+    uses: ./.github/workflows/live-test-provider.yml
+    with:
+      keys: ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY
+      tests: TestE2E_LiveAllProviders TestE2E_LiveCrossHarnessSwitch_OpenAIToGemini TestE2E_LiveRefusedKeys
+      antigravity: true
+      browser: true
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
