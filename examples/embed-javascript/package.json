@@ -7,6 +7,6 @@
     "start": "node server.mjs"
   },
   "dependencies": {
-    "@yaaf-ai/client": "0.2.0-alpha.2"
+    "@yaaf-ai/client": "0.2.0-alpha.3"
   }
 }
