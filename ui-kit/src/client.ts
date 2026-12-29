@@ -88,6 +88,14 @@ export interface MCPServerSpec {
   blockedTools?: string[];
 }
 
+/** A function of the app the agent is embedded in. */
+export interface AppActionSpec {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  timeoutSec?: number;
+}
+
 export type HarnessName = "claude-agent-sdk" | "openai-agents-sdk" | "pi" | "google-adk" | "antigravity-sdk" | "demo";
 
 /** One harness as the control plane offers it (GET /v1/models). */
@@ -134,6 +142,7 @@ export interface AgentSpec {
   };
   tools: {
     mcpServers?: MCPServerSpec[];
+    appActions?: AppActionSpec[];
     builtIn: {
       memory: boolean;
       workspace: {
@@ -1713,6 +1722,8 @@ const STREAM_EVENT_TYPES = new Set([
   "tool.call.result",
   "interrupt.approval_required",
   "interrupt.approval_resolved",
+  "interrupt.action_required",
+  "interrupt.action_resolved",
   "interrupt.auth_required",
   "interrupt.auth_resolved",
   "policy.warning",

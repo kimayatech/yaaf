@@ -12,7 +12,7 @@ export const PAGES = [
   { source: "docs-site/guides/user-accounts.md", slug: "guides/user-accounts", description: "Let an agent act with each end user's own OAuth account." },
   { source: "docs-site/guides/evals.md", slug: "guides/evals", description: "Compare versions, harnesses and models on a test set before you promote." },
 
-  { source: "docs-site/guides/embed.mdx", slug: "guides/embed", description: "Add an agent chat to your product with React or a script tag." },
+  { source: "docs-site/guides/embed.mdx", slug: "guides/embed", description: "Add an agent chat to your product with React, a script tag or your own interface." },
   { source: "docs-site/guides/single-sign-on.md", slug: "guides/single-sign-on", description: "Sign your organization in with its own identity provider." },
   { source: "docs-site/guides/channels.md", slug: "guides/channels", description: "Answer in Slack and Microsoft Teams." },
   { source: "docs-site/guides/ai-apps.md", slug: "guides/ai-apps", description: "Set up yaaf and create, test and publish agents from an AI app over MCP." },
@@ -25,6 +25,7 @@ export const PAGES = [
   { source: "docs/agent-spec.md", slug: "reference/agent-spec", label: "Agent spec", description: "Every field of an agent." },
   { source: "docs/events.md", slug: "reference/events", label: "Events and webhooks", description: "The event stream, its payloads and signed webhooks." },
   { source: "docs-site/guides/cli.md", slug: "reference/cli", description: "Commands and flags of the yaaf command line tool." },
+  { source: "clients/js/README.md", slug: "reference/javascript", label: "JavaScript SDK", description: "Sessions, state, streaming and in-app actions for any web app, with your own interface." },
   { source: "ui-kit/README.md", slug: "reference/react", description: "Components, hooks and the TypeScript client in @yaaf-ai/react." },
   { source: "clients/python/README.md", slug: "reference/python", label: "Python client", description: "The dependency-free Python client." },
 ];

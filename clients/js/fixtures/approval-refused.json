@@ -1,0 +1,223 @@
+{
+  "events": [
+    {
+      "id": "evt_1",
+      "seq": 1,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.started",
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "payload": {
+        "fromHarness": "",
+        "harness": "claude-agent-sdk",
+        "messageId": "m1",
+        "model": "claude-sonnet-4-6",
+        "prompt": "save memory",
+        "switched": false
+      }
+    },
+    {
+      "id": "evt_2",
+      "seq": 2,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "tool.call.started",
+      "timestamp": "2026-01-01T00:00:00.100Z",
+      "payload": {
+        "args": {
+          "key": "favorite_color",
+          "value": "cobalt blue"
+        },
+        "callId": "toolu_1",
+        "toolName": "memory_store"
+      }
+    },
+    {
+      "id": "evt_3",
+      "seq": 3,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "interrupt.approval_required",
+      "timestamp": "2026-01-01T00:00:00.200Z",
+      "payload": {
+        "args": {
+          "key": "favorite_color",
+          "value": "cobalt blue"
+        },
+        "callId": "appr_1",
+        "pattern": "memory_store",
+        "reason": "Tool requires human-in-the-loop approval by agent policy",
+        "source": "legacy",
+        "toolName": "memory:store"
+      }
+    },
+    {
+      "id": "evt_4",
+      "seq": 4,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "interrupt.approval_resolved",
+      "timestamp": "2026-01-01T00:00:00.300Z",
+      "payload": {
+        "approved": false,
+        "callId": "appr_1",
+        "reason": "not now",
+        "toolName": "memory:store"
+      }
+    },
+    {
+      "id": "evt_5",
+      "seq": 5,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "tool.call.result",
+      "timestamp": "2026-01-01T00:00:00.400Z",
+      "payload": {
+        "callId": "toolu_1",
+        "isError": true,
+        "output": "Tool execution rejected by user: not now",
+        "toolName": "memory_store"
+      }
+    },
+    {
+      "id": "evt_6",
+      "seq": 6,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.500Z",
+      "payload": {
+        "delta": "[claude-harness] Tool completed: Too"
+      }
+    },
+    {
+      "id": "evt_7",
+      "seq": 7,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.600Z",
+      "payload": {
+        "delta": "l execution rejected by user: not now"
+      }
+    },
+    {
+      "id": "evt_8",
+      "seq": 8,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "usage.metrics",
+      "timestamp": "2026-01-01T00:00:00.700Z",
+      "payload": {
+        "harness": "claude-agent-sdk",
+        "inputTokens": 90,
+        "model": "claude-sonnet-4-6",
+        "outputTokens": 44
+      }
+    },
+    {
+      "id": "evt_9",
+      "seq": 9,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.completed",
+      "timestamp": "2026-01-01T00:00:00.800Z",
+      "payload": {
+        "text": "[claude-harness] Tool completed: Tool execution rejected by user: not now"
+      }
+    },
+    {
+      "id": "evt_10",
+      "seq": 10,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.completed",
+      "timestamp": "2026-01-01T00:00:00.900Z",
+      "payload": {
+        "finalText": "[claude-harness] Tool completed: Tool execution rejected by user: not now"
+      }
+    }
+  ],
+  "turns": [
+    {
+      "runId": "run_1",
+      "userPrompt": "save memory",
+      "userText": "save memory",
+      "userFiles": [],
+      "assistantText": "[claude-harness] Tool completed: Tool execution rejected by user: not now",
+      "reasoningText": "",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "tools": [
+        {
+          "callId": "toolu_1",
+          "toolName": "memory_store",
+          "args": {
+            "key": "favorite_color",
+            "value": "cobalt blue"
+          },
+          "status": "done",
+          "startedAtMs": 1767225600100,
+          "output": "Tool execution rejected by user: not now",
+          "isError": true,
+          "durationMs": 300
+        }
+      ],
+      "approvals": [
+        {
+          "runId": "run_1",
+          "callId": "appr_1",
+          "toolName": "memory:store",
+          "args": {
+            "key": "favorite_color",
+            "value": "cobalt blue"
+          },
+          "reason": "Tool requires human-in-the-loop approval by agent policy",
+          "resolved": "rejected"
+        }
+      ],
+      "authRequests": [],
+      "actions": [],
+      "policyNotices": [],
+      "artifacts": [],
+      "startedAtMs": 1767225600000,
+      "status": "completed",
+      "messageId": "m1",
+      "usage": {
+        "inputTokens": 90,
+        "outputTokens": 44
+      },
+      "durationMs": 900
+    }
+  ]
+}

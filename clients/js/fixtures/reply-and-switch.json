@@ -1,0 +1,284 @@
+{
+  "events": [
+    {
+      "id": "evt_1",
+      "seq": 1,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.started",
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "payload": {
+        "fromHarness": "",
+        "harness": "claude-agent-sdk",
+        "messageId": "m1",
+        "model": "claude-sonnet-4-6",
+        "prompt": "hello",
+        "switched": false
+      }
+    },
+    {
+      "id": "evt_2",
+      "seq": 2,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.100Z",
+      "payload": {
+        "delta": "[claude-harness] A"
+      }
+    },
+    {
+      "id": "evt_3",
+      "seq": 3,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.200Z",
+      "payload": {
+        "delta": "cknowledged: hello"
+      }
+    },
+    {
+      "id": "evt_4",
+      "seq": 4,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "usage.metrics",
+      "timestamp": "2026-01-01T00:00:00.300Z",
+      "payload": {
+        "harness": "claude-agent-sdk",
+        "inputTokens": 45,
+        "model": "claude-sonnet-4-6",
+        "outputTokens": 24
+      }
+    },
+    {
+      "id": "evt_5",
+      "seq": 5,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.completed",
+      "timestamp": "2026-01-01T00:00:00.400Z",
+      "payload": {
+        "text": "[claude-harness] Acknowledged: hello"
+      }
+    },
+    {
+      "id": "evt_6",
+      "seq": 6,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.completed",
+      "timestamp": "2026-01-01T00:00:00.500Z",
+      "payload": {
+        "finalText": "[claude-harness] Acknowledged: hello"
+      }
+    },
+    {
+      "id": "evt_7",
+      "seq": 7,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "run.started",
+      "timestamp": "2026-01-01T00:00:00.600Z",
+      "payload": {
+        "fromHarness": "claude-agent-sdk",
+        "harness": "openai-agents-sdk",
+        "messageId": "m2",
+        "model": "gpt-5.4",
+        "prompt": "hello again",
+        "switched": true
+      }
+    },
+    {
+      "id": "evt_8",
+      "seq": 8,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "handoff.applied",
+      "timestamp": "2026-01-01T00:00:00.700Z",
+      "payload": {
+        "fromHarness": "claude-agent-sdk",
+        "messageCount": 2,
+        "toHarness": "openai-agents-sdk"
+      }
+    },
+    {
+      "id": "evt_9",
+      "seq": 9,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.800Z",
+      "payload": {
+        "delta": "[openai-harness] Ackn"
+      }
+    },
+    {
+      "id": "evt_10",
+      "seq": 10,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.900Z",
+      "payload": {
+        "delta": "[openai-harness] Ackn"
+      }
+    },
+    {
+      "id": "evt_11",
+      "seq": 11,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:01.000Z",
+      "payload": {
+        "delta": "owledged: hello again"
+      }
+    },
+    {
+      "id": "evt_12",
+      "seq": 12,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:01.100Z",
+      "payload": {
+        "delta": "owledged: hello again"
+      }
+    },
+    {
+      "id": "evt_13",
+      "seq": 13,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "usage.metrics",
+      "timestamp": "2026-01-01T00:00:01.200Z",
+      "payload": {
+        "harness": "openai-agents-sdk",
+        "inputTokens": 38,
+        "model": "gpt-5.4",
+        "outputTokens": 19
+      }
+    },
+    {
+      "id": "evt_14",
+      "seq": 14,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "message.completed",
+      "timestamp": "2026-01-01T00:00:01.300Z",
+      "payload": {
+        "text": "[openai-harness] Acknowledged: hello again"
+      }
+    },
+    {
+      "id": "evt_15",
+      "seq": 15,
+      "runId": "run_2",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "type": "run.completed",
+      "timestamp": "2026-01-01T00:00:01.400Z",
+      "payload": {
+        "finalText": "[openai-harness] Acknowledged: hello again"
+      }
+    }
+  ],
+  "turns": [
+    {
+      "runId": "run_1",
+      "userPrompt": "hello",
+      "userText": "hello",
+      "userFiles": [],
+      "assistantText": "[claude-harness] Acknowledged: hello",
+      "reasoningText": "",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "tools": [],
+      "approvals": [],
+      "authRequests": [],
+      "actions": [],
+      "policyNotices": [],
+      "artifacts": [],
+      "startedAtMs": 1767225600000,
+      "status": "completed",
+      "messageId": "m1",
+      "usage": {
+        "inputTokens": 45,
+        "outputTokens": 24
+      },
+      "durationMs": 500
+    },
+    {
+      "runId": "run_2",
+      "userPrompt": "hello again",
+      "userText": "hello again",
+      "userFiles": [],
+      "assistantText": "[openai-harness] Acknowledged: hello again",
+      "reasoningText": "",
+      "harness": "openai-agents-sdk",
+      "model": "gpt-5.4",
+      "tools": [],
+      "approvals": [],
+      "authRequests": [],
+      "actions": [],
+      "policyNotices": [],
+      "artifacts": [],
+      "startedAtMs": 1767225600600,
+      "status": "completed",
+      "messageId": "m2",
+      "switchedFrom": "claude-agent-sdk",
+      "handoffMessageCount": 2,
+      "usage": {
+        "inputTokens": 38,
+        "outputTokens": 19
+      },
+      "durationMs": 800
+    }
+  ]
+}

@@ -14,7 +14,7 @@ npm install && npm run dev      # http://localhost:4321/docs/
 | Getting started, self-hosting, architecture, events | `docs/*.md` |
 | Agent spec | `spec/schemadoc.go`, then `go run ./spec/cmd/specgen` |
 | HTTP API | `docs/openapi.yaml` |
-| React and Python clients | `ui-kit/README.md`, `clients/python/README.md` |
+| JavaScript, React and Python clients | `clients/js/README.md`, `ui-kit/README.md`, `clients/python/README.md` |
 
 `npm run sync` copies them into `src/content/docs`, which isn't committed. `dev` and `build` run it for you; run it again to see an edit while `dev` is running.
 

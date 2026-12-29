@@ -633,7 +633,9 @@ type approvalAnswer struct {
 	Approved   bool           `json:"approved"`
 	Reason     string         `json:"reason"`
 	EditedArgs map[string]any `json:"editedArgs,omitempty"`
-	Error      string         `json:"error,omitempty"`
+	// Action is the app's answer when the call is an app action.
+	Action *protocol.ActionResult `json:"action,omitempty"`
+	Error  string                 `json:"error,omitempty"`
 }
 
 // callRun handles a request about a run on the instance that started it. It answers w and
@@ -774,6 +776,17 @@ func (m *Manager) awaitApproval(ctx context.Context, ar *activeRemoteRun, req ap
 
 func (m *Manager) askApproval(ctx context.Context, req approvalCall) (ans approvalAnswer) {
 	var err error
+	if strings.HasPrefix(req.CallID, mcpproxy.ActionCallPrefix) {
+		ab, ok := m.approvalBroker.(mcpproxy.ActionBroker)
+		if !ok {
+			return approvalAnswer{Error: "app actions are not available"}
+		}
+		res, err := ab.RequestAction(ctx, req.RunID, req.CallID, req.ToolName, req.Args)
+		if err != nil {
+			return approvalAnswer{Error: err.Error()}
+		}
+		return approvalAnswer{Action: &res}
+	}
 	// Pass a human's edited arguments through to the data plane: without this the
 	// remote cluster would run the original arguments while the audit log records the
 	// edited ones.

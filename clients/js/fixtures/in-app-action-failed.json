@@ -1,0 +1,218 @@
+{
+  "events": [
+    {
+      "id": "evt_1",
+      "seq": 1,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.started",
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "payload": {
+        "fromHarness": "",
+        "harness": "claude-agent-sdk",
+        "messageId": "m1",
+        "model": "claude-sonnet-4-6",
+        "prompt": "open record",
+        "switched": false
+      }
+    },
+    {
+      "id": "evt_2",
+      "seq": 2,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "tool.call.started",
+      "timestamp": "2026-01-01T00:00:00.100Z",
+      "payload": {
+        "args": {
+          "id": "ACME-7"
+        },
+        "callId": "toolu_1",
+        "toolName": "app__open_record"
+      }
+    },
+    {
+      "id": "evt_3",
+      "seq": 3,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "interrupt.action_required",
+      "timestamp": "2026-01-01T00:00:00.200Z",
+      "payload": {
+        "args": {
+          "id": "ACME-7"
+        },
+        "callId": "act_1",
+        "name": "open_record",
+        "timeoutSec": 60,
+        "toolName": "app:open_record"
+      }
+    },
+    {
+      "id": "evt_4",
+      "seq": 4,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "interrupt.action_resolved",
+      "timestamp": "2026-01-01T00:00:00.300Z",
+      "payload": {
+        "callId": "act_1",
+        "isError": true,
+        "name": "open_record",
+        "toolName": "app:open_record"
+      }
+    },
+    {
+      "id": "evt_5",
+      "seq": 5,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "tool.call.result",
+      "timestamp": "2026-01-01T00:00:00.400Z",
+      "payload": {
+        "callId": "toolu_1",
+        "isError": true,
+        "output": "no such customer",
+        "toolName": "app__open_record"
+      }
+    },
+    {
+      "id": "evt_6",
+      "seq": 6,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.500Z",
+      "payload": {
+        "delta": "[claude-harness] Tool co"
+      }
+    },
+    {
+      "id": "evt_7",
+      "seq": 7,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.600Z",
+      "payload": {
+        "delta": "mpleted: no such customer"
+      }
+    },
+    {
+      "id": "evt_8",
+      "seq": 8,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "usage.metrics",
+      "timestamp": "2026-01-01T00:00:00.700Z",
+      "payload": {
+        "harness": "claude-agent-sdk",
+        "inputTokens": 90,
+        "model": "claude-sonnet-4-6",
+        "outputTokens": 44
+      }
+    },
+    {
+      "id": "evt_9",
+      "seq": 9,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.completed",
+      "timestamp": "2026-01-01T00:00:00.800Z",
+      "payload": {
+        "text": "[claude-harness] Tool completed: no such customer"
+      }
+    },
+    {
+      "id": "evt_10",
+      "seq": 10,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.completed",
+      "timestamp": "2026-01-01T00:00:00.900Z",
+      "payload": {
+        "finalText": "[claude-harness] Tool completed: no such customer"
+      }
+    }
+  ],
+  "turns": [
+    {
+      "runId": "run_1",
+      "userPrompt": "open record",
+      "userText": "open record",
+      "userFiles": [],
+      "assistantText": "[claude-harness] Tool completed: no such customer",
+      "reasoningText": "",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "tools": [
+        {
+          "callId": "toolu_1",
+          "toolName": "app__open_record",
+          "args": {
+            "id": "ACME-7"
+          },
+          "status": "done",
+          "startedAtMs": 1767225600100,
+          "output": "no such customer",
+          "isError": true,
+          "durationMs": 300
+        }
+      ],
+      "approvals": [],
+      "authRequests": [],
+      "actions": [
+        {
+          "runId": "run_1",
+          "callId": "act_1",
+          "name": "open_record",
+          "args": {
+            "id": "ACME-7"
+          },
+          "expiresAtMs": 1767225660200,
+          "resolved": "failed"
+        }
+      ],
+      "policyNotices": [],
+      "artifacts": [],
+      "startedAtMs": 1767225600000,
+      "status": "completed",
+      "messageId": "m1",
+      "usage": {
+        "inputTokens": 90,
+        "outputTokens": 44
+      },
+      "durationMs": 900
+    }
+  ]
+}

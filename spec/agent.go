@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -78,6 +79,64 @@ type RuntimeSpec struct {
 type ToolsSpec struct {
 	MCPServers []MCPServerSpec  `json:"mcpServers,omitempty"`
 	BuiltIn    BuiltInToolsSpec `json:"builtIn"`
+	AppActions []AppActionSpec  `json:"appActions,omitempty"`
+}
+
+// AppActionSpec is a function of the app the agent is embedded in. The agent calls it
+// as the tool "app__<name>" and the app runs it, through @yaaf-ai/client.
+type AppActionSpec struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema,omitempty"`
+	TimeoutSec  int            `json:"timeoutSec,omitempty"`
+}
+
+// AppServerName is the server part of an app action's tool name.
+const AppServerName = "app"
+
+const (
+	// DefaultAppActionTimeoutSec is how long the agent waits for the app's answer.
+	DefaultAppActionTimeoutSec = 60
+	maxAppActionTimeoutSec     = 600
+	maxAppActions              = 64
+	// Tool names are limited to 64 characters, and the Claude harness puts
+	// "mcp__yaaf__" before "app__<name>".
+	maxAppActionName = 48
+)
+
+var appActionName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
+
+func validateAppActions(t ToolsSpec) error {
+	if len(t.AppActions) == 0 {
+		return nil
+	}
+	if len(t.AppActions) > maxAppActions {
+		return fmt.Errorf("appActions: at most %d are allowed", maxAppActions)
+	}
+	for _, srv := range t.MCPServers {
+		if strings.EqualFold(strings.TrimSpace(srv.Name), AppServerName) {
+			return fmt.Errorf("mcpServers[%s]: an agent with appActions can't have an MCP server named %q. Rename the server", srv.Name, AppServerName)
+		}
+	}
+	seen := map[string]bool{}
+	for i, a := range t.AppActions {
+		key := strings.ToLower(a.Name)
+		switch {
+		case !appActionName.MatchString(a.Name) || strings.Contains(a.Name, "__") || len(a.Name) > maxAppActionName:
+			return fmt.Errorf("appActions[%d].name %q must start with a letter, have only letters, digits, - and _ (no \"__\"), and be at most %d characters", i, a.Name, maxAppActionName)
+		case seen[key]:
+			return fmt.Errorf("appActions[%d].name %q is used twice", i, a.Name)
+		case strings.TrimSpace(a.Description) == "":
+			return fmt.Errorf("appActions[%s].description is required: the model reads it to decide when to call the action", a.Name)
+		case a.TimeoutSec < 0 || a.TimeoutSec > maxAppActionTimeoutSec:
+			return fmt.Errorf("appActions[%s].timeoutSec must be between 1 and %d", a.Name, maxAppActionTimeoutSec)
+		}
+		if typ, ok := a.InputSchema["type"]; len(a.InputSchema) > 0 && (!ok || typ != "object") {
+			return fmt.Errorf("appActions[%s].inputSchema must be a JSON Schema with \"type\": \"object\"", a.Name)
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 type MCPServerSpec struct {
@@ -226,6 +285,9 @@ func (a *AgentSpec) Validate() error {
 		default:
 			return fmt.Errorf("mcpServers[%s].auth.type %q is invalid", srv.Name, srv.Auth.Type)
 		}
+	}
+	if err := validateAppActions(a.Tools); err != nil {
+		return err
 	}
 	if err := ValidateToolRules(a.Policies.ToolRules); err != nil {
 		return err

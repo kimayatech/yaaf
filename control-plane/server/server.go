@@ -168,6 +168,7 @@ type Server struct {
 	probeClients    map[bool]*http.Client
 	channelsMu      sync.Mutex        // one RestoreChannels at a time
 	channelsApplied map[string]string // stored channel configs now in use, by state id
+	sending         keyedLocks        // messages being accepted, by run id
 }
 
 func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.AgentPlane, jwtSecret string) *Server {
@@ -527,7 +528,7 @@ func deployedSpec(w http.ResponseWriter, rec store.AgentRecord, env string) (spe
 	}
 	sp, ok := rec.SpecFor(env)
 	if !ok {
-		writeErr(w, http.StatusConflict, fmt.Sprintf("agent is not deployed to %s yet: deploy or promote a version to %s first", env, env))
+		writeErrCode(w, http.StatusConflict, codeNotDeployed, fmt.Sprintf("agent is not deployed to %s yet: deploy or promote a version to %s first", env, env))
 		return spec.AgentSpec{}, false
 	}
 	return sp, true
@@ -804,7 +805,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		if tok := endUserToken(r, false); tok != "" {
 			claims, ok := s.VerifyEndUserJWT(tok)
 			if !ok {
-				writeErr(w, http.StatusUnauthorized, "invalid or expired end-user JWT")
+				writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 				return
 			}
 			if !claimsAllowAgent(claims, id) {
@@ -990,6 +991,10 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if tok := endUserToken(r, false); tok != "" {
+			s.listEndUserThreads(w, r, tok)
+			return
+		}
 		p, ok := s.authorize(w, r, enterprise.RoleViewer)
 		if !ok {
 			return
@@ -1008,7 +1013,7 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 		if tok := endUserToken(r, false); tok != "" {
 			claims, ok := s.VerifyEndUserJWT(tok)
 			if !ok {
-				writeErr(w, http.StatusUnauthorized, "invalid or expired end-user JWT")
+				writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 				return
 			}
 			body.EndUserID = claims.Sub
@@ -1130,16 +1135,27 @@ func (s *Server) handleThreadStream(w http.ResponseWriter, r *http.Request, thre
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, unsub := s.Broker.Subscribe(threadID)
+	ch, lagged, unsub := s.Broker.SubscribeLagged(threadID)
 	defer unsub()
 
 	// Replay missed events first so clients never miss state transitions.
 	var lastSent int64 = afterSeq
-	for _, ev := range s.Store.ListEvents(threadID, afterSeq) {
-		writeSSE(w, ev)
-		lastSent = ev.Seq
+	sendStored := func() bool {
+		evs, err := s.Store.ReadEvents(threadID, lastSent)
+		for _, ev := range evs {
+			writeSSE(w, ev)
+			lastSent = ev.Seq
+		}
+		flusher.Flush()
+		if err != nil {
+			// The client connects again and asks for what it hasn't got.
+			log.Printf("thread %s: reading events for a stream: %v", threadID, err)
+		}
+		return err == nil
 	}
-	flusher.Flush()
+	if !sendStored() {
+		return
+	}
 
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
@@ -1151,7 +1167,19 @@ func (s *Server) handleThreadStream(w http.ResponseWriter, r *http.Request, thre
 		case <-heartbeat.C:
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
+		case <-lagged:
+			if !sendStored() {
+				return
+			}
 		case ev := <-ch:
+			// An event that came before this one may have been dropped.
+			select {
+			case <-lagged:
+				if !sendStored() {
+					return
+				}
+			default:
+			}
 			if ev.Seq <= lastSent {
 				continue
 			}
@@ -1172,17 +1200,17 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		writeErr(w, http.StatusNotFound, "agent not found")
 		return
 	}
-	if agentRec.Archived {
-		writeErr(w, http.StatusConflict, "agent is archived; restore it before running")
-		return
-	}
-
 	var body struct {
 		Content string `json:"content"`
 		// Optional per-turn override for harness/model testing in Playground.
 		Harness     string `json:"harness,omitempty"`
 		Model       string `json:"model,omitempty"`
 		Environment string `json:"environment,omitempty"` // dev | prod
+		// MessageID is the client's id for this message: sending it again answers with
+		// the run it started.
+		MessageID string `json:"messageId,omitempty"`
+		// AppActions names the app actions that the sender can run.
+		AppActions []string `json:"appActions,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1190,6 +1218,30 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 	}
 	if strings.TrimSpace(body.Content) == "" {
 		writeErr(w, http.StatusBadRequest, "content is required")
+		return
+	}
+	if len(body.MessageID) > maxMessageID {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("messageId may have at most %d characters", maxMessageID))
+		return
+	}
+
+	msg := chatMessage{ID: body.MessageID, AppActions: body.AppActions}
+	accept := func(run RunRecord) {
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"runId": run.ID, "threadId": threadID, "harness": run.Harness, "model": run.Model, "version": run.Version,
+		})
+	}
+	// First of all: a message that was accepted stays accepted, whatever changed since.
+	if msg.ID != "" {
+		msg.RunID = messageRunID(threadID, msg.ID)
+		defer s.sending.lock(msg.RunID)()
+		if run, sent := s.getRun(msg.RunID); sent {
+			accept(run)
+			return
+		}
+	}
+	if agentRec.Archived {
+		writeErrCode(w, http.StatusConflict, codeAgentArchived, "agent is archived; restore it before running")
 		return
 	}
 
@@ -1218,21 +1270,35 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		return
 	}
 
+	launched := false
+	if msg.RunID != "" {
+		run, taken, err := s.claimMessageRun(msg.RunID)
+		if err != nil {
+			log.Printf("runs: claiming %s: %v", msg.RunID, err)
+			w.Header().Set("Retry-After", "1")
+			writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the message could not be recorded; send it again")
+			return
+		}
+		if taken {
+			accept(run) // another instance got the same message at the same time
+			return
+		}
+		defer func() {
+			if !launched {
+				s.releaseMessageRun(msg.RunID)
+			}
+		}()
+	}
 	if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
 		return
 	}
 	if access.EndUser != "" && !s.allowEndUserRun(w, agentTenant(agentRec), access.EndUser) {
 		return
 	}
-	runRec := s.launchRun(threadID, agentSpec, body.Content, "")
-
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"runId":    runRec.ID,
-		"threadId": threadID,
-		"harness":  agentSpec.Runtime.Harness,
-		"model":    agentSpec.Runtime.Model,
-		"version":  agentSpec.Metadata.Version,
-	})
+	launched = true
+	started := s.launchRunCtx(withChatMessage(context.Background(), msg), threadID, agentSpec, body.Content, "", false)
+	run, _ := s.getRun(started.ID) // a copy: the turn is already changing the record
+	accept(run)
 }
 
 // RunTenant implements channels.RunStarter.
@@ -1298,45 +1364,50 @@ func (s *Server) launchRun(threadID string, agentSpec spec.AgentSpec, prompt, we
 	return s.launchRunCtx(context.Background(), threadID, agentSpec, prompt, webhookURL, false)
 }
 
-// launchRunCtx is launchRun with a context that cancels the run. isEval marks
-// runs started by the eval runner.
-func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, isEval bool) *RunRecord {
-	runID := newRandID("run")
-	now := time.Now().UTC()
-	limitCustomerTurn(&agentSpec)
-	cluster := agentSpec.Runtime.ClusterID
+// newRunRecord is the record of a turn that starts now.
+func newRunRecord(runID, threadID, endUser string, sp spec.AgentSpec, prompt string) RunRecord {
+	cluster := sp.Runtime.ClusterID
 	if cluster == "" {
 		cluster = "local"
 	}
+	now := time.Now().UTC()
+	return RunRecord{
+		ID:        runID,
+		ThreadID:  threadID,
+		AgentID:   sp.Metadata.ID,
+		TenantID:  runTenant(sp),
+		Version:   sp.Metadata.Version,
+		EndUserID: endUser,
+		Harness:   sp.Runtime.Harness,
+		Model:     sp.Runtime.Model,
+		ClusterID: cluster,
+		Prompt:    truncate(prompt, 280),
+		Status:    "running",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+}
+
+// launchRunCtx is launchRun with a context that cancels the run. isEval marks
+// runs started by the eval runner.
+func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, isEval bool) *RunRecord {
+	runID := chatMessageOf(ctx).RunID
+	if runID == "" {
+		runID = newRandID("run")
+	}
+	limitCustomerTurn(&agentSpec)
+	offerAppActions(ctx, &agentSpec)
 	endUser := ""
 	if tr, ok := s.Store.GetThread(threadID); ok {
 		endUser = tr.EndUserID
 	}
-	tenant := defaultTenant
-	if agentSpec.Metadata.Labels != nil && agentSpec.Metadata.Labels["tenantId"] != "" {
-		tenant = agentSpec.Metadata.Labels["tenantId"]
-	}
-	rec := &RunRecord{
-		ID:         runID,
-		ThreadID:   threadID,
-		AgentID:    agentSpec.Metadata.ID,
-		TenantID:   tenant,
-		Version:    agentSpec.Metadata.Version,
-		EndUserID:  endUser,
-		Harness:    agentSpec.Runtime.Harness,
-		Model:      agentSpec.Runtime.Model,
-		ClusterID:  cluster,
-		Prompt:     truncate(prompt, 280),
-		Status:     "running",
-		WebhookURL: webhookURL,
-		IsEval:     isEval,
-		CreatedAt:  now,
-		UpdatedAt:  now,
-	}
+	r := newRunRecord(runID, threadID, endUser, agentSpec, prompt)
+	r.WebhookURL, r.IsEval = webhookURL, isEval
+	rec := &r
 	s.putRun(rec)
 
 	free := s.reserveTurn(ctx, agentSpec)
-	ctx, done := s.beginRun(ctx, runID, tenant, agentSpec.Metadata.ID)
+	ctx, done := s.beginRun(ctx, runID, rec.TenantID, agentSpec.Metadata.ID)
 	go func() {
 		defer done()
 		defer free()
@@ -1439,16 +1510,17 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		log.Printf("run %s: saving the user's message: %v", runID, err)
 	}
 
-	emit(protocol.CanonicalEvent{
-		Type: protocol.EventRunStarted,
-		Payload: map[string]any{
-			"prompt":      prompt,
-			"harness":     agentSpec.Runtime.Harness,
-			"model":       agentSpec.Runtime.Model,
-			"fromHarness": tr.LastHarness,
-			"switched":    tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness,
-		},
-	})
+	started := map[string]any{
+		"prompt":      prompt,
+		"harness":     agentSpec.Runtime.Harness,
+		"model":       agentSpec.Runtime.Model,
+		"fromHarness": tr.LastHarness,
+		"switched":    tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness,
+	}
+	if id := chatMessageOf(ctx).ID; id != "" {
+		started["messageId"] = id
+	}
+	emit(protocol.CanonicalEvent{Type: protocol.EventRunStarted, Payload: started})
 
 	if handoff != nil && tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness {
 		emit(protocol.CanonicalEvent{
@@ -1816,6 +1888,11 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "resolved", "approved": body.Approved, "edited": body.EditedArgs != nil})
 		return
 	}
+	// POST /v1/runs/{runId}/actions/{callId}
+	if len(parts) == 3 && parts[1] == "actions" && r.Method == http.MethodPost {
+		s.handleActionResult(w, r, parts[0], parts[2])
+		return
+	}
 	writeErr(w, http.StatusNotFound, "unknown run route")
 }
 
@@ -1898,7 +1975,7 @@ func (s *Server) handleUserConnections(w http.ResponseWriter, r *http.Request) {
 	if tok := endUserToken(r, false); tok != "" {
 		claims, ok := s.VerifyEndUserJWT(tok)
 		if !ok {
-			writeErr(w, http.StatusUnauthorized, "invalid or expired end-user JWT")
+			writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 			return
 		}
 		if claims.Sub != userID {
@@ -2136,6 +2213,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// Codes of the errors an app that embeds an agent may want to tell apart. They are part
+// of the API: see docs/openapi.yaml.
+const (
+	codeTokenInvalid   = "token_invalid"   // expired, or not signed by this server
+	codeRunLimit       = "run_limit"       // the end user's own limit; see Retry-After
+	codeBudgetReached  = "budget_reached"  // the workspace's monthly budget
+	codeBusy           = "busy"            // too many turns wait, or a restart; see Retry-After
+	codeNotDeployed    = "not_deployed"    // no version in this environment
+	codeAgentArchived  = "agent_archived"  // the agent takes no messages
+	codeNotFound       = "not_found"       // no such thread, or not this user's
+	codeActionAnswered = "action_answered" // the app action no longer waits
+)
+
+func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg, "code": code})
+}
+
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
 }
@@ -2153,7 +2247,7 @@ func withCORS(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-Yaaf-API-Key, X-Yaaf-Cluster-Token, X-Yaaf-Release-Note, X-Yaaf-Workspace, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name")
-		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id")
+		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id, Retry-After")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

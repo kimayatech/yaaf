@@ -64,7 +64,7 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 		return mcpproxy.DelegationResult{}, fmt.Errorf("target agent %q is archived", req.TargetAgentID)
 	}
 
-	childThread, err := s.Store.CreateThread(targetRec.ID, req.EndUserID)
+	childThread, err := s.Store.CreateInternalThread(targetRec.ID, req.EndUserID)
 	if err != nil {
 		return mcpproxy.DelegationResult{}, fmt.Errorf("create delegated thread: %w", err)
 	}

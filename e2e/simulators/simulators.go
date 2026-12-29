@@ -170,6 +170,13 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 			ToolArgs: map[string]any{},
 		}
 	}
+	if strings.Contains(lowerUser, "open record") {
+		return plannedAction{
+			Thinking: "Asking the app to open a record.",
+			ToolName: "app__open_record",
+			ToolArgs: map[string]any{"id": "ACME-7"},
+		}
+	}
 	if strings.Contains(lowerUser, "create issue") {
 		return plannedAction{
 			Thinking: "Calling policy-gated GitHub create_issue tool.",

@@ -64,6 +64,12 @@ type EditedApprovalBroker interface {
 	RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (approved bool, reason string, editedArgs map[string]any, err error)
 }
 
+// ActionBroker passes the agent's call of an app action to the app and waits for its
+// answer. An ApprovalBroker implements it when it can.
+type ActionBroker interface {
+	RequestAction(ctx context.Context, runID, callID, toolName string, args map[string]any) (protocol.ActionResult, error)
+}
+
 // DelegationRequest invokes another agent in the same workspace as a subagent.
 type DelegationRequest struct {
 	ParentRunID    string
@@ -369,7 +375,12 @@ func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32602, Message: "invalid params"}})
 			return
 		}
+		// A call can wait for a person or an app for many minutes, and HTTP clients and
+		// load balancers give up on a silent response long before that.
+		stop := KeepAlive(w)
+		defer stop() // also if the call panics
 		res, err := p.callTool(r.Context(), sc, params.Name, params.Arguments)
+		stop()
 		if err != nil {
 			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: err.Error()}})
 			return
@@ -461,6 +472,10 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		})
 	}
 
+	if _, ok := p.approvalBroker.(ActionBroker); ok {
+		tools = append(tools, appActionTools(sc.Agent)...)
+	}
+
 	// Discover tools from each configured external MCP server.
 	for _, srv := range sc.Agent.Tools.MCPServers {
 		var bearer string
@@ -480,6 +495,12 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		for _, t := range extTools {
 			if ok, _ := spec.ServerAllowsTool(srv, t.Name); !ok {
 				continue
+			}
+			if srv.Name == spec.AppServerName {
+				// The workspace may have renamed a server to this. App actions win.
+				if _, taken := appAction(sc.Agent, t.Name); taken {
+					continue
+				}
 			}
 			t.Name = srv.Name + "__" + t.Name
 			tools = append(tools, t)
@@ -804,6 +825,11 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 		return mcpTextResult("Unknown tool: "+name, true), nil
 	}
 	serverName, remoteToolName := parts[0], parts[1]
+	if serverName == spec.AppServerName {
+		if action, ok := appAction(sc.Agent, remoteToolName); ok {
+			return p.callAppAction(ctx, sc, action, args)
+		}
+	}
 	var target *spec.MCPServerSpec
 	for i := range sc.Agent.Tools.MCPServers {
 		if sc.Agent.Tools.MCPServers[i].Name == serverName {
@@ -1051,6 +1077,45 @@ func mcpTextResult(text string, isError bool) map[string]any {
 			{"type": "text", "text": text},
 		},
 		"isError": isError,
+	}
+}
+
+// keepAliveEvery is how often a response that has no result yet sends a byte.
+var keepAliveEvery = 15 * time.Second
+
+// KeepAlive sends a space now and then until stop is called: JSON allows it in front of
+// the result. Defer stop, or a panic leaves it writing to a finished response, and call it
+// again before the result. The caller must not write to w before that. started says whether anything
+// was sent, and with it status 200.
+func KeepAlive(w http.ResponseWriter) (stop func() (started bool)) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return func() bool { return false }
+	}
+	quit, done, started := make(chan struct{}), make(chan struct{}), false
+	go func() {
+		defer close(done)
+		t := time.NewTicker(keepAliveEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-t.C:
+				if !started {
+					w.Header().Set("Content-Type", "application/json")
+					started = true
+				}
+				_, _ = w.Write([]byte(" "))
+				flusher.Flush()
+			}
+		}
+	}()
+	var once sync.Once
+	return func() bool {
+		once.Do(func() { close(quit) })
+		<-done
+		return started
 	}
 }
 
