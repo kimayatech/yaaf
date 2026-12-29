@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/store"
 )
 
 const (
@@ -35,11 +39,68 @@ func appEnv(t *testing.T) *testEnv {
 	e.srv.Governance.SetEnforceAuth(true)
 	e.srv.Governance.RegisterAPIKey("root", enterprise.Principal{Subject: "root", Role: enterprise.RoleAdmin})
 	openSignup(t, e, enterprise.SSOConfig{})
+	e.addTestClient()
+	return e
+}
+
+func (e *testEnv) addTestClient() {
 	e.srv.PublicURL = e.ts.URL
 	e.srv.appClients.put(testClient, cachedClient{until: time.Now().Add(time.Hour), client: oauthClient{
 		ID: testClient, Name: "Test App", RedirectURIs: []string{testRedirect, "http://127.0.0.1/callback"},
 	}})
-	return e
+}
+
+// A connection made through an organization's own SSO ends when its domain is removed,
+// and doesn't come back with the domain.
+func TestConnectedAppEndsWithTheSSODomain(t *testing.T) {
+	e, dns := orgEnv(t)
+	e.addTestClient()
+	alice := e.signIn("alice@acme.test")
+	idp := newFakeIdP(t, "acme-client")
+	alice.must(200, "PUT", alice.ssoPath(), oidcSettings(idp, nil), "")
+	alice.verify(dns, "acme.test")
+	idp.email = "bob@acme.test"
+	bob, _ := e.orgLogin(idp, "/v1/auth/sso/org/"+alice.org()+"/start")
+	token, _ := bob.connect(alice.home, "read")
+	if got := e.mcpStatus(token); got != 200 {
+		t.Fatalf("connected: %d", got)
+	}
+	if status, _ := alice.do("DELETE", alice.ssoPath()+"/domains/acme.test", nil, ""); status/100 != 2 {
+		t.Fatalf("removing the domain: %d", status)
+	}
+	alice.verify(dns, "acme.test")
+	if got := e.mcpStatus(token); got != 401 {
+		t.Errorf("after the domain came back: %d", got)
+	}
+}
+
+// Losing access ends a connection for good, also where the access came from being an
+// admin of the organization's first workspace.
+func TestConnectedAppEndsWithAccess(t *testing.T) {
+	e := appEnv(t)
+	pat := e.signIn("pat@acme.test")
+	second := pat.must(201, "POST", "/v1/workspaces", map[string]any{"name": "Second"}, "")["id"].(string)
+	pat.must(201, "POST", "/v1/members", map[string]any{"email": "ann@acme.test", "role": "admin"}, "")
+	ann := e.signIn("ann@acme.test")
+	if ann.home != pat.home {
+		ann.accept()
+	}
+	token, _ := ann.connect(second, "read")
+	if got := e.mcpStatus(token); got != 200 {
+		t.Fatalf("connected: %d", got)
+	}
+	var id string
+	for _, m := range pat.must(200, "GET", "/v1/members", nil, "")["members"].([]any) {
+		if m := m.(map[string]any); m["email"] == "ann@acme.test" {
+			id = m["id"].(string)
+		}
+	}
+	for _, role := range []string{"viewer", "admin"} {
+		pat.must(200, "PUT", "/v1/members/"+id, map[string]any{"role": role}, "")
+		if got := e.mcpStatus(token); got != 401 {
+			t.Errorf("as %s: %d", role, got)
+		}
+	}
 }
 
 func authorizeURL(e *testEnv, change map[string]string) string {
@@ -239,14 +300,90 @@ func TestMCPClientSignsInAndBuildsAnAgent(t *testing.T) {
 	}
 
 	// The audit log names the person and the app.
-	found := false
-	for _, a := range pat.must(200, "GET", "/v1/audit?action=agent.created", nil, "")["entries"].([]any) {
-		m := a.(map[string]any)
-		d, _ := m["details"].(map[string]any)
-		found = found || (m["actor"] == "pat@acme.test" && d["app"] == "Test App")
+	for _, action := range []string{"agent.created", "agent.tested"} {
+		found := false
+		for _, a := range pat.must(200, "GET", "/v1/audit?action="+action, nil, "")["entries"].([]any) {
+			m := a.(map[string]any)
+			d, _ := m["details"].(map[string]any)
+			found = found || (m["actor"] == "pat@acme.test" && d["app"] == "Test App")
+		}
+		if !found {
+			t.Errorf("the audit log has no %s entry that names the app", action)
+		}
 	}
-	if !found {
-		t.Error("the audit log doesn't say which app created the agent")
+}
+
+type panickingStore struct{ store.Repository }
+
+func (panickingStore) ListAgents() []store.AgentRecord { panic("boom") }
+
+// A panic in a tool costs that call, not the process.
+func TestMCPToolPanicIsContained(t *testing.T) {
+	e := newTestEnvWithDemo(t)
+	e.srv.PublicURL = e.ts.URL
+	cs := e.mcpSession(&mcp.StreamableClientTransport{})
+	e.srv.Store = panickingStore{e.srv.Store}
+	if _, msg := callTool(t, cs, "list_agents", nil); !strings.Contains(msg, "try again later") {
+		t.Errorf("got %q", msg)
+	}
+}
+
+func TestMCPAgentsUseTheDefaultCluster(t *testing.T) {
+	e := appEnv(t)
+	pat := e.signIn("pat@acme.test")
+	cs := e.mcpWith(first(pat.connect(pat.home, "read", "build")))
+	for cluster, want := range map[string]any{"theirs": "theirs", "local": nil} {
+		if _, err := e.srv.Governance.UpdateWorkspaceByID(pat.home, enterprise.Workspace{DefaultClusterID: cluster}); err != nil {
+			t.Fatal(err)
+		}
+		agent, msg := callTool(t, cs, "create_agent", map[string]any{"name": "On " + cluster, "instructions": "Hi.", "harness": "demo"})
+		if msg != "" || agent["clusterId"] != want {
+			t.Errorf("%s: %v %s", cluster, agent, msg)
+		}
+	}
+}
+
+// Requests from strangers for apps that never answer don't keep other apps out.
+func TestClientFetchLimits(t *testing.T) {
+	c := newClientCache()
+	release := make(chan struct{})
+	slow := func(string) (oauthClient, time.Duration, error) {
+		<-release
+		return oauthClient{}, 0, errors.New("timed out")
+	}
+	good := func(id string) (oauthClient, time.Duration, error) { return oauthClient{ID: id}, time.Hour, nil }
+	c.put("https://known.example/c", cachedClient{client: oauthClient{ID: "known"}}) // out of date
+
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 100 {
+		_, _ = c.get(gone, fmt.Sprintf("https://slow%d.example/c", i), "stranger", slow)
+		_, _ = c.get(gone, fmt.Sprintf("https://slow.example/%d", i), fmt.Sprint("bot", i), slow)
+	}
+	if len(c.fetching) != maxFetchesPerCaller+maxFetchesPerHost {
+		t.Errorf("%d fetches at once", len(c.fetching))
+	}
+	if _, err := c.get(context.Background(), "https://new.example/c", "someone", good); err != nil {
+		t.Errorf("a new app: %v", err)
+	}
+	for i := range 100 {
+		_, _ = c.get(gone, fmt.Sprintf("https://many%d.example/c", i), fmt.Sprint("bot", i), slow)
+	}
+	if _, err := c.get(context.Background(), "https://new2.example/c", "someone", good); !errors.Is(err, errClientFetchBusy) {
+		t.Errorf("past the limit: %v", err)
+	}
+	if cl, err := c.get(context.Background(), "https://known.example/c", "someone", good); err != nil || cl.ID != "https://known.example/c" {
+		t.Errorf("an app that worked before: %+v %v", cl, err)
+	}
+	close(release)
+
+	// An app whose site is down keeps working; one whose document is now wrong doesn't.
+	for err, works := range map[error]bool{errors.New("down"): true, errBadClientDoc: false} {
+		c.put("https://known.example/c", cachedClient{client: oauthClient{ID: "known"}})
+		_, got := c.get(context.Background(), "https://known.example/c", "x", func(string) (oauthClient, time.Duration, error) { return oauthClient{}, 0, err })
+		if (got == nil) != works {
+			t.Errorf("refresh failing with %v: %v", err, got)
+		}
 	}
 }
 
@@ -308,8 +445,12 @@ func TestConnectedAppStaysInItsWorkspace(t *testing.T) {
 				t.Errorf("%s runs %s: %q", who, id, msg)
 			}
 		}
-		if _, msg := callTool(t, cs, "get_agent", map[string]any{"agentId": "x/../../me"}); !strings.Contains(msg, "not valid") {
-			t.Errorf("%s: path in an id: %q", who, msg)
+		for tool, arg := range map[string]string{"get_agent": "agentId", "get_run": "runId"} {
+			for _, id := range []string{"x/../../me", "x/events", "..", "", "x?y"} {
+				if _, msg := callTool(t, cs, tool, map[string]any{arg: id}); !strings.Contains(msg, "not valid") {
+					t.Errorf("%s: %s with id %q: %q", who, tool, id, msg)
+				}
+			}
 		}
 	}
 
@@ -458,14 +599,14 @@ func TestAppTokenRequestChecks(t *testing.T) {
 
 func TestAuthorizeChecksTheApp(t *testing.T) {
 	e := appEnv(t)
-	get := func(u string) (int, *url.URL) {
+	get := func(u string) (int, string, string) {
 		resp, err := noFollow.Get(u)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
-		loc, _ := url.Parse(resp.Header.Get("Location"))
-		return resp.StatusCode, loc
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Location"), html.UnescapeString(string(b))
 	}
 	// Bad clients and redirect addresses never send the browser anywhere.
 	for name, change := range map[string]map[string]string{
@@ -478,20 +619,27 @@ func TestAuthorizeChecksTheApp(t *testing.T) {
 		"plain client id":       {"client_id": "test"},
 		"http client id":        {"client_id": "http://app.example/client.json"},
 		"private client id":     {"client_id": "https://127.0.0.1/client.json"},
+		"lookalike client id":   {"client_id": "https://cl%D0%B0ude.example/client.json"},
 	} {
-		if status, loc := get(authorizeURL(e, change)); status != 400 || loc.String() != "" {
-			t.Errorf("%s: %d %s", name, status, loc)
+		if status, loc, body := get(authorizeURL(e, change)); status != 400 || loc != "" || strings.Contains(body, "href") {
+			t.Errorf("%s: %d %s %s", name, status, loc, body)
 		}
 	}
-	// Other mistakes go back to the app, with the issuer.
+	// Other mistakes can go back to the app, with the issuer, but only by the person's click.
 	for code, change := range map[string]map[string]string{
 		"unsupported_response_type": {"response_type": "token"},
 		"invalid_request":           {"code_challenge_method": "plain"},
 		"invalid_target":            {"resource": "https://elsewhere.example/mcp"},
 	} {
-		status, loc := get(authorizeURL(e, change))
-		if q := loc.Query(); status != 302 || loc.Host != "app.example" || q.Get("error") != code || q.Get("iss") != e.ts.URL || q.Get("state") != "st" {
-			t.Errorf("%s: %d %s", code, status, loc)
+		status, loc, body := get(authorizeURL(e, change))
+		_, link, _ := strings.Cut(body, `href="`)
+		link, _, _ = strings.Cut(link, `"`)
+		back, err := url.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q := back.Query(); status != 400 || loc != "" || back.Host != "app.example" || q.Get("error") != code || q.Get("iss") != e.ts.URL || q.Get("state") != "st" {
+			t.Errorf("%s: %d %q %s", code, status, loc, body)
 		}
 	}
 
@@ -535,18 +683,21 @@ func TestClientDocumentIsChecked(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"client_id": id, "client_name": "Good\n\u202e App", "redirect_uris": []string{testRedirect}})
 	}))
 	defer ts.Close()
-	c, err := e.srv.oauthClientByID(context.Background(), ts.URL+"/good")
+	byID := func(id string) (oauthClient, error) {
+		return e.srv.oauthClientByID(httptest.NewRequest("GET", "/", nil), id)
+	}
+	c, err := byID(ts.URL + "/good")
 	if err != nil || c.Name != "Good App" {
 		t.Fatalf("good: %+v %v", c, err)
 	}
 	for _, path := range []string{"/other", "/moved", "/big", "/", "/a/../good", "/good#x"} {
-		if _, err := e.srv.oauthClientByID(context.Background(), ts.URL+path); err == nil {
+		if _, err := byID(ts.URL + path); err == nil {
 			t.Errorf("%s was accepted", path)
 		}
 	}
 	before := fetches
-	_, _ = e.srv.oauthClientByID(context.Background(), ts.URL+"/good")
-	_, _ = e.srv.oauthClientByID(context.Background(), ts.URL+"/other")
+	_, _ = byID(ts.URL + "/good")
+	_, _ = byID(ts.URL + "/other")
 	if fetches != before {
 		t.Error("documents aren't cached")
 	}
@@ -601,7 +752,7 @@ func TestStudioLeavesProtocolPathsToTheAPI(t *testing.T) {
 	}
 	h := WithStudio(newTestEnv(t).srv.Handler(), dist, StudioConfig{})
 	for path, studio := range map[string]bool{
-		"/mcp": false, "/oauth/authorize": false, "/.well-known/oauth-authorization-server": false, "/.well-known/openid-configuration": false,
+		"/mcp": false, "/mcp/": false, "/oauth/authorize": false, "/.well-known/oauth-authorization-server": false, "/.well-known/openid-configuration": false,
 		"/scim/v2/ServiceProviderConfig": false, connectAppPath: true, "/agents": true,
 	} {
 		rec := httptest.NewRecorder()
@@ -609,8 +760,8 @@ func TestStudioLeavesProtocolPathsToTheAPI(t *testing.T) {
 		if (rec.Body.String() == "studio") != studio {
 			t.Errorf("%s: %d %q", path, rec.Code, rec.Body)
 		}
-		if framed := rec.Header().Get("X-Frame-Options") == ""; path == connectAppPath && framed {
-			t.Error("the consent page can be framed")
+		if framed := rec.Header().Get("X-Frame-Options") == ""; studio && framed {
+			t.Errorf("%s can be framed", path)
 		}
 	}
 }

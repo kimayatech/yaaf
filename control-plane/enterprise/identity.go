@@ -1000,6 +1000,7 @@ func (g *Governance) roleChangedLocked(m *Member) {
 		}
 	}
 	g.capKeysLocked(m)
+	g.endAppsLocked("", m.Email)
 }
 
 // capKeysLocked keeps keys from outranking the member who created them, after m's

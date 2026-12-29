@@ -159,6 +159,14 @@ func IsAppToken(tok string) bool { return strings.HasPrefix(tok, appAccessPrefix
 // appRole is the role the person behind a connection holds now, if they still have
 // access to its workspace the way they signed in.
 func (g *Governance) appRole(p Principal) (Role, bool) {
+	role, ok := g.knownAppRole(p)
+	if !ok && g.Reload() == nil { // they may have just signed up on another instance
+		role, ok = g.knownAppRole(p)
+	}
+	return role, ok
+}
+
+func (g *Governance) knownAppRole(p Principal) (Role, bool) {
 	if !g.orgSessionValid(&Session{Principal: p, Email: p.Email}) {
 		return "", false
 	}
@@ -413,9 +421,20 @@ func (g *Governance) RevokeAppToken(token, clientID string) (ConnectedApp, bool,
 	return a.ConnectedApp, true, g.RevokeConnectedApp(id)
 }
 
-// endAppsLocked ends email's connections to tenantID, so that adding the person back
-// later doesn't bring them back.
+// endAppsLocked ends email's connections to tenantID, and those to any workspace they no
+// longer have a role in, such as the others of an organization they administered. Giving
+// the access back later doesn't bring the connections back.
 func (g *Governance) endAppsLocked(tenantID, email string) {
+	g.endAppsWhereLocked(func(a storedApp) bool {
+		if a.Email != email {
+			return false
+		}
+		_, still := g.roleInTenantLocked(a.TenantID, email)
+		return a.TenantID == tenantID || !still
+	})
+}
+
+func (g *Governance) endAppsWhereLocked(match func(storedApp) bool) {
 	store := g.appStoreLocked()
 	all, err := store.ListState(StateConnectedApp)
 	if err != nil {
@@ -424,11 +443,7 @@ func (g *Governance) endAppsLocked(tenantID, email string) {
 	}
 	for id, raw := range all {
 		var a storedApp
-		if json.Unmarshal(raw, &a) != nil || a.Email != email {
-			continue
-		}
-		// An organization's admin also loses the workspaces they had no membership of.
-		if _, still := g.roleInTenantLocked(a.TenantID, email); a.TenantID == tenantID || !still {
+		if json.Unmarshal(raw, &a) == nil && match(a) {
 			if err := store.DeleteState(StateConnectedApp, id); err != nil {
 				log.Printf("connected apps: ending %s: %v", id, err)
 			}

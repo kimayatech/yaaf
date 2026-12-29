@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"log"
 	"net"
@@ -144,80 +145,164 @@ type cachedClient struct {
 	until  time.Time
 }
 
+// Limits on fetching client documents, which strangers can ask for. Apps that worked
+// before have room of their own, so new addresses can't crowd them out.
+const (
+	maxClientFetches      = 64
+	maxKnownClientFetches = 16
+	maxFetchesPerHost     = 4
+	maxFetchesPerCaller   = 16 // more, because people behind one proxy can share an address
+)
+
+var errClientFetchBusy = errors.New("too many apps are connecting at once; try again in a moment")
+
+type clientFetch struct {
+	done   chan struct{}
+	client oauthClient
+	err    error
+}
+
 // clientCache remembers client documents, and briefly the ones that failed, so requests
 // from strangers can't make this server fetch an address over and over.
 type clientCache struct {
 	mu       sync.Mutex
 	entries  map[string]cachedClient
-	fetching chan struct{} // limits fetches at once
+	fetching map[string]*clientFetch // by client id
+	busy     map[string]int          // fetches going on, by source and in total
 }
 
 func newClientCache() *clientCache {
-	return &clientCache{entries: map[string]cachedClient{}, fetching: make(chan struct{}, 8)}
-}
-
-func (c *clientCache) get(id string) (cachedClient, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[id]
-	return e, ok && time.Now().Before(e.until)
+	return &clientCache{entries: map[string]cachedClient{}, fetching: map[string]*clientFetch{}, busy: map[string]int{}}
 }
 
 func (c *clientCache) put(id string, e cachedClient) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= maxClientsCached {
+	c.putLocked(id, e)
+}
+
+func (c *clientCache) putLocked(id string, e cachedClient) {
+	if _, ok := c.entries[id]; !ok && len(c.entries) >= maxClientsCached {
+		// Make room: expired failures, then other failures, then any.
 		now := time.Now()
-		for k, v := range c.entries {
-			if now.After(v.until) {
-				delete(c.entries, k)
+		for _, drop := range []func(cachedClient) bool{
+			func(v cachedClient) bool { return v.err != nil && now.After(v.until) },
+			func(v cachedClient) bool { return v.err != nil },
+			func(cachedClient) bool { return true },
+		} {
+			for k, v := range c.entries {
+				if len(c.entries) >= maxClientsCached && drop(v) {
+					delete(c.entries, k)
+				}
 			}
-		}
-		for k := range c.entries { // still full: drop any
-			if len(c.entries) < maxClientsCached {
-				break
-			}
-			delete(c.entries, k)
 		}
 	}
 	c.entries[id] = e
 }
 
+// get returns the client id names, calling fetch for one that isn't known. Requests for
+// the same client wait for one fetch.
+func (c *clientCache) get(ctx context.Context, id, caller string, fetch func(string) (oauthClient, time.Duration, error)) (oauthClient, error) {
+	c.mu.Lock()
+	old, ok := c.entries[id]
+	if ok && time.Now().Before(old.until) {
+		c.mu.Unlock()
+		return old.client, old.err
+	}
+	known := ok && old.err == nil
+	f := c.fetching[id]
+	if f == nil {
+		limits := map[string]int{"new": maxClientFetches, "caller " + caller: maxFetchesPerCaller, "host " + appHost(id): maxFetchesPerHost}
+		if known {
+			limits = map[string]int{"known": maxKnownClientFetches}
+		}
+		for k, limit := range limits {
+			if c.busy[k] >= limit {
+				c.mu.Unlock()
+				if known {
+					return old.client, nil
+				}
+				return oauthClient{}, errClientFetchBusy
+			}
+		}
+		for k := range limits {
+			c.busy[k]++
+		}
+		f = &clientFetch{done: make(chan struct{})}
+		c.fetching[id] = f
+		go func() { // not tied to the request: a caller that hangs up mustn't spoil it for others
+			cl, ttl, err := fetch(id)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			switch {
+			case err == nil:
+				c.putLocked(id, cachedClient{client: cl, until: time.Now().Add(ttl)})
+			case known && !errors.Is(err, errBadClientDoc):
+				// The app's site is having trouble. Keep what it said last.
+				log.Printf("connected apps: refreshing client %q: %v", id, err)
+				cl, err = old.client, nil
+				c.putLocked(id, cachedClient{client: cl, until: time.Now().Add(time.Minute)})
+			default:
+				log.Printf("connected apps: client %q: %v", id, err)
+				err = errors.New("the app's metadata document could not be read, or is not valid")
+				c.putLocked(id, cachedClient{err: err, until: time.Now().Add(30 * time.Second)})
+			}
+			f.client, f.err = cl, err
+			delete(c.fetching, id)
+			for k := range limits {
+				if c.busy[k]--; c.busy[k] <= 0 {
+					delete(c.busy, k)
+				}
+			}
+			close(f.done)
+		}()
+	}
+	c.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.client, f.err
+	case <-ctx.Done():
+		return oauthClient{}, ctx.Err()
+	}
+}
+
+// callerAddress is the address a request came from, for limits. Behind a trusted proxy
+// that is the last forwarded one, which the proxy added; the others can be made up.
+func (s *Server) callerAddress(r *http.Request) string {
+	if s.TrustProxyHeaders {
+		if vs := r.Header.Values("X-Forwarded-For"); len(vs) > 0 {
+			last := vs[len(vs)-1]
+			return strings.TrimSpace(last[strings.LastIndex(last, ",")+1:])
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > 127 })
+}
+
 // oauthClientByID fetches and checks the metadata document at a client_id.
-func (s *Server) oauthClientByID(ctx context.Context, id string) (oauthClient, error) {
+func (s *Server) oauthClientByID(r *http.Request, id string) (oauthClient, error) {
 	u, err := url.Parse(id)
 	// http is only for tests and local development, where private addresses are allowed.
+	// The consent page shows the host, so it can't have letters that look like others.
 	if err != nil || (u.Scheme != "https" && !(s.AllowPrivateProbes && u.Scheme == "http")) || u.Host == "" || u.User != nil ||
-		u.Fragment != "" || strings.Trim(u.Path, "/") == "" || u.String() != id || len(id) > maxOAuthParam ||
+		u.Fragment != "" || strings.Trim(u.Path, "/") == "" || u.String() != id || len(id) > maxOAuthParam || !isASCII(u.Host) ||
 		slices.ContainsFunc(strings.Split(u.Path, "/"), func(p string) bool { return p == "." || p == ".." }) {
 		return oauthClient{}, errors.New("client_id must be the https URL of a client metadata document")
 	}
-	if e, ok := s.appClients.get(id); ok {
-		return e.client, e.err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	select {
-	case s.appClients.fetching <- struct{}{}:
-		defer func() { <-s.appClients.fetching }()
-	case <-ctx.Done():
-		return oauthClient{}, errors.New("too many apps are connecting at once; try again")
-	}
-	if e, ok := s.appClients.get(id); ok { // fetched while this request waited
-		return e.client, e.err
-	}
-	c, ttl, err := s.fetchOAuthClient(id)
-	if err != nil {
-		log.Printf("connected apps: client %q: %v", id, err)
-		err = errors.New("the app's metadata document could not be read, or is not valid")
-		ttl = 30 * time.Second
-	}
-	s.appClients.put(id, cachedClient{client: c, err: err, until: time.Now().Add(ttl)})
-	return c, err
+	return s.appClients.get(r.Context(), id, s.callerAddress(r), s.fetchOAuthClient)
 }
 
+// errBadClientDoc marks a document that was read and is wrong, or is gone.
+var errBadClientDoc = errors.New("bad document")
+
 func (s *Server) fetchOAuthClient(id string) (oauthClient, time.Duration, error) {
-	// Not tied to the request, so a caller that hangs up doesn't leave a failure cached.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, id, nil)
@@ -230,25 +315,28 @@ func (s *Server) fetchOAuthClient(id string) (oauthClient, time.Duration, error)
 		return oauthClient{}, 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 		return oauthClient{}, 0, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return oauthClient{}, 0, fmt.Errorf("%w: status %d", errBadClientDoc, resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxClientDoc+1))
 	if err != nil {
 		return oauthClient{}, 0, err
 	}
 	if len(b) > maxClientDoc {
-		return oauthClient{}, 0, errors.New("document too large")
+		return oauthClient{}, 0, fmt.Errorf("%w: too large", errBadClientDoc)
 	}
 	var c oauthClient
 	if err := json.Unmarshal(b, &c); err != nil {
-		return oauthClient{}, 0, err
+		return oauthClient{}, 0, fmt.Errorf("%w: %v", errBadClientDoc, err)
 	}
 	if c.ID != id {
-		return oauthClient{}, 0, fmt.Errorf("document is for client_id %q", c.ID)
+		return oauthClient{}, 0, fmt.Errorf("%w: it is for client_id %q", errBadClientDoc, c.ID)
 	}
 	if len(c.RedirectURIs) == 0 {
-		return oauthClient{}, 0, errors.New("no redirect_uris")
+		return oauthClient{}, 0, fmt.Errorf("%w: no redirect_uris", errBadClientDoc)
 	}
 	c.Name = cleanAppName(c.Name)
 	if c.Name == "" {
@@ -291,7 +379,7 @@ func appHost(raw string) string {
 // computer listen on any port, so ports aren't compared for loopback addresses.
 func (c oauthClient) allowsRedirect(uri string) bool {
 	u, err := url.Parse(uri)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || strings.Contains(uri, "#") {
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || strings.Contains(uri, "#") || !isASCII(u.Host) {
 		return false
 	}
 	loopback := u.Scheme == "http" && isLoopbackHost(u.Hostname())
@@ -364,9 +452,9 @@ func (s *Server) appRedirect(base string, q appRequest, params url.Values) strin
 	return u.String()
 }
 
-// GET /oauth/authorize checks an app's request and shows the consent page. Until the
-// client and redirect address are known to be good, errors stay here: sending the
-// browser to an unchecked address would make this server an open redirector.
+// GET /oauth/authorize checks an app's request and shows the consent page. It never sends
+// the browser to the app by itself, not even with an error: anyone can publish a client
+// document, so that would make this server an open redirector.
 func (s *Server) handleAppAuthorize(w http.ResponseWriter, r *http.Request) {
 	base := s.oauthBase(r)
 	if base == "" {
@@ -380,7 +468,7 @@ func (s *Server) handleAppAuthorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	client, err := s.oauthClientByID(r.Context(), in.Get("client_id"))
+	client, err := s.oauthClientByID(r, in.Get("client_id"))
 	if err != nil {
 		authorizeError(w, http.StatusBadRequest, "yaaf can't identify this app: "+err.Error()+".")
 		return
@@ -391,7 +479,14 @@ func (s *Server) handleAppAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(code, msg string) {
-		http.Redirect(w, r, s.appRedirect(base, q, url.Values{"error": {code}, "error_description": {msg}}), http.StatusFound)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = appErrorPage.Execute(w, map[string]string{
+			"Name": client.Name, "Error": msg, "Host": appHost(q.RedirectURI),
+			"Link": s.appRedirect(base, q, url.Values{"error": {code}, "error_description": {msg}}),
+		})
 	}
 	if in.Get("response_type") != "code" {
 		fail("unsupported_response_type", "response_type must be code")
@@ -418,6 +513,16 @@ func (s *Server) handleAppAuthorize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, connectAppPath+"?request="+url.QueryEscape(s.signAppRequest(q)), http.StatusFound)
 }
+
+// appErrorPage tells a person that an app's request was wrong, and lets them take the
+// error back to it.
+var appErrorPage = template.Must(template.New("").Parse(`<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Can't connect this app</title>
+<h1>Can't connect this app</h1>
+<p>{{.Name}} sent a request that yaaf can't use: {{.Error}}.</p>
+<p><a rel="noreferrer" href="{{.Link}}">Go back to {{.Host}}</a></p>
+</html>
+`))
 
 // authorizeError answers the browser of a person whose app sent a bad request.
 func authorizeError(w http.ResponseWriter, status int, msg string) {
@@ -457,7 +562,7 @@ func (s *Server) handleAppRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "this request has expired; go back to the app and connect again")
 		return
 	}
-	client, err := s.oauthClientByID(r.Context(), q.ClientID)
+	client, err := s.oauthClientByID(r, q.ClientID)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -468,6 +573,9 @@ func (s *Server) handleAppRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	roles := s.Governance.TenantRoles(p)
+	if len(roles) == 0 && s.Governance.Reload() == nil { // they may have just signed up on another instance
+		roles = s.Governance.TenantRoles(p)
+	}
 
 	if r.Method == http.MethodGet {
 		type workspace struct {

@@ -37,7 +37,7 @@ You add model keys, approve an agent's tool calls, publish to prod and delete ag
 
 - The app acts as you in the one workspace you chose, with the role you have there at the time. The Build permission doesn't let a viewer create agents.
 - The audit log names both you and the app.
-- To end a connection, select **Disconnect** under **Developers → Connected apps**. Admins can disconnect anyone's app in their workspace. A connection also ends when you're removed from the workspace, or after 30 days without use.
+- To end a connection, select **Disconnect** under **Developers → Connected apps**. Admins can disconnect anyone's app in their workspace. A connection also ends when you lose access to the workspace, or after 30 days without use.
 
 ## Use an API key instead
 

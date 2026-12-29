@@ -25,7 +25,7 @@ type PostHogConfig struct {
 // isAPIPath reports whether the control plane answers p, rather than Studio. Unknown
 // well-known addresses are its too: clients probe them and must get a 404, not a page.
 func isAPIPath(p string) bool {
-	return strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/scim/") || p == "/healthz" || p == mcpPath ||
+	return strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/scim/") || p == "/healthz" || p == mcpPath || strings.HasPrefix(p, mcpPath+"/") ||
 		strings.HasPrefix(p, "/oauth/") || strings.HasPrefix(p, "/.well-known/")
 }
 
@@ -42,12 +42,10 @@ func WithStudio(api http.Handler, distDir string, cfg StudioConfig) http.Handler
 			return
 		}
 		clean := path.Clean("/" + r.URL.Path)
-		if clean == connectAppPath {
-			// Nobody may show the consent page inside their own and trick a click out of it.
-			w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
-			w.Header().Set("X-Frame-Options", "DENY")
-			w.Header().Set("Referrer-Policy", "no-referrer")
-		}
+		// Nobody may show Studio inside their own page and trick a click out of it, on the
+		// consent page above all.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
 		if clean == "/studio-config.json" {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-cache")

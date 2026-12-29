@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -132,8 +134,15 @@ func addMCPTool[In, Out any](srv *mcp.Server, t mcpTool, h func(context.Context,
 		Name: t.name, Title: t.title, Description: t.description,
 		Annotations: &mcp.ToolAnnotations{Title: t.title, ReadOnlyHint: t.readOnly, DestructiveHint: &t.destructive, OpenWorldHint: &t.openWorld, IdempotentHint: t.readOnly},
 		Meta:        mcp.Meta{"securitySchemes": schemes},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (_ *mcp.CallToolResult, out Out, err error) {
 		var zero Out
+		// The SDK runs tools on goroutines of its own, where a panic would end the process.
+		defer func() {
+			if v := recover(); v != nil {
+				log.Printf("mcp: %s panicked: %v\n%s", t.name, v, debug.Stack())
+				out, err = zero, errors.New("yaaf had a problem with this call; try again later")
+			}
+		}()
 		c, ok := ctx.Value(mcpCallerKey{}).(mcpCaller)
 		if !ok {
 			return nil, zero, errors.New("not signed in")
@@ -141,7 +150,7 @@ func addMCPTool[In, Out any](srv *mcp.Server, t mcpTool, h func(context.Context,
 		if !slices.Contains(c.Permissions, t.permission) {
 			return nil, zero, fmt.Errorf("this connection doesn't have the %q permission. The person can disconnect yaaf and connect it again with it", t.permission)
 		}
-		out, err := h(ctx, c, in)
+		out, err = h(ctx, c, in)
 		return nil, out, err
 	})
 }
@@ -181,7 +190,7 @@ func (s *Server) callAPI(ctx context.Context, c mcpCaller, method, path string, 
 	req.Header.Set("Content-Type", "application/json")
 	rep := &apiReply{header: http.Header{}}
 	s.mux.ServeHTTP(rep, req)
-	if rep.status >= 400 {
+	if rep.status >= 300 {
 		var e struct {
 			Error string `json:"error"`
 		}
@@ -266,6 +275,7 @@ type agentDetail struct {
 	Memory        bool     `json:"memory" jsonschema:"whether it remembers facts about each user"`
 	Files         bool     `json:"files" jsonschema:"whether it can work with files"`
 	ToolServers   []string `json:"toolServers" jsonschema:"names of the MCP servers whose tools it uses"`
+	ClusterID     string   `json:"clusterId,omitempty" jsonschema:"the cluster it runs on; absent for the built-in one"`
 	Archived      bool     `json:"archived,omitempty"`
 }
 
@@ -344,6 +354,9 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 		description: "Shows the status of a run and, once it is finished, the agent's reply or the error.",
 	}, func(ctx context.Context, c mcpCaller, in runInput) (runResult, error) {
 		var rec RunRecord
+		if !validToolID(in.RunID) {
+			return runResult{}, errors.New("runId is not valid; test_agent returns it")
+		}
 		if err := s.callAPI(ctx, c, http.MethodGet, "/v1/runs/"+url.PathEscape(in.RunID), nil, &rec); err != nil {
 			return runResult{}, err
 		}
@@ -407,7 +420,7 @@ func (s *Server) mcpAgentDetail(rec store.AgentRecord) agentDetail {
 	sp := rec.ActiveSpec()
 	out := agentDetail{
 		agentSummary: s.mcpAgentSummary(rec), LatestVersion: rec.LatestVersion, Instructions: sp.Instructions.System,
-		Memory: sp.Tools.BuiltIn.Memory, Files: sp.Tools.BuiltIn.Workspace.Enabled, ToolServers: []string{}, Archived: rec.Archived,
+		Memory: sp.Tools.BuiltIn.Memory, Files: sp.Tools.BuiltIn.Workspace.Enabled, ToolServers: []string{}, ClusterID: sp.Runtime.ClusterID, Archived: rec.Archived,
 	}
 	for _, m := range sp.Tools.MCPServers {
 		out.ToolServers = append(out.ToolServers, m.Name)
@@ -415,10 +428,13 @@ func (s *Server) mcpAgentDetail(rec store.AgentRecord) agentDetail {
 	return out
 }
 
+// validToolID accepts what can be one segment of an API path.
+func validToolID(id string) bool { return tenantIDRe.MatchString(id) }
+
 // mcpAgent loads an agent the caller can see. It checks the id, which becomes a path.
 func (s *Server) mcpAgent(ctx context.Context, c mcpCaller, id string) (store.AgentRecord, error) {
 	var rec store.AgentRecord
-	if id = strings.TrimSpace(id); id == "" || strings.ContainsAny(id, "/?#%") {
+	if !validToolID(id) {
 		return rec, errors.New("agentId is not valid; list_agents shows the ids")
 	}
 	return rec, s.callAPI(ctx, c, http.MethodGet, "/v1/agents/"+url.PathEscape(id), nil, &rec)
@@ -481,6 +497,10 @@ func (s *Server) mcpCreateAgent(ctx context.Context, c mcpCaller, in createAgent
 		Channels:     spec.ChannelsSpec{Web: true},
 	}
 	a.Tools.BuiltIn.Memory = in.Memory
+	// Where the workspace runs its agents, as in Studio.
+	if cl := s.workspaceRecord(c.Principal.TenantID).DefaultClusterID; cl != "local" {
+		a.Runtime.ClusterID = cl
+	}
 	var rec store.AgentRecord
 	if err := s.callAPI(ctx, c, http.MethodPost, "/v1/agents", a, &rec); err != nil {
 		return none, err
@@ -503,6 +523,7 @@ func (s *Server) mcpTestAgent(ctx context.Context, c mcpCaller, in testAgentInpu
 	}, &rec); err != nil {
 		return runResult{}, err
 	}
+	s.Governance.RecordAudit(c.Principal, "agent.tested", agent.ID, map[string]any{"runId": rec.ID})
 	deadline := time.After(mcpTestWait)
 	tick := time.NewTicker(mcpTestPoll)
 	defer tick.Stop()

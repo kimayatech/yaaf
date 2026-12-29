@@ -115,6 +115,28 @@ func testConnectedApps(t *testing.T, store enterprise.Persistence) {
 		t.Error("the token outlived its connection")
 	}
 
+	// Someone who just signed up on one instance is known on the other.
+	r2, err := a.SignInSSOIdentityWithMeta(enterprise.SSOIdentity{Issuer: "https://idp", Subject: "s2", Email: "sam@other.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := r2.Session.Principal
+	p2.Email = r2.Session.Email
+	code, err := a.IssueAppCode(p2, enterprise.ConnectedApp{TenantID: p2.TenantID, ClientID: "https://app.example/c", Name: "App", Permissions: []string{"read"}}, "ch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sams, err := b.RedeemAppCode(code, func(enterprise.AppCode) error { return nil })
+	if err != nil {
+		t.Errorf("right after signing up elsewhere: %v", err)
+	}
+	if err := a.PurgeTenant(p2.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := store.ListState(enterprise.StateConnectedApp); err != nil || len(left) != 0 {
+		t.Errorf("left after purging %s: %d %v", sams.App.TenantID, len(left), err)
+	}
+
 	// Deleting the workspace leaves no connection behind.
 	connect()
 	ws, _ := a.WorkspaceByID(p.TenantID)
