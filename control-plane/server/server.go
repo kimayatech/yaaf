@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1046,6 +1048,13 @@ func (s *Server) handleThreadByID(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		messages, err := s.Store.ThreadMessages(threadID)
+		if err != nil {
+			log.Printf("thread %s: reading its messages: %v", threadID, err)
+			writeErr(w, http.StatusInternalServerError, "could not read the thread's messages; try again")
+			return
+		}
+		tr.Messages = append([]protocol.CanonicalMessage{}, messages[threadID]...)
 		writeJSON(w, http.StatusOK, tr)
 		return
 	}
@@ -1340,6 +1349,27 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 // without saying why.
 const genericRunFailure = "run failed"
 
+// maxHandoffBytes bounds how much of a thread a turn is given, about 25,000 tokens. It is
+// part of the model's system prompt, so a thread that never ends, such as a direct message in
+// Teams, would otherwise outgrow the model's context and fail every turn from then on.
+const maxHandoffBytes = 100_000
+
+// recentMessages returns the latest messages that fit in maxHandoffBytes, and how many came
+// before them. The last message is always there, cut short if it has to be.
+func recentMessages(all []protocol.CanonicalMessage) (recent []protocol.CanonicalMessage, omitted int) {
+	from, size := len(all), 0
+	for from > 0 && size+len(all[from-1].Content) <= maxHandoffBytes {
+		from--
+		size += len(all[from].Content)
+	}
+	if from == len(all) && from > 0 {
+		last := all[from-1]
+		last.Content = strings.ToValidUTF8(last.Content[:maxHandoffBytes], "") + "…"
+		return []protocol.CanonicalMessage{last}, from - 1
+	}
+	return slices.Clone(all[from:]), from
+}
+
 func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string) {
 	unlock, err := s.Broker.LockThread(ctx, threadID)
 	if err != nil {
@@ -1382,11 +1412,18 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 
 	// Build Portable Handoff Context whenever there is prior canonical history
 	// (essential when switching models + native harnesses mid-thread!).
+	history, historyErr := s.Store.ThreadMessages(threadID)
 	var handoff *protocol.HandoffContext
-	if len(tr.Messages) > 0 {
+	recent, omitted := recentMessages(history[threadID])
+	carried := len(recent)
+	if carried > 0 {
+		if omitted > 0 {
+			note := fmt.Sprintf("(%d earlier messages in this thread are left out here.)", omitted)
+			recent = append([]protocol.CanonicalMessage{{Role: "system", Content: note}}, recent...)
+		}
 		handoff = &protocol.HandoffContext{
 			FromHarness: tr.LastHarness,
-			Messages:    tr.Messages,
+			Messages:    recent,
 		}
 	}
 
@@ -1415,7 +1452,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			Payload: map[string]any{
 				"fromHarness":  tr.LastHarness,
 				"toHarness":    agentSpec.Runtime.Harness,
-				"messageCount": len(handoff.Messages),
+				"messageCount": carried,
 			},
 		})
 	}
@@ -1508,6 +1545,11 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 	} else {
 		err = s.hostTurnError(effectiveSpec)
+	}
+	if err == nil && historyErr != nil {
+		// Without them the agent would answer as if the thread were new.
+		log.Printf("run %s: reading the thread's messages: %v", runID, historyErr)
+		err = errors.New("could not read the thread's earlier messages; try again")
 	}
 	if err == nil {
 		// Checked here too for schedules, delegated runs and evals.
@@ -1640,9 +1682,17 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	})
 	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
 	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)
+	// The reply is kept in this event, so there always is one and it always has the text.
+	completed := protocol.CanonicalEvent{Type: protocol.EventRunCompleted}
 	if deferredCompleted != nil {
-		emit(*deferredCompleted)
+		completed = *deferredCompleted
 	}
+	completed.Payload = maps.Clone(completed.Payload)
+	if completed.Payload == nil {
+		completed.Payload = map[string]any{}
+	}
+	completed.Payload["finalText"] = assistantText
+	emit(completed)
 }
 
 func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, model string) {

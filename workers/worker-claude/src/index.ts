@@ -13,11 +13,7 @@ import {
   type StartRunCommand,
 } from "@yaaf-ai/worker-sdk";
 import { decideToolUse, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink } from "./confine.js";
-
-interface ClaudeNativeState {
-  sessionId?: string;
-  lastModel?: string;
-}
+import { sessionHandoff, type ClaudeNativeState } from "./session.js";
 
 /** Built-in Claude Code tools this agent may use, from its spec. */
 function claudeBuiltInTools(cmd: StartRunCommand): string[] {
@@ -100,7 +96,9 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     },
   };
 
-  const systemPrompt = buildSystemPrompt(cmd);
+  const startedWith = sessionHandoff(canResumeNative, nativeState, cmd.handoff);
+  // State from an older version doesn't say what the session was told, so tell it everything.
+  const systemPrompt = buildSystemPrompt(startedWith === undefined ? cmd : { ...cmd, handoff: startedWith ?? undefined });
   const specTools = claudeBuiltInTools(cmd);
   if (specTools.length > 0 && !cmd.workspaceDir) {
     // File tools are confined to the workspace; without one, fail closed.
@@ -231,6 +229,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   saveNativeState(cmd.nativeStatePath, {
     sessionId: capturedSessionId,
     lastModel: cmd.agent.runtime.model,
+    startedWith,
   });
   emitter.completed(finalText);
 }

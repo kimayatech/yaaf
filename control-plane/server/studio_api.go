@@ -18,6 +18,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -825,14 +826,18 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, p enterpris
 		writeErr(w, http.StatusInternalServerError, "could not read the threads' messages; try again")
 		return
 	}
+	var messages map[string][]protocol.CanonicalMessage
+	if full {
+		if messages, err = s.Store.ThreadMessages(ids...); err != nil {
+			log.Printf("threads: reading messages: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not read the threads' messages; try again")
+			return
+		}
+	}
 	for i := range page {
+		page[i].Messages = messages[page[i].ID]
 		tp := previews[page[i].ID]
 		page[i].MessageCount, page[i].LastMessage = tp.MessageCount, truncate(tp.LastMessage, 160)
-		if full {
-			if t, ok := s.Store.GetThread(page[i].ID); ok {
-				page[i].Messages = t.Messages
-			}
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"threads": page, "total": total})
 }

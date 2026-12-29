@@ -443,6 +443,18 @@ type ThreadPreview struct {
 	LastMessage  string // its beginning
 }
 
+func (s *Store) ThreadMessages(ids ...string) (map[string][]protocol.CanonicalMessage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := map[string][]protocol.CanonicalMessage{}
+	for _, id := range ids {
+		if msgs := s.state.Threads[id].Messages; len(msgs) > 0 {
+			out[id] = append([]protocol.CanonicalMessage{}, msgs...)
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) ThreadPreviews(ids []string) (map[string]ThreadPreview, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

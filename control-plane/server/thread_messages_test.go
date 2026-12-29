@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -24,22 +25,68 @@ func TestThreadKeepsItsMessages(t *testing.T) {
 		db := testDatabase(t)
 		st := store.NewPostgresStore(db)
 		e, _ := heldInstance(t, st, broker.New(), nil)
-		threadID, want := talkTwice(t, e)
+		talkTwice(t, e)
 
-		// A database from before thread_messages gets the same messages from its events.
-		if _, err := db.Exec(`DROP TABLE thread_messages`); err != nil {
+		// jsonb can't hold a NUL, which must not cost the message.
+		rec, _ := st.GetAgent("agt_talk")
+		tr, err := st.CreateThread(rec.ID, "u")
+		if err != nil {
 			t.Fatal(err)
 		}
-		// Twice, as every start does.
-		for range 2 {
-			if err := store.AutoMigrate(db); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if tr, ok := st.GetThread(threadID); !ok || !reflect.DeepEqual(tr.Messages, want) {
-			t.Errorf("after the migration: %v\n got %+v\nwant %+v", ok, tr.Messages, want)
+		say(t, e, tr.ID, rec.ActiveSpec(), "a\x00b \\u0000")
+		if got, err := st.ThreadMessages(tr.ID); err != nil || len(got[tr.ID]) != 2 || got[tr.ID][0].Content != "ab \\u0000" {
+			t.Errorf("with a NUL: %+v %v", got, err)
 		}
 	})
+}
+
+type unreadableStore struct{ store.Repository }
+
+func (unreadableStore) ThreadMessages(...string) (map[string][]protocol.CanonicalMessage, error) {
+	return nil, errors.New("connection reset")
+}
+
+// A failed read must not pass for a new or a deleted thread.
+func TestUnreadableThreadMessages(t *testing.T) {
+	e, _ := heldEnv(t)
+	threadID := talkTwice(t, e)
+	rec, _ := e.srv.Store.GetAgent("agt_talk")
+	e.srv.Store = unreadableStore{e.srv.Store}
+	for _, path := range []string{"/v1/threads/" + threadID, "/v1/threads?view=full"} {
+		if res, _ := e.do(http.MethodGet, path, "", nil); res.StatusCode != http.StatusInternalServerError {
+			t.Errorf("GET %s: %d", path, res.StatusCode)
+		}
+	}
+	run := e.srv.launchRun(threadID, rec.ActiveSpec(), "Still there?", "")
+	if got := ended(t, e, run); got.Status != "failed" || !strings.Contains(got.Error, "earlier messages") {
+		t.Errorf("run: %s %q", got.Status, got.Error)
+	}
+}
+
+func TestRecentMessages(t *testing.T) {
+	msg := func(n int) protocol.CanonicalMessage {
+		return protocol.CanonicalMessage{Role: "user", Content: strings.Repeat("é", n/2)}
+	}
+	half := maxHandoffBytes / 2
+	for name, c := range map[string]struct {
+		all           []protocol.CanonicalMessage
+		kept, omitted int
+	}{
+		"none":         {nil, 0, 0},
+		"all fit":      {[]protocol.CanonicalMessage{msg(half), msg(half)}, 2, 0},
+		"oldest go":    {[]protocol.CanonicalMessage{msg(2), msg(half), msg(half)}, 2, 1},
+		"no gaps":      {[]protocol.CanonicalMessage{msg(2), msg(half + 2), msg(half)}, 1, 2},
+		"last too big": {[]protocol.CanonicalMessage{msg(2), msg(3 * half)}, 1, 1},
+	} {
+		got, omitted := recentMessages(c.all)
+		size := 0
+		for _, m := range got {
+			size += len(m.Content)
+		}
+		if len(got) != c.kept || omitted != c.omitted || size > maxHandoffBytes+len("…") {
+			t.Errorf("%s: kept %d (%d bytes), left out %d", name, len(got), size, omitted)
+		}
+	}
 }
 
 func get(t *testing.T, e *testEnv, path string, into any) {
@@ -54,7 +101,31 @@ func get(t *testing.T, e *testEnv, path string, into any) {
 	}
 }
 
-func talkTwice(t *testing.T, e *testEnv) (threadID string, messages []protocol.CanonicalMessage) {
+// ended waits until everything about a run is written.
+func ended(t *testing.T, e *testEnv, run *RunRecord) RunRecord {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for _, ev := range e.srv.Store.ListRunEvents(run.ThreadID, run.ID) {
+			if ev.Type == protocol.EventRunCompleted || ev.Type == protocol.EventRunFailed {
+				rec, _ := e.srv.getRun(run.ID)
+				return rec
+			}
+		}
+	}
+	t.Fatal("the run didn't finish")
+	return RunRecord{}
+}
+
+func say(t *testing.T, e *testEnv, threadID string, sp spec.AgentSpec, prompt string) string {
+	t.Helper()
+	rec := ended(t, e, e.srv.launchRun(threadID, sp, prompt, ""))
+	if rec.Status != "completed" {
+		t.Fatalf("the run %s: %s", rec.Status, rec.Error)
+	}
+	return rec.FinalText
+}
+
+func talkTwice(t *testing.T, e *testEnv) (threadID string) {
 	t.Helper()
 	rec, err := e.srv.Store.CreateAgent(spec.AgentSpec{
 		Metadata:     spec.AgentMetadata{ID: "agt_talk", Name: "talk"},
@@ -68,28 +139,8 @@ func talkTwice(t *testing.T, e *testEnv) (threadID string, messages []protocol.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	say := func(prompt string) string {
-		run := e.srv.launchRun(tr.ID, rec.ActiveSpec(), prompt, "")
-		deadline := time.Now().Add(20 * time.Second)
-		for {
-			// The thread is free again once everything about the turn is written.
-			if got, _ := e.srv.getRun(run.ID); got.Status == "completed" {
-				for _, ev := range e.srv.Store.ListRunEvents(tr.ID, run.ID) {
-					if ev.Type == protocol.EventRunCompleted {
-						return got.FinalText
-					}
-				}
-			} else if got.Status == "failed" {
-				t.Fatalf("the run failed: %s", got.Error)
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the run didn't finish")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	first := say("Are you open on Sunday?")
-	second := say("And on Monday?")
+	first := say(t, e, tr.ID, rec.ActiveSpec(), "Are you open on Sunday?")
+	second := say(t, e, tr.ID, rec.ActiveSpec(), "And on Monday?")
 	if !strings.Contains(second, "already has 1 earlier message") {
 		t.Errorf("the second turn didn't get the first one: %q", second)
 	}
@@ -117,5 +168,5 @@ func talkTwice(t *testing.T, e *testEnv) (threadID string, messages []protocol.C
 			t.Errorf("threads%s: %d messages, %d sent, last %q", view, th.MessageCount, len(th.Messages), th.LastMessage)
 		}
 	}
-	return tr.ID, want
+	return tr.ID
 }
