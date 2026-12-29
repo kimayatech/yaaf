@@ -96,9 +96,7 @@ func TestMCPPublishPermission(t *testing.T) {
 	builder := e.mcpWith(first(pat.connect(pat.home, "read", "build")))
 	id := mustTool(t, builder, "create_agent", map[string]any{"name": "A", "instructions": "B", "harness": "demo"})["id"].(string)
 	publish := map[string]any{"agentId": id, "version": 1}
-	add := map[string]any{"name": "tools", "url": "https://tools.example/mcp", "agentIds": []string{id}}
 	refused(t, builder, "publish_agent", publish, `"publish" permission`)
-	refused(t, builder, "add_tool_server", add, `"publish" permission`)
 
 	pat.must(201, "POST", "/v1/members", map[string]any{"email": "dev@acme.test", "role": "developer"}, "")
 	dev := e.signIn("dev@acme.test")
@@ -124,7 +122,6 @@ func TestMCPPublishPermission(t *testing.T) {
 	wasAdmin := e.mcpWith(first(dev.connect(pat.home, "read", "build", "publish")))
 	setRole("developer")
 	refused(t, wasAdmin, "publish_agent", publish, "admin")
-	refused(t, wasAdmin, "add_tool_server", add, "admin")
 	if rec := pat.must(200, "GET", "/v1/agents/"+id, nil, ""); rec["environments"].(map[string]any)["prod"] != nil {
 		t.Errorf("published: %v", rec["environments"])
 	}
@@ -158,30 +155,15 @@ func TestMCPToolServers(t *testing.T) {
 	pat, sam := e.signIn("pat@acme.test"), e.signIn("sam@other.test")
 	cs := e.mcpWith(first(pat.connect(pat.home, "read", "build", "publish")))
 	id := mustTool(t, cs, "create_agent", map[string]any{"name": "A", "instructions": "B", "harness": "demo"})["id"].(string)
-	theirs := sam.must(201, "POST", "/v1/agents", demoAgent("sams"), "")["id"].(string)
 	if _, err := e.srv.Governance.UpsertMCPServerForTenant(sam.home, enterprise.MCPServerRecord{Name: "samtools", URL: "https://sam.example/mcp", Enabled: true, AccessMode: "all"}); err != nil {
 		t.Fatal(err)
 	}
 
-	add := func(change map[string]any) map[string]any {
-		in := map[string]any{"name": "lookup-tools", "url": tools.URL + "/mcp", "agentIds": []string{id}}
-		for k, v := range change {
-			in[k] = v
-		}
-		return in
-	}
-	refused(t, cs, "add_tool_server", add(map[string]any{"agentIds": []string{theirs}}), "agent not found")
-	refused(t, cs, "add_tool_server", add(map[string]any{"agentIds": []string{}}), "which agents")
-	refused(t, cs, "add_tool_server", add(map[string]any{"url": "file:///etc/passwd"}), "url")
-	refused(t, cs, "add_tool_server", add(map[string]any{"url": tools.URL + "/mcp?api_key=sk-SECRET"}), "plain address")
-	// A new entry would take over the tools of an agent that has its own server like it.
-	own := demoAgent("own")
-	own["tools"] = spec.ToolsSpec{MCPServers: []spec.MCPServerSpec{{Name: "search", URL: "https://own.example/mcp", Auth: spec.MCPAuthSpec{Type: "none"}}}}
-	pat.must(201, "POST", "/v1/agents", own, "")
-	refused(t, cs, "add_tool_server", add(map[string]any{"name": "Search"}), "already has its own server")
-	refused(t, cs, "add_tool_server", add(map[string]any{"url": "https://OWN.example/mcp/"}), "already has its own server")
-	got := mustTool(t, cs, "add_tool_server", add(nil))
-	if toJSON(got["tools"]) != `["lookup"]` || got["signIn"] != "none" || got["allAgents"] != false || got["status"] != "healthy" {
+	// Servers are added in Studio. No tool takes an address.
+	got := pat.must(201, "POST", "/v1/mcp-servers", map[string]any{
+		"name": "lookup-tools", "url": tools.URL + "/mcp", "auth": spec.MCPAuthSpec{Type: "none"}, "accessMode": enterprise.MCPAccessOptIn, "allowedAgentIds": []string{id}, "discover": true,
+	}, "")
+	if got["lastStatus"] != "healthy" {
 		t.Fatalf("added: %v", got)
 	}
 	for _, a := range auth {
@@ -189,7 +171,6 @@ func TestMCPToolServers(t *testing.T) {
 			t.Error("the new server got a credential")
 		}
 	}
-	refused(t, cs, "add_tool_server", add(map[string]any{"name": "Again"}), "already has")
 
 	// Read shows neither an address, which can hold a key, nor the server's own words.
 	keyed, err := e.srv.Governance.UpsertMCPServerForTenant(pat.home, enterprise.MCPServerRecord{Name: "keyed", URL: "https://keyed.example/mcp?api_key=sk-SECRET", Enabled: true})
@@ -200,12 +181,14 @@ func TestMCPToolServers(t *testing.T) {
 	if list := toJSON(mustTool(t, cs, "list_tool_servers", nil)); strings.Contains(list, "SECRET") || !strings.Contains(list, "keyed.example") {
 		t.Errorf("servers: %s", list)
 	}
-	refused(t, cs, "add_tool_server", add(map[string]any{"name": "keyed"}), "on keyed.example. An")
 	e.srv.Governance.DeleteMCPServerForTenant(pat.home, keyed.ID)
 
 	// Another workspace's servers don't show, and an agent only gets those it may use.
-	if list := mustTool(t, cs, "list_tool_servers", nil); len(list["servers"].([]any)) != 1 {
+	list := mustTool(t, cs, "list_tool_servers", nil)
+	if servers := list["servers"].([]any); len(servers) != 1 {
 		t.Errorf("servers: %v", list)
+	} else if s := servers[0].(map[string]any); toJSON(s["tools"]) != `["lookup"]` || s["signIn"] != "none" || s["allAgents"] != false || s["status"] != "healthy" {
+		t.Errorf("server: %v", s)
 	}
 	up := mustTool(t, cs, "update_agent", map[string]any{"agentId": id, "basedOnVersion": 1, "addToolServers": []string{"lookup-tools"}})
 	if toJSON(up["toolServers"]) != `["lookup-tools"]` {

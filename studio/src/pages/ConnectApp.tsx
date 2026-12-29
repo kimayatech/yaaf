@@ -138,7 +138,7 @@ const Consent: React.FC<{ request: string; app: AppConnectionRequest }> = ({ req
                 <span className="flex flex-col">
                   <span className="text-fg">Publish</span>
                   <span className="text-xs text-fg-muted">
-                    Put agent versions in prod, where your users talk to them, and add tool servers.
+                    Put agent versions in prod, where your users talk to them.
                     {!isAdmin && " Only admins of this workspace can allow this."}
                   </span>
                 </span>

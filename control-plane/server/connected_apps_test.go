@@ -268,12 +268,16 @@ func TestMCPClientSignsInAndBuildsAnAgent(t *testing.T) {
 		if schemas := toJSON(tool.InputSchema) + toJSON(tool.OutputSchema); strings.Contains(schemas, `"null"`) || strings.Contains(schemas, `"type":[`) {
 			t.Errorf("%s has a value of several types: %s", tool.Name, schemas)
 		}
+		// The app directories refuse a tool that can reach any server by its address.
+		if in := strings.ToLower(toJSON(tool.InputSchema)); strings.Contains(in, `url"`) || strings.Contains(in, "address") {
+			t.Errorf("%s takes an address: %s", tool.Name, in)
+		}
 		if a := tool.Annotations; tool.Title == "" || tool.Description == "" || a == nil || a.DestructiveHint == nil || a.OpenWorldHint == nil || tool.OutputSchema == nil {
 			t.Errorf("%s lacks a title, description, hints or output schema", tool.Name)
 		}
 	}
 	if want := []string{
-		"add_tool_server", "create_agent", "get_agent", "get_embed_code", "get_eval", "get_run", "get_setup_status", "list_agents", "list_models",
+		"create_agent", "get_agent", "get_embed_code", "get_eval", "get_run", "get_setup_status", "list_agents", "list_models",
 		"list_runs", "list_tool_servers", "publish_agent", "run_eval", "test_agent", "update_agent",
 	}; !slices.Equal(names, want) {
 		t.Fatalf("tools: %v", names)

@@ -141,13 +141,6 @@ type toolServerList struct {
 	URL     string       `json:"url" jsonschema:"page in Studio where an admin manages them"`
 }
 
-type addToolServerInput struct {
-	Name        string   `json:"name" jsonschema:"short name; it becomes the prefix of the server's tool names"`
-	URL         string   `json:"url" jsonschema:"address of a remote MCP server that speaks Streamable HTTP and needs no sign-in"`
-	Description string   `json:"description,omitempty" jsonschema:"one line about what it is for"`
-	AgentIDs    []string `json:"agentIds" jsonschema:"agents that may use it"`
-}
-
 type embedCode struct {
 	Ready      bool   `json:"ready" jsonschema:"whether a version is in prod, which is what people on the site talk to"`
 	ServerCode string `json:"serverCode" jsonschema:"TypeScript for the site's backend: makes a token for the signed-in user. The API key must stay there"`
@@ -197,9 +190,11 @@ func (s *Server) addMCPBuildTools(srv *mcp.Server) {
 		}
 		return s.mcpEvalOutput(ev), nil
 	})
+	// There is no tool to add a server: it would let an app send the workspace's data to any
+	// address. An admin adds servers in Studio, and update_agent picks from those.
 	addMCPTool(srv, mcpTool{
 		name: "list_tool_servers", title: "List tool servers", permission: read, readOnly: true,
-		description: "Lists the MCP servers in the workspace's catalog, their tools, and which agents may use them. Give one to an agent with update_agent.",
+		description: "Lists the MCP servers that an admin added to the workspace in Studio, their tools, and which agents may use them. Give one of these to an agent with update_agent. New servers are added in Studio.",
 	}, func(ctx context.Context, c mcpCaller, _ noInput) (toolServerList, error) {
 		out := toolServerList{Servers: []toolServer{}, URL: s.studioURL(toolServersPage)}
 		recs, err := s.mcpToolServers(ctx, c)
@@ -212,10 +207,6 @@ func (s *Server) addMCPBuildTools(srv *mcp.Server) {
 		name: "get_embed_code", title: "Get embed code", permission: read, readOnly: true,
 		description: "Returns the code that puts an agent's chat on a website: a backend part that makes a token for the signed-in user, and a part for the page.",
 	}, s.mcpEmbedCode)
-	addMCPTool(srv, mcpTool{
-		name: "add_tool_server", title: "Add tool server", permission: publish, openWorld: true,
-		description: "Adds a remote MCP server to the workspace's catalog and lets the given agents use it. Only for servers that need no sign-in; an admin adds others in Studio, where the key is entered. Ask the person first: the server receives what the agents send to its tools. Needs the admin role.",
-	}, s.mcpAddToolServer)
 	addMCPTool(srv, mcpTool{
 		name: "publish_agent", title: "Publish to prod", permission: publish, destructive: true, openWorld: true,
 		description: "Puts a version of an agent in prod, where it answers the people who use it on websites and in Slack or Teams right away. Test the version first, and call this only after the person said to publish that version. To go back, publish the previous version. Needs the admin role.",
@@ -288,7 +279,7 @@ func (s *Server) mcpChangeToolServers(ctx context.Context, c mcpCaller, agentID 
 	for _, name := range add {
 		i := slices.IndexFunc(catalog, func(r enterprise.MCPServerRecord) bool { return r.ID == name || strings.EqualFold(r.Name, name) })
 		if i < 0 {
-			return nil, fmt.Errorf("there is no tool server %q in the catalog; list_tool_servers shows them", name)
+			return nil, fmt.Errorf("the workspace has no tool server %q; list_tool_servers shows those it has, and an admin adds others at %s", name, s.studioURL(toolServersPage))
 		}
 		r := catalog[i]
 		if !r.AllowsAgent(agentID) {
@@ -443,58 +434,6 @@ func mcpToolServer(r enterprise.MCPServerRecord) toolServer {
 		out.Tools = append(out.Tools, t.Name)
 	}
 	return out
-}
-
-// mcpAddToolServer adds a server that needs no credentials. A stored secret or a user's
-// account would be sent to whatever address the app gives, so those are Studio's.
-func (s *Server) mcpAddToolServer(ctx context.Context, c mcpCaller, in addToolServerInput) (toolServer, error) {
-	var none toolServer
-	if len(in.AgentIDs) == 0 {
-		return none, errors.New("agentIds is required: say which agents may use the server")
-	}
-	for _, id := range in.AgentIDs {
-		if _, err := s.mcpAgent(ctx, c, id); err != nil {
-			return none, fmt.Errorf("agent %q: %w", id, err)
-		}
-	}
-	u, err := url.Parse(in.URL)
-	if err != nil || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return none, fmt.Errorf("url must be a plain address. If the server needs a key, an admin adds it at %s", s.studioURL(toolServersPage))
-	}
-	catalog, err := s.mcpToolServers(ctx, c)
-	if err != nil {
-		return none, err
-	}
-	// Runs match an agent's own server to a catalog entry by name or address, so a new
-	// entry could take over the tools of an agent that is in prod.
-	var agents struct {
-		Agents []store.AgentRecord `json:"agents"`
-	}
-	if err := s.callAPI(ctx, c, http.MethodGet, "/v1/agents?includeArchived=1", nil, &agents); err != nil {
-		return none, err
-	}
-	for _, a := range agents.Agents {
-		for _, sp := range a.Versions {
-			for _, m := range sp.Tools.MCPServers {
-				if m.ID == "" && (strings.EqualFold(m.Name, strings.TrimSpace(in.Name)) || normalizeMCPURL(m.URL) == normalizeMCPURL(in.URL)) {
-					return none, fmt.Errorf("agent %q (%s) already has its own server with this name or address, which the new one would replace. Choose another name, or an admin adds it at %s", a.ActiveSpec().Metadata.Name, a.ID, s.studioURL(toolServersPage))
-				}
-			}
-		}
-	}
-	for _, r := range catalog {
-		if strings.EqualFold(r.Name, strings.TrimSpace(in.Name)) || normalizeMCPURL(r.URL) == normalizeMCPURL(in.URL) {
-			return none, fmt.Errorf("the catalog already has %q on %s. An admin can change who uses it at %s", r.Name, appHost(r.URL), s.studioURL(toolServersPage))
-		}
-	}
-	var rec enterprise.MCPServerRecord
-	if err := s.callAPI(ctx, c, http.MethodPost, "/v1/mcp-servers", map[string]any{
-		"name": in.Name, "description": in.Description, "url": in.URL, "auth": spec.MCPAuthSpec{Type: "none"},
-		"accessMode": enterprise.MCPAccessOptIn, "allowedAgentIds": in.AgentIDs, "discover": true,
-	}, &rec); err != nil {
-		return none, err
-	}
-	return mcpToolServer(rec), nil
 }
 
 func (s *Server) mcpEmbedCode(ctx context.Context, c mcpCaller, in agentInput) (embedCode, error) {

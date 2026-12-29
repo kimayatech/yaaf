@@ -31,8 +31,7 @@ const (
 const (
 	AppPermissionRead  = "read"
 	AppPermissionBuild = "build"
-	// AppPermissionPublish covers what reaches other people: putting a version in prod
-	// and adding tool servers.
+	// AppPermissionPublish covers what reaches other people: putting a version in prod.
 	AppPermissionPublish = "publish"
 )
 

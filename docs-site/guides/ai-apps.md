@@ -30,18 +30,17 @@ If you run your own control plane, see [Self-hosting](../../docs/self-hosting.md
 | `get_run` | Shows a run's status and reply | Read |
 | `list_runs` | Lists recent runs with their status, error and cost, without what people wrote | Read |
 | `get_eval` | Shows an eval's pass counts and the cases that failed | Read |
-| `list_tool_servers` | Lists the MCP servers in the workspace's catalog | Read |
+| `list_tool_servers` | Lists the MCP servers added to the workspace in Studio | Read |
 | `get_embed_code` | Returns the code to put an agent's chat on your site | Read |
 | `create_agent` | Creates an agent in dev | Build |
 | `update_agent` | Saves a new version of an agent and puts it in dev | Build |
 | `test_agent` | Sends a message to the dev version of an agent and returns the reply | Build |
 | `run_eval` | Sends test messages to one or more versions and checks the replies | Build |
 | `publish_agent` | Puts a version in prod, or goes back to an older one | Publish |
-| `add_tool_server` | Adds an MCP server that needs no sign-in, for the agents you name | Publish |
 
 Tests and evals are real runs. They use your model provider, and the agent can use its tools.
 
-You add model keys, approve an agent's tool calls and delete agents in Studio. Tool servers that need a key or a user's account are also added there. The tools give you the link when you need one.
+You add model keys and tool servers, approve an agent's tool calls and delete agents in Studio. The tools give you the link when you need one. An app can give an agent a tool server that's already in the workspace, but it can't add a new one.
 
 ## Access
 
