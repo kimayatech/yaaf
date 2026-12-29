@@ -12,6 +12,14 @@
 - The stream closes while the page is hidden and nothing runs, and reopens when
   the user comes back.
 - New type `AppActionSpec`, and `AgentSpec.tools.appActions`.
+- New default status colors, mixed to sit next to the indigo accent:
+  `--yaaf-success` is pine, `--yaaf-warning` is ochre, `--yaaf-danger` is
+  garnet and `--yaaf-info` is steel. All pass 4.5:1 as text in both themes. The
+  token names are the same, so your own overrides still apply.
+- New tokens `--yaaf-env-production` and `--yaaf-env-staging`, each with a
+  `-subtle` fill.
+- **Removed primitives:** `--yaaf-emerald-*`, `--yaaf-amber-*`, `--yaaf-red-*`
+  and `--yaaf-sky-*`. If your CSS reads them, use the semantic tokens instead.
 
 ## 0.2.0-alpha.2
 

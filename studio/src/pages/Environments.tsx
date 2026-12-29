@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { ArrowRight, GitBranch } from "lucide-react";
 import { activeSpecOf, useAgents } from "../api/hooks";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
-import { Badge, Button, Card, EmptyState, Skeleton } from "../ui";
+import { Badge, Button, Card, EmptyState, EnvBadge, Skeleton } from "../ui";
 import { relativeTime } from "../lib/format";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
 
@@ -46,19 +46,19 @@ export const EnvironmentsPage: React.FC = () => {
                       <td className="px-4 py-2.5 font-medium text-fg">{activeSpecOf(a)?.metadata?.name || a.id}</td>
                       <td className="px-4 py-2.5 font-mono text-xs">v{a.latestVersion}</td>
                       <td className="px-4 py-2.5">
-                        <Badge tone={dev ? "info" : "outline"} className="font-mono">
+                        <EnvBadge env="dev" empty={!dev}>
                           {dev ? `v${dev}` : "—"}
-                        </Badge>
+                        </EnvBadge>
                       </td>
                       <td className="px-1 text-fg-disabled">
                         <ArrowRight className="size-4" />
                       </td>
                       <td className="px-4 py-2.5">
                         <span className="flex items-center gap-2">
-                          <Badge tone={prod ? "success" : "outline"} className="font-mono">
+                          <EnvBadge env="prod" empty={!prod}>
                             {prod ? `v${prod}` : "—"}
-                          </Badge>
-                          {pending && <Badge tone="warning">Pending promotion</Badge>}
+                          </EnvBadge>
+                          {pending && <Badge tone="info">Pending promotion</Badge>}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 text-xs text-fg-muted">

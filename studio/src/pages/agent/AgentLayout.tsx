@@ -130,12 +130,12 @@ const AgentFrame: React.FC<{
         title={ws.published.metadata?.name || agent.id}
         meta={
           <>
-            <Badge tone="accent" className="font-mono" data-testid="agent-version-badge">
+            <Badge className="font-mono" data-testid="agent-version-badge">
               v{agent.latestVersion}
             </Badge>
             {ws.published.runtime?.harness && <HarnessBadge harness={ws.published.runtime.harness} />}
             <EnvBadges agent={agent} className="hidden md:inline-flex" />
-            {agent.archived && <Badge tone="warning">Archived</Badge>}
+            {agent.archived && <Badge>Archived</Badge>}
             {dirty && (
               <Badge tone="warning" dot data-testid="draft-indicator">
                 Unsaved draft

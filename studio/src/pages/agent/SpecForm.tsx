@@ -602,7 +602,7 @@ const McpServers: React.FC<{
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="flex items-center gap-2 font-mono text-[13px] font-medium text-fg">
                     {s.name}
-                    {cat && <Badge tone="info">Catalog</Badge>}
+                    {cat && <Badge tone="outline">Catalog</Badge>}
                     {(s.allowedTools?.length ?? 0) > 0 && <Badge tone="success">{s.allowedTools!.length} allowed</Badge>}
                     {(s.blockedTools?.length ?? 0) > 0 && <Badge tone="danger">{s.blockedTools!.length} blocked</Badge>}
                   </span>

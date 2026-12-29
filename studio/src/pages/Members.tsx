@@ -90,7 +90,7 @@ export const MembersPage: React.FC = () => {
               ))}
             </Select>
           ) : (
-            <Badge tone={row.original.role === "admin" ? "accent" : "neutral"}>{ROLE_LABEL[row.original.role]}</Badge>
+            <Badge>{ROLE_LABEL[row.original.role]}</Badge>
           ),
       },
       {
