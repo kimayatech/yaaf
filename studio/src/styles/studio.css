@@ -44,6 +44,10 @@
   --color-on-danger: var(--yaaf-danger-on);
   --color-info: var(--yaaf-info);
   --color-info-subtle: var(--yaaf-info-subtle);
+  --color-env-production: var(--yaaf-env-production);
+  --color-env-production-subtle: var(--yaaf-env-production-subtle);
+  --color-env-staging: var(--yaaf-env-staging);
+  --color-env-staging-subtle: var(--yaaf-env-staging-subtle);
 
   --color-harness-claude: var(--yaaf-harness-claude);
   --color-harness-openai: var(--yaaf-harness-openai);

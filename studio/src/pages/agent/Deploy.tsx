@@ -4,6 +4,7 @@ import { useCreateSchedule, useDeleteSchedule, useJobs, usePromote, useSchedules
 import { useCan } from "../../auth";
 import {
   Badge,
+  EnvBadge,
   Button,
   Card,
   CardHeader,
@@ -46,7 +47,7 @@ export const DeployTab: React.FC = () => {
         id: "env",
         header: "Environment",
         accessorKey: "environment",
-        cell: ({ getValue }) => <Badge tone={getValue<string>() === "prod" ? "success" : "info"}>{getValue<string>()}</Badge>,
+        cell: ({ getValue }) => <EnvBadge env={getValue<string>()} />,
       },
       {
         id: "change",
@@ -89,9 +90,7 @@ export const DeployTab: React.FC = () => {
                     title={
                       <span className="flex items-center gap-2">
                         {env.label}
-                        <Badge tone={env.id === "prod" ? "success" : "info"} className="font-mono">
-                          {env.id}
-                        </Badge>
+                        <EnvBadge env={env.id} />
                       </span>
                     }
                     description={env.description}
@@ -101,7 +100,7 @@ export const DeployTab: React.FC = () => {
                       <div className="flex flex-col gap-2 rounded-sm border border-line-subtle bg-subtle p-3">
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-lg font-semibold text-fg">v{current}</span>
-                          {current === agent.latestVersion ? <Badge tone="accent">Latest</Badge> : <Badge>{agent.latestVersion - current!} behind</Badge>}
+                          {current === agent.latestVersion ? <Badge>Latest</Badge> : <Badge>{agent.latestVersion - current!} behind</Badge>}
                         </div>
                         <div className="flex items-center gap-2 text-xs text-fg-muted">
                           <HarnessBadge harness={spec.runtime.harness} />
@@ -238,8 +237,8 @@ const SchedulesAndJobsSection: React.FC<{ agentId: string }> = ({ agentId }) => 
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[13px] font-medium text-fg">{sc.name}</span>
                     <Badge tone="neutral" className="font-mono">{sc.cronExpr}</Badge>
-                    {sc.environment && <Badge tone="info" className="font-mono">{sc.environment}</Badge>}
-                    {!sc.enabled && <Badge tone="warning">Paused</Badge>}
+                    {sc.environment && <EnvBadge env={sc.environment} />}
+                    {!sc.enabled && <Badge>Paused</Badge>}
                   </div>
                   <p className="mt-0.5 truncate text-xs text-fg-secondary">{sc.prompt}</p>
                   <p className="mt-0.5 text-[11px] text-fg-muted">
@@ -297,7 +296,7 @@ const SchedulesAndJobsSection: React.FC<{ agentId: string }> = ({ agentId }) => 
                         : j.status === "dead_letter"
                           ? "danger"
                           : j.status === "running"
-                            ? "accent"
+                            ? "info"
                             : "neutral"
                     }
                   >
@@ -419,7 +418,7 @@ const PromoteDialog: React.FC<{ state: { env: string; version: number } | null; 
           <>
             <Button onClick={close}>Cancel</Button>
             <Button
-              variant={isProd ? "danger" : "primary"}
+              variant={isProd && rollback ? "danger" : "primary"}
               onClick={submit}
               loading={promote.isPending}
               disabled={!ready}

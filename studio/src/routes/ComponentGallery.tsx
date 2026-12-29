@@ -17,6 +17,7 @@ import {
 import { useTheme } from "../theme";
 import {
   Badge,
+  EnvBadge,
   Button,
   Dialog,
   DialogClose,
@@ -75,6 +76,7 @@ const SWATCHES: { group: string; tokens: string[] }[] = [
   { group: "Text", tokens: ["text-primary", "text-secondary", "text-muted", "text-disabled"] },
   { group: "Accent", tokens: ["accent", "accent-hover", "accent-subtle", "focus-ring"] },
   { group: "Status", tokens: ["success", "warning", "danger", "info"] },
+  { group: "Environments", tokens: ["env-production", "env-production-subtle", "env-staging", "env-staging-subtle"] },
   { group: "Harness (data only)", tokens: ["harness-claude", "harness-openai", "harness-pi", "harness-adk"] },
 ];
 
@@ -240,7 +242,7 @@ export const ComponentGallery: React.FC = () => {
           <Section id="badges" title="Badges">
             <Row label="Tones">
               <Badge>neutral</Badge>
-              <Badge tone="accent">v4</Badge>
+              <Badge tone="accent">accent</Badge>
               <Badge tone="success" dot>
                 online
               </Badge>
@@ -250,8 +252,16 @@ export const ComponentGallery: React.FC = () => {
               <Badge tone="danger" dot>
                 failed
               </Badge>
-              <Badge tone="info">awaiting approval</Badge>
-              <Badge tone="outline">dev: v3</Badge>
+              <Badge tone="info">running</Badge>
+              <Badge tone="outline">web</Badge>
+            </Row>
+            <Row label="Environments">
+              <EnvBadge env="production" />
+              <EnvBadge env="staging" />
+              <EnvBadge env="dev">dev: v3</EnvBadge>
+              <EnvBadge env="prod" empty>
+                prod: —
+              </EnvBadge>
             </Row>
             <Row label="Harness">
               <HarnessBadge harness="claude-agent-sdk" />

@@ -178,7 +178,7 @@ const FloatingWidget: React.FC<{ opts: YaafWidgetOptions }> = ({ opts }) => {
           </div>
           <div className="yaaf-widget-body">
             {initError ? (
-              <div style={{ padding: 16, fontSize: 13, color: "#ef4444" }}>
+              <div style={{ padding: 16, fontSize: 13, color: theme === "light" ? "#a3264f" : "#f191ac" }}>
                 Failed to start chat: {initError}
               </div>
             ) : (

@@ -6,12 +6,11 @@ import { HARNESS_COLOR } from "../../lib/format";
 
 export type TraceFilter = "all" | "tools" | "interrupts" | "errors";
 
-function tone(type: string): "neutral" | "accent" | "success" | "warning" | "danger" | "info" {
+function tone(type: string): "neutral" | "success" | "warning" | "danger" | "info" {
   if (type === "run.failed" || type === "policy.blocked") return "danger";
   if (type === "run.completed") return "success";
   if (type.startsWith("tool.") || type.startsWith("subagent.")) return "info";
   if (type.startsWith("interrupt.") || type === "handoff.applied" || type === "policy.warning") return "warning";
-  if (type === "run.started") return "accent";
   return "neutral";
 }
 

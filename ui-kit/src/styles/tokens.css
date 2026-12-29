@@ -125,22 +125,27 @@
   --yaaf-indigo-950: #1e1b4b;
   --yaaf-indigo-975: #0b0b1a;
 
-  /* Status hues */
-  --yaaf-emerald-50: #ecfdf5;
-  --yaaf-emerald-400: #34d399;
-  --yaaf-emerald-700: #047857;
-  --yaaf-amber-50: #fffbeb;
-  --yaaf-amber-400: #fbbf24;
-  --yaaf-amber-700: #b45309;
-  --yaaf-red-50: #fef2f2;
-  --yaaf-red-300: #fca5a5;
-  --yaaf-red-400: #f87171;
-  --yaaf-red-600: #dc2626;
-  --yaaf-red-700: #b91c1c;
-  --yaaf-red-800: #991b1b;
-  --yaaf-sky-50: #f0f9ff;
-  --yaaf-sky-400: #38bdf8;
-  --yaaf-sky-700: #0369a1;
+  /* Status hues, mixed for yaaf to sit next to the indigo accent. Each -700 (light)
+   * and -400 (dark) is >= 4.5:1 on its own subtle fill and on every surface token. Pine-400
+   * is much lighter than garnet-400 so the two stay apart without red-green vision. */
+  --yaaf-pine-50: #e8f3ef;
+  --yaaf-pine-400: #96e3cc;
+  --yaaf-pine-700: #1c6b5a;
+  --yaaf-ochre-50: #faf2df;
+  --yaaf-ochre-400: #e0b35a;
+  --yaaf-ochre-700: #855609;
+  --yaaf-garnet-50: #fbedf2;
+  --yaaf-garnet-300: #f6b0c3;
+  --yaaf-garnet-400: #f191ac;
+  --yaaf-garnet-600: #b3305c;
+  --yaaf-garnet-700: #a3264f;
+  --yaaf-garnet-800: #841c3f;
+  --yaaf-steel-50: #ecf2fa;
+  --yaaf-steel-400: #8db4e2;
+  --yaaf-steel-700: #35598f;
+  --yaaf-plum-50: #f6eff9;
+  --yaaf-plum-400: #cfa0dc;
+  --yaaf-plum-700: #7a3e8e;
 
   /* Data / harness hues */
   --yaaf-orange-50: #fff7ed;
@@ -164,10 +169,11 @@
   --yaaf-slate-900-a40: rgba(15, 23, 42, 0.4);
   --yaaf-slate-900-a86: rgba(15, 23, 42, 0.86);
   --yaaf-slate-975-a60: rgba(2, 6, 23, 0.6);
-  --yaaf-emerald-400-a12: rgba(52, 211, 153, 0.12);
-  --yaaf-amber-400-a12: rgba(251, 191, 36, 0.12);
-  --yaaf-red-400-a12: rgba(248, 113, 113, 0.12);
-  --yaaf-sky-400-a12: rgba(56, 189, 248, 0.12);
+  --yaaf-pine-400-a14: rgba(150, 227, 204, 0.14);
+  --yaaf-ochre-400-a14: rgba(224, 179, 90, 0.14);
+  --yaaf-garnet-400-a14: rgba(241, 145, 172, 0.14);
+  --yaaf-steel-400-a14: rgba(141, 180, 226, 0.14);
+  --yaaf-plum-400-a14: rgba(207, 160, 220, 0.14);
   --yaaf-orange-400-a13: rgba(251, 146, 60, 0.13);
   --yaaf-teal-300-a12: rgba(94, 234, 212, 0.12);
   --yaaf-violet-400-a13: rgba(167, 139, 250, 0.13);
@@ -217,22 +223,32 @@
   --yaaf-accent-on: var(--yaaf-accent-rose-ink, var(--yaaf-indigo-975));
   --yaaf-focus-ring: var(--yaaf-accent-violet, var(--yaaf-indigo-400));
 
-  /* Status */
-  --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-emerald-400));
-  --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-emerald-400-a12));
+  /* Status. Only for a state someone may need to react to:
+   *   success = healthy or passed      warning = needs attention
+   *   danger  = failed or destructive  info    = in progress
+   * An environment is a place, not a state: see --yaaf-env-*. */
+  --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-pine-400));
+  --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-pine-400-a14));
   --yaaf-success-on: var(--yaaf-accent-jade-ink, var(--yaaf-slate-900));
-  --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-amber-400));
-  --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-amber-400-a12));
-  --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-red-400));
-  --yaaf-danger-hover: var(--yaaf-red-300);
-  --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-red-400-a12));
+  --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-ochre-400));
+  --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-ochre-400-a14));
+  --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-garnet-400));
+  --yaaf-danger-hover: var(--yaaf-garnet-300);
+  --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-garnet-400-a14));
   /* Filled danger controls (destructive buttons): background, hover, text on it.
    * --yaaf-danger is a text/icon colour and is too light to carry white text in dark. */
-  --yaaf-danger-solid: var(--yaaf-red-700);
-  --yaaf-danger-solid-hover: var(--yaaf-red-600);
+  --yaaf-danger-solid: var(--yaaf-garnet-700);
+  --yaaf-danger-solid-hover: var(--yaaf-garnet-600);
   --yaaf-danger-on: var(--yaaf-white);
-  --yaaf-info: var(--yaaf-sky-400);
-  --yaaf-info-subtle: var(--yaaf-sky-400-a12);
+  --yaaf-info: var(--yaaf-steel-400);
+  --yaaf-info-subtle: var(--yaaf-steel-400-a14);
+
+  /* Environments. Production carries the brand accent, pre-production is plum,
+   * development uses the neutral surface and text tokens. */
+  --yaaf-env-production: var(--yaaf-accent-text);
+  --yaaf-env-production-subtle: var(--yaaf-accent-subtle);
+  --yaaf-env-staging: var(--yaaf-plum-400);
+  --yaaf-env-staging-subtle: var(--yaaf-plum-400-a14);
 
   /* Data / harness colours (badges and charts only) */
   --yaaf-harness-claude: var(--yaaf-orange-400);
@@ -286,19 +302,23 @@
   --yaaf-accent-on: var(--yaaf-accent-rose-ink, var(--yaaf-white));
   --yaaf-focus-ring: var(--yaaf-accent-violet, var(--yaaf-indigo-500));
 
-  --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-emerald-700));
-  --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-emerald-50));
+  --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-pine-700));
+  --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-pine-50));
   --yaaf-success-on: var(--yaaf-accent-jade-ink, var(--yaaf-white));
-  --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-amber-700));
-  --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-amber-50));
-  --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-red-700));
-  --yaaf-danger-hover: var(--yaaf-red-800);
-  --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-red-50));
-  --yaaf-danger-solid: var(--yaaf-red-600);
-  --yaaf-danger-solid-hover: var(--yaaf-red-700);
+  --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-ochre-700));
+  --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-ochre-50));
+  --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-garnet-700));
+  --yaaf-danger-hover: var(--yaaf-garnet-800);
+  --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-garnet-50));
+  --yaaf-danger-solid: var(--yaaf-garnet-600);
+  --yaaf-danger-solid-hover: var(--yaaf-garnet-700);
   --yaaf-danger-on: var(--yaaf-white);
-  --yaaf-info: var(--yaaf-sky-700);
-  --yaaf-info-subtle: var(--yaaf-sky-50);
+  --yaaf-info: var(--yaaf-steel-700);
+  --yaaf-info-subtle: var(--yaaf-steel-50);
+  --yaaf-env-production: var(--yaaf-accent-text);
+  --yaaf-env-production-subtle: var(--yaaf-accent-subtle);
+  --yaaf-env-staging: var(--yaaf-plum-700);
+  --yaaf-env-staging-subtle: var(--yaaf-plum-50);
 
   --yaaf-harness-claude: var(--yaaf-orange-700);
   --yaaf-harness-claude-soft: var(--yaaf-orange-50);
@@ -351,19 +371,23 @@
     --yaaf-accent-on: var(--yaaf-accent-rose-ink, var(--yaaf-white));
     --yaaf-focus-ring: var(--yaaf-accent-violet, var(--yaaf-indigo-500));
 
-    --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-emerald-700));
-    --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-emerald-50));
+    --yaaf-success: var(--yaaf-accent-jade, var(--yaaf-pine-700));
+    --yaaf-success-subtle: var(--yaaf-accent-jade-soft, var(--yaaf-pine-50));
     --yaaf-success-on: var(--yaaf-accent-jade-ink, var(--yaaf-white));
-    --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-amber-700));
-    --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-amber-50));
-    --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-red-700));
-    --yaaf-danger-hover: var(--yaaf-red-800);
-    --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-red-50));
-    --yaaf-danger-solid: var(--yaaf-red-600);
-    --yaaf-danger-solid-hover: var(--yaaf-red-700);
+    --yaaf-warning: var(--yaaf-accent-amber, var(--yaaf-ochre-700));
+    --yaaf-warning-subtle: var(--yaaf-accent-amber-soft, var(--yaaf-ochre-50));
+    --yaaf-danger: var(--yaaf-accent-coral, var(--yaaf-garnet-700));
+    --yaaf-danger-hover: var(--yaaf-garnet-800);
+    --yaaf-danger-subtle: var(--yaaf-accent-coral-soft, var(--yaaf-garnet-50));
+    --yaaf-danger-solid: var(--yaaf-garnet-600);
+    --yaaf-danger-solid-hover: var(--yaaf-garnet-700);
     --yaaf-danger-on: var(--yaaf-white);
-    --yaaf-info: var(--yaaf-sky-700);
-    --yaaf-info-subtle: var(--yaaf-sky-50);
+    --yaaf-info: var(--yaaf-steel-700);
+    --yaaf-info-subtle: var(--yaaf-steel-50);
+    --yaaf-env-production: var(--yaaf-accent-text);
+    --yaaf-env-production-subtle: var(--yaaf-accent-subtle);
+    --yaaf-env-staging: var(--yaaf-plum-700);
+    --yaaf-env-staging-subtle: var(--yaaf-plum-50);
 
     --yaaf-harness-claude: var(--yaaf-orange-700);
     --yaaf-harness-claude-soft: var(--yaaf-orange-50);

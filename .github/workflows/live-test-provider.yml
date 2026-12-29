@@ -1,0 +1,74 @@
+name: Live test of one provider
+
+# Called by live-tests.yml, once for each provider. Each call is handed one key,
+# so a job never has another provider's.
+on:
+  workflow_call:
+    inputs:
+      key-name:
+        description: The environment variable the test reads its key from
+        required: true
+        type: string
+      test:
+        description: The Go test to run
+        required: true
+        type: string
+      antigravity:
+        description: Install Google's Antigravity SDK first
+        default: false
+        type: boolean
+    secrets:
+      key:
+        required: false # a missing one fails below, with a message that says what to add
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KEY_NAME: ${{ inputs.key-name }}
+      TEST: ${{ inputs.test }}
+    steps:
+      # Only whether the key is set leaves this step. The key itself is given
+      # to the test step, not to npm ci or the builds.
+      - name: Check for the key
+        env:
+          HAS_KEY: ${{ secrets.key != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::Add a $KEY_NAME repository secret to run this test."
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund && npm run build:workers
+      - name: Install Google's Antigravity SDK
+        if: inputs.antigravity
+        run: make antigravity
+      - name: Run the live test
+        env:
+          KEY: ${{ secrets.key }}
+          YAAF_LIVE_TESTS: "1"
+        # go test also succeeds when the test skips or no longer exists, so
+        # look for its PASS line.
+        run: |
+          set -o pipefail
+          export "$KEY_NAME=$KEY"
+          unset KEY
+          go test -v -count=1 -run "^$TEST\$" ./e2e | tee "$RUNNER_TEMP/live.txt"
+          if ! grep -q "^--- PASS: $TEST " "$RUNNER_TEMP/live.txt"; then
+            echo "::error::$TEST didn't run."
+            exit 1
+          fi

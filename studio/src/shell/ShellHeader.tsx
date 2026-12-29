@@ -14,6 +14,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  EnvBadge,
   Tooltip,
   cn,
   useToast,
@@ -42,22 +43,13 @@ export function environmentName(fromServer?: string): string {
   }
 }
 
-const envTone = (name: string): "danger" | "warning" | "info" => {
-  const n = name.toLowerCase();
-  if (/^(prod|production)$/.test(n)) return "danger";
-  if (/stag|preview|test|qa|dev|local/.test(n)) return n === "local" ? "info" : "warning";
-  return "warning";
-};
-
 export const EnvironmentIndicator: React.FC<{ className?: string }> = ({ className }) => {
   const me = useCurrentUser();
   const name = environmentName(me.environment);
   return (
     <Tooltip content={`Connected to ${API_BASE}`}>
       <span className={cn("inline-flex", className)} tabIndex={0} data-testid="environment-indicator" aria-label={`Environment: ${name}. Connected to ${API_BASE}`}>
-        <Badge tone={envTone(name)} dot className="font-mono">
-          {name}
-        </Badge>
+        <EnvBadge env={name} />
       </span>
     </Tooltip>
   );
@@ -138,7 +130,7 @@ const ProfileMenu: React.FC = () => {
             {me.email || "No email on this account"}
           </span>
           <span className="flex items-center gap-1.5">
-            <Badge tone="accent" data-testid="profile-role">
+            <Badge data-testid="profile-role">
               {ROLE_LABEL[me.principal.role]}
             </Badge>
             <span className="truncate text-xs text-fg-muted">{me.workspace.name}</span>

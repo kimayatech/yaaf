@@ -5,7 +5,7 @@ import { Lock } from "lucide-react";
 import { activeSpecOf, useAgents } from "../../api/hooks";
 import { roleHint, useCan } from "../../auth";
 import type { Role } from "@yaaf-ai/react";
-import { Badge, Tooltip, cn } from "../../ui";
+import { Badge, EnvBadge, Tooltip, cn } from "../../ui";
 
 /** Map of agent id → display name (includes archived agents so history stays readable). */
 export function useAgentNames(): Record<string, string> {
@@ -44,9 +44,9 @@ export const EnvBadges: React.FC<{ agent: AgentRecord; className?: string }> = (
     {ENV_ORDER.map((env) => {
       const v = agent.environments?.[env];
       return (
-        <Badge key={env} tone={v ? (env === "prod" ? "success" : "info") : "outline"} className="font-mono">
+        <EnvBadge key={env} env={env} empty={!v}>
           {env}: {v ? `v${v}` : "—"}
-        </Badge>
+        </EnvBadge>
       );
     })}
   </span>
