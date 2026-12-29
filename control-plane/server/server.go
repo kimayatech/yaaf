@@ -69,6 +69,7 @@ type Server struct {
 	Channels   *channels.Gateway
 	Fleet      *fleet.Manager
 	Governance *enterprise.Governance
+	announced  announced
 	Jobs       *jobs.Queue
 	Scheduler  *jobs.Scheduler
 	JWTSecret  []byte
@@ -468,8 +469,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/scim/v2/Users", s.handleSCIMUsers)
 	s.mux.HandleFunc("/scim/v2/Users/", s.handleSCIMUsers)
 	s.mux.HandleFunc("/v1/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("GET /v1/auth/join", s.handleJoining)
+	s.mux.HandleFunc("POST /v1/auth/join", s.handleJoin)
 	s.mux.HandleFunc("/v1/organizations", s.handleOrganizations)
 	s.mux.HandleFunc("/v1/organizations/", s.handleOrganizationByID)
+	s.mux.HandleFunc("PATCH /v1/organizations/{org}", s.handleRenameOrganization)
 	s.mux.HandleFunc("/v1/workspace", s.handleWorkspace)
 	s.mux.HandleFunc("/v1/workspaces", s.handleWorkspaces)
 	s.mux.HandleFunc("/v1/workspaces/", s.handleWorkspaceByID)
@@ -2072,6 +2076,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+// limitCode marks an error about a limit of the whole organization, so that Studio can
+// tell it from a workspace's own budget and point to the account page.
+const limitCode = "organization_limit"
+
+func writeLimitErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]any{"error": err.Error(), "code": limitCode})
 }
 
 func withCORS(next http.Handler) http.Handler {

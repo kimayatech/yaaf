@@ -20,10 +20,17 @@ const (
 	WebhookApprovalRequired = "approval.required"
 	WebhookApprovalResolved = "approval.resolved"
 	WebhookMemberSignedUp   = "member.signed_up"
+	WebhookMemberInvited    = "member.invited"
 )
 
 // WebhookEvents lists every event a webhook can subscribe to.
-var WebhookEvents = []string{WebhookRunCompleted, WebhookRunFailed, WebhookApprovalRequired, WebhookApprovalResolved, WebhookMemberSignedUp}
+var WebhookEvents = []string{WebhookRunCompleted, WebhookRunFailed, WebhookApprovalRequired, WebhookApprovalResolved, WebhookMemberSignedUp, WebhookMemberInvited}
+
+// OperatorWebhookEvent reports whether an event is about the whole server, so that only
+// the operator's workspace can subscribe to it.
+func OperatorWebhookEvent(e string) bool {
+	return e == WebhookMemberSignedUp || e == WebhookMemberInvited
+}
 
 // Webhook is a workspace's subscription to run and approval events. Its
 // signing secret lives in the vault, not here.

@@ -200,6 +200,7 @@ const session = await fetch("/api/assistant-session", { method: "POST" }).then((
 
 const OPERATOR_WEBHOOK_EVENTS: { value: WebhookEventType; label: string; hint: string }[] = [
   { value: "member.signed_up", label: "Member signed up", hint: "Someone signed in for the first time (operators only)" },
+  { value: "member.invited", label: "Member invited", hint: "Someone was invited to a workspace (operators only)" },
 ];
 
 const Webhooks: React.FC = () => {

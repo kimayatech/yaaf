@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -58,8 +59,11 @@ func (s *Server) allowBudget(w http.ResponseWriter, tenant string, clusters ...s
 		return false
 	}
 	for _, cluster := range clusters {
-		if err := s.usageLimitError(tenant, cluster); err != nil {
+		if err := s.usageLimitError(tenant, cluster); errors.Is(err, errOwnerDeleted) {
 			writeErr(w, http.StatusPaymentRequired, err.Error())
+			return false
+		} else if err != nil {
+			writeLimitErr(w, http.StatusPaymentRequired, err)
 			return false
 		}
 	}

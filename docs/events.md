@@ -82,6 +82,7 @@ without holding a stream open. Subscribe with `POST /v1/webhooks` (see
 | `approval.required` | A tool call waits for approval | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `args` |
 | `approval.resolved` | An approval was answered (API, Studio, Slack or Teams) or timed out | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `approved`, `reason` |
 | `member.signed_up` | Someone signed in for the first time, by [open signup](self-hosting.md#open-signup) or from an allowed domain. Only the operator workspace can subscribe | `memberId`, `email`, `name`, `workspaceId`, `workspaceName`, `orgId`, `role`, `source` (`signup` or `sso`), `signedUpAt` |
+| `member.invited` | An admin invited someone who hasn't joined yet, or invited them again. yaaf sends no email itself, so use this to tell them. Sent at most once a day for each person and 50 times a day for an organization. With open signup, strangers choose these names and addresses: check them before you put them in an email. `invitedBy` is empty for an API key. Only the operator workspace can subscribe | `memberId`, `email`, `role`, `invitedBy`, `workspaceId`, `workspaceName`, `orgId`, `orgName` |
 
 Each delivery is a `POST` with:
 

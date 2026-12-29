@@ -317,7 +317,7 @@ export interface EvalRecord {
   completedAt?: string;
 }
 
-export type WebhookEventType = "run.completed" | "run.failed" | "approval.required" | "approval.resolved" | "member.signed_up" | "*";
+export type WebhookEventType = "run.completed" | "run.failed" | "approval.required" | "approval.resolved" | "member.signed_up" | "member.invited" | "*";
 
 export interface Webhook {
   id: string;
@@ -398,6 +398,22 @@ export interface Me {
   environment?: string;
   /** Name of the operator's account page, when there is one and the caller may open it for the active organization. */
   accountPage?: string;
+  /** The active workspace's organization. Null for the operator's own. */
+  organization?: MyOrganization | null;
+}
+
+export interface MyOrganization {
+  name: string;
+  /** True until someone replaces the name that signup gave it. */
+  namePending: boolean;
+  /** Set by the operator, for people who may open its account page. */
+  account?: AccountStatus;
+}
+
+export interface AccountStatus {
+  status: string;
+  /** When the status ends, if it does. */
+  until?: string;
 }
 
 /** A pending invitation, as the invited person sees it. */
@@ -828,6 +844,9 @@ export class YaafClient {
     return this.json<AuthMe>("/v1/auth/me");
   }
 
+  /** Told about every error response, before the call that got it fails. */
+  onError?: (err: YaafApiError) => void;
+
   private async check<T>(res: Response): Promise<T> {
     if (!res.ok) {
       const txt = await res.text();
@@ -838,7 +857,9 @@ export class YaafClient {
         parsed = undefined;
       }
       const msg = (parsed as { error?: string } | undefined)?.error || txt || `HTTP ${res.status}`;
-      throw new YaafApiError(msg, res.status, parsed);
+      const err = new YaafApiError(msg, res.status, parsed);
+      this.onError?.(err);
+      throw err;
     }
     if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
@@ -960,6 +981,16 @@ export class YaafClient {
   async listInvitations(): Promise<Invitation[]> {
     const data = await this.json<{ invitations: Invitation[] }>("/v1/invitations");
     return data.invitations ?? [];
+  }
+
+  /** The invitations to choose from at a first sign-in, before there is a session. */
+  async getJoining(): Promise<{ email: string; invitations: Invitation[] }> {
+    return this.json("/v1/auth/join");
+  }
+
+  /** Joins by invitation id, or starts an organization of one's own without one. Signs the browser in. */
+  async join(invitationId?: string): Promise<{ returnTo: string }> {
+    return this.json("/v1/auth/join", "POST", { invitationId: invitationId ?? "" });
   }
 
   async answerInvitation(id: string, answer: "accept" | "decline"): Promise<{ workspaceId: string; role: Role }> {
@@ -1227,6 +1258,11 @@ export class YaafClient {
   /** The selected workspace's monthly budget (0 = none) and estimated spend this month. */
   async getSpend(): Promise<{ tenantId: string; monthStart: string; monthlyBudgetUsd: number; spentThisMonthUsd: number }> {
     return this.json("/v1/spend");
+  }
+
+  /** Admins of the organization, signed in to Studio. */
+  async renameOrganization(orgId: string, name: string): Promise<void> {
+    await this.json(`/v1/organizations/${encodeURIComponent(orgId)}`, "PATCH", { name });
   }
 
   /** A short-lived token to POST, as the form field `token`, to the operator's account page. */

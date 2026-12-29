@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/mail"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // SessionCookieName is the HttpOnly cookie that carries a Studio SSO session.
@@ -70,6 +72,11 @@ type Organization struct {
 	// in it and may add new ones. Everyone else has only the roles they were given.
 	PrimaryWorkspaceID string    `json:"primaryWorkspaceId,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
+	// NamePending is true while the name is still the one signup gave it, after the
+	// person who signed up. Studio asks for the real one.
+	NamePending bool `json:"namePending,omitempty"`
+	// Account is what the operator shows next to its account page.
+	Account *AccountStatus `json:"account,omitempty"`
 	// Limits are the organization's own, set by the operator. Nil inherits the server's.
 	Limits *OrgLimits `json:"limits,omitempty"`
 	// DeletingAt is when the organization's deletion began. Its agents stop and nobody
@@ -814,9 +821,13 @@ func (g *Governance) ListInvitations(p Principal) []Invitation {
 	g.refresh()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	return g.invitationsLocked(slices.DeleteFunc(g.membershipsLocked(p.Email), func(m *Member) bool { return !g.mayAnswerLocked(p, m) }))
+}
+
+func (g *Governance) invitationsLocked(memberships []*Member) []Invitation {
 	out := []Invitation{}
-	for _, m := range g.membershipsLocked(p.Email) {
-		if m.Status != "invited" || !g.mayAnswerLocked(p, m) {
+	for _, m := range memberships {
+		if m.Status != "invited" {
 			continue
 		}
 		inv := Invitation{ID: m.ID, WorkspaceID: m.TenantID, WorkspaceName: m.TenantID, Role: m.Role, InvitedBy: m.InvitedBy, CreatedAt: m.CreatedAt}
@@ -893,7 +904,7 @@ func (g *Governance) InviteMemberForTenant(tenantID, email, name string, role Ro
 // workspaces can always be added to another.
 func (g *Governance) InviteMemberWithLimit(tenantID, email, name string, role Role, invitedBy string, maxPerOrg int) (Member, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if !strings.Contains(email, "@") {
+	if a, err := mail.ParseAddress(email); err != nil || a.Address != email || strings.ContainsFunc(email, unicode.IsControl) {
 		return Member{}, fmt.Errorf("a valid email is required")
 	}
 	if role == "" {
@@ -1107,6 +1118,9 @@ type SSOIdentity struct {
 	Subject string
 	Email   string
 	Name    string
+	// Join is what someone chose at their first sign-in with open signup: the id of an
+	// invitation, JoinNone for an organization of their own, or "" if they weren't asked.
+	Join string
 }
 
 // SignInSSOUser signs in by email alone. Prefer SignInSSOIdentity, which also binds
@@ -1180,7 +1194,15 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 				break
 			}
 		}
-		willAutoSignup := allowedDomain || (g.sso.OpenSignup && !g.sso.AllowUnverifiedEmail)
+		var chosen *Member
+		// A choice someone made holds even if open signup was turned off meanwhile.
+		if id.Join != "" || (!allowedDomain && g.sso.OpenSignup && !g.sso.AllowUnverifiedEmail) {
+			var err error
+			if chosen, err = chosenInvitation(memberships, id.Join); err != nil {
+				return SignInResult{}, err
+			}
+		}
+		willAutoSignup := chosen == nil && (allowedDomain || (g.sso.OpenSignup && !g.sso.AllowUnverifiedEmail))
 		claimedEmail := false
 		if willAutoSignup && g.persist != nil {
 			if sc, ok := g.persist.(StateCreator); ok {
@@ -1240,6 +1262,8 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 		}
 		if m == nil {
 			switch {
+			case chosen != nil:
+				m = chosen
 			case allowedDomain:
 				role := g.sso.DefaultRole
 				if firstAdmin {
@@ -1276,6 +1300,7 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 				org := Organization{
 					ID:                 newGovID("org"),
 					Name:               orgName,
+					NamePending:        true,
 					PrimaryWorkspaceID: wsID,
 					CreatedAt:          now,
 				}
@@ -1334,7 +1359,7 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 				m = cand
 				g.members[m.ID] = m
 				signedUp = true
-			case len(memberships) > 0 && memberships[0].Status == "invited":
+			case id.Join == "" && len(memberships) > 0 && memberships[0].Status == "invited":
 				// Without open signup, an invitation is the only way in: take the oldest.
 				m = memberships[0]
 			default:

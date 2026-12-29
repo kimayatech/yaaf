@@ -42,14 +42,14 @@ By default only people you invite, or whose email domain you allow, can sign in.
 - **Run customers' agents off your server.** Customers share your built-in cluster unless they connect their own. We recommend [Vertex AI Agent Engine](vertex-ai.md#share-an-engine-with-customers) for it: `YAAF_DRIVER=vertex-agent-engine`. Use `gke-gvisor` if customers need `Bash`. With the `process` driver, agents run on your server as the control plane's own user, with no sandbox to contain them. yaaf refuses that combination unless you set `YAAF_ALLOW_PROCESS_OPEN_SIGNUP=1`, and refuses the turns of customers who already signed up, even after you turn signup off. Workspaces you create count as your own and may run there, unless you give them another `orgId`.
 - **Emails must be verified.** Open signup can't be combined with accepting unverified emails.
 - **Roles are per workspace.** Whoever signs up is the admin of their organization's first workspace, and so of every workspace in the organization. People invited to one workspace have a role there and nowhere else, and an API key works only in its own workspace.
-- **Invitations wait for an answer.** Any customer can invite any email address, so while open signup is on an invited person sees the invitation in Studio and joins only by accepting it.
+- **Invitations wait for an answer.** Any customer can invite any email address, so while open signup is on nobody joins without accepting. Someone who signs in for the first time chooses between joining and an organization of their own, and gets only the one they choose. People who already have an account see the invitation in Studio.
 - **Capacity is shared fairly.** A customer workspace's turns above `YAAF_MAX_TURNS_PER_WORKSPACE` wait for a free one, for up to 10 minutes. When 20 are waiting, new runs get a 429 with `Retry-After`. Agents that one turn delegates to share its place, one at a time. With Redis the limit covers all control-plane instances, otherwise each one counts on its own. Your workspace, and clusters customers connect themselves, have no such limit. On your built-in cluster, a customer's turn is stopped after 30 minutes, even if its `sandboxTimeoutSec` is longer.
 - **Customers can use their own identity provider.** An organization that proves it owns an email domain with a DNS record can set up [its own SSO and SCIM](../docs-site/guides/single-sign-on.md) for people on that domain, and require it. The control plane needs outbound DNS to check the record. Your own workspace keeps the server's sign-in settings.
 - **Customers connect their own Slack and Teams apps.** Each workspace has its own [webhook addresses](../docs-site/guides/channels.md#webhook-addresses). In customers' workspaces yaaf always verifies Teams requests, against Microsoft's signing keys unless the workspace sets another OpenID metadata URL.
 - **Customers use their own model keys.** On the built-in cluster their agents can't call Gemini through Vertex AI, which would use your Google account.
 - **Customers can bring their own agent planes** with an install command or cloud credentials of their own. Only you can deploy with a kubeconfig, because Helm then runs on the control plane's network.
 
-To hear about signups, subscribe a [webhook](events.md#webhooks) to `member.signed_up`.
+To hear about signups, subscribe a [webhook](events.md#webhooks) to `member.signed_up`. yaaf sends no email, so to write to people who are invited, subscribe to `member.invited`.
 
 ### Limits for each organization
 
@@ -106,15 +106,27 @@ Deleting a single agent in Studio also deletes its threads, files, runs, evals a
 
 ### Your own account page
 
-If you have a page where customers manage their account with you, Studio can open it from the user menu for the admins of a customer organization.
+If you have a page where customers manage their account with you, Studio can open it from the sidebar and the user menu for the admins of a customer organization.
 
 | Variable | Purpose |
 | --- | --- |
 | `YAAF_ACCOUNT_URL` | The page's address. HTTPS, except on localhost. |
 | `YAAF_ACCOUNT_SECRET` | At least 32 characters, shared with the page. |
-| `YAAF_ACCOUNT_LABEL` | The menu item's text. `Account` by default. |
+| `YAAF_ACCOUNT_LABEL` | What Studio calls the page. `Account` by default. |
 
 Studio sends the page a `POST` with one form field, `token`: a JWT signed with the secret (HS256), valid for 2 minutes. Its claims are `aud` (`yaaf-account`), `org`, `orgName`, `email`, `name`, `iat`, `exp` and `jti`. Check the signature, `aud` and `exp`, and accept each `jti` once.
+
+To send people to the page from somewhere else, link to `/account` in Studio. They sign in first if they need to. Studio passes on `?next=`, a word of up to 40 lowercase letters, digits and hyphens, as a second form field, so the page can open the right part of itself.
+
+You can put a short note next to the page's name in the sidebar with an admin or `metering` API key. With `until`, Studio adds the days that are left. An empty `status` removes the note.
+
+```bash
+curl -X PUT "https://yaaf.example.com/v1/organizations/$ORG_ID/account" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"status": "Active", "until": "2027-06-30T00:00:00Z"}'
+```
+
+When a request is refused because of one of the organization's limits, the error has `"code": "organization_limit"`, and Studio shows the admins a link to the page.
 
 ## Connect AI apps (MCP)
 

@@ -230,6 +230,7 @@ func (s *Server) handleOrganizations(w http.ResponseWriter, r *http.Request) {
 // handleOrganizationByID serves:
 //   - GET /v1/organizations/{id}
 //   - PUT /v1/organizations/{id}/limits
+//   - PUT /v1/organizations/{id}/account
 //   - GET /v1/organizations/{id}/usage?since=&until=
 //   - POST /v1/organizations/{id}/account-token
 //   - POST /v1/organizations/{id}/delete
@@ -249,7 +250,7 @@ func (s *Server) handleOrganizationByID(w http.ResponseWriter, r *http.Request) 
 	}
 	org, found := s.Governance.OrganizationByID(id)
 	switch action {
-	case "", "usage", "limits":
+	case "", "usage", "limits", "account":
 	default:
 		writeErr(w, http.StatusNotFound, "unknown organization route")
 		return
@@ -265,6 +266,8 @@ func (s *Server) handleOrganizationByID(w http.ResponseWriter, r *http.Request) 
 		s.handleOrganizationUsage(w, r, org)
 	case action == "limits" && r.Method == http.MethodPut:
 		s.handleOrganizationLimits(w, r, p, org)
+	case action == "account" && r.Method == http.MethodPut:
+		s.handleOrganizationAccount(w, r, p, org)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
@@ -308,6 +311,11 @@ func (s *Server) handleOrganizationLimits(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	unlock, ok := s.changingOrganization(w, r, org.ID)
+	if !ok {
+		return
+	}
+	defer unlock()
 	updated, err := s.Governance.SetOrganizationLimits(org.ID, l)
 	if errors.Is(err, enterprise.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "organization not found")
@@ -318,6 +326,86 @@ func (s *Server) handleOrganizationLimits(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.Governance.RecordAudit(p, "organization.limits_updated", org.ID, map[string]any{"limits": l})
+	writeJSON(w, http.StatusOK, s.organizationView(updated))
+}
+
+// changingOrganization makes changes to an organization's record wait for each other
+// across instances: each saves the whole record.
+func (s *Server) changingOrganization(w http.ResponseWriter, r *http.Request, orgID string) (unlock func(), ok bool) {
+	unlock, err := s.Broker.LockThread(r.Context(), organizationLock(orgID))
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "try again")
+		return nil, false
+	}
+	return unlock, true
+}
+
+func organizationLock(orgID string) string { return "organization:" + orgID }
+
+// writeOrganizationErr answers for a change to an organization that failed.
+func writeOrganizationErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, enterprise.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "organization not found")
+	case errors.Is(err, enterprise.ErrInvalidLabel):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	default:
+		log.Printf("organizations: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "the change was not saved; try again")
+	}
+}
+
+// handleRenameOrganization serves PATCH /v1/organizations/{org}, for the organization's
+// admins and operator admins.
+func (s *Server) handleRenameOrganization(w http.ResponseWriter, r *http.Request) {
+	p, org, ok := s.authorizeOrg(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	unlock, ok := s.changingOrganization(w, r, org.ID)
+	if !ok {
+		return
+	}
+	defer unlock()
+	updated, err := s.Governance.RenameOrganization(org.ID, body.Name)
+	if err != nil {
+		writeOrganizationErr(w, err)
+		return
+	}
+	s.Governance.RecordAudit(p, "organization.renamed", org.ID, map[string]any{"name": updated.Name, "from": org.Name})
+	writeJSON(w, http.StatusOK, s.organizationView(updated))
+}
+
+// handleOrganizationAccount serves PUT /v1/organizations/{id}/account: the note Studio
+// shows an organization's admins next to the account page.
+func (s *Server) handleOrganizationAccount(w http.ResponseWriter, r *http.Request, p enterprise.Principal, org enterprise.Organization) {
+	if s.operatorOrg(org.ID) {
+		writeErr(w, http.StatusBadRequest, "the operator's own organization has no account page")
+		return
+	}
+	var a enterprise.AccountStatus
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	unlock, ok := s.changingOrganization(w, r, org.ID)
+	if !ok {
+		return
+	}
+	defer unlock()
+	updated, err := s.Governance.SetOrganizationAccount(org.ID, a)
+	if err != nil {
+		writeOrganizationErr(w, err)
+		return
+	}
+	s.Governance.RecordAudit(p, "organization.account_updated", org.ID, map[string]any{"account": updated.Account})
 	writeJSON(w, http.StatusOK, s.organizationView(updated))
 }
 

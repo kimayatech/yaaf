@@ -11,6 +11,8 @@ import { ShellHeader } from "./ShellHeader";
 import { CommandPalette } from "./CommandPalette";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { InvitationBanner } from "./InvitationBanner";
+import { LimitNotice } from "./LimitNotice";
+import { NameOrganization } from "./NameOrganization";
 import { NewAgentProvider } from "./NewAgentDialog";
 import { ALL_NAV_ITEMS } from "./nav";
 import { identifyUser } from "../lib/analytics";
@@ -64,6 +66,15 @@ export const AppShell: React.FC = () => {
           }
         />
       </div>
+    );
+  }
+
+  // Operators can open customers' workspaces, but the name is the customer's to choose.
+  if (me.data.isOrgAdmin && !me.data.isOperator && me.data.organization?.namePending) {
+    return (
+      <MeProvider me={me.data}>
+        <NameOrganization />
+      </MeProvider>
     );
   }
 
@@ -146,6 +157,7 @@ const ShellFrame: React.FC = () => {
       <div className="flex min-w-0 flex-1 flex-col">
         <ShellHeader />
         <InvitationBanner />
+        <LimitNotice />
         <main id="main" tabIndex={-1} className="min-h-0 min-w-0 flex-1 overflow-hidden focus:outline-none">
           <Outlet />
         </main>
