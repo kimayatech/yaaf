@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -120,7 +121,11 @@ type AppTokens struct {
 }
 
 func (a *storedApp) principal() Principal {
-	return Principal{TenantID: a.TenantID, Subject: a.Subject, Email: a.Email, SSOOrg: a.SSOOrg, SSORev: a.SSORev, App: a.Name}
+	host := ""
+	if u, err := url.Parse(a.ClientID); err == nil {
+		host = u.Host
+	}
+	return Principal{TenantID: a.TenantID, Subject: a.Subject, Email: a.Email, SSOOrg: a.SSOOrg, SSORev: a.SSORev, App: a.Name, AppID: a.ID, AppHost: host}
 }
 
 func (g *Governance) appStore() Persistence {

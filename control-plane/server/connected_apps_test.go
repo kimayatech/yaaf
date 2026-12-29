@@ -284,14 +284,14 @@ func TestMCPClientSignsInAndBuildsAnAgent(t *testing.T) {
 	}
 
 	st, msg := callTool(t, cs, "get_setup_status", nil)
-	if msg != "" || st["workspaceId"] != pat.home || st["role"] != "admin" || st["agentCount"] != 0.0 || !strings.HasPrefix(st["nextUrl"].(string), e.ts.URL+"/integrations") {
+	if msg != "" || st["role"] != "admin" || st["agentCount"] != 0.0 || !strings.HasPrefix(st["nextUrl"].(string), e.ts.URL+"/integrations") {
 		t.Fatalf("setup: %v %s", st, msg)
 	}
 	if models, msg := callTool(t, cs, "list_models", nil); msg != "" || !strings.Contains(toJSON(models), `"harness":"demo"`) {
 		t.Fatalf("models: %v %s", models, msg)
 	}
-	if _, msg := callTool(t, cs, "create_agent", map[string]any{"name": "a", "instructions": "b"}); !strings.Contains(msg, "no model provider is connected") {
-		t.Fatalf("without a provider: %q", msg)
+	if a, msg := callTool(t, cs, "create_agent", map[string]any{"name": "a", "instructions": "b"}); msg != "" || a["harness"] != "demo" || !strings.Contains(a["note"].(string), "scripted replies") {
+		t.Fatalf("without a provider: %v %q", a, msg)
 	}
 	agent, msg := callTool(t, cs, "create_agent", map[string]any{"name": "Greeter", "instructions": "Greet people.", "harness": "demo", "memory": true})
 	if msg != "" || agent["model"] != "demo" || agent["devVersion"] != 1.0 || agent["prodVersion"] != nil || agent["memory"] != true {
@@ -318,7 +318,7 @@ func TestMCPClientSignsInAndBuildsAnAgent(t *testing.T) {
 		for _, a := range pat.must(200, "GET", "/v1/audit?action="+action, nil, "")["entries"].([]any) {
 			m := a.(map[string]any)
 			d, _ := m["details"].(map[string]any)
-			found = found || (m["actor"] == "pat@acme.test" && d["app"] == "Test App")
+			found = found || (m["actor"] == "pat@acme.test" && d["app"] == "Test App" && d["appHost"] == "app.example" && d["appId"] != nil)
 		}
 		if !found {
 			t.Errorf("the audit log has no %s entry that names the app", action)
@@ -350,7 +350,10 @@ func TestMCPAgentsUseTheDefaultCluster(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent, msg := callTool(t, cs, "create_agent", map[string]any{"name": "On " + cluster, "instructions": "Hi.", "harness": "demo"})
-		if msg != "" || agent["clusterId"] != want {
+		if msg != "" {
+			t.Fatal(msg)
+		}
+		if got := pat.must(200, "GET", "/v1/agents/"+agent["id"].(string), nil, ""); !strings.Contains(toJSON(got), `"clusterId":"theirs"`) != (want == nil) {
 			t.Errorf("%s: %v %s", cluster, agent, msg)
 		}
 	}
@@ -431,7 +434,7 @@ func TestMCPNeedsItsOwnToken(t *testing.T) {
 		t.Errorf("token on the API: got %d, want 401", resp.StatusCode)
 	}
 	// API keys work, in their own workspace only.
-	if out, msg := callTool(t, e.mcpWith("root"), "get_setup_status", nil); msg != "" || out["workspaceId"] != "default" {
+	if out, msg := callTool(t, e.mcpWith("root"), "get_setup_status", nil); msg != "" || out["workspace"] != "Default workspace" {
 		t.Errorf("API key: %v %s", out, msg)
 	}
 }

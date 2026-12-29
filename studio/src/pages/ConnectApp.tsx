@@ -117,7 +117,7 @@ const Consent: React.FC<{ request: string; app: AppConnectionRequest }> = ({ req
               <Checkbox className="mt-0.5" checked disabled />
               <span className="flex flex-col">
                 <span className="text-fg">Read</span>
-                <span className="text-xs text-fg-muted">See agents and their instructions, run results and setup status.</span>
+                <span className="text-xs text-fg-muted">See agents and their instructions, test results, the status and cost of runs, and setup status.</span>
               </span>
             </label>
             {asksBuild && (
