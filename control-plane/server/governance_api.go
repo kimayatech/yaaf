@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -348,7 +348,7 @@ func (s *Server) probeMCPServerForTenant(ctx context.Context, tenant, rawURL str
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Accept", mcpproxy.AcceptMCP)
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -361,12 +361,11 @@ func (s *Server) probeMCPServerForTenant(ctx context.Context, tenant, rawURL str
 			return nil, err
 		}
 		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			// The body is not echoed: this endpoint must not read arbitrary URLs.
 			return nil, fmt.Errorf("MCP server answered HTTP %d", resp.StatusCode)
 		}
-		return raw, nil
+		return mcpproxy.ReadRPCResponse(resp, 2<<20)
 	}
 
 	// Best-effort initialize (some stateless MCP HTTP servers jump straight to tools/list).

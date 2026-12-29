@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -980,6 +979,7 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", AcceptMCP)
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
@@ -988,7 +988,10 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := ReadRPCResponse(resp, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read remote tools/list: %w", err)
+	}
 	var rpcResp struct {
 		Result struct {
 			Tools []mcpTool `json:"tools"`
@@ -1015,6 +1018,7 @@ func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", AcceptMCP)
 	if bearerToken != "" {
 		// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
@@ -1024,7 +1028,10 @@ func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := ReadRPCResponse(resp, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read remote tools/call: %w", err)
+	}
 	var rpcResp struct {
 		Result map[string]any `json:"result"`
 		Error  *jsonRPCErr    `json:"error"`
