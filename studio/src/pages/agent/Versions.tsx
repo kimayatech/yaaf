@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { History, RotateCcw } from "lucide-react";
 import { useCan } from "../../auth";
-import { Badge, Button, Card, CardHeader, Dialog, DialogContent, DiffView, HarnessBadge, Select, cn, useToast } from "../../ui";
+import { Badge, Button, Card, CardHeader, Dialog, DialogContent, DiffView, EnvBadge, HarnessBadge, Select, cn, useToast } from "../../ui";
 import { dateTime, relativeTime } from "../../lib/format";
 import { specFieldChanges } from "../../lib/spec";
 import { SpecFieldTable } from "../../components/app/SpecChanges";
@@ -73,11 +73,9 @@ export const VersionsTab: React.FC = () => {
                   >
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-[13px] font-semibold text-fg">v{v}</span>
-                      {v === agent.latestVersion && <Badge tone="accent">Latest</Badge>}
+                      {v === agent.latestVersion && <Badge>Latest</Badge>}
                       {envs.map((e) => (
-                        <Badge key={e} tone={e === "prod" ? "success" : "info"}>
-                          {e}
-                        </Badge>
+                        <EnvBadge key={e} env={e} />
                       ))}
                       <span className="ml-auto text-xs text-fg-muted" title={dateTime(meta?.createdAt)}>
                         {relativeTime(meta?.createdAt)}

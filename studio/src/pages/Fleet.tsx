@@ -168,7 +168,7 @@ export const FleetPage: React.FC = () => {
                           {d.target}
                         </Badge>
                         <Badge tone="outline">{d.mode === "control-plane" ? "Control-plane executed" : "Guided BYOC"}</Badge>
-                        {d.dryRun && <Badge tone="warning">Dry run</Badge>}
+                        {d.dryRun && <Badge>Dry run</Badge>}
                       </span>
                       <span className="font-mono text-xs text-fg-muted">
                         {d.id} · {d.region} · {relativeTime(d.createdAt)}

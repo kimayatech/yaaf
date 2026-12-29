@@ -18,9 +18,9 @@ interface Span {
 }
 
 const KIND_CLASS: Record<Kind, string> = {
-  run: "bg-accent/70",
-  model: "bg-info/70",
-  tool: "bg-success/70",
+  run: "bg-fg-muted/50",
+  model: "bg-accent/80",
+  tool: "bg-info/70",
   approval: "bg-warning/80",
   auth: "bg-warning/60",
   marker: "bg-fg-muted",

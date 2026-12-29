@@ -2,7 +2,7 @@ export { cn } from "./cn";
 export { Button, buttonVariants, type ButtonProps } from "./Button";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { Input, Textarea, Select, Field, type FieldProps } from "./Input";
-export { Badge, HarnessBadge, badgeVariants, type BadgeProps } from "./Badge";
+export { Badge, EnvBadge, HarnessBadge, badgeVariants, type BadgeProps } from "./Badge";
 export { Tabs, TabsList, TabsTrigger, TabsContent, TabCount } from "./Tabs";
 export { Dialog, DialogTrigger, DialogClose, DialogContent, type DialogContentProps } from "./Dialog";
 export {

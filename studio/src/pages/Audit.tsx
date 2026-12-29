@@ -23,10 +23,11 @@ const ACTIONS = [
 ] as const;
 const RANGES: Record<string, number> = { "24h": 24 * 3600e3, "7d": 7 * 24 * 3600e3, "30d": 30 * 24 * 3600e3 };
 
-function actionTone(a: string): "danger" | "warning" | "success" | "accent" | "neutral" {
-  if (/deleted|removed|revoked/.test(a)) return "danger";
-  if (/promoted|role_changed|sso\.|archived/.test(a)) return "warning";
-  if (/created|invited|published|restored/.test(a)) return "success";
+/** Routine actions stay neutral, so the ones that remove something or change who can do what stand out. */
+function actionTone(a: string): "danger" | "warning" | "accent" | "neutral" {
+  if (/delete|removed|revoked|deprovisioned/.test(a)) return "danger";
+  if (/role_changed|invited|provisioned|token_rotated|api_key\.created|sso\./.test(a)) return "warning";
+  if (/promoted/.test(a)) return "accent";
   return "neutral";
 }
 
