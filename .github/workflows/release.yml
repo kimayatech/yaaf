@@ -64,8 +64,10 @@ jobs:
           python-version: "3.12"
       - name: Install npm dependencies
         run: npm ci --no-audit --no-fund
-      - name: Build workers, @yaaf-ai/react and Studio
+      - name: Build workers, the npm packages and Studio
         run: npm run build
+      - name: Test @yaaf-ai/client and check its size
+        run: npm run test:client
       - name: Typecheck Studio
         run: npm --workspace=@yaaf-ai/studio run typecheck
       - name: Worker unit tests
@@ -213,7 +215,7 @@ jobs:
           helm push "dist/yaaf-dataplane-$v.tgz" oci://ghcr.io/kimayatech/charts
 
   npm:
-    name: Publish @yaaf-ai/react
+    name: Publish @yaaf-ai/client and @yaaf-ai/react
     needs: [check, binaries, images]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -231,12 +233,20 @@ jobs:
       # This job holds an OIDC token (id-token: write): no dependency's
       # install scripts may run here. The package is built explicitly below.
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm --workspace=@yaaf-ai/client run build
       - run: npm --workspace=@yaaf-ai/react run build
       - name: Publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DIST_TAG: ${{ needs.check.outputs.prerelease == 'true' && 'next' || 'latest' }}
-        run: npm publish --workspace=@yaaf-ai/react --ignore-scripts --access public --provenance --tag "$DIST_TAG"
+        # The client first: @yaaf-ai/react depends on this version of it. A rerun skips
+        # what is already published.
+        run: |
+          for dir in clients/js ui-kit; do
+            pkg=$(node -p "const p = require('./$dir/package.json'); p.name + '@' + p.version")
+            if npm view "$pkg" version > /dev/null 2>&1; then echo "$pkg is already published"; continue; fi
+            npm publish "./$dir" --ignore-scripts --access public --provenance --tag "$DIST_TAG"
+          done
 
   pypi-build:
     name: Build yaaf-ai (PyPI)

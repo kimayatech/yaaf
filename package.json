@@ -6,18 +6,22 @@
     "workers/worker-claude",
     "workers/worker-openai",
     "workers/worker-pi",
+    "clients/js",
     "ui-kit",
     "studio",
     "e2e/browser",
-    "examples/embed-quickstart"
+    "examples/embed-quickstart",
+    "examples/embed-javascript",
+    "examples/embed-vue"
   ],
   "scripts": {
     "build:workers": "npm --workspace=@yaaf-ai/worker-sdk run build && npm --workspace=@yaaf-ai/worker-claude run build && npm --workspace=@yaaf-ai/worker-openai run build && npm --workspace=@yaaf-ai/worker-pi run build",
-    "build:ui": "npm --workspace=@yaaf-ai/react run build && npm --workspace=@yaaf-ai/studio run build",
+    "build:ui": "npm --workspace=@yaaf-ai/client run build && npm --workspace=@yaaf-ai/react run build && npm --workspace=@yaaf-ai/studio run build",
     "build": "npm run build:workers && npm run build:ui",
     "dev:studio": "npm --workspace=@yaaf-ai/studio run dev",
     "test:workers": "npm --workspace=@yaaf-ai/worker-claude run test",
     "test:browser": "npm --workspace=@yaaf-ai/e2e-browser run test",
-    "build:examples": "npm --workspace=@yaaf-ai/example-embed-quickstart run build"
+    "build:examples": "npm --workspace=@yaaf-ai/example-embed-quickstart run build && npm --workspace=@yaaf-ai/example-embed-vue run build",
+    "test:client": "npm --workspace=@yaaf-ai/client run test && npm --workspace=@yaaf-ai/client run size"
   }
 }

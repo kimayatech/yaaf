@@ -26,15 +26,18 @@ const (
 	EventApprovalRequired = "interrupt.approval_required"
 	EventApprovalResolved = "interrupt.approval_resolved"
 	EventAuthRequired     = "interrupt.auth_required"
-	EventAuthResolved     = "interrupt.auth_resolved"
-	EventPolicyWarning    = "policy.warning"
-	EventPolicyBlocked    = "policy.blocked"
-	EventArtifactCreated  = "artifact.created"
-	EventSubagentSpawned  = "subagent.spawned"
-	EventSubagentEvent    = "subagent.event"
-	EventUsageMetrics     = "usage.metrics"
-	EventRunCompleted     = "run.completed"
-	EventRunFailed        = "run.failed"
+	// The agent called an action of the app it is embedded in (spec tools.appActions).
+	EventActionRequired  = "interrupt.action_required"
+	EventActionResolved  = "interrupt.action_resolved"
+	EventAuthResolved    = "interrupt.auth_resolved"
+	EventPolicyWarning   = "policy.warning"
+	EventPolicyBlocked   = "policy.blocked"
+	EventArtifactCreated = "artifact.created"
+	EventSubagentSpawned = "subagent.spawned"
+	EventSubagentEvent   = "subagent.event"
+	EventUsageMetrics    = "usage.metrics"
+	EventRunCompleted    = "run.completed"
+	EventRunFailed       = "run.failed"
 )
 
 // WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.
@@ -88,6 +91,12 @@ type AuthCompletedCmd struct {
 
 type CancelRunCmd struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+// ActionResult is what the app answered when the agent called one of its actions.
+type ActionResult struct {
+	Output  any  `json:"output,omitempty"`
+	IsError bool `json:"isError,omitempty"`
 }
 
 // CanonicalEvent is emitted by workers and persisted/streamed by the Control Plane.

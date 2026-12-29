@@ -25,7 +25,7 @@ export default defineConfig({
         { label: "Reach your users", items: ["guides/embed", "guides/channels", "guides/background-runs"] },
         { label: "Manage your organization", items: ["guides/single-sign-on"] },
         { label: "Run it yourself", items: ["self-hosting", "vertex-ai", "architecture"] },
-        { label: "Reference", items: ["reference/agent-spec", "reference/events", "reference/cli", "reference/react", "reference/python", ...openAPISidebarGroups] },
+        { label: "Reference", items: ["reference/agent-spec", "reference/events", "reference/cli", "reference/javascript", "reference/react", "reference/python", ...openAPISidebarGroups] },
       ],
     }),
   ],

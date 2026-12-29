@@ -174,7 +174,7 @@ func (s *Server) allowEndUserRun(w http.ResponseWriter, tenant, endUser string) 
 	}
 	secs := retryAfterSeconds(wait)
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
-	writeErr(w, http.StatusTooManyRequests, "run limit reached for this user; retry in "+strconv.Itoa(secs)+"s")
+	writeErrCode(w, http.StatusTooManyRequests, codeRunLimit, "run limit reached for this user; retry in "+strconv.Itoa(secs)+"s")
 	return false
 }
 

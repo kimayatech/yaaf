@@ -91,6 +91,9 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     headers: {
       Authorization: `Bearer ${cmd.sessionToken}`,
     },
+    // A call can wait for a person's approval or for the app. The SDK gives up after 60
+    // seconds by default; the run's own time limit must end the wait instead.
+    timeout: ((cmd.agent.policies?.budgets?.sandboxTimeoutSec || 3600) + 60) * 1000,
   };
 
   const systemPrompt = buildSystemPrompt({ ...cmd, handoff: session.handoff });

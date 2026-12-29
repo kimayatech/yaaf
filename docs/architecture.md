@@ -173,6 +173,7 @@ sequenceDiagram
 | `workers/` | One worker per harness, plus the shared TypeScript worker SDK |
 | `control-plane/` | API server, registry, vault, channels, fleet and governance |
 | `studio/` | Web console |
+| `clients/js/` | `@yaaf-ai/client`, the JavaScript SDK that the React components are built on |
 | `ui-kit/` | `@yaaf-ai/react` and the chat widget |
 | `cli/`, `clients/python/` | `yaaf` CLI and Python client |
 | `deploy/`, `examples/`, `e2e/` | Images and Helm chart, sample apps, end-to-end tests |

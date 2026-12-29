@@ -1,0 +1,53 @@
+{
+  "name": "@yaaf-ai/client",
+  "version": "0.2.0-alpha.2",
+  "description": "Put a yaaf agent in any JavaScript app: sessions, streaming, approvals and in-app actions, without UI or dependencies.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kimayatech/yaaf.git",
+    "directory": "clients/js"
+  },
+  "keywords": [
+    "agents",
+    "ai",
+    "chat",
+    "headless",
+    "sdk",
+    "llm",
+    "claude",
+    "openai",
+    "gemini"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
+  },
+  "files": [
+    "dist",
+    "fixtures",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "size": "node scripts/size.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

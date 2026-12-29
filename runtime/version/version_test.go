@@ -20,6 +20,9 @@ func TestReleaseVersionIsConsistent(t *testing.T) {
 	}
 	for path, want := range map[string]string{
 		"ui-kit/package.json":                    `"version": "` + Version + `"`,
+		"clients/js/package.json":                `"version": "` + Version + `"`,
+		"examples/embed-javascript/package.json": `"@yaaf-ai/client": "` + Version + `"`,
+		"examples/embed-vue/package.json":        `"@yaaf-ai/client": "` + Version + `"`,
 		"studio/package.json":                    `"@yaaf-ai/react": "` + Version + `"`,
 		"examples/embed-quickstart/package.json": `"@yaaf-ai/react": "` + Version + `"`,
 		"clients/python/pyproject.toml":          `version = "` + Version + `"`,

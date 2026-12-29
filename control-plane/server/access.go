@@ -154,12 +154,12 @@ func (s *Server) authorizeThread(w http.ResponseWriter, r *http.Request, threadI
 	if tok := endUserToken(r, allowQueryToken); tok != "" {
 		claims, ok := s.VerifyEndUserJWT(tok)
 		if !ok {
-			writeErr(w, http.StatusUnauthorized, "invalid or expired end-user JWT")
+			writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 			return store.ThreadRecord{}, threadAccess{}, false
 		}
 		tr, found := s.Store.GetThread(threadID)
 		if !found || tr.EndUserID != claims.Sub || !claimsAllowAgent(claims, tr.AgentID) {
-			writeErr(w, http.StatusNotFound, "thread not found")
+			writeErrCode(w, http.StatusNotFound, codeNotFound, "thread not found")
 			return store.ThreadRecord{}, threadAccess{}, false
 		}
 		return tr, threadAccess{EndUser: claims.Sub, Env: claims.environment()}, true
@@ -170,14 +170,14 @@ func (s *Server) authorizeThread(w http.ResponseWriter, r *http.Request, threadI
 	}
 	tr, found := s.Store.GetThread(threadID)
 	if !found {
-		writeErr(w, http.StatusNotFound, "thread not found")
+		writeErrCode(w, http.StatusNotFound, codeNotFound, "thread not found")
 		return store.ThreadRecord{}, threadAccess{}, false
 	}
 	if rec, ok := s.Store.GetAgent(tr.AgentID); ok && !s.canSeeTenant(p, agentTenant(rec)) {
-		writeErr(w, http.StatusNotFound, "thread not found")
+		writeErrCode(w, http.StatusNotFound, codeNotFound, "thread not found")
 		return store.ThreadRecord{}, threadAccess{}, false
 	} else if !ok && !s.isOperator(p) {
-		writeErr(w, http.StatusNotFound, "thread not found")
+		writeErrCode(w, http.StatusNotFound, codeNotFound, "thread not found")
 		return store.ThreadRecord{}, threadAccess{}, false
 	}
 	return tr, threadAccess{Principal: p}, true
@@ -193,7 +193,7 @@ func (s *Server) authorizeRun(w http.ResponseWriter, r *http.Request, runID stri
 				return RunRecord{}, false
 			}
 		}
-		writeErr(w, http.StatusNotFound, "run not found")
+		writeErrCode(w, http.StatusNotFound, codeNotFound, "run not found")
 		return RunRecord{}, false
 	}
 	if _, _, ok := s.authorizeThread(w, r, rec.ThreadID, minRole, false); !ok {
