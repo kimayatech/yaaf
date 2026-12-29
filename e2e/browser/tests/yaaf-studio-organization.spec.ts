@@ -19,6 +19,9 @@ async function asCustomer(page: Page, organization: Record<string, unknown>, acc
   return org;
 }
 
+// Studio may still be loading when a test ends, and its answers come from handlers above.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
+
 test("a new organization is named once, on the page the person asked for", async ({ page }) => {
   const org = await asCustomer(page, { name: "Alice Smith", namePending: true });
   await page.goto("/settings");

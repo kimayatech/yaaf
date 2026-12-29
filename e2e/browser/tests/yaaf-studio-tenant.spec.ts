@@ -1,20 +1,24 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /** Shows Studio as an admin of a customer workspace sees it. The server itself runs in local mode. */
-async function asCustomer(page: Page, extra: () => Record<string, unknown> = () => ({})) {
+async function asCustomer(page: Page, extra: (workspace?: string) => Record<string, unknown> = () => ({})) {
   await page.route(
     (u) => u.pathname === "/v1/me",
     async (route) => {
       const res = await route.fetch();
       const me = await res.json();
-      await route.fulfill({ json: { ...me, authMethod: "session", email: "bob@beta.test", isOperator: false, isOrgAdmin: false, ...extra() } });
+      await route.fulfill({ json: { ...me, authMethod: "session", email: "bob@beta.test", isOperator: false, isOrgAdmin: false, ...extra(route.request().headers()["x-yaaf-workspace"]) } });
     },
   );
 }
 
+// Studio may still be loading when a test ends, and its answers come from handlers above.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
+
 test("an invitation shows who sent it and can be accepted", async ({ page }) => {
   let pending = true;
-  await asCustomer(page, () => ({
+  await asCustomer(page, (workspace) => ({
+    ...(workspace === "ws_1" ? { workspace: { id: "ws_1", name: "Alpha" } } : {}),
     invitations: pending
       ? [{ id: "mem_1", workspaceId: "ws_1", workspaceName: "Alpha", orgName: "Alice", role: "developer", invitedBy: "alice@alpha.test", createdAt: new Date().toISOString() }]
       : [],
@@ -31,6 +35,9 @@ test("an invitation shows who sent it and can be accepted", async ({ page }) => 
   await expect(banner).toContainText("alice@alpha.test invited you to the workspace Alpha (Alice) as Developer.");
   await banner.getByRole("button", { name: "Accept" }).click();
   await expect(banner).toHaveCount(0);
+  // Studio moves to the workspace they joined.
+  await expect(page.getByTestId("workspace-switcher")).toContainText("Alpha");
+  await expect(page.getByTestId("toast").getByText("Joined Alpha")).toBeVisible();
   expect(answers).toEqual(["POST /v1/invitations/mem_1/accept"]);
 });
 
