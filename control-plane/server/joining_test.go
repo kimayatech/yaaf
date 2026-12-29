@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -104,6 +105,75 @@ func TestInvitedPeopleCanStartTheirOwn(t *testing.T) {
 	// Nobody else is asked.
 	if to, cookies := firstSignIn(e, "carol@acme.test"); to != "/agents" || cookies[enterprise.SessionCookieName] == "" {
 		t.Errorf("carol went to %q", to)
+	}
+}
+
+func TestAChoiceHoldsWhenSignupCloses(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	alice, mallory := e.signIn("alice@acme.test"), e.signIn("mallory@evil.test")
+	mallory.must(201, "POST", "/v1/members", map[string]any{"email": "bob@acme.test", "role": "admin"}, "")
+	id := alice.must(201, "POST", "/v1/members", map[string]any{"email": "bob@acme.test", "role": "developer"}, "")["id"].(string)
+	_, cookies := firstSignIn(e, "bob@acme.test")
+	cfg := e.srv.Governance.SSO()
+	cfg.OpenSignup = false
+	if _, err := e.srv.Governance.UpdateSSO(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, session := e.joining("POST", cookies[joinCookie], map[string]any{}); code != 409 || session != "" {
+		t.Errorf("an organization of his own: %d", code)
+	}
+	code, _, session := e.joining("POST", cookies[joinCookie], map[string]any{"invitationId": id})
+	if code != 200 {
+		t.Fatal(code)
+	}
+	bob := person{e: e, cookie: enterprise.SessionCookieName + "=" + session}
+	if me := bob.must(200, "GET", "/v1/me", nil, ""); me["orgId"] != alice.org() {
+		t.Errorf("bob is in %v", me["orgId"])
+	}
+}
+
+func TestJoiningAfterAnAccountWasMadeElsewhere(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	alice := e.signIn("alice@acme.test")
+	id := alice.must(201, "POST", "/v1/members", map[string]any{"email": "bob@acme.test", "role": "developer"}, "")["id"].(string)
+	_, one := firstSignIn(e, "bob@acme.test")
+	_, two := firstSignIn(e, "bob@acme.test")
+	if code, _, _ := e.joining("POST", one[joinCookie], map[string]any{}); code != 200 {
+		t.Fatal(code)
+	}
+	if code, _, _ := e.joining("POST", two[joinCookie], map[string]any{"invitationId": id}); code != 200 {
+		t.Fatal(code)
+	}
+	for _, m := range e.srv.Governance.InvitationsFor("bob@acme.test") {
+		t.Errorf("still waiting: %v", m)
+	}
+}
+
+func TestInvitationsAreAnnouncedWithinLimits(t *testing.T) {
+	var a announced
+	now := time.Now()
+	if !a.allow("o", "a@x.test", now) || a.allow("o", "a@x.test", now) || !a.allow("p", "a@x.test", now) {
+		t.Error("each person once for each organization")
+	}
+	n := 1
+	for i := range 2 * maxAnnounced {
+		if a.allow("o", fmt.Sprintf("%d@x.test", i), now) {
+			n++
+		}
+	}
+	if n != maxAnnounced {
+		t.Errorf("%d announced", n)
+	}
+	if !a.allow("o", "a@x.test", now.Add(announceEvery)) {
+		t.Error("not announced a day later")
+	}
+}
+
+func TestInvitationsNeedAnAddress(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	alice := e.signIn("alice@acme.test")
+	for _, bad := range []string{"a@x.test, b@y.test", "call me <v@x.test>", "a@x.test\r\nBcc: b@y.test", "a b@x.test", "@x.test"} {
+		alice.must(400, "POST", "/v1/members", map[string]any{"email": bad, "role": "viewer"}, "")
 	}
 }
 

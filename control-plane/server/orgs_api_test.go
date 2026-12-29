@@ -377,7 +377,7 @@ func TestNamingAnOrganization(t *testing.T) {
 	if org := mine(a, ""); org["name"] != "a" || org["namePending"] != true {
 		t.Errorf("after signup: %v", org)
 	}
-	for _, name := range []string{"", "  ", "a\nb", strings.Repeat("é", 81)} {
+	for _, name := range []string{"", "  ", "a\nb", "\u200b", "\u202eelgooG", "a\u2028b", "\u200d", strings.Repeat("é", 81)} {
 		a.must(400, "PATCH", path, map[string]any{"name": name}, "")
 	}
 	b.must(403, "PATCH", path, map[string]any{"name": "Mine"}, "")
@@ -411,7 +411,7 @@ func TestAccountStatus(t *testing.T) {
 	e := signupEnv(t, enterprise.SSOConfig{})
 	a, b := e.signIn("a@one.test"), e.signIn("b@two.test")
 	path := "/v1/organizations/" + a.org() + "/account"
-	a.must(403, "PUT", path, map[string]any{"status": "Gold"}, "")
+	a.must(403, "PUT", path, map[string]any{"status": "Active"}, "")
 	put := func(want int, body map[string]any) {
 		t.Helper()
 		if resp, out := e.do("PUT", path, "root", body); resp.StatusCode != want {

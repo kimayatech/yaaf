@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 )
@@ -93,12 +95,22 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	// They may have got an account in another browser since; then this is a normal answer.
+	if id := body.InvitationID; id != "" && res.Member.ID != id {
+		p := res.Session.Principal
+		p.Email = res.Member.Email
+		if _, err := s.Governance.AcceptInvitation(p, id); err != nil {
+			s.Governance.EndSession(res.Session.ID)
+			writeErr(w, http.StatusNotFound, "this invitation was withdrawn")
+			return
+		}
+	}
 	if err := s.Governance.DropJoining(token); err != nil {
 		log.Printf("sign-in: %v", err) // it expires by itself
 	}
 	if body.InvitationID != "" {
-		s.Governance.RecordAudit(res.Session.Principal, "member.invitation_accepted", res.Member.ID,
-			map[string]any{"email": res.Member.Email, "role": res.Member.Role})
+		s.Governance.RecordAudit(res.Session.Principal, "member.invitation_accepted", body.InvitationID,
+			map[string]any{"email": res.Member.Email})
 	}
 	s.announceSignup(res)
 	s.setJoinCookie(w, r, "", -1)
@@ -106,12 +118,57 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"returnTo": j.ReturnTo})
 }
 
+const (
+	announceEvery = 24 * time.Hour
+	// maxAnnounced is how many invitations of one organization are announced in that time.
+	maxAnnounced = 50
+)
+
+// announced remembers which invitations were announced lately, by organization and email.
+type announced struct {
+	mu  sync.Mutex
+	org map[string]map[string]time.Time
+}
+
+// allow reports whether to announce an invitation, and counts it. Removing and inviting
+// someone again doesn't announce them again.
+func (a *announced) allow(org, email string, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.org == nil {
+		a.org = map[string]map[string]time.Time{}
+	}
+	for id, sent := range a.org {
+		for to, at := range sent {
+			if now.Sub(at) >= announceEvery {
+				delete(sent, to)
+			}
+		}
+		if len(sent) == 0 {
+			delete(a.org, id)
+		}
+	}
+	sent := a.org[org]
+	if _, again := sent[email]; again || len(sent) >= maxAnnounced {
+		return false
+	}
+	if sent == nil {
+		sent = map[string]time.Time{}
+		a.org[org] = sent
+	}
+	sent[email] = now
+	return true
+}
+
 // announceInvitation tells the operator, who can write to the person: yaaf sends no email.
 func (s *Server) announceInvitation(p enterprise.Principal, m enterprise.Member) {
 	ws := s.workspaceRecord(m.TenantID)
+	if !s.announced.allow(ws.OrgID, m.Email, time.Now()) {
+		return
+	}
 	org, _ := s.Governance.OrganizationByID(ws.OrgID)
 	s.emitWebhook(enterprise.WebhookMemberInvited, defaultTenant, map[string]any{
-		"memberId": m.ID, "email": m.Email, "role": m.Role, "invitedBy": p.Subject,
+		"memberId": m.ID, "email": m.Email, "role": m.Role, "invitedBy": p.Email,
 		"workspaceId": ws.ID, "workspaceName": ws.Name, "orgId": ws.OrgID, "orgName": org.Name,
 	})
 }

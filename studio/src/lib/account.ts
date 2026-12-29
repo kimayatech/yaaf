@@ -1,7 +1,7 @@
 import type { AccountStatus } from "@yaaf-ai/react";
 import { client } from "../api/client";
 
-/** Pages of the account page that a link may ask for, such as /account?next=invoices. */
+/** Pages of the account page that a link may ask for, such as /account?next=settings. */
 export const NEXT_PATTERN = /^[a-z0-9-]{1,40}$/;
 
 /** Leaves Studio for the operator's account page. */

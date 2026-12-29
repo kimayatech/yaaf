@@ -69,6 +69,7 @@ type Server struct {
 	Channels   *channels.Gateway
 	Fleet      *fleet.Manager
 	Governance *enterprise.Governance
+	announced  announced
 	Jobs       *jobs.Queue
 	Scheduler  *jobs.Scheduler
 	JWTSecret  []byte

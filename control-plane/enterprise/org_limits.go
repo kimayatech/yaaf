@@ -156,11 +156,19 @@ func (g *Governance) SetOrganizationAccount(orgID string, a AccountStatus) (Orga
 	})
 }
 
+// hidden reports characters that show nothing or reorder the text around them. Some
+// scripts and emoji need the two joiners.
+func hidden(r rune) bool {
+	return r != '\u200c' && r != '\u200d' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp))
+}
+
+func visible(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }
+
 func checkLabel(field, v string, most int) error {
 	if utf8.RuneCountInString(v) > most {
 		return fmt.Errorf("%w: %s can have at most %d characters", ErrInvalidLabel, field, most)
 	}
-	if !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl) {
+	if !utf8.ValidString(v) || strings.ContainsFunc(v, hidden) || (v != "" && !strings.ContainsFunc(v, visible)) {
 		return fmt.Errorf("%w: %s has characters that can't be shown", ErrInvalidLabel, field)
 	}
 	return nil

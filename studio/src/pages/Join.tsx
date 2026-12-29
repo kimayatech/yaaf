@@ -44,7 +44,7 @@ export const JoinPage: React.FC = () => {
       <Frame>
         <h1 className="text-lg font-semibold text-fg">{isNotFound(q.error) ? "Sign in again" : "Couldn't load your invitations"}</h1>
         <p className="mb-5 mt-1 text-[13px] text-fg-secondary">
-          {isNotFound(q.error) ? "You had 15 minutes to choose, and they're over. Your invitations are still there." : friendlyMessage(q.error)}
+          {isNotFound(q.error) ? "This page works for 15 minutes after you sign in. Invitations you haven't answered are still open." : friendlyMessage(q.error)}
         </p>
         <Button asChild variant="primary">
           <Link to="/signin">Go to sign-in</Link>

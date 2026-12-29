@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/mail"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // SessionCookieName is the HttpOnly cookie that carries a Studio SSO session.
@@ -902,7 +904,7 @@ func (g *Governance) InviteMemberForTenant(tenantID, email, name string, role Ro
 // workspaces can always be added to another.
 func (g *Governance) InviteMemberWithLimit(tenantID, email, name string, role Role, invitedBy string, maxPerOrg int) (Member, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if !strings.Contains(email, "@") {
+	if a, err := mail.ParseAddress(email); err != nil || a.Address != email || strings.ContainsFunc(email, unicode.IsControl) {
 		return Member{}, fmt.Errorf("a valid email is required")
 	}
 	if role == "" {
@@ -1193,7 +1195,8 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 			}
 		}
 		var chosen *Member
-		if !allowedDomain && g.sso.OpenSignup && !g.sso.AllowUnverifiedEmail {
+		// A choice someone made holds even if open signup was turned off meanwhile.
+		if id.Join != "" || (!allowedDomain && g.sso.OpenSignup && !g.sso.AllowUnverifiedEmail) {
 			var err error
 			if chosen, err = chosenInvitation(memberships, id.Join); err != nil {
 				return SignInResult{}, err
@@ -1356,7 +1359,7 @@ func (g *Governance) SignInSSOIdentityWithMeta(id SSOIdentity) (SignInResult, er
 				m = cand
 				g.members[m.ID] = m
 				signedUp = true
-			case len(memberships) > 0 && memberships[0].Status == "invited":
+			case id.Join == "" && len(memberships) > 0 && memberships[0].Status == "invited":
 				// Without open signup, an invitation is the only way in: take the oldest.
 				m = memberships[0]
 			default:

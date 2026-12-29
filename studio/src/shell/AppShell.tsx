@@ -69,7 +69,8 @@ export const AppShell: React.FC = () => {
     );
   }
 
-  if (me.data.isOrgAdmin && me.data.organization?.namePending) {
+  // Operators can open customers' workspaces, but the name is the customer's to choose.
+  if (me.data.isOrgAdmin && !me.data.isOperator && me.data.organization?.namePending) {
     return (
       <MeProvider me={me.data}>
         <NameOrganization />

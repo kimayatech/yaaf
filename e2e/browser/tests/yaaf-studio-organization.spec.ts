@@ -1,14 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /** Shows Studio to a customer organization's admin. Returns what the organization's record holds. */
-async function asCustomer(page: Page, organization: Record<string, unknown>, accountPage = "") {
+async function asCustomer(page: Page, organization: Record<string, unknown>, accountPage = "", isOperator = false) {
   const org: Record<string, unknown> = organization;
   await page.route(
     (u) => u.pathname === "/v1/me",
     async (route) => {
       const me = await (await route.fetch()).json();
       await route.fulfill({
-        json: { ...me, authMethod: "session", email: "alice@acme.test", orgId: "org_acme", isOperator: false, isOrgAdmin: true, accountPage, organization: org },
+        json: { ...me, authMethod: "session", email: "alice@acme.test", orgId: "org_acme", isOperator, isOrgAdmin: true, accountPage, organization: org },
       });
     },
   );
@@ -25,6 +25,7 @@ test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 test("a new organization is named once, on the page the person asked for", async ({ page }) => {
   const org = await asCustomer(page, { name: "Alice Smith", namePending: true });
   await page.goto("/settings");
+  await expect(page.getByTestId("org-name-sign-out")).toBeVisible();
   await expect(page.getByTestId("org-name-input")).toHaveValue("Acme");
   await page.getByTestId("org-name-input").fill("Acme Robotics");
   await page.getByTestId("org-name-save").click();
@@ -41,6 +42,12 @@ test("a new organization is named once, on the page the person asked for", async
   await page.goto("/");
   await expect(page.getByTestId("nav-home")).toBeVisible();
   await expect(page.getByTestId("setup-step-org")).toHaveCount(0);
+});
+
+test("operators aren't asked to name a customer's organization", async ({ page }) => {
+  await asCustomer(page, { name: "Alice Smith", namePending: true }, "", true);
+  await page.goto("/");
+  await expect(page.getByTestId("workspace-switcher")).toContainText("Alice Smith");
 });
 
 test("the account page opens from the sidebar, a link and a limit", async ({ page }) => {
@@ -60,9 +67,9 @@ test("the account page opens from the sidebar, a link and a limit", async ({ pag
   await page.getByTestId("nav-account").click();
   await expect(page.getByRole("heading", { name: "Operator page" })).toBeVisible();
 
-  await page.goto("/account?next=invoices");
+  await page.goto("/account?next=settings");
   await expect(page.getByRole("heading", { name: "Operator page" })).toBeVisible();
-  expect(posted).toEqual(["token=tok", "token=tok&next=invoices"]);
+  expect(posted).toEqual(["token=tok", "token=tok&next=settings"]);
   // Back leads to Studio, which must not send the person straight out again.
   await page.goBack();
   await expect(page.getByTestId("nav-home")).toBeVisible();
@@ -81,7 +88,7 @@ test("the account page opens from the sidebar, a link and a limit", async ({ pag
 });
 
 test("/account explains itself to people without an account page", async ({ page }) => {
-  await page.goto("/account?next=invoices");
+  await page.goto("/account?next=settings");
   await expect(page.getByText("There's no account page for you here")).toBeVisible();
 });
 

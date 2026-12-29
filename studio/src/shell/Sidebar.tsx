@@ -21,7 +21,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { client, selectWorkspace } from "../api/client";
 import { useCreateWorkspace, useHealth, useMe, useWorkspaces } from "../api/hooks";
 import { accountStatusText, openAccountPage } from "../lib/account";
-import { forgetUser } from "../lib/analytics";
 import { friendlyMessage } from "../lib/errors";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../lib/format";
 import { ROLE_LABEL, useCan, useCurrentUser, useIsOperator } from "../auth";
@@ -49,6 +48,7 @@ import {
   useToast,
 } from "../ui";
 import { NAV } from "./nav";
+import { useSignOut } from "./useSignOut";
 import { useSwitchWorkspace } from "./useSwitchWorkspace";
 
 export interface SidebarProps {
@@ -503,23 +503,12 @@ const AccountNavItem: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
 const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = ({ collapsed, onOpenShortcuts }) => {
   const me = useCurrentUser();
   const { preference, setPreference, theme } = useTheme();
-  const qc = useQueryClient();
-  const toast = useToast();
   const display = me.name || me.email || me.principal.subject;
   const method =
     me.authMethod === "session" ? "Signed in with SSO" : me.authMethod === "api-key" ? "API key" : "Local development mode";
 
   const openAccount = useOpenAccount();
-  const signOut = async () => {
-    try {
-      await client.logout();
-      await forgetUser();
-      qc.clear();
-      window.location.assign("/signin");
-    } catch (e) {
-      toast({ title: "Couldn't sign out", description: friendlyMessage(e), tone: "danger" });
-    }
-  };
+  const signOut = useSignOut();
 
   return (
     <DropdownMenu>

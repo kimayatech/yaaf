@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { qk, useRenameOrganization } from "../api/hooks";
 import { useCurrentUser } from "../auth";
 import { friendlyMessage } from "../lib/errors";
+import { useSignOut } from "./useSignOut";
 import { Button, Field, Input } from "../ui";
 
 export const MAX_ORG_NAME = 80;
@@ -26,6 +27,7 @@ export const NameOrganization: React.FC = () => {
   const [name, setName] = useState(() => suggestedName(me.email, me.organization?.name ?? ""));
   const rename = useRenameOrganization();
   const qc = useQueryClient();
+  const signOut = useSignOut();
   return (
     <main className="flex h-full items-center justify-center overflow-y-auto bg-canvas px-4 py-12">
       <form
@@ -46,6 +48,12 @@ export const NameOrganization: React.FC = () => {
         <Button type="submit" variant="primary" className="mt-5 w-full" disabled={!name.trim()} loading={rename.isPending} data-testid="org-name-save">
           Continue
         </Button>
+        <p className="mt-4 break-words text-center text-xs text-fg-muted">
+          You're signed in as {me.email}.{" "}
+          <button type="button" className="cursor-pointer text-accent-text underline underline-offset-2" onClick={() => void signOut()} data-testid="org-name-sign-out">
+            Sign out
+          </button>
+        </p>
       </form>
     </main>
   );

@@ -49,7 +49,11 @@ type person struct {
 // even if they have invitations; joining_test.go covers the choice.
 func (e *testEnv) signIn(email string) person {
 	e.t.Helper()
-	r, err := e.srv.Governance.SignInSSOIdentityWithMeta(enterprise.SSOIdentity{Issuer: "https://idp", Subject: "s-" + email, Email: email, Join: enterprise.JoinNone})
+	id := enterprise.SSOIdentity{Issuer: "https://idp", Subject: "s-" + email, Email: email}
+	if e.srv.Governance.SSO().OpenSignup {
+		id.Join = enterprise.JoinNone // without open signup, nobody is asked
+	}
+	r, err := e.srv.Governance.SignInSSOIdentityWithMeta(id)
 	if err != nil {
 		e.t.Fatalf("sign in %s: %v", email, err)
 	}
