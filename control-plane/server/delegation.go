@@ -49,8 +49,8 @@ func (s *Server) delegateSpec(req mcpproxy.DelegationRequest, target store.Agent
 	return target.ActiveSpec(), run.Environment, nil
 }
 
-// prodWarnings says which of the agents that sp may call have no prod version. In prod,
-// calls to those fail.
+// prodWarnings says which of the agents that sp may call are archived or have no prod version.
+// In prod, calls to those fail.
 func (s *Server) prodWarnings(sp spec.AgentSpec) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -61,7 +61,9 @@ func (s *Server) prodWarnings(sp spec.AgentSpec) []string {
 			continue
 		}
 		seen[id] = true
-		if _, published := rec.SpecFor("prod"); !published {
+		if rec.Archived {
+			out = append(out, fmt.Sprintf("%s (%s) is archived, so this agent can't call it. Restore it, or remove it from this agent.", rec.ActiveSpec().Metadata.Name, rec.ID))
+		} else if _, published := rec.SpecFor("prod"); !published {
 			out = append(out, fmt.Sprintf("%s (%s) has no version in prod, so this agent can't call it there. Promote a version of it to prod too.", rec.ActiveSpec().Metadata.Name, rec.ID))
 		}
 	}

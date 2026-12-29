@@ -228,6 +228,8 @@ export interface RunRecord {
   threadId: string;
   agentId: string;
   version?: number;
+  /** The environment the run was started in, if the caller named one. */
+  environment?: "dev" | "prod";
   endUserId?: string;
   harness: string;
   model: string;
@@ -1154,8 +1156,9 @@ export class YaafClient {
     return this.json<AgentRecord>(`/v1/agents/${encodeURIComponent(id)}${q}`, "PUT", spec);
   }
 
-  async promoteAgent(id: string, environment: string, version: number, note = ""): Promise<AgentRecord> {
-    return this.json<AgentRecord>(`/v1/agents/${encodeURIComponent(id)}/promote`, "POST", { environment, version, note });
+  /** Points an environment at a version. `warnings` names agents that this one can't call in prod. */
+  async promoteAgent(id: string, environment: string, version: number, note = ""): Promise<AgentRecord & { warnings?: string[] }> {
+    return this.json<AgentRecord & { warnings?: string[] }>(`/v1/agents/${encodeURIComponent(id)}/promote`, "POST", { environment, version, note });
   }
 
   async setAgentArchived(id: string, archived: boolean): Promise<AgentRecord> {

@@ -29,19 +29,19 @@ test("Antigravity SDK harness, multi-agent delegation, and schedules UI work end
     expect(latest.tools?.builtIn?.delegateAgents).toContain(helper.id);
 
     // The helper was never promoted, so Studio says that this agent can't call it in prod.
-    const notice = page.getByTestId("unpublished-helpers");
+    const notice = page.getByTestId("unavailable-helpers");
     await expect(page.getByTestId(`delegate-agent-toggle-${helper.id}`)).toContainText("not in prod");
     await page.goto(`/agents/${parent.id}/deploy`);
     await expect(page.getByTestId("env-card-prod")).toBeVisible();
     await expect(notice).toHaveCount(0); // nothing is in prod yet
     await page.getByTestId("promote-prod-btn").click();
-    await expect(page.getByTestId("promote-dialog").getByTestId("unpublished-helpers")).toContainText(`${helper.versions["1"].metadata.name} isn't in prod`);
+    await expect(page.getByTestId("promote-dialog").getByTestId("unavailable-helpers")).toContainText(`${helper.versions["1"].metadata.name} isn't in prod`);
     await page.getByTestId("promote-note").fill("Ship it anyway");
     await page.getByTestId("promote-confirm-input").fill("prod");
     await page.getByTestId("promote-confirm").click();
-    await expect(page.getByTestId("env-card-prod").getByTestId("unpublished-helpers")).toBeVisible();
+    await expect(page.getByTestId("env-card-prod").getByTestId("unavailable-helpers")).toBeVisible();
     await page.goto("/environments");
-    await expect(page.getByTestId(`helpers-missing-${parent.id}`)).toHaveText("1 helper not in prod");
+    await expect(page.getByTestId(`helpers-missing-${parent.id}`)).toHaveText("1 helper unavailable");
     const promoted = await request.post(`/v1/agents/${helper.id}/promote`, { data: { environment: "prod", version: 1 } });
     expect(promoted.ok()).toBeTruthy();
     await page.reload();

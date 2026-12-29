@@ -154,7 +154,19 @@ paths:
                 version: { type: integer, minimum: 1 }
                 note: { type: string }
       responses:
-        "200": { description: Promoted, content: { application/json: { schema: { $ref: "#/components/schemas/AgentRecord" } } } }
+        "200":
+          description: Promoted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/AgentRecord" }
+                  - type: object
+                    properties:
+                      warnings:
+                        type: array
+                        items: { type: string }
+                        description: Agents that this one can't call in prod. Only when promoting to prod.
         "400": { $ref: "#/components/responses/Error" }
   /v1/agents/{agentId}/archive:
     parameters: [{ $ref: "#/components/parameters/agentId" }]
@@ -1149,6 +1161,7 @@ components:
         agentId: { type: string }
         tenantId: { type: string }
         version: { type: integer }
+        environment: { type: string, enum: [dev, prod], description: The environment the run was started in. Left out when the caller named none. }
         endUserId: { type: string }
         harness: { type: string }
         model: { type: string }

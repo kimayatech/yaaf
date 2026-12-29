@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
@@ -48,6 +49,17 @@ func TestDelegationChainLimits(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "itself") {
 		t.Fatalf("want self-delegation error, got %v", err)
+	}
+}
+
+func within(t *testing.T, c <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-c:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing was delegated")
+		return nil
 	}
 }
 
@@ -134,7 +146,7 @@ func TestUnpublishedHelpersStayOutOfProd(t *testing.T) {
 		if got := d.nextStart(t); got != parent.Metadata.ID {
 			t.Fatalf("%s: started %s first", name, got)
 		}
-		err := <-delegated
+		err := within(t, delegated)
 		if refused {
 			if err == nil || !strings.Contains(err.Error(), "no version in prod") {
 				t.Errorf("%s: %v, want a refusal", name, err)
@@ -197,7 +209,7 @@ func TestDelegatedRunsStayInProd(t *testing.T) {
 	if _, err := e.srv.StartThreadRun(tr.ID, "hi"); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-nested; err == nil || !strings.Contains(err.Error(), "no version in prod") {
+	if err := within(t, nested); err == nil || !strings.Contains(err.Error(), "no version in prod") {
 		t.Errorf("the helper's helper: %v, want a refusal", err)
 	}
 }
@@ -227,6 +239,10 @@ func TestPromoteWarnsAboutUnpublishedHelpers(t *testing.T) {
 	got := toJSON(promote(parent, "prod"))
 	if !strings.Contains(got, "draft-helper ("+draft+")") || strings.Contains(got, "live-helper") || strings.Contains(got, "not-yours") || strings.Contains(got, "agt_missing") {
 		t.Errorf("prod: %s", got)
+	}
+	pat.must(200, "POST", "/v1/agents/"+live+"/archive", map[string]any{"archived": true}, "")
+	if got := toJSON(promote(parent, "prod")); !strings.Contains(got, "live-helper ("+live+") is archived") {
+		t.Errorf("archived helper: %s", got)
 	}
 	chat := e.mcpWith(first(pat.connect(pat.home, "read", "build", "publish")))
 	if got := toJSON(mustTool(t, chat, "publish_agent", map[string]any{"agentId": parent, "version": 1})["warnings"]); !strings.Contains(got, "draft-helper") {
