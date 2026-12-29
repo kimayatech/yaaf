@@ -130,7 +130,7 @@ func (e *testEnv) launch(sp spec.AgentSpec) *RunRecord {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return e.srv.launchRun(tr.ID, sp, "hello", "")
+	return e.srv.launchRun(tr.ID, sp, "", "hello", "")
 }
 
 func (e *testEnv) waitStatus(runID, want string) RunRecord {

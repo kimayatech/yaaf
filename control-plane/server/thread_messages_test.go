@@ -57,7 +57,7 @@ func TestUnreadableThreadMessages(t *testing.T) {
 			t.Errorf("GET %s: %d", path, res.StatusCode)
 		}
 	}
-	run := e.srv.launchRun(threadID, rec.ActiveSpec(), "Still there?", "")
+	run := e.srv.launchRun(threadID, rec.ActiveSpec(), "", "Still there?", "")
 	if got := ended(t, e, run); got.Status != "failed" || !strings.Contains(got.Error, "earlier messages") {
 		t.Errorf("run: %s %q", got.Status, got.Error)
 	}
@@ -86,7 +86,7 @@ func TestClusterEventsStayInTheirThread(t *testing.T) {
 			t.Fatal(err)
 		}
 		turn := func(prompt, runError string, events ...protocol.CanonicalEvent) RunRecord {
-			run := e.srv.launchRun(tr.ID, rec.ActiveSpec(), prompt, "")
+			run := e.srv.launchRun(tr.ID, rec.ActiveSpec(), "", prompt, "")
 			select {
 			case <-cmds:
 			case <-time.After(5 * time.Second):
@@ -187,7 +187,7 @@ func ended(t *testing.T, e *testEnv, run *RunRecord) RunRecord {
 
 func say(t *testing.T, e *testEnv, threadID string, sp spec.AgentSpec, prompt string) string {
 	t.Helper()
-	rec := ended(t, e, e.srv.launchRun(threadID, sp, prompt, ""))
+	rec := ended(t, e, e.srv.launchRun(threadID, sp, "", prompt, ""))
 	if rec.Status != "completed" {
 		t.Fatalf("the run %s: %s", rec.Status, rec.Error)
 	}

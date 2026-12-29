@@ -163,10 +163,11 @@ type publishAgentInput struct {
 }
 
 type publishResult struct {
-	AgentID         string `json:"agentId"`
-	ProdVersion     int    `json:"prodVersion"`
-	PreviousVersion int    `json:"previousVersion,omitempty" jsonschema:"what prod ran before; publish it again to go back"`
-	URL             string `json:"url"`
+	AgentID         string   `json:"agentId"`
+	ProdVersion     int      `json:"prodVersion"`
+	PreviousVersion int      `json:"previousVersion,omitempty" jsonschema:"what prod ran before; publish it again to go back"`
+	URL             string   `json:"url"`
+	Warnings        []string `json:"warnings,omitempty" jsonschema:"what won't work in prod yet; tell the person"`
 }
 
 func (s *Server) addMCPBuildTools(srv *mcp.Server) {
@@ -537,11 +538,14 @@ func (s *Server) mcpPublishAgent(ctx context.Context, c mcpCaller, in publishAge
 	if before.Archived {
 		return publishResult{}, errors.New("the agent is archived; restore it in Studio before publishing")
 	}
-	var rec store.AgentRecord
+	var rec struct {
+		store.AgentRecord
+		Warnings []string `json:"warnings"`
+	}
 	if err := s.callAPI(ctx, c, http.MethodPost, "/v1/agents/"+before.ID+"/promote", map[string]any{
 		"environment": "prod", "version": in.Version, "note": in.Note,
 	}, &rec); err != nil {
 		return publishResult{}, err
 	}
-	return publishResult{AgentID: rec.ID, ProdVersion: rec.Environments["prod"], PreviousVersion: before.Environments["prod"], URL: s.studioURL(agentPage(rec.ID, "deploy"))}, nil
+	return publishResult{AgentID: rec.ID, ProdVersion: rec.Environments["prod"], PreviousVersion: before.Environments["prod"], URL: s.studioURL(agentPage(rec.ID, "deploy")), Warnings: rec.Warnings}, nil
 }

@@ -97,4 +97,6 @@ Setting `"bash": true` also allows shell commands. It needs a driver that isolat
 { "tools": { "builtIn": { "delegateAgents": ["agt_billing", "agt_research"] } } }
 ```
 
-Adds `delegate_to_agent`, which hands a task to one of the listed agents in the same workspace and returns its answer. Delegation can go three levels deep. A run of an agent's `prod` version calls the `prod` version of the other agent, or its latest version if none is in `prod`. Other runs call the latest version.
+Adds `delegate_to_agent`, which hands a task to one of the listed agents in the same workspace and returns its answer. Delegation can go three levels deep. Runs in `prod` only call the `prod` version of the other agent. If it has none, the call fails and the agent is told why, so your users never get an answer from a draft. Promote the other agent to `prod` as well as this one. Studio and `yaaf promote` warn you when one is missing.
+
+Runs outside `prod`, such as a test in Studio, call the other agent's latest version. The exception is a test of the same version that `prod` is on, which calls the other agent's `prod` version if it has one.

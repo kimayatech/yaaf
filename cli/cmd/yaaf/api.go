@@ -126,6 +126,7 @@ type agentRecord struct {
 	Environments  map[string]int         `json:"environments"`
 	Versions      map[int]spec.AgentSpec `json:"versions"`
 	Archived      bool                   `json:"archived"`
+	Warnings      []string               `json:"warnings,omitempty"` // only when promoting
 }
 
 type runRecord struct {
@@ -317,6 +318,9 @@ func runPromote(args []string) error {
 		return err
 	}
 	fmt.Printf("%s %s is now v%d\n", rec.ID, *env, *version)
+	for _, w := range rec.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
 	return nil
 }
 

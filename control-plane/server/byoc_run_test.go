@@ -84,7 +84,7 @@ func TestBYOCEmptyRunFailedFailsRunAndLateEventsDropped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := e.srv.launchRun(tr.ID, sp, "hello", "")
+	run := e.srv.launchRun(tr.ID, sp, "", "hello", "")
 	var cmd fleet.DispatchRunCommand
 	select {
 	case cmd = <-cmds:

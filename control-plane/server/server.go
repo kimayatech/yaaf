@@ -38,11 +38,14 @@ import (
 )
 
 type RunRecord struct {
-	ID           string  `json:"id"`
-	ThreadID     string  `json:"threadId"`
-	AgentID      string  `json:"agentId"`
-	TenantID     string  `json:"tenantId,omitempty"`
-	Version      int     `json:"version,omitempty"`
+	ID       string `json:"id"`
+	ThreadID string `json:"threadId"`
+	AgentID  string `json:"agentId"`
+	TenantID string `json:"tenantId,omitempty"`
+	Version  int    `json:"version,omitempty"`
+	// Environment is the one whose deployed version this run was started on, dev or prod.
+	// Empty when the caller named none, which runs the latest version.
+	Environment  string  `json:"environment,omitempty"`
 	EndUserID    string  `json:"endUserId,omitempty"`
 	Harness      string  `json:"harness"`
 	Model        string  `json:"model"`
@@ -780,7 +783,14 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			"fromVersion": fromVersion,
 			"note":        strings.TrimSpace(body.Note),
 		})
-		writeJSON(w, http.StatusOK, rec)
+		out := struct {
+			store.AgentRecord
+			Warnings []string `json:"warnings,omitempty"`
+		}{AgentRecord: rec}
+		if body.Environment == "prod" {
+			out.Warnings = s.prodWarnings(rec.Versions[body.Version])
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 
@@ -875,7 +885,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			}
 			threadID = tr.ID
 		}
-		runRec := s.launchRun(threadID, agentSpec, body.Prompt, body.WebhookURL)
+		runRec := s.launchRun(threadID, agentSpec, body.Environment, body.Prompt, body.WebhookURL)
 		writeJSON(w, http.StatusAccepted, runRec)
 		return
 	}
@@ -1296,7 +1306,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		return
 	}
 	launched = true
-	started := s.launchRunCtx(withChatMessage(context.Background(), msg), threadID, agentSpec, body.Content, "", false)
+	started := s.launchRunCtx(withEnvironment(withChatMessage(context.Background(), msg), env), threadID, agentSpec, body.Content, "", false)
 	run, _ := s.getRun(started.ID) // a copy: the turn is already changing the record
 	accept(run)
 }
@@ -1348,7 +1358,7 @@ func (s *Server) StartThreadRun(threadID, prompt string) (string, error) {
 	if ok, wait := s.endUserRunAllowed(agentTenant(agentRec), tr.EndUserID); !ok {
 		return "", fmt.Errorf("%w: retry in %ds", channels.ErrRateLimited, retryAfterSeconds(wait))
 	}
-	rec := s.launchRun(threadID, sp, prompt, "")
+	rec := s.launchRun(threadID, sp, "prod", prompt, "")
 	return rec.ID, nil
 }
 
@@ -1360,8 +1370,9 @@ func runTenant(sp spec.AgentSpec) string {
 	return defaultTenant
 }
 
-func (s *Server) launchRun(threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string) *RunRecord {
-	return s.launchRunCtx(context.Background(), threadID, agentSpec, prompt, webhookURL, false)
+// launchRun starts a run of the version deployed to env, or of any version when env is "".
+func (s *Server) launchRun(threadID string, agentSpec spec.AgentSpec, env, prompt, webhookURL string) *RunRecord {
+	return s.launchRunCtx(withEnvironment(context.Background(), env), threadID, agentSpec, prompt, webhookURL, false)
 }
 
 // newRunRecord is the record of a turn that starts now.
@@ -1402,7 +1413,7 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 		endUser = tr.EndUserID
 	}
 	r := newRunRecord(runID, threadID, endUser, agentSpec, prompt)
-	r.WebhookURL, r.IsEval = webhookURL, isEval
+	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
 	rec := &r
 	s.putRun(rec)
 

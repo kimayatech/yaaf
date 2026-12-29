@@ -6,6 +6,7 @@ import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import { Badge, Button, Card, EmptyState, EnvBadge, Skeleton } from "../ui";
 import { relativeTime } from "../lib/format";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
+import { unpublishedHelpers } from "../components/app/helpers";
 
 export const EnvironmentsPage: React.FC = () => {
   const agents = useAgents();
@@ -41,6 +42,7 @@ export const EnvironmentsPage: React.FC = () => {
                   const prod = a.environments?.prod;
                   const last = a.deployments?.[a.deployments.length - 1];
                   const pending = dev && dev !== prod;
+                  const missing = prod ? unpublishedHelpers(a.versions[String(prod)], list) : [];
                   return (
                     <tr key={a.id}>
                       <td className="px-4 py-2.5 font-medium text-fg">{activeSpecOf(a)?.metadata?.name || a.id}</td>
@@ -59,6 +61,11 @@ export const EnvironmentsPage: React.FC = () => {
                             {prod ? `v${prod}` : "—"}
                           </EnvBadge>
                           {pending && <Badge tone="info">Pending promotion</Badge>}
+                          {missing.length > 0 && (
+                            <Badge tone="warning" title={`Not in prod: ${missing.map((h) => h.name).join(", ")}`} data-testid={`helpers-missing-${a.id}`}>
+                              {missing.length === 1 ? "1 helper not in prod" : `${missing.length} helpers not in prod`}
+                            </Badge>
+                          )}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 text-xs text-fg-muted">

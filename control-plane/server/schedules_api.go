@@ -219,6 +219,7 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	if job.Environment != "" {
 		if sp, exists := rec.SpecFor(job.Environment); exists {
 			agentSpec = sp
+			ctx = withEnvironment(ctx, job.Environment)
 		}
 	}
 	// Jobs share a few workers: one that would only wait for a turn must not hold one.

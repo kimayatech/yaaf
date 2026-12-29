@@ -25,6 +25,7 @@ import type { Deployment } from "@yaaf-ai/react";
 import { dateTime, relativeTime } from "../../lib/format";
 import { RoleGate } from "../../components/app/common";
 import { SpecChanges } from "../../components/app/SpecChanges";
+import { UnpublishedHelpersNotice } from "../../components/app/helpers";
 import { friendlyMessage } from "../../lib/errors";
 import { useAgentWorkspace } from "./context";
 
@@ -116,6 +117,7 @@ export const DeployTab: React.FC = () => {
                     ) : (
                       <div className="rounded-sm border border-dashed border-line p-3 text-[13px] text-fg-muted">Nothing deployed yet.</div>
                     )}
+                    {env.id === "prod" && <UnpublishedHelpersNotice spec={spec} />}
                     <div className="mt-auto flex flex-wrap gap-2">
                       {/* Production changes what end users get: admins only. Dev is for developers and up. */}
                       <RoleGate min={env.id === "prod" ? "admin" : "developer"}>
@@ -472,6 +474,7 @@ const PromoteDialog: React.FC<{ state: { env: string; version: number } | null; 
               <SpecChanges before={agent.versions[String(current)]} after={agent.versions[String(v)]} beforeLabel={`v${current}`} afterLabel={`v${v}`} />
             </div>
           ) : null}
+          {isProd && <UnpublishedHelpersNotice spec={agent.versions[String(v)]} />}
           {isProd && (
             <Field
               label={
