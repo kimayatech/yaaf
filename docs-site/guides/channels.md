@@ -12,7 +12,7 @@ Channels run the agent's `prod` version, so promote one first. Each workspace co
 
 | | HTTP | Socket Mode |
 | --- | --- | --- |
-| Use it when | yaaf has a public HTTPS address | yaaf is on a laptop or a private network |
+| Use it when | yaaf has a public HTTPS address, as yaaf Cloud does | yaaf is on a laptop or a private network |
 | You also need | The app's signing secret | An app-level token with `connections:write`, which starts with `xapp-` |
 | Request URLs for events and interactivity | Shown in the setup steps | Not needed |
 
