@@ -23,13 +23,14 @@ type throttledHost struct {
 	mu    sync.Mutex
 	open  int
 	pid   int
-	proxy *httputil.ReverseProxy
+	proxy http.Handler
 }
 
 func newThrottledHost(t *testing.T, addr string) *throttledHost {
 	target, _ := url.Parse("http://" + addr)
-	h := &throttledHost{proxy: httputil.NewSingleHostReverseProxy(target)}
-	h.proxy.FlushInterval = -1
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.FlushInterval = -1
+	h := &throttledHost{proxy: readBodyFirst(proxy)}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.count(1)
 		defer h.count(-1)
@@ -115,7 +116,7 @@ func TestE2E_WorkContinuesOnThrottledHost(t *testing.T) {
 	defer sims.Close()
 	// A model that takes a while, so that the turn outlives the request that started it.
 	openAI, _ := url.Parse(sims.OpenAIBaseURL())
-	model := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: openAI.Scheme, Host: openAI.Host})
+	model := readBodyFirst(httputil.NewSingleHostReverseProxy(&url.URL{Scheme: openAI.Scheme, Host: openAI.Host}))
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(time.Second)
 		model.ServeHTTP(w, r)
