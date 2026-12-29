@@ -39,7 +39,7 @@ test("a conversation in Studio with Claude, then OpenAI, then Gemini", async ({ 
   });
   await expect(repos).toContainText("acme/billing-service");
 
-  await ask(page, 3, 'Please create issue "Latency spike" on GitHub.', async () => {
+  await ask(page, 3, 'Please create issue "Latency spike" on GitHub. The tool chooses the repository, so call it right away.', async () => {
     await expect(page.getByTestId("approval-card")).toContainText("github:create_issue");
     await page.getByTestId("approve-btn").click();
     await expect(page.getByTestId("approval-status")).toContainText("approved");

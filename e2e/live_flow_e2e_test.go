@@ -230,8 +230,11 @@ func runLiveFlow(t *testing.T, h liveHarness) {
 		}
 	}
 
+	// Without this some models ask for the repository, which the tool doesn't take.
+	const anyRepository = " The tool chooses the repository, so call it right away."
+
 	// 2. Nothing reaches the tool server until someone approves.
-	answer, events = say(t, e, stream, threadID, `Create a GitHub issue titled "Latency spike".`, decide(true, "", func(protocol.CanonicalEvent) {
+	answer, events = say(t, e, stream, threadID, `Create a GitHub issue titled "Latency spike".`+anyRepository, decide(true, "", func(protocol.CanonicalEvent) {
 		if n := len(sims.CreatedIssues); n != 0 {
 			t.Errorf("%d issues were created before the approval", n)
 		}
@@ -244,7 +247,7 @@ func runLiveFlow(t *testing.T, h liveHarness) {
 	}
 
 	// 3. A refusal holds, and its reason reaches the model.
-	answer, events = say(t, e, stream, threadID, `Create another GitHub issue, titled "Remove the cache".`, decide(false, "Code freeze until Monday", func(protocol.CanonicalEvent) {}))
+	answer, events = say(t, e, stream, threadID, `Create another GitHub issue, titled "Remove the cache".`+anyRepository, decide(false, "Code freeze until Monday", func(protocol.CanonicalEvent) {}))
 	t.Logf("after the refusal: %s", answer)
 	assertHasEvent(t, events, protocol.EventApprovalRequired)
 	if len(sims.CreatedIssues) != 1 {
@@ -361,6 +364,31 @@ func TestE2E_LiveAllProviders(t *testing.T) {
 			t.Fatalf("eval: %+v; want one of two cases passed for each target", eval)
 		}
 	})
+}
+
+// TestE2E_LivePublicToolServer has Claude ask DeepWiki, a tool server on the
+// internet that needs no account, about the MCP SDK for Go.
+func TestE2E_LivePublicToolServer(t *testing.T) {
+	requireLive(t)
+	claude := liveClaude(t)
+	e := liveEnvFor(t, claude)
+	agentID := e.postJSON("/v1/agents", spec.AgentSpec{
+		Metadata:     spec.AgentMetadata{Name: "live-deepwiki"},
+		Instructions: spec.InstructionsSpec{System: "Answer questions about repositories with the DeepWiki tools, never from memory. If a tool fails, reply with its error."},
+		Runtime:      claude.runtime(),
+		Tools:        spec.ToolsSpec{MCPServers: []spec.MCPServerSpec{{Name: "deepwiki", URL: "https://mcp.deepwiki.com/mcp"}}},
+	}, http.StatusCreated)["id"].(string)
+	threadID := e.postJSON("/v1/threads", map[string]any{"agentId": agentID, "endUserId": "reader"}, http.StatusCreated)["id"].(string)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answer, events := say(t, e, e.openSSE(ctx, threadID, 0), threadID, "Call read_wiki_structure for the repository modelcontextprotocol/go-sdk and list its sections.", nil)
+	t.Logf("answer: %s", answer)
+	for _, ev := range events {
+		if ev.Type == protocol.EventToolCallResult && ev.Payload["isError"] != true && strings.Contains(fmt.Sprint(ev.Payload), "modelcontextprotocol/go-sdk") {
+			return
+		}
+	}
+	t.Fatalf("no tool result came from DeepWiki; answer: %s; events: %v", answer, eventTypes(events))
 }
 
 // TestE2E_LiveRefusedKeys needs no key: each provider refuses a made-up one, and
