@@ -481,7 +481,7 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
               }}
             />
             {socketMode && (
-              <Field label="App-level token" htmlFor="slack-app-token" hint="Basic Information → App-Level Tokens (connections:write). Starts with xapp-.">
+              <Field className="animate-reveal" label="App-level token" htmlFor="slack-app-token" hint="Basic Information → App-Level Tokens (connections:write). Starts with xapp-.">
                 <Input id="slack-app-token" data-testid="slack-app-token-input" type="password" autoComplete="off" value={v("appToken")} onChange={set("appToken")} />
               </Field>
             )}

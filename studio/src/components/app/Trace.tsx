@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import type { CanonicalEvent } from "@yaaf-ai/react";
-import { ChevronDown, ChevronRight, ListTree } from "lucide-react";
-import { Badge, EmptyState, Segmented, cn } from "../../ui";
+import { ChevronRight, ListTree } from "lucide-react";
+import { Badge, Collapse, EmptyState, Segmented, cn } from "../../ui";
 import { HARNESS_COLOR } from "../../lib/format";
 
 export type TraceFilter = "all" | "tools" | "interrupts" | "errors";
@@ -33,6 +33,16 @@ function summary(ev: CanonicalEvent): string {
   if (ev.type === "handoff.applied") return `${p.fromHarness ?? p.from ?? "?"} → ${p.toHarness ?? p.to ?? "?"}`;
   return "";
 }
+
+/** Its own component so that only open rows pay for formatting their payload. */
+const Payload: React.FC<{ event: CanonicalEvent }> = ({ event }) => (
+  // The space below is padding on a wrapper, so it is part of the height Collapse animates.
+  <div className="px-3 pb-2">
+    <pre className="max-h-64 overflow-auto rounded-sm border border-line-subtle bg-subtle p-2 font-mono text-[11px] leading-relaxed text-fg-secondary">
+      {JSON.stringify(event.payload ?? {}, null, 2)}
+    </pre>
+  </div>
+);
 
 /** Chronological event list with filters and expandable payloads. */
 export const TraceList: React.FC<{ events: CanonicalEvent[]; className?: string; compact?: boolean }> = ({ events, className, compact }) => {
@@ -90,7 +100,7 @@ export const TraceList: React.FC<{ events: CanonicalEvent[]; className?: string;
                     }
                     className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-subtle"
                   >
-                    {isOpen ? <ChevronDown className="size-3.5 text-fg-muted" /> : <ChevronRight className="size-3.5 text-fg-muted" />}
+                    <ChevronRight className={cn("size-3.5 text-fg-muted transition-transform", isOpen && "rotate-90")} />
                     <span className="w-12 shrink-0 text-right font-mono text-[11px] text-fg-subtle">+{offset}s</span>
                     {ev.harness && (
                       <span
@@ -104,11 +114,9 @@ export const TraceList: React.FC<{ events: CanonicalEvent[]; className?: string;
                     </Badge>
                     <span className="min-w-0 flex-1 truncate text-fg-secondary">{summary(ev)}</span>
                   </button>
-                  {isOpen && (
-                    <pre className="mx-3 mb-2 max-h-64 overflow-auto rounded-sm border border-line-subtle bg-subtle p-2 font-mono text-[11px] leading-relaxed text-fg-secondary">
-                      {JSON.stringify(ev.payload ?? {}, null, 2)}
-                    </pre>
-                  )}
+                  <Collapse open={isOpen}>
+                    <Payload event={ev} />
+                  </Collapse>
                 </li>
               );
             })}

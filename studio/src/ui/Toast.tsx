@@ -16,6 +16,7 @@ export interface ToastOptions {
 
 interface ToastItem extends ToastOptions {
   id: number;
+  open: boolean;
 }
 
 const ToastContext = createContext<((opts: ToastOptions) => void) | null>(null);
@@ -29,15 +30,22 @@ const ICON: Record<ToastTone, React.ReactNode> = {
 
 let nextId = 1;
 
+/** A little longer than the toast-out animation in studio.css. */
+const EXIT_MS = 250;
+
 /** Mount once near the root. Toasts stack bottom-right and are announced to screen readers. */
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [items, setItems] = useState<ToastItem[]>([]);
 
   const toast = useCallback((opts: ToastOptions) => {
-    setItems((prev) => [...prev.slice(-3), { id: nextId++, ...opts }]);
+    setItems((prev) => [...prev.slice(-3), { id: nextId++, open: true, ...opts }]);
   }, []);
 
-  const remove = (id: number) => setItems((prev) => prev.filter((t) => t.id !== id));
+  // Close first so the toast can animate out, then drop it once it's gone.
+  const remove = (id: number) => {
+    setItems((prev) => prev.map((t) => (t.id === id ? { ...t, open: false } : t)));
+    setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), EXIT_MS);
+  };
 
   return (
     <ToastContext.Provider value={toast}>
@@ -48,13 +56,15 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return (
             <T.Root
               key={t.id}
+              open={t.open}
               duration={t.durationMs ?? (tone === "danger" ? 8000 : 4000)}
               type={tone === "danger" ? "foreground" : "background"}
               onOpenChange={(open) => !open && remove(t.id)}
               data-testid="toast"
               className={cn(
-                "flex w-[360px] items-start gap-3 rounded-md border border-line bg-surface p-3 shadow-popover animate-pop-in",
-                "data-[swipe=move]:translate-x-[var(--radix-toast-swipe-move-x)] data-[swipe=end]:hidden",
+                "flex w-[360px] items-start gap-3 rounded-md border border-line bg-surface p-3 shadow-popover",
+                "data-[state=open]:animate-pop-in data-[state=closed]:animate-toast-out data-[state=closed]:pointer-events-none!",
+                "data-[swipe=move]:translate-x-[var(--radix-toast-swipe-move-x)] data-[swipe=cancel]:translate-x-0 data-[swipe=cancel]:transition-[translate]",
               )}
             >
               <span className="mt-0.5">{ICON[tone]}</span>

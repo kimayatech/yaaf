@@ -33,5 +33,6 @@ export {
 } from "./DataTable";
 export { Combobox, ComboboxInput, type ComboboxOption } from "./Combobox";
 export { CodeEditor } from "./CodeEditor";
+export { Collapse, useOpening } from "./motion";
 export { DiffView } from "./DiffView";
 export { Wizard, type WizardProps, type WizardStep } from "./Wizard";

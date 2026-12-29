@@ -34,7 +34,7 @@ TabsTrigger.displayName = "TabsTrigger";
 export const TabsContent = React.forwardRef<
   React.ComponentRef<typeof T.Content>,
   React.ComponentPropsWithoutRef<typeof T.Content>
->(({ className, ...props }, ref) => <T.Content ref={ref} className={cn("pt-4 focus-visible:outline-none", className)} {...props} />);
+>(({ className, ...props }, ref) => <T.Content ref={ref} className={cn("pt-4 animate-fade-in focus-visible:outline-none", className)} {...props} />);
 TabsContent.displayName = "TabsContent";
 
 /** Small count shown inside a tab label. */

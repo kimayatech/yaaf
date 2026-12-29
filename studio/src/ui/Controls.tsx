@@ -29,7 +29,7 @@ export const Checkbox = React.forwardRef<
   <CB.Root
     ref={ref}
     className={cn(
-      "flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs border border-line-input bg-surface",
+      "flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs border border-line-input bg-surface transition-colors",
       "data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=checked]:text-on-accent",
       "data-[state=indeterminate]:border-accent data-[state=indeterminate]:bg-accent data-[state=indeterminate]:text-on-accent",
       "disabled:cursor-not-allowed disabled:opacity-50",
@@ -37,7 +37,7 @@ export const Checkbox = React.forwardRef<
     )}
     {...props}
   >
-    <CB.Indicator>
+    <CB.Indicator className="animate-pop-in">
       {props.checked === "indeterminate" ? (
         <Minus className="size-3" strokeWidth={3} />
       ) : (
@@ -93,11 +93,11 @@ export const CopyButton: React.FC<{ value: string; label?: string; className?: s
         });
       }}
       className={cn(
-        "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-xs text-fg-muted hover:bg-subtle hover:text-fg",
+        "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-xs text-fg-muted transition-colors hover:bg-subtle hover:text-fg",
         className,
       )}
     >
-      {done ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+      {done ? <Check className="size-3.5 animate-pop-in text-success" /> : <Copy className="size-3.5" />}
     </button>
   );
 };

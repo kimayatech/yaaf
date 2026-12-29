@@ -201,7 +201,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
             </Select>
           </Field>
           {spec.runtime.fallback && (
-            <Field label="Fallback model" htmlFor="fallback-model">
+            <Field className="animate-reveal" label="Fallback model" htmlFor="fallback-model">
               <Input
                 id="fallback-model"
                 className="font-mono"
@@ -249,7 +249,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
             onCheckedChange={(v) => set((d) => void (d.tools.builtIn.workspace.enabled = v))}
           />
           {spec.tools.builtIn?.workspace?.enabled && (
-            <div className="grid gap-4 py-3 md:grid-cols-2">
+            <div className="animate-reveal grid gap-4 py-3 md:grid-cols-2">
               <Field label="Workspace persistence" htmlFor="ws-persist">
                 <Select
                   id="ws-persist"
@@ -685,7 +685,7 @@ const McpServerDialog: React.FC<{
             </Select>
           </Field>
           {v.auth.type === "end-user-oauth" && (
-            <div className={cn("grid gap-4 md:grid-cols-2")}>
+            <div className={cn("animate-reveal", "grid gap-4 md:grid-cols-2")}>
               <Field label="OAuth provider" htmlFor="mcp-provider">
                 <Input id="mcp-provider" value={v.auth.provider ?? ""} onChange={(e) => setV({ ...v, auth: { ...v.auth, provider: e.target.value } })} />
               </Field>
@@ -699,7 +699,7 @@ const McpServerDialog: React.FC<{
             </div>
           )}
           {v.auth.type === "workspace-secret" && (
-            <Field label="Secret reference" htmlFor="mcp-secret" hint="Name of a secret in your vault, never the secret itself.">
+            <Field className="animate-reveal" label="Secret reference" htmlFor="mcp-secret" hint="Name of a secret in your vault, never the secret itself.">
               <Input id="mcp-secret" className="font-mono" value={v.auth.secretRef ?? ""} onChange={(e) => setV({ ...v, auth: { ...v.auth, secretRef: e.target.value } })} />
             </Field>
           )}

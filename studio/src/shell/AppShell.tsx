@@ -115,7 +115,7 @@ const ShellFrame: React.FC = () => {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
-      if (document.querySelector("[role=dialog]")) return;
+      if (document.querySelector("[role=dialog]:not([data-state=closed])")) return;
       if (chord.current !== null) {
         const item = ALL_NAV_ITEMS.find((n) => n.key === e.key.toLowerCase());
         window.clearTimeout(chord.current);

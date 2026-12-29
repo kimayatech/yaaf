@@ -6,7 +6,7 @@ import { useCan, useCurrentUser } from "../../auth";
 import { useNewAgent } from "../../shell/NewAgentDialog";
 import { DOCS } from "../../shell/docs";
 import { friendlyMessage } from "../../lib/errors";
-import { Button, Card, CardHeader, Input, useToast } from "../../ui";
+import { Button, Card, CardHeader, Collapse, Input, useToast } from "../../ui";
 import { cn } from "../../ui/cn";
 import { ClusterSelect } from "./ClusterSelect";
 import { useHarnessOptions } from "./ProviderSetup";
@@ -33,15 +33,16 @@ const STARTING_NAME = "Default workspace";
  */
 export const SetupChecklist: React.FC = () => {
   const [dismissed, setDismissed] = useState(readDismissed);
-  // Dismissed: render nothing and mount nothing, so the runs list isn't polled.
-  if (dismissed) return null;
+  // Dismissed: once it has folded away, render nothing and mount nothing, so the runs list isn't polled.
   return (
-    <SetupChecklistCard
-      onDismiss={() => {
-        writeDismissed();
-        setDismissed(true);
-      }}
-    />
+    <Collapse open={!dismissed}>
+      <SetupChecklistCard
+        onDismiss={() => {
+          writeDismissed();
+          setDismissed(true);
+        }}
+      />
+    </Collapse>
   );
 };
 
