@@ -13,11 +13,7 @@ import {
   type StartRunCommand,
 } from "@yaaf-ai/worker-sdk";
 import { decideToolUse, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink } from "./confine.js";
-
-interface ClaudeNativeState {
-  sessionId?: string;
-  lastModel?: string;
-}
+import { planSession, type ClaudeNativeState } from "./session.js";
 
 /** Built-in Claude Code tools this agent may use, from its spec. */
 function claudeBuiltInTools(cmd: StartRunCommand): string[] {
@@ -87,10 +83,7 @@ function reportToolBlocks(m: Record<string, unknown>, toolNames: Map<string, str
 
 async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitter): Promise<void> {
   const nativeState = loadNativeState<ClaudeNativeState>(cmd.nativeStatePath);
-  const canResumeNative =
-    Boolean(nativeState?.sessionId) &&
-    (!cmd.handoff?.fromHarness || cmd.handoff.fromHarness === "claude-agent-sdk") &&
-    sessionTranscriptExists(nativeState?.sessionId ?? "");
+  const session = planSession(nativeState, cmd.handoff, sessionTranscriptExists(nativeState?.sessionId ?? ""));
 
   const yaafMcp: McpHttpServerConfig = {
     type: "http",
@@ -100,7 +93,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     },
   };
 
-  const systemPrompt = buildSystemPrompt(cmd);
+  const systemPrompt = buildSystemPrompt({ ...cmd, handoff: session.handoff });
   const specTools = claudeBuiltInTools(cmd);
   if (specTools.length > 0 && !cmd.workspaceDir) {
     // File tools are confined to the workspace; without one, fail closed.
@@ -178,12 +171,12 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       mcpServers: {
         yaaf: yaafMcp,
       },
-      ...(canResumeNative && nativeState?.sessionId ? { resume: nativeState.sessionId } : {}),
+      ...(session.resume ? { resume: session.resume } : {}),
     },
   });
 
   let finalText = "";
-  let capturedSessionId = nativeState?.sessionId;
+  let capturedSessionId = session.resume;
   // Tool names by tool_use id, so results can be reported under the same name.
   const toolNames = new Map<string, string>();
 
@@ -228,10 +221,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     }
   }
 
-  saveNativeState(cmd.nativeStatePath, {
-    sessionId: capturedSessionId,
-    lastModel: cmd.agent.runtime.model,
-  });
+  saveNativeState(cmd.nativeStatePath, session.next(capturedSessionId, cmd.agent.runtime.model, finalText !== ""));
   emitter.completed(finalText);
 }
 
