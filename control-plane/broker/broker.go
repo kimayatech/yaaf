@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 )
 
 type ApprovalDecision struct {
 	Approved   bool
 	Reason     string
 	EditedArgs map[string]any
+	// Action is the app's answer when the call is an app action.
+	Action *protocol.ActionResult
 }
 
 type PendingApproval struct {
@@ -34,7 +38,7 @@ type Broker struct {
 	OnApprovalWait func(runID string, waiting bool)
 
 	mu          sync.RWMutex
-	subs        map[string]map[chan protocol.CanonicalEvent]struct{}
+	subs        map[string]map[chan protocol.CanonicalEvent]chan struct{}
 	approvals   map[string]*PendingApproval // key: runID + "|" + callID
 	threadLocks sync.Map                    // map[threadID]chan struct{}
 	redis       *RedisRESPClient
@@ -49,7 +53,7 @@ type Broker struct {
 
 func New() *Broker {
 	return &Broker{
-		subs:      make(map[string]map[chan protocol.CanonicalEvent]struct{}),
+		subs:      make(map[string]map[chan protocol.CanonicalEvent]chan struct{}),
 		approvals: make(map[string]*PendingApproval),
 	}
 }
@@ -147,15 +151,24 @@ func (b *Broker) LockThread(ctx context.Context, threadID string) (unlock func()
 }
 
 func (b *Broker) Subscribe(threadID string) (<-chan protocol.CanonicalEvent, func()) {
+	ch, _, unsub := b.SubscribeLagged(threadID)
+	return ch, unsub
+}
+
+// SubscribeLagged is Subscribe for a subscriber that must not miss events. An event that
+// finds the buffer full is dropped, and lagged then holds a value until it is read. Check
+// it before using an event from the first channel, and read what is missing from the store.
+func (b *Broker) SubscribeLagged(threadID string) (events <-chan protocol.CanonicalEvent, lagged <-chan struct{}, unsub func()) {
 	ch := make(chan protocol.CanonicalEvent, 128)
+	lag := make(chan struct{}, 1)
 	b.mu.Lock()
 	if b.subs[threadID] == nil {
-		b.subs[threadID] = make(map[chan protocol.CanonicalEvent]struct{})
+		b.subs[threadID] = make(map[chan protocol.CanonicalEvent]chan struct{})
 	}
-	b.subs[threadID][ch] = struct{}{}
+	b.subs[threadID][ch] = lag
 	b.mu.Unlock()
 
-	unsub := func() {
+	unsub = func() {
 		b.mu.Lock()
 		if m, ok := b.subs[threadID]; ok {
 			delete(m, ch)
@@ -165,13 +178,13 @@ func (b *Broker) Subscribe(threadID string) (<-chan protocol.CanonicalEvent, fun
 		}
 		b.mu.Unlock()
 	}
-	return ch, unsub
+	return ch, lag, unsub
 }
 
 func (b *Broker) Publish(ev protocol.CanonicalEvent) {
 	// Ensure HITL approval slot exists BEFORE any SSE/Slack/Teams subscriber receives
 	// interrupt.approval_required (eliminates remote BYOC HTTP ordering races).
-	if ev.Type == protocol.EventApprovalRequired && ev.Payload != nil {
+	if (ev.Type == protocol.EventApprovalRequired || ev.Type == protocol.EventActionRequired) && ev.Payload != nil {
 		if callID, ok := ev.Payload["callId"].(string); ok && callID != "" {
 			toolName, _ := ev.Payload["toolName"].(string)
 			args, _ := ev.Payload["args"].(map[string]any)
@@ -193,17 +206,25 @@ func (b *Broker) Publish(ev protocol.CanonicalEvent) {
 func (b *Broker) publishLocal(ev protocol.CanonicalEvent) {
 	b.mu.RLock()
 	m := b.subs[ev.ThreadID]
-	chans := make([]chan protocol.CanonicalEvent, 0, len(m))
-	for ch := range m {
-		chans = append(chans, ch)
+	type sub struct {
+		ch  chan protocol.CanonicalEvent
+		lag chan struct{}
+	}
+	subs := make([]sub, 0, len(m))
+	for ch, lag := range m {
+		subs = append(subs, sub{ch, lag})
 	}
 	b.mu.RUnlock()
 
-	for _, ch := range chans {
+	for _, s := range subs {
 		select {
-		case ch <- ev:
+		case s.ch <- ev:
 		default:
-			// Drop only if a slow consumer filled its 128-event buffer.
+			// Drop only if a slow consumer filled its 128-event buffer, and tell it.
+			select {
+			case s.lag <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -242,7 +263,7 @@ func (b *Broker) ensureApprovalSlot(runID, callID, toolName string, args map[str
 		release:  release,
 	}
 	b.approvals[k] = pa
-	if hook := b.OnApprovalRequested; hook != nil {
+	if hook := b.OnApprovalRequested; hook != nil && !isAction(callID) {
 		snapshot := PendingApproval{RunID: runID, CallID: callID, ToolName: toolName, Args: args}
 		go hook(snapshot)
 	}
@@ -257,6 +278,49 @@ func (b *Broker) RequestApproval(ctx context.Context, runID, callID, toolName st
 
 // RequestApprovalWithEdits implements mcpproxy.EditedApprovalBroker so humans may edit tool arguments before approval.
 func (b *Broker) RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (bool, string, map[string]any, error) {
+	snapshot := PendingApproval{RunID: runID, CallID: callID, ToolName: toolName, Args: args}
+	hook := b.OnApprovalResolved
+	dec, err := b.awaitDecision(ctx, runID, callID, toolName, args)
+	if err != nil {
+		if hook != nil {
+			go hook(snapshot, false, "timed out waiting for approval")
+		}
+		return false, "timed out waiting for approval", nil, err
+	}
+	if hook != nil {
+		go hook(snapshot, dec.Approved, dec.Reason)
+	}
+	return dec.Approved, dec.Reason, dec.EditedArgs, nil
+}
+
+// RequestAction implements mcpproxy.ActionBroker: it waits for the app's answer.
+func (b *Broker) RequestAction(ctx context.Context, runID, callID, toolName string, args map[string]any) (protocol.ActionResult, error) {
+	if !isAction(callID) {
+		return protocol.ActionResult{}, fmt.Errorf("%q is not an app action's call id", callID)
+	}
+	dec, err := b.awaitDecision(ctx, runID, callID, toolName, args)
+	if err != nil {
+		return protocol.ActionResult{}, err
+	}
+	if dec.Action == nil {
+		return protocol.ActionResult{}, fmt.Errorf("the app sent no result")
+	}
+	return *dec.Action, nil
+}
+
+// ResolveAction gives the app's answer to the run that waits for it, on any instance.
+func (b *Broker) ResolveAction(runID, callID string, res protocol.ActionResult) error {
+	if !isAction(callID) {
+		return fmt.Errorf("no pending app action for run=%s call=%s", runID, callID)
+	}
+	return b.decide(runID, callID, ApprovalDecision{Action: &res})
+}
+
+func isAction(callID string) bool { return strings.HasPrefix(callID, mcpproxy.ActionCallPrefix) }
+
+// awaitDecision waits for the answer to one tool call: a person's approval or the
+// result of an app action.
+func (b *Broker) awaitDecision(ctx context.Context, runID, callID, toolName string, args map[string]any) (ApprovalDecision, error) {
 	k := approvalKey(runID, callID)
 	pa := b.ensureApprovalSlot(runID, callID, toolName, args)
 	if b.OnApprovalWait != nil {
@@ -273,18 +337,11 @@ func (b *Broker) RequestApprovalWithEdits(ctx context.Context, runID, callID, to
 		}
 	}()
 
-	snapshot := PendingApproval{RunID: runID, CallID: callID, ToolName: toolName, Args: args}
 	select {
 	case dec := <-pa.ch:
-		if hook := b.OnApprovalResolved; hook != nil {
-			go hook(snapshot, dec.Approved, dec.Reason)
-		}
-		return dec.Approved, dec.Reason, dec.EditedArgs, nil
+		return dec, nil
 	case <-ctx.Done():
-		if hook := b.OnApprovalResolved; hook != nil {
-			go hook(snapshot, false, "timed out waiting for approval")
-		}
-		return false, "timed out waiting for approval", nil, ctx.Err()
+		return ApprovalDecision{}, ctx.Err()
 	}
 }
 
@@ -293,18 +350,25 @@ func (b *Broker) ResolveApproval(runID, callID string, approved bool, reason str
 }
 
 func (b *Broker) ResolveApprovalWithEdits(runID, callID string, approved bool, reason string, editedArgs map[string]any) error {
+	if isAction(callID) {
+		return fmt.Errorf("no pending approval for run=%s call=%s", runID, callID)
+	}
+	return b.decide(runID, callID, ApprovalDecision{Approved: approved, Reason: reason, EditedArgs: editedArgs})
+}
+
+func (b *Broker) decide(runID, callID string, d ApprovalDecision) error {
 	k := approvalKey(runID, callID)
 	b.mu.RLock()
 	pa, ok := b.approvals[k]
 	b.mu.RUnlock()
 	if !ok {
-		return b.resolveOnPeer(runID, callID, ApprovalDecision{Approved: approved, Reason: reason, EditedArgs: editedArgs})
+		return b.resolveOnPeer(runID, callID, d)
 	}
 	select {
-	case pa.ch <- ApprovalDecision{Approved: approved, Reason: reason, EditedArgs: editedArgs}:
+	case pa.ch <- d:
 		return nil
 	default:
-		return fmt.Errorf("approval already resolved")
+		return fmt.Errorf("already answered")
 	}
 }
 
@@ -348,5 +412,5 @@ func (b *Broker) answerApproval(_ context.Context, payload []byte) ([]byte, erro
 	if err := json.Unmarshal(payload, &a); err != nil {
 		return nil, err
 	}
-	return nil, b.ResolveApprovalWithEdits(a.RunID, a.CallID, a.Decision.Approved, a.Decision.Reason, a.Decision.EditedArgs)
+	return nil, b.decide(a.RunID, a.CallID, a.Decision)
 }

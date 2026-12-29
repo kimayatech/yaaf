@@ -391,14 +391,38 @@ func (c *Client) RequestApproval(ctx context.Context, runID, callID, toolName st
 // RequestApprovalWithEdits implements mcpproxy.EditedApprovalBroker, so a
 // human's edited tool arguments reach a BYOC data plane.
 func (c *Client) RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (bool, string, map[string]any, error) {
-	var out struct {
-		Approved   bool           `json:"approved"`
-		Reason     string         `json:"reason"`
-		EditedArgs map[string]any `json:"editedArgs"`
+	out, err := c.askControlPlane(ctx, runID, callID, toolName, args)
+	if err != nil {
+		return false, "", nil, fmt.Errorf("approval request: %w", err)
 	}
+	return out.Approved, out.Reason, out.EditedArgs, nil
+}
+
+// RequestAction implements mcpproxy.ActionBroker, so an agent on a BYOC data plane can
+// use the app it is embedded in.
+func (c *Client) RequestAction(ctx context.Context, runID, callID, toolName string, args map[string]any) (protocol.ActionResult, error) {
+	out, err := c.askControlPlane(ctx, runID, callID, toolName, args)
+	if err != nil {
+		return protocol.ActionResult{}, fmt.Errorf("app action: %w", err)
+	}
+	if out.Action == nil {
+		return protocol.ActionResult{}, errors.New("app action: the control plane sent no result")
+	}
+	return *out.Action, nil
+}
+
+type controlPlaneAnswer struct {
+	Approved   bool                   `json:"approved"`
+	Reason     string                 `json:"reason"`
+	EditedArgs map[string]any         `json:"editedArgs"`
+	Action     *protocol.ActionResult `json:"action"`
+}
+
+// askControlPlane waits for a person's decision or, for an app action, the app's answer.
+func (c *Client) askControlPlane(ctx context.Context, runID, callID, toolName string, args map[string]any) (out controlPlaneAnswer, err error) {
 	// The control plane keeps the question open for a while, so asking again after a
 	// broken connection gets the answer to the same one.
-	err := c.retry(ctx, func() error {
+	err = c.retry(ctx, func() error {
 		resp, err := c.send(ctx, c.streamHTTP, "/v1/fleet/broker/approval/request", nil, map[string]any{
 			"runId": runID, "callId": callID, "toolName": toolName, "args": args,
 		})
@@ -408,10 +432,7 @@ func (c *Client) RequestApprovalWithEdits(ctx context.Context, runID, callID, to
 		defer resp.Body.Close()
 		return json.NewDecoder(resp.Body).Decode(&out)
 	})
-	if err != nil {
-		return false, "", nil, fmt.Errorf("approval request: %w", err)
-	}
-	return out.Approved, out.Reason, out.EditedArgs, nil
+	return out, err
 }
 
 // postJSON is for requests that can be repeated without harm.

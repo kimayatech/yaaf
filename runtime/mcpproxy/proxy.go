@@ -65,6 +65,12 @@ type EditedApprovalBroker interface {
 	RequestApprovalWithEdits(ctx context.Context, runID, callID, toolName string, args map[string]any) (approved bool, reason string, editedArgs map[string]any, err error)
 }
 
+// ActionBroker passes the agent's call of an app action to the app and waits for its
+// answer. An ApprovalBroker implements it when it can.
+type ActionBroker interface {
+	RequestAction(ctx context.Context, runID, callID, toolName string, args map[string]any) (protocol.ActionResult, error)
+}
+
 // DelegationRequest invokes another agent in the same workspace as a subagent.
 type DelegationRequest struct {
 	ParentRunID    string
@@ -462,6 +468,10 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		})
 	}
 
+	if _, ok := p.approvalBroker.(ActionBroker); ok {
+		tools = append(tools, appActionTools(sc.Agent)...)
+	}
+
 	// Discover tools from each configured external MCP server.
 	for _, srv := range sc.Agent.Tools.MCPServers {
 		var bearer string
@@ -805,6 +815,11 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 		return mcpTextResult("Unknown tool: "+name, true), nil
 	}
 	serverName, remoteToolName := parts[0], parts[1]
+	if serverName == spec.AppServerName {
+		if action, ok := appAction(sc.Agent, remoteToolName); ok {
+			return p.callAppAction(ctx, sc, action, args)
+		}
+	}
 	var target *spec.MCPServerSpec
 	for i := range sc.Agent.Tools.MCPServers {
 		if sc.Agent.Tools.MCPServers[i].Name == serverName {

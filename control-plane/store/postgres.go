@@ -77,6 +77,8 @@ type Repository interface {
 	AppendEvent(ev protocol.CanonicalEvent) protocol.CanonicalEvent
 	ListEvents(threadID string, afterSeq int64) []protocol.CanonicalEvent
 	ListRunEvents(threadID, runID string) []protocol.CanonicalEvent
+	// FirstPrompt returns the first message of a thread, or "" if it has none.
+	FirstPrompt(threadID string) string
 	AnnotateVersion(id string, version int, meta VersionMeta) (AgentRecord, error)
 	RecordDeployment(id string, d Deployment) (AgentRecord, error)
 	SetArchived(id string, archived bool) (AgentRecord, error)
@@ -509,6 +511,15 @@ func (p *PostgresStore) AppendEvent(ev protocol.CanonicalEvent) protocol.Canonic
 		ev.ID, ev.RunID, ev.ThreadID, ev.AgentID, ev.Harness, ev.Model, ev.Type, pl, ev.Timestamp,
 	).Scan(&ev.Seq)
 	return ev
+}
+
+func (p *PostgresStore) FirstPrompt(threadID string) string {
+	var prompt sql.NullString
+	_ = p.db.QueryRow(
+		`SELECT payload_json->>'prompt' FROM canonical_events WHERE thread_id=$1 AND event_type=$2 ORDER BY seq ASC LIMIT 1`,
+		threadID, protocol.EventRunStarted,
+	).Scan(&prompt)
+	return prompt.String
 }
 
 func (p *PostgresStore) ListEvents(threadID string, afterSeq int64) []protocol.CanonicalEvent {

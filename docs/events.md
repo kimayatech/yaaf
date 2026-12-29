@@ -34,7 +34,7 @@ nothing.
 
 | Type | When | Payload |
 | --- | --- | --- |
-| `run.started` | A run begins | `prompt`, `harness`, `model`; `switched` and `fromHarness` when the harness changed since the last turn |
+| `run.started` | A run begins | `prompt`, `harness`, `model`; `messageId` when the client sent one; `switched` and `fromHarness` when the harness changed since the last turn |
 | `handoff.applied` | The thread switched harness and history was carried over | `fromHarness`, `toHarness`, `messageCount` |
 | `message.delta` | Streamed assistant text | `delta` |
 | `reasoning.delta` | Streamed reasoning, where the harness exposes it | `delta` |
@@ -43,6 +43,8 @@ nothing.
 | `tool.call.result` | A tool call returned | `callId`, `toolName`, `output`, `isError` |
 | `interrupt.approval_required` | A tool call waits for a person | `callId`, `toolName`, `args`, `reason` |
 | `interrupt.approval_resolved` | The approval was answered | `callId`, `toolName`, `approved`, `reason` |
+| `interrupt.action_required` | The agent calls an [in-app action](agent-spec.md) and waits for the app | `callId`, `toolName` (`app:<name>`), `name`, `args`, `timeoutSec` |
+| `interrupt.action_resolved` | The app answered, or didn't in time | `callId`, `toolName`, `name`, `isError`, and `reason` when no answer came |
 | `interrupt.auth_required` | A tool needs the end user to connect an account | `provider`, `toolName`, `connectUrl`, `scopes` |
 | `interrupt.auth_resolved` | The account was connected | `provider` |
 | `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
@@ -53,7 +55,9 @@ nothing.
 | `run.failed` | The run failed | `error` |
 
 Resolve an approval with `POST /v1/runs/{runId}/approvals/{callId}` and body
-`{"approved": true}`.
+`{"approved": true}`. Answer an in-app action with
+`POST /v1/runs/{runId}/actions/{callId}` and body `{"output": …}`, or
+`{"output": "why it failed", "isError": true}`.
 
 ## Compatibility
 

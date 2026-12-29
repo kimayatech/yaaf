@@ -144,7 +144,7 @@ func (s *Server) allowTurn(w http.ResponseWriter, sp spec.AgentSpec) bool {
 		return true
 	}
 	w.Header().Set("Retry-After", "30")
-	writeErr(w, http.StatusTooManyRequests, "too many turns are already waiting on the shared cluster; retry when some have finished, or connect your own cluster under Fleet")
+	writeErrCode(w, http.StatusTooManyRequests, codeBusy, "too many turns are already waiting on the shared cluster; retry when some have finished, or connect your own cluster under Fleet")
 	return false
 }
 

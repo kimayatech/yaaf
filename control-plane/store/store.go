@@ -486,6 +486,19 @@ func (s *Store) ListEvents(threadID string, afterSeq int64) []protocol.Canonical
 	return out
 }
 
+// FirstPrompt returns the first message of a thread, or "" if it has none.
+func (s *Store) FirstPrompt(threadID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ev := range s.state.Events[threadID] {
+		if ev.Type == protocol.EventRunStarted {
+			prompt, _ := ev.Payload["prompt"].(string)
+			return prompt
+		}
+	}
+	return ""
+}
+
 // ListRunEvents returns the events of one run within a thread.
 func (s *Store) ListRunEvents(threadID, runID string) []protocol.CanonicalEvent {
 	s.mu.RLock()

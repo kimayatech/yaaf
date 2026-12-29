@@ -182,7 +182,7 @@ func (s *Server) allowRun(w http.ResponseWriter) bool {
 		return true
 	}
 	w.Header().Set("Retry-After", "5")
-	writeErr(w, http.StatusServiceUnavailable, "the server is restarting; try again in a few seconds")
+	writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the server is restarting; try again in a few seconds")
 	return false
 }
 

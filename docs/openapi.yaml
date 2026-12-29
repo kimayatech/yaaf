@@ -250,15 +250,44 @@ paths:
       responses:
         "200": { description: Resolved, content: { application/json: { schema: { type: object } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/runs/{runId}/actions/{callId}:
+    parameters:
+      - { $ref: "#/components/parameters/runId" }
+      - { name: callId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: resolveAppAction
+      tags: [Runs]
+      summary: Send the result of an in-app action
+      description: |
+        Answers an `interrupt.action_required` event. Only the end user whose
+        run it is, or a developer of the workspace, can answer, and only once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                output: { description: "What the agent reads: a string or any JSON value. Up to 256 KB." }
+                isError: { type: boolean, description: The action failed and output says why }
+      responses:
+        "200": { description: Delivered to the agent, content: { application/json: { schema: { type: object } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: The action no longer waits (code `action_answered`), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/threads:
     get:
       operationId: listThreads
       tags: [Threads]
       summary: List threads
       description: |
-        Needs a workspace API key or session (viewer or above) and lists the
-        threads of the workspaces the caller can see. End-user JWTs are not
-        accepted here (401); end users open their own threads by id.
+        With a workspace API key or session (viewer or above), lists the threads
+        of the workspaces the caller can see. With an end-user JWT, lists that
+        user's own threads on the agents the token is for, latest first. Each has
+        `id`, `agentId`, `firstMessage`, `createdAt` and `updatedAt`.
+      parameters:
+        - { name: agentId, in: query, schema: { type: string } }
+        - { name: limit, in: query, description: "With an end-user JWT: 20 by default, at most 100", schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
       responses:
         "200": { description: Threads, content: { application/json: { schema: { type: object } } } }
         "401": { $ref: "#/components/responses/Error" }
@@ -302,6 +331,14 @@ paths:
               required: [content]
               properties:
                 content: { type: string }
+                messageId:
+                  type: string
+                  maxLength: 128
+                  description: The client's own id for the message. Sending the same id again returns the run it started, so a retry is safe. `run.started` repeats it.
+                appActions:
+                  type: array
+                  items: { type: string }
+                  description: Names of the agent's in-app actions that this client can run. The agent is offered no others.
                 environment: { $ref: "#/components/schemas/Environment" }
                 harness: { type: string, description: Developer-only override for testing }
                 model: { type: string, description: Developer-only override for testing }
@@ -318,7 +355,7 @@ paths:
                   harness: { type: string }
                   model: { type: string }
                   version: { type: integer }
-        "409": { description: Nothing deployed to the environment, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "Nothing deployed to the environment (code `not_deployed`), or the agent is archived (`agent_archived`)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "402": { $ref: "#/components/responses/BudgetReached" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Restarting" }
@@ -1044,7 +1081,15 @@ components:
         estimatedCostUsd: { type: number }
     Error:
       type: object
-      properties: { error: { type: string } }
+      properties:
+        error: { type: string }
+        code:
+          type: string
+          description: |
+            Present when a client may want to act on the cause: `token_invalid`,
+            `run_limit` (the end user's own limit), `budget_reached`, `busy` (a queue is full
+            or the server restarts), `not_deployed`, `agent_archived`, `not_found`,
+            `action_answered` or `organization_limit`. New codes may be added.
     Role:
       type: string
       enum: [viewer, developer, admin, metering]
