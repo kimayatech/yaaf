@@ -282,7 +282,7 @@ With `YAAF_REDIS_ADDR` set, per-user limits are enforced atomically across all c
 
 ## Upgrading
 
-- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.1` get only their full version, never `latest`. Pin a version in production.
+- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.2` get only their full version, never `latest`. Pin a version in production.
 - Postgres migrations run on start.
 - Read the release notes for spec changes. For example, MCP server names containing `__` or `:`, or starting with `workspace_` or `memory_`, are now rejected and must be renamed on the agent's next edit.
 

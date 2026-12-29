@@ -1,6 +1,6 @@
 # Changelog: @yaaf-ai/react
 
-## Unreleased
+## 0.2.0-alpha.2
 
 - `YaafClient` manages an organization's own single sign-on: `getOrgSSO()`,
   `updateOrgSSO()`, `addOrgDomain()`, `verifyOrgDomain()`, `removeOrgDomain()`,
