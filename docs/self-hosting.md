@@ -18,7 +18,7 @@ Set these on the control plane:
 | `YAAF_ADMIN_API_KEY` | A bootstrap admin key, so you can sign in and create members, SSO and API keys. |
 | `YAAF_VAULT_SECRET` | Master key for stored model keys, MCP secrets and end users' OAuth tokens. Required when authentication is enforced. Keep it stable: changing it makes stored secrets unreadable. To rotate keys without downtime, set `YAAF_VAULT_KEYS` (comma-separated `v1=<secret>,v2=<secret>`, each secret at least 16 characters) and `YAAF_VAULT_ACTIVE_KEY`, then call `POST /v1/vault/rotate` or use **Settings → Vault key rotation**. To encrypt new secrets with Cloud KMS instead, set `YAAF_KMS_PROVIDER` (`gcp` or `aws`). Rotation doesn't move existing secrets to KMS. |
 | `YAAF_JWT_SECRET` | Signs end-user tokens. Without it, tokens stop working when the control plane restarts. |
-| `YAAF_PUBLIC_URL` / `-public-url` | The URL users reach, for OAuth callbacks. |
+| `YAAF_PUBLIC_URL` / `-public-url` | The URL users reach, for OAuth callbacks and for [AI apps](#connect-ai-apps-mcp). |
 
 While authentication is off, the control plane refuses requests without a credential when they come from another website, or when they arrive under a public host name it doesn't know. Loopback, IP addresses, container and cluster service names, and the public URL are accepted. To reach an instance without authentication through another name, such as a tunnel, list its origin in `YAAF_ALLOWED_ORIGINS` (comma-separated, for example `https://yaaf.example.com`). This only protects against web pages: anyone who can reach the port directly is still an admin.
 
@@ -115,6 +115,19 @@ If you have a page where customers manage their account with you, Studio can ope
 | `YAAF_ACCOUNT_LABEL` | The menu item's text. `Account` by default. |
 
 Studio sends the page a `POST` with one form field, `token`: a JWT signed with the secret (HS256), valid for 2 minutes. Its claims are `aud` (`yaaf-account`), `org`, `orgName`, `email`, `name`, `iat`, `exp` and `jti`. Check the signature, `aud` and `exp`, and accept each `jti` once.
+
+## Connect AI apps (MCP)
+
+The control plane serves an MCP server at `/mcp`, so people can [set up yaaf and build agents from an AI app](../docs-site/guides/ai-apps.md). It also runs the OAuth sign-in those apps use. For apps to sign in:
+
+- Set `YAAF_PUBLIC_URL` to the https address people use. Without it, sign-in works only when the app and yaaf are on the same machine.
+- Turn on single sign-on. People sign in to Studio to allow an app, and an API key can't do that for them.
+- Send `/mcp`, `/oauth/` and `/.well-known/` to the control plane if a proxy in front of it routes by path.
+- Set `YAAF_JWT_SECRET` to the same value on every instance. It signs the request that the consent page shows.
+
+The control plane downloads each app's client metadata document from the https address the app names. It refuses private addresses and redirects. If outbound traffic is restricted, allow the hosts of the apps you want to support.
+
+With authentication off, `/mcp` needs no sign-in and acts as the local admin, like the rest of the API.
 
 ## Storage
 

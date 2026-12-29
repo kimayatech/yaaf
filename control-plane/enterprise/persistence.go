@@ -470,6 +470,9 @@ func (g *Governance) PurgeTenant(tenantID string) error {
 	if err := g.DeleteEvals("tenantId", tenantID); err != nil {
 		return err
 	}
+	if err := g.deleteApps(tenantID); err != nil {
+		return err
+	}
 	g.mu.Lock()
 	delete(g.toolPolicies, tenantID)
 	delete(g.tenantModelProviders, tenantID)

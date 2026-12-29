@@ -1,6 +1,9 @@
 export { YaafClient, YaafApiError } from "./client.js";
 export type {
   APIKeyRecord,
+  AppConnectionRequest,
+  AppPermission,
+  ConnectedApp,
   AgentRecord,
   AgentSpec,
   AuditEntry,

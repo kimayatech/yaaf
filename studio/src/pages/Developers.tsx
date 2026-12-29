@@ -32,9 +32,10 @@ import { ReadOnlyNotice } from "../components/app/common";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
 import { friendlyMessage } from "../lib/errors";
 import { relativeTime } from "../lib/format";
+import { ConnectedApps } from "./ConnectedApps";
 import { ApiKeys } from "./Settings";
 
-const TABS = ["keys", "embed", "webhooks", "docs"] as const;
+const TABS = ["keys", "apps", "embed", "webhooks", "docs"] as const;
 type DevTab = (typeof TABS)[number];
 
 const WEBHOOK_EVENTS: { value: WebhookEventType; label: string; hint: string }[] = [
@@ -51,12 +52,15 @@ export const DevelopersPage: React.FC = () => {
   const tab: DevTab = (TABS as readonly string[]).includes(search.tab ?? "") ? (search.tab as DevTab) : "keys";
   return (
     <Page>
-      <PageHeader title="Developers" description="API keys, embedding, webhooks and docs for calling yaaf from your app." />
+      <PageHeader title="Developers" description="API keys, connected AI apps, embedding, webhooks and docs." />
       <PageBody>
         <Tabs value={tab} onValueChange={(v) => void navigate({ search: { tab: v === "keys" ? undefined : v }, replace: true })}>
           <TabsList>
             <TabsTrigger value="keys" data-testid="developers-tab-keys">
               API keys
+            </TabsTrigger>
+            <TabsTrigger value="apps" data-testid="developers-tab-apps">
+              Connected apps
             </TabsTrigger>
             <TabsTrigger value="embed" data-testid="developers-tab-embed">
               Embed
@@ -70,6 +74,9 @@ export const DevelopersPage: React.FC = () => {
           </TabsList>
           <TabsContent value="keys" className="pt-6">
             {can("admin") ? <ApiKeys /> : <ReadOnlyNotice min="admin" what="that API keys are managed by admins" />}
+          </TabsContent>
+          <TabsContent value="apps" className="pt-6">
+            <ConnectedApps />
           </TabsContent>
           <TabsContent value="embed" className="pt-6">
             <EmbedGuide />

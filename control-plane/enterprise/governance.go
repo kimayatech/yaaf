@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"log"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -37,6 +38,9 @@ type Principal struct {
 	SSOOrg string `json:"ssoOrg,omitempty"`
 	// SSORev is OrgSSO.ProviderRev when the session was opened.
 	SSORev string `json:"ssoRev,omitempty"`
+	// App names the connected app that acts for the person, or the MCP client using a key.
+	// Such a principal works only in TenantID, also when that is the operator's workspace.
+	App string `json:"app,omitempty"`
 }
 
 type AuditEntry struct {
@@ -121,9 +125,10 @@ type Governance struct {
 	deletedWorkspaces map[string]DeletedWorkspace
 	onForget          func(workspaces []string)
 
-	persist     Persistence // nil: memory only
-	loadedAt    time.Time   // last reload from persist
-	staticAdmin bool        // an admin key for the workspace was registered at startup
+	persist     Persistence        // nil: memory only
+	appMemory   *MemoryPersistence // connected apps, without a persist
+	loadedAt    time.Time          // last reload from persist
+	staticAdmin bool               // an admin key for the workspace was registered at startup
 
 	samlKeyMu sync.Mutex // guards samlKey and samlCert
 	samlKey   crypto.Signer
@@ -132,7 +137,8 @@ type Governance struct {
 
 func NewGovernance() *Governance {
 	g := &Governance{
-		apiKeys: make(map[string]Principal),
+		apiKeys:   make(map[string]Principal),
+		appMemory: NewMemoryPersistence(),
 	}
 	g.initIdentity()
 	g.initMCPGovernance()
@@ -145,6 +151,7 @@ const (
 	AuthMethodAPIKey  = "api-key"
 	AuthMethodSession = "session"
 	AuthMethodLocal   = "local"
+	AuthMethodApp     = "app"
 )
 
 func (g *Governance) RegisterAPIKey(key string, p Principal) {
@@ -185,6 +192,9 @@ func (g *Governance) Authenticate(r *http.Request) (Principal, bool) {
 
 // AuthenticateMethod is Authenticate plus how the caller was identified.
 func (g *Governance) AuthenticateMethod(r *http.Request) (Principal, string, bool) {
+	if p, ok := appPrincipal(r.Context()); ok {
+		return p, AuthMethodApp, true
+	}
 	tok := strings.TrimSpace(r.Header.Get("X-Yaaf-API-Key"))
 	if tok == "" {
 		tok = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
@@ -232,6 +242,13 @@ func (g *Governance) RequireRole(p Principal, minRole Role) bool {
 }
 
 func (g *Governance) RecordAudit(p Principal, action, resourceID string, details map[string]any) {
+	if p.App != "" {
+		details = maps.Clone(details)
+		if details == nil {
+			details = map[string]any{}
+		}
+		details["app"] = p.App
+	}
 	entry := AuditEntry{
 		ID:         newGovID("aud"),
 		Timestamp:  time.Now().UTC(),

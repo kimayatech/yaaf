@@ -72,6 +72,9 @@ func fileStorage(t *testing.T) storage {
 	e.srv.Channels.AttachState(p)
 	return storage{env: e, turn: d, find: func(text string) (out []string) {
 		err := filepath.WalkDir(dir, func(path string, f fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil // removed while this looked, so not left behind
+			}
 			if err != nil || strings.Contains(path, enterprise.StateDeletedWorkspace) || strings.Contains(path, stateAgentDeletion) {
 				return err
 			}
@@ -80,7 +83,7 @@ func fileStorage(t *testing.T) storage {
 			}
 			if f.Type().IsRegular() {
 				b, err := os.ReadFile(path)
-				if err != nil {
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
 					return err
 				}
 				if bytes.Contains(b, []byte(text)) {
