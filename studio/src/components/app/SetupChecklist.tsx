@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Check, X } from "lucide-react";
 import { useAgents, useClusters, useRuns, useUpdateWorkspace, useWorkspace } from "../../api/hooks";
-import { useCan } from "../../auth";
+import { useCan, useCurrentUser } from "../../auth";
 import { useNewAgent } from "../../shell/NewAgentDialog";
 import { DOCS } from "../../shell/docs";
 import { friendlyMessage } from "../../lib/errors";
@@ -25,7 +25,7 @@ interface Step {
 const STARTING_NAME = "Default workspace";
 
 /**
- * Getting-started steps on Home: name the organization, choose where agents
+ * Getting-started steps on Home: name the workspace, choose where agents
  * run, connect a model, create an agent, get a reply, embed it. The cluster
  * comes before the model because it decides where the model keys go. The first
  * two have defaults that take one click. Shown until dismissed; each step
@@ -65,6 +65,7 @@ function writeDismissed(): void {
 
 const SetupChecklistCard: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
   const can = useCan();
+  const me = useCurrentUser();
   const newAgent = useNewAgent();
   const ws = useWorkspace();
   const clusters = useClusters();
@@ -85,14 +86,16 @@ const SetupChecklistCard: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) 
   const modelReady =
     opts.anyProviderReady ?? completed.some((r) => r.clusterId === clusterId && r.harness !== "demo");
   const askAdmin = can("admin") ? "" : " Ask an admin to do this.";
+  // Customer organizations are named at signup, so the workspace's name can wait.
+  const nameStep: Step = {
+    id: "org",
+    title: "Name your workspace",
+    detail: `Your team sees this name at the top of Studio.${askAdmin}`,
+    done: named,
+    action: can("admin") ? <NameForm name={ws.data.name} /> : undefined,
+  };
   const steps: Step[] = [
-    {
-      id: "org",
-      title: "Name your organization",
-      detail: `Your team sees this as the workspace name.${askAdmin}`,
-      done: named,
-      action: can("admin") ? <NameForm name={ws.data.name} /> : undefined,
-    },
+    ...(me.organization ? [] : [nameStep]),
     {
       id: "cluster",
       title: "Choose where agents run",
@@ -222,7 +225,7 @@ const NameForm: React.FC<{ name: string }> = ({ name }) => {
       }}
     >
       <Input
-        aria-label="Organization name"
+        aria-label="Workspace name"
         className="w-48"
         value={value}
         onChange={(e) => setValue(e.target.value)}

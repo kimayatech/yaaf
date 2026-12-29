@@ -4,7 +4,7 @@ import { KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { API_BASE, selectWorkspace } from "../api/client";
-import { useSpend, useApiKeys, useCreateApiKey, useDeleteWorkspace, useRevokeApiKey, useRotateVaultKey, useSSOConfig, useUpdateSSO, useUpdateWorkspace, useWorkspace } from "../api/hooks";
+import { qk, useSpend, useApiKeys, useRenameOrganization, useCreateApiKey, useDeleteWorkspace, useRevokeApiKey, useRotateVaultKey, useSSOConfig, useUpdateSSO, useUpdateWorkspace, useWorkspace } from "../api/hooks";
 import { ROLE_DESCRIPTION, ROLE_LABEL, useCan, useCurrentUser, useIsOperator } from "../auth";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import {
@@ -33,6 +33,7 @@ import { ReadOnlyNotice } from "../components/app/common";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
 import { ClusterSelect } from "../components/app/ClusterSelect";
 import { friendlyMessage } from "../lib/errors";
+import { MAX_ORG_NAME } from "../shell/NameOrganization";
 import { ProviderFields } from "./settings/ProviderFields";
 import { OrgSSOSettings } from "./settings/OrgSSOSettings";
 
@@ -253,6 +254,55 @@ function parseLimit(v: string, whole: boolean): number | null {
   return x;
 }
 
+const OrganizationName: React.FC = () => {
+  const me = useCurrentUser();
+  const rename = useRenameOrganization();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const saved = me.organization?.name ?? "";
+  const [name, setName] = useState(saved);
+  useEffect(() => setName(saved), [saved]);
+  if (!me.organization) return null;
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        rename.mutate(
+          { orgId: me.orgId ?? "", name: name.trim() },
+          {
+            onSuccess: () => {
+              toast({ title: "Organization renamed", tone: "success" });
+              return qc.invalidateQueries({ queryKey: qk.me });
+            },
+            onError: (err) => toast({ title: "Couldn't rename the organization", description: friendlyMessage(err), tone: "danger" }),
+          },
+        );
+      }}
+    >
+      <Card>
+        <CardHeader title="Organization" description="Its workspaces, members, clusters and limits belong together. Only its admins can rename it." />
+        <CardBody className="flex items-end gap-3">
+          <Field label="Name" htmlFor="org-name" className="flex-1">
+            <Input
+              id="org-name"
+              data-testid="organization-name-input"
+              maxLength={MAX_ORG_NAME}
+              value={name}
+              readOnly={!me.isOrgAdmin}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+          {me.isOrgAdmin && (
+            <Button type="submit" disabled={!name.trim() || name.trim() === saved} loading={rename.isPending} data-testid="organization-name-save">
+              Rename
+            </Button>
+          )}
+        </CardBody>
+      </Card>
+    </form>
+  );
+};
+
 const GeneralSettings: React.FC = () => {
   const ws = useWorkspace();
   const update = useUpdateWorkspace();
@@ -274,6 +324,7 @@ const GeneralSettings: React.FC = () => {
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">
+    <OrganizationName />
     <form
       className="flex flex-col gap-6"
       onSubmit={(e) => {

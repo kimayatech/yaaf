@@ -667,7 +667,12 @@ type deletedOrganization struct {
 // the organization stays closed, and calling it again goes on.
 func (s *Server) deleteOrganization(ctx context.Context, id string) (deletedOrganization, error) {
 	out := deletedOrganization{Deleted: true, ID: id}
-	_, err := s.Governance.BeginOrganizationDeletion(id)
+	unlock, err := s.Broker.LockThread(ctx, organizationLock(id))
+	if err != nil {
+		return out, err
+	}
+	_, err = s.Governance.BeginOrganizationDeletion(id)
+	unlock()
 	if err != nil {
 		return out, err
 	}

@@ -13,6 +13,8 @@ export type {
   ChannelRoute,
   Deployment,
   Me,
+  MyOrganization,
+  AccountStatus,
   Invitation,
   Member,
   Page,

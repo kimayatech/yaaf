@@ -167,20 +167,36 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		invitations = s.Governance.ListInvitations(p)
 	}
 	wsRec := s.workspaceRecord(current)
+	accountPage := s.accountPageLabel(p, wsRec.OrgID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"principal":   p,
-		"name":        name,
-		"email":       email,
-		"authMethod":  method,
-		"isOperator":  isOp,
-		"isOrgAdmin":  isOp || s.Governance.IsOrgAdmin(wsRec.OrgID, p),
-		"invitations": invitations,
-		"orgId":       wsRec.OrgID,
-		"workspace":   wsRec,
-		"sso":         s.ssoPublic(),
-		"environment": s.Environment,
-		"accountPage": s.accountPageLabel(p, wsRec.OrgID),
+		"principal":    p,
+		"name":         name,
+		"email":        email,
+		"authMethod":   method,
+		"isOperator":   isOp,
+		"isOrgAdmin":   isOp || s.Governance.IsOrgAdmin(wsRec.OrgID, p),
+		"invitations":  invitations,
+		"orgId":        wsRec.OrgID,
+		"workspace":    wsRec,
+		"sso":          s.ssoPublic(),
+		"environment":  s.Environment,
+		"accountPage":  accountPage,
+		"organization": s.myOrganization(wsRec.OrgID, accountPage != ""),
 	})
+}
+
+// myOrganization is the active workspace's organization as its people see it: nil for the
+// operator's own and those without a record.
+func (s *Server) myOrganization(orgID string, seesAccount bool) map[string]any {
+	org, ok := s.Governance.OrganizationByID(orgID)
+	if !ok || org.PrimaryWorkspaceID == "" || s.operatorOrg(orgID) {
+		return nil
+	}
+	out := map[string]any{"name": org.Name, "namePending": org.NamePending}
+	if seesAccount && org.Account != nil {
+		out["account"] = org.Account
+	}
+	return out
 }
 
 // GET /v1/auth/sso — public summary (or full redacted config for admins).
@@ -337,10 +353,19 @@ func (s *Server) completeSSOLogin(w http.ResponseWriter, r *http.Request, ident 
 		http.Redirect(w, r, enterprise.SSOPath(own.OrgID, "start")+"?returnTo="+url.QueryEscape(returnTo), http.StatusFound)
 		return
 	}
+	if errors.Is(err, enterprise.ErrChooseInvitation) {
+		s.askToJoin(w, r, ident, returnTo)
+		return
+	}
 	if err != nil {
 		signInErrorRedirect(w, r, err.Error())
 		return
 	}
+	s.announceSignup(res)
+	s.openBrowserSession(w, r, res.Session, returnTo)
+}
+
+func (s *Server) announceSignup(res enterprise.SignInResult) {
 	if res.SignedUp {
 		s.emitWebhook(enterprise.WebhookMemberSignedUp, defaultTenant, map[string]any{
 			"memberId":      res.Member.ID,
@@ -354,11 +379,15 @@ func (s *Server) completeSSOLogin(w http.ResponseWriter, r *http.Request, ident 
 			"signedUpAt":    res.Member.CreatedAt,
 		})
 	}
-	s.openBrowserSession(w, r, res.Session, returnTo)
 }
 
 // openBrowserSession sets the session cookie and sends the browser to returnTo.
 func (s *Server) openBrowserSession(w http.ResponseWriter, r *http.Request, sess *enterprise.Session, returnTo string) {
+	s.setSessionCookie(w, r, sess)
+	http.Redirect(w, r, returnTo, http.StatusFound)
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, sess *enterprise.Session) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     enterprise.SessionCookieName,
 		Value:    sess.ID,
@@ -368,7 +397,6 @@ func (s *Server) openBrowserSession(w http.ResponseWriter, r *http.Request, sess
 		SameSite: http.SameSiteLaxMode,
 		Expires:  sess.ExpiresAt,
 	})
-	http.Redirect(w, r, returnTo, http.StatusFound)
 }
 
 func (s *Server) clearSSOStateCookie(w http.ResponseWriter, r *http.Request) string {
@@ -562,11 +590,18 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 		}
 		defer unlock()
 		m, err := s.Governance.InviteMemberWithLimit(tenant, body.Email, body.Name, body.Role, p.Subject, maxPeople)
+		if errors.Is(err, enterprise.ErrMemberLimit) {
+			writeLimitErr(w, memberErrStatus(err), err)
+			return
+		}
 		if err != nil {
 			writeErr(w, memberErrStatus(err), err.Error())
 			return
 		}
 		s.Governance.RecordAudit(p, "member.invited", m.ID, map[string]any{"email": m.Email, "role": m.Role})
+		if m.Status == "invited" {
+			s.announceInvitation(p, m)
+		}
 		writeJSON(w, http.StatusCreated, m)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")

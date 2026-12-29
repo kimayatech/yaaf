@@ -3,6 +3,7 @@ import { Mail } from "lucide-react";
 import type { Invitation } from "@yaaf-ai/react";
 import { useAnswerInvitation } from "../api/hooks";
 import { ROLE_LABEL, useCurrentUser } from "../auth";
+import { useSwitchWorkspace } from "./useSwitchWorkspace";
 import { friendlyMessage } from "../lib/errors";
 import { Button, useToast } from "../ui";
 
@@ -11,18 +12,21 @@ export const InvitationBanner: React.FC = () => {
   const invitations = useCurrentUser().invitations ?? [];
   const answer = useAnswerInvitation();
   const toast = useToast();
+  const switchTo = useSwitchWorkspace();
   if (invitations.length === 0) return null;
 
   const respond = (inv: Invitation, reply: "accept" | "decline") =>
     answer.mutate(
       { id: inv.id, answer: reply },
       {
-        onSuccess: () =>
-          toast(
-            reply === "accept"
-              ? { title: `Joined ${inv.workspaceName}`, description: "Switch to it from the workspace menu.", tone: "success" }
-              : { title: "Invitation declined", tone: "success" },
-          ),
+        onSuccess: async () => {
+          if (reply === "accept") {
+            await switchTo(inv.workspaceId);
+            toast({ title: `Joined ${inv.workspaceName}`, tone: "success" });
+          } else {
+            toast({ title: "Invitation declined", tone: "success" });
+          }
+        },
         onError: (e) => toast({ title: "Couldn't answer the invitation", description: friendlyMessage(e), tone: "danger" }),
       },
     );

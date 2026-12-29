@@ -598,6 +598,20 @@ paths:
         "200": { description: The organization, content: { application/json: { schema: { $ref: "#/components/schemas/Organization" } } } }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: renameOrganization
+      tags: [Organizations]
+      summary: Rename an organization
+      description: Its signed-in admins and operator admins. Invited people see the name.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 80 } } } } }
+      responses:
+        "200": { description: The organization, content: { application/json: { schema: { $ref: "#/components/schemas/Organization" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/organizations/{organizationId}/delete:
     parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
     post:
@@ -653,6 +667,24 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/organizations/{organizationId}/account:
+    parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
+    put:
+      operationId: setOrganizationAccount
+      tags: [Organizations]
+      summary: Set the note Studio shows next to the account page
+      description: |
+        Operator admins and `metering` API keys. The organization's admins see it in the
+        sidebar when the server has `YAAF_ACCOUNT_URL`. An empty `status` removes it.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AccountStatus" } } }
+      responses:
+        "200": { description: The organization, content: { application/json: { schema: { $ref: "#/components/schemas/Organization" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/organizations/{organizationId}/usage:
     parameters: [{ name: organizationId, in: path, required: true, schema: { type: string } }]
     get:
@@ -758,6 +790,13 @@ paths:
                   invitations: { type: array, items: { $ref: "#/components/schemas/Invitation" } }
                   orgId: { type: string }
                   accountPage: { type: string, description: Name of the operator's account page if the caller may open it for this organization }
+                  organization:
+                    type: [object, "null"]
+                    description: The selected workspace's organization. Null for the operator's own.
+                    properties:
+                      name: { type: string }
+                      namePending: { type: boolean, description: The name is still the one signup gave it }
+                      account: { $ref: "#/components/schemas/AccountStatus" }
                   workspace: { $ref: "#/components/schemas/Workspace" }
                   sso:
                     type: object
@@ -769,6 +808,35 @@ paths:
                       openSignup: { type: boolean, description: Anyone can sign up for their own organization }
                   environment: { type: string }
         "401": { description: Not signed in, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/auth/join:
+    get:
+      operationId: getJoining
+      tags: [Workspace]
+      summary: Invitations to choose from at a first sign-in
+      description: |
+        With open signup, someone who signs in for the first time and has invitations
+        chooses here before they get an account. The sign-in is kept in a cookie for 15
+        minutes, so only Studio can use this.
+      security: []
+      responses:
+        "200": { description: Who signed in and their invitations, content: { application/json: { schema: { type: object, properties: { email: { type: string }, invitations: { type: array, items: { $ref: "#/components/schemas/Invitation" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: join
+      tags: [Workspace]
+      summary: Accept an invitation or start an organization, and sign in
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { invitationId: { type: string, description: Leave it empty to start an organization of your own } } } } }
+      responses:
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "200": { description: Signed in, content: { application/json: { schema: { type: object, properties: { returnTo: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/invitations:
     get:
       operationId: listInvitations
@@ -942,10 +1010,18 @@ components:
         primaryWorkspaceId: { type: string }
         createdAt: { type: string, format: date-time }
         deletingAt: { type: string, format: date-time, description: Set once the organization's deletion has begun }
+        namePending: { type: boolean, description: The name is still the one signup gave it }
+        account: { $ref: "#/components/schemas/AccountStatus" }
         limits: { $ref: "#/components/schemas/OrganizationLimits" }
         effectiveLimits: { $ref: "#/components/schemas/OrganizationLimits" }
         workspaces: { type: integer }
         members: { type: integer, description: "People, each counted once, invited ones included" }
+    AccountStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, maxLength: 40 }
+        until: { type: string, format: date-time, description: When the status ends. Studio counts down the days. }
     OrganizationLimits:
       type: object
       description: "-1 is unlimited. A limit left out has the server's default."
@@ -1065,7 +1141,7 @@ components:
         payload: { type: object }
     WebhookEventType:
       type: string
-      enum: [run.completed, run.failed, approval.required, approval.resolved, member.signed_up, "*"]
+      enum: [run.completed, run.failed, approval.required, approval.resolved, member.signed_up, member.invited, "*"]
     Webhook:
       type: object
       properties:

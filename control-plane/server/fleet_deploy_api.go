@@ -65,7 +65,7 @@ func (s *Server) handleFleetClusters(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusForbidden, err.Error())
 				return
 			case errors.Is(err, fleet.ErrClusterLimit):
-				writeErr(w, http.StatusConflict, err.Error())
+				writeLimitErr(w, http.StatusConflict, err)
 				return
 			}
 			writeFleetErr(w, http.StatusBadRequest, err)

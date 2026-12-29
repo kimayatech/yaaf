@@ -75,6 +75,9 @@ export const useMe = (opts: { fresh?: boolean } = {}) =>
     staleTime: 60_000,
     ...(opts.fresh ? { refetchOnMount: "always" as const } : {}),
   });
+/** Callers refresh qk.me, which carries the name. */
+export const useRenameOrganization = () =>
+  useMutation({ mutationFn: ({ orgId, name }: { orgId: string; name: string }) => client.renameOrganization(orgId, name) });
 /** Control plane reachability: checked on load and window focus (no background polling so scale-to-zero deployments can idle). */
 export const useHealth = () =>
   useQuery({ queryKey: qk.health, queryFn: () => client.getHealth(), refetchOnWindowFocus: true });

@@ -16,6 +16,7 @@ import { AppShell } from "./shell/AppShell";
 import { SignInPage } from "./pages/SignIn";
 import { ErrorDetails } from "./components/app/ErrorState";
 import { friendlyError } from "./lib/errors";
+import { NEXT_PATTERN } from "./lib/account";
 
 // Every page is its own chunk, loaded on first navigation (the shell and sign-in stay in the
 // main bundle). defaultPreload "intent" fetches a page's chunk on hover/focus of its link.
@@ -86,6 +87,8 @@ const connectAppRoute = createRoute({
   validateSearch: (s: Record<string, unknown>): { request?: string } => ({ request: str(s.request) }),
   component: page(() => import("./pages/ConnectApp"), "ConnectAppPage"),
 });
+
+const joinRoute = createRoute({ getParentRoute: () => rootRoute, path: "/join", component: page(() => import("./pages/Join"), "JoinPage") });
 
 const shellRoute = createRoute({ getParentRoute: () => rootRoute, id: "shell", component: AppShell });
 const homeRoute = createRoute({ getParentRoute: () => shellRoute, path: "/", component: page(() => import("./pages/Home"), "HomePage") });
@@ -224,6 +227,7 @@ const devRoutes = import.meta.env.DEV
 const routeTree = rootRoute.addChildren([
   signInRoute,
   connectAppRoute,
+  joinRoute,
   shellRoute.addChildren([
     homeRoute,
     agentsRoute,
@@ -271,6 +275,15 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => shellRoute, path: "/environments", component: page(() => import("./pages/Environments"), "EnvironmentsPage") }),
     createRoute({ getParentRoute: () => shellRoute, path: "/members", component: page(() => import("./pages/Members"), "MembersPage") }),
     settingsRoute,
+    createRoute({
+      getParentRoute: () => shellRoute,
+      path: "/account",
+      validateSearch: (s: Record<string, unknown>): { next?: string } => {
+        const next = str(s.next);
+        return next && NEXT_PATTERN.test(next) ? { next } : {};
+      },
+      component: page(() => import("./pages/Account"), "AccountPage"),
+    }),
   ]),
   ...devRoutes,
 ]);

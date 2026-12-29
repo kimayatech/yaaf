@@ -80,12 +80,12 @@ func (s *Server) authorizeOrg(w http.ResponseWriter, r *http.Request) (enterpris
 			return none()
 		}
 	} else if !s.Governance.IsOrgAdmin(id, p) {
-		writeErr(w, http.StatusForbidden, "only admins of the organization, signed in to Studio, can manage its single sign-on")
+		writeErr(w, http.StatusForbidden, "only admins of the organization, signed in to Studio, can change its settings")
 		return none()
 	}
 	org, found := s.Governance.OrganizationByID(id)
 	if id == enterprise.DefaultOrgID || (found && org.PrimaryWorkspaceID == "") {
-		writeErr(w, http.StatusBadRequest, "this organization's single sign-on is at /v1/auth/sso")
+		writeErr(w, http.StatusBadRequest, "the operator's own organization can't be changed here; its single sign-on is at /v1/auth/sso")
 		return none()
 	}
 	if !found {
@@ -412,7 +412,7 @@ func (s *Server) handleOrgSSOCallback(w http.ResponseWriter, r *http.Request) {
 		signInErrorRedirect(w, r, err.Error())
 		return
 	}
-	s.completeOrgSSOLogin(w, r, cfg.Org, enterprise.SSOIdentity(ident), returnTo)
+	s.completeOrgSSOLogin(w, r, cfg.Org, enterprise.SSOIdentity{Issuer: ident.Issuer, Subject: ident.Subject, Email: ident.Email, Name: ident.Name}, returnTo)
 }
 
 func (s *Server) completeOrgSSOLogin(w http.ResponseWriter, r *http.Request, org string, ident enterprise.SSOIdentity, returnTo string) {

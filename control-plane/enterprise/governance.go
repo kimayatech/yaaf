@@ -95,6 +95,7 @@ type MeteringSummary struct {
 
 // Governance provides Multi-Tenant API-Key RBAC, Immutable Audit Logging, and Usage Metering.
 type Governance struct {
+	joining        Persistence  // first sign-ins that wait for a choice, when persist is nil
 	reloadedSoonAt atomic.Int64 // when reloadSoon last ran, in Unix nanoseconds
 	mu             sync.RWMutex
 	EnforceAuth    bool
