@@ -76,6 +76,12 @@ func liveGemini(t *testing.T) liveHarness {
 
 // livePi runs Pi on Gemini's OpenAI-compatible API, because Pi has no provider of its own.
 func livePi(t *testing.T) liveHarness {
+	if project := os.Getenv("YAAF_LIVE_VERTEX_PROJECT"); project != "" && os.Getenv("PI_API_KEY") != "" {
+		return liveHarness{harness: spec.HarnessPi, model: "google/gemini-3.8-flash", env: map[string]string{
+			"PI_BASE_URL": "https://aiplatform.googleapis.com/v1beta1/projects/" + project + "/locations/global/endpoints/openapi",
+			"PI_API_KEY":  os.Getenv("PI_API_KEY"), // an access token
+		}}
+	}
 	return liveHarness{harness: spec.HarnessPi, model: "gemini-3.8-flash", env: map[string]string{
 		"PI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
 		"PI_API_KEY":  requireLiveKey(t, "GEMINI_API_KEY", "aistudio.key"),
@@ -225,11 +231,12 @@ func runLiveFlow(t *testing.T, h liveHarness) {
 	}
 
 	// 2. Nothing reaches the tool server until someone approves.
-	_, events = say(t, e, stream, threadID, `Create a GitHub issue titled "Latency spike".`, decide(true, "", func(protocol.CanonicalEvent) {
+	answer, events = say(t, e, stream, threadID, `Create a GitHub issue titled "Latency spike".`, decide(true, "", func(protocol.CanonicalEvent) {
 		if n := len(sims.CreatedIssues); n != 0 {
 			t.Errorf("%d issues were created before the approval", n)
 		}
 	}))
+	t.Logf("after the approval: %s", answer)
 	assertHasEvent(t, events, protocol.EventApprovalRequired)
 	assertHasEvent(t, events, protocol.EventApprovalResolved)
 	if len(sims.CreatedIssues) != 1 || sims.CreatedIssues[0] != "Latency spike" {
@@ -238,6 +245,7 @@ func runLiveFlow(t *testing.T, h liveHarness) {
 
 	// 3. A refusal holds, and its reason reaches the model.
 	answer, events = say(t, e, stream, threadID, `Create another GitHub issue, titled "Remove the cache".`, decide(false, "Code freeze until Monday", func(protocol.CanonicalEvent) {}))
+	t.Logf("after the refusal: %s", answer)
 	assertHasEvent(t, events, protocol.EventApprovalRequired)
 	if len(sims.CreatedIssues) != 1 {
 		t.Fatalf("a refused call reached the tool server: %q", sims.CreatedIssues)
