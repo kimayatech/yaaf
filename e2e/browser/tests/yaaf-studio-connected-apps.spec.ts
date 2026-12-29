@@ -16,7 +16,7 @@ async function askToConnect(page: Page, change: Record<string, unknown> = {}) {
         clientHost: "app.example",
         redirectHost: "app.example",
         local: false,
-        permissions: ["read", "build"],
+        permissions: ["read", "build", "publish"],
         email: "pat@acme.io",
         workspaces: [
           { id: "ws_a", name: "Alpha", role: "admin" },
@@ -40,6 +40,21 @@ test("allowing an app sends the chosen workspace and permissions", async ({ page
   await page.getByTestId("connect-app-allow").click();
   await expect(page).toHaveURL(/back-in-the-app\?code=x/);
   expect(answers).toEqual([{ request: "signed.request", approve: true, workspaceId: "ws_b", permissions: ["read"] }]);
+});
+
+test("publishing is off until an admin turns it on", async ({ page }) => {
+  const answers = await askToConnect(page);
+  const publish = page.getByTestId("connect-app-publish");
+  await expect(publish).toHaveAttribute("aria-checked", "false");
+  await publish.click();
+  // It doesn't carry over to a workspace where the person isn't an admin.
+  await page.getByTestId("connect-app-workspace").selectOption("ws_b");
+  await expect(publish).toBeDisabled();
+  await expect(publish).toHaveAttribute("aria-checked", "false");
+  await page.getByTestId("connect-app-workspace").selectOption("ws_a");
+  await page.getByTestId("connect-app-allow").click();
+  await expect(page).toHaveURL(/back-in-the-app/);
+  expect(answers[0]).toMatchObject({ workspaceId: "ws_a", permissions: ["read", "build", "publish"] });
 });
 
 test("cancelling tells the app no, and local apps come with a warning", async ({ page }) => {

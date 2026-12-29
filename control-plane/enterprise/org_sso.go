@@ -191,6 +191,13 @@ func (g *Governance) editOrgSSO(org string, edit func(c *OrgSSO) error) (OrgSSO,
 	g.mu.Lock()
 	g.orgSSO[org] = c
 	g.mu.Unlock()
+	// Connections made through settings that no longer hold. Changing them back, or
+	// verifying a domain again, doesn't bring these back.
+	g.mu.RLock()
+	g.endAppsWhereLocked(func(a storedApp) bool {
+		return a.SSOOrg == org && !(c.Enabled && c.ProviderRev == a.SSORev && c.verified(emailDomain(a.Email)))
+	})
+	g.mu.RUnlock()
 	return c.clone(), nil
 }
 
@@ -280,7 +287,7 @@ func (g *Governance) VerifyOrgDomain(org, domain string) (OrgSSO, error) {
 // RemoveOrgDomain forgets a domain. People on it can no longer use the organization's
 // single sign-on.
 func (g *Governance) RemoveOrgDomain(org, domain string) (OrgSSO, error) {
-	out, err := g.editOrgSSO(org, func(c *OrgSSO) error {
+	return g.editOrgSSO(org, func(c *OrgSSO) error {
 		n := len(c.OwnDomains)
 		c.OwnDomains = slices.DeleteFunc(c.OwnDomains, func(d OrgDomain) bool { return d.Domain == domain })
 		if len(c.OwnDomains) == n {
@@ -288,13 +295,6 @@ func (g *Governance) RemoveOrgDomain(org, domain string) (OrgSSO, error) {
 		}
 		return nil
 	})
-	if err == nil {
-		// Verifying the domain again must not bring these back.
-		g.mu.RLock()
-		g.endAppsWhereLocked(func(a storedApp) bool { return a.SSOOrg == org && emailDomain(a.Email) == domain })
-		g.mu.RUnlock()
-	}
-	return out, err
 }
 
 // ---------------------------------------------------------------------------

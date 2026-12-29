@@ -31,6 +31,9 @@ const (
 const (
 	AppPermissionRead  = "read"
 	AppPermissionBuild = "build"
+	// AppPermissionPublish covers what reaches other people: putting a version in prod
+	// and adding tool servers.
+	AppPermissionPublish = "publish"
 )
 
 const (
@@ -160,10 +163,17 @@ func IsAppToken(tok string) bool { return strings.HasPrefix(tok, appAccessPrefix
 // access to its workspace the way they signed in.
 func (g *Governance) appRole(p Principal) (Role, bool) {
 	role, ok := g.knownAppRole(p)
-	if !ok && g.Reload() == nil { // they may have just signed up on another instance
+	if !ok && g.reloadSoon() { // they may have just signed up on another instance
 		role, ok = g.knownAppRole(p)
 	}
 	return role, ok
+}
+
+// reloadSoon reloads the shared state for a request that this instance would refuse. It
+// does so at most once a second, so refused requests can't keep the database busy.
+func (g *Governance) reloadSoon() bool {
+	now, last := time.Now().UnixNano(), g.reloadedSoonAt.Load()
+	return now-last >= int64(time.Second) && g.reloadedSoonAt.CompareAndSwap(last, now) && g.Reload() == nil
 }
 
 func (g *Governance) knownAppRole(p Principal) (Role, bool) {
@@ -421,16 +431,22 @@ func (g *Governance) RevokeAppToken(token, clientID string) (ConnectedApp, bool,
 	return a.ConnectedApp, true, g.RevokeConnectedApp(id)
 }
 
-// endAppsLocked ends email's connections to tenantID, and those to any workspace they no
-// longer have a role in, such as the others of an organization they administered. Giving
-// the access back later doesn't bring the connections back.
+// endAppsLocked ends email's connections to tenantID, and what endDerivedAppsLocked ends.
 func (g *Governance) endAppsLocked(tenantID, email string) {
+	g.endAppsWhereLocked(func(a storedApp) bool { return a.TenantID == tenantID && a.Email == email })
+	g.endDerivedAppsLocked(tenantID, email)
+}
+
+// endDerivedAppsLocked ends email's connections to the other workspaces of an organization
+// that they could open only as an admin of tenantID, its first workspace, and no longer
+// are. Giving the access back later doesn't bring the connections back.
+func (g *Governance) endDerivedAppsLocked(tenantID, email string) {
 	g.endAppsWhereLocked(func(a storedApp) bool {
-		if a.Email != email {
+		if a.Email != email || a.TenantID == tenantID || g.primaryWorkspaceLocked(a.TenantID) != tenantID {
 			return false
 		}
 		_, still := g.roleInTenantLocked(a.TenantID, email)
-		return a.TenantID == tenantID || !still
+		return !still
 	})
 }
 

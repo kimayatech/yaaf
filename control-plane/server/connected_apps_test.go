@@ -108,7 +108,7 @@ func authorizeURL(e *testEnv, change map[string]string) string {
 	q := url.Values{
 		"response_type": {"code"}, "client_id": {testClient}, "redirect_uri": {testRedirect}, "state": {"st"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
-		"resource": {e.ts.URL + "/mcp"}, "scope": {"read build"},
+		"resource": {e.ts.URL + "/mcp"}, "scope": {"read build publish"},
 	}
 	for k, v := range change {
 		q.Set(k, v)
@@ -265,17 +265,26 @@ func TestMCPClientSignsInAndBuildsAnAgent(t *testing.T) {
 	var names []string
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
+		if schemas := toJSON(tool.InputSchema) + toJSON(tool.OutputSchema); strings.Contains(schemas, `"null"`) || strings.Contains(schemas, `"type":[`) {
+			t.Errorf("%s has a value of several types: %s", tool.Name, schemas)
+		}
 		if a := tool.Annotations; tool.Title == "" || tool.Description == "" || a == nil || a.DestructiveHint == nil || a.OpenWorldHint == nil || tool.OutputSchema == nil {
 			t.Errorf("%s lacks a title, description, hints or output schema", tool.Name)
 		}
 	}
-	if want := []string{"create_agent", "get_agent", "get_run", "get_setup_status", "list_agents", "list_models", "test_agent"}; !slices.Equal(names, want) {
+	if want := []string{
+		"add_tool_server", "create_agent", "get_agent", "get_embed_code", "get_eval", "get_run", "get_setup_status", "list_agents", "list_models",
+		"list_runs", "list_tool_servers", "publish_agent", "run_eval", "test_agent", "update_agent",
+	}; !slices.Equal(names, want) {
 		t.Fatalf("tools: %v", names)
 	}
 
 	st, msg := callTool(t, cs, "get_setup_status", nil)
 	if msg != "" || st["workspaceId"] != pat.home || st["role"] != "admin" || st["agentCount"] != 0.0 || !strings.HasPrefix(st["nextUrl"].(string), e.ts.URL+"/integrations") {
 		t.Fatalf("setup: %v %s", st, msg)
+	}
+	if models, msg := callTool(t, cs, "list_models", nil); msg != "" || !strings.Contains(toJSON(models), `"harness":"demo"`) {
+		t.Fatalf("models: %v %s", models, msg)
 	}
 	if _, msg := callTool(t, cs, "create_agent", map[string]any{"name": "a", "instructions": "b"}); !strings.Contains(msg, "no model provider is connected") {
 		t.Fatalf("without a provider: %q", msg)
@@ -356,11 +365,17 @@ func TestClientFetchLimits(t *testing.T) {
 
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
+	for i := range 100 { // one caller can't use up a host that others need
+		_, _ = c.get(gone, fmt.Sprintf("https://popular.example/%d", i), "loner", slow)
+	}
+	if _, err := c.get(context.Background(), "https://popular.example/c", "someone", good); err != nil {
+		t.Errorf("an app on a host that someone else asks a lot of: %v", err)
+	}
 	for i := range 100 {
 		_, _ = c.get(gone, fmt.Sprintf("https://slow%d.example/c", i), "stranger", slow)
 		_, _ = c.get(gone, fmt.Sprintf("https://slow.example/%d", i), fmt.Sprint("bot", i), slow)
 	}
-	if len(c.fetching) != maxFetchesPerCaller+maxFetchesPerHost {
+	if len(c.fetching) != maxFetchesPerPair+maxFetchesPerCaller+maxFetchesPerHost {
 		t.Errorf("%d fetches at once", len(c.fetching))
 	}
 	if _, err := c.get(context.Background(), "https://new.example/c", "someone", good); err != nil {

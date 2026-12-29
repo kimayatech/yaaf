@@ -961,7 +961,7 @@ func (g *Governance) UpdateMemberRoleForTenant(tenantID, id string, role Role) (
 	if !ValidRole(role) {
 		return Member{}, ErrInvalidRole
 	}
-	g.refresh()
+	_ = g.Reload() // what they lose with the role depends on their other memberships
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	m, ok := g.members[id]
@@ -1000,7 +1000,7 @@ func (g *Governance) roleChangedLocked(m *Member) {
 		}
 	}
 	g.capKeysLocked(m)
-	g.endAppsLocked("", m.Email)
+	g.endDerivedAppsLocked(m.TenantID, m.Email)
 }
 
 // capKeysLocked keeps keys from outranking the member who created them, after m's
