@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -43,6 +44,22 @@ func freeAddr(t *testing.T) string {
 	}
 	defer ln.Close()
 	return ln.Addr().String()
+}
+
+// readBodyFirst reads each request's body before proxy forwards it. Without this, a
+// response that starts early can be cut off: http.Transport reads the body once more after
+// sending it, and if the server handling the request has closed the body by then, the
+// transport takes that for a failed request and drops the connection.
+func readBodyFirst(proxy http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		proxy.ServeHTTP(w, r)
+	})
 }
 
 // testDatabase creates an empty database, dropped when the test ends.
@@ -143,14 +160,7 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	// The public address sends everything to B. Turns start on A.
 	addrA, addrB := freeAddr(t), freeAddr(t)
 	target, _ := url.Parse("http://" + addrB)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// B can start a streamed answer before the proxy has seen the end of the request
-		// body. Without full duplex, the server then closes that body, and the transport
-		// drops the connection to B in the middle of the answer.
-		_ = http.NewResponseController(w).EnableFullDuplex()
-		proxy.ServeHTTP(w, r)
-	}))
+	public := httptest.NewServer(readBodyFirst(httputil.NewSingleHostReverseProxy(target)))
 	defer public.Close()
 
 	database := testDatabase(t, pgURL)
@@ -394,13 +404,13 @@ func TestE2E_SeveralInstancesWithAConnectedCluster(t *testing.T) {
 	var streams, requests atomic.Value
 	streams.Store(addrA)
 	requests.Store(addrB)
-	front := httptest.NewServer(&httputil.ReverseProxy{FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(r *httputil.ProxyRequest) {
+	front := httptest.NewServer(readBodyFirst(&httputil.ReverseProxy{FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(r *httputil.ProxyRequest) {
 		to := requests.Load().(string)
 		if strings.HasSuffix(r.In.URL.Path, "/stream") {
 			to = streams.Load().(string)
 		}
 		r.SetURL(&url.URL{Scheme: "http", Host: to})
-	}})
+	}}))
 	t.Cleanup(front.Close) // after the agent plane, whose stream would keep it open
 
 	env := []string{
