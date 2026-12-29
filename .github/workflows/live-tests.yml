@@ -2,8 +2,8 @@ name: Live model tests
 
 # Runs the end-to-end tests that call real model providers through yaaf's
 # proxies. Needs the repository secrets ANTHROPIC_API_KEY, OPENAI_API_KEY and
-# GEMINI_API_KEY; a job whose key is missing fails, so a skipped test can't
-# look like a passing one.
+# GEMINI_API_KEY. A job fails if its key is missing or its test doesn't run, so
+# a skipped test can't look like a passing one.
 on:
   schedule:
     - cron: "17 3 * * *" # nightly, 03:17 UTC
@@ -12,57 +12,33 @@ on:
 permissions:
   contents: read
 
+# Forks don't have the keys, so the jobs only run here.
 jobs:
-  live:
-    name: ${{ matrix.name }}
-    # Forks don't have the keys.
+  anthropic:
+    name: Claude Agent SDK (live)
     if: github.repository == 'kimayatech/yaaf'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Claude Agent SDK (live)
-            secret: ANTHROPIC_API_KEY
-            test: TestE2E_LiveAnthropicRealAPI
-          - name: OpenAI Agents SDK (live)
-            secret: OPENAI_API_KEY
-            test: TestE2E_LiveOpenAIRealAPI
-          - name: Gemini with the Antigravity SDK (live)
-            secret: GEMINI_API_KEY
-            test: TestE2E_LiveGeminiRealAPI
-    steps:
-      # Only whether the secret is set leaves this step: the key itself is
-      # given to the test step alone, never to npm ci or the builds.
-      - name: Check for the ${{ matrix.secret }} secret
-        env:
-          HAS_KEY: ${{ secrets[matrix.secret] != '' }}
-          SECRET: ${{ matrix.secret }}
-        run: |
-          if [ "$HAS_KEY" != true ]; then
-            echo "::error::Add a $SECRET repository secret to run this test."
-            exit 1
-          fi
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --no-audit --no-fund && npm run build:workers
-      - name: Install Google's Antigravity SDK
-        if: matrix.secret == 'GEMINI_API_KEY'
-        run: make antigravity
-      - name: Run the live test
-        env:
-          ANTHROPIC_API_KEY: ${{ matrix.secret == 'ANTHROPIC_API_KEY' && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENAI_API_KEY: ${{ matrix.secret == 'OPENAI_API_KEY' && secrets.OPENAI_API_KEY || '' }}
-          GEMINI_API_KEY: ${{ matrix.secret == 'GEMINI_API_KEY' && secrets.GEMINI_API_KEY || '' }}
-          TEST: ${{ matrix.test }}
-          YAAF_LIVE_TESTS: "1"
-        run: go test -v -count=1 -run "^$TEST\$" ./e2e/...
+    uses: ./.github/workflows/live-test-provider.yml
+    with:
+      key-name: ANTHROPIC_API_KEY
+      test: TestE2E_LiveAnthropicRealAPI
+    secrets:
+      key: ${{ secrets.ANTHROPIC_API_KEY }}
+  openai:
+    name: OpenAI Agents SDK (live)
+    if: github.repository == 'kimayatech/yaaf'
+    uses: ./.github/workflows/live-test-provider.yml
+    with:
+      key-name: OPENAI_API_KEY
+      test: TestE2E_LiveOpenAIRealAPI
+    secrets:
+      key: ${{ secrets.OPENAI_API_KEY }}
+  gemini:
+    name: Gemini with the Antigravity SDK (live)
+    if: github.repository == 'kimayatech/yaaf'
+    uses: ./.github/workflows/live-test-provider.yml
+    with:
+      key-name: GEMINI_API_KEY
+      test: TestE2E_LiveGeminiRealAPI
+      antigravity: true
+    secrets:
+      key: ${{ secrets.GEMINI_API_KEY }}

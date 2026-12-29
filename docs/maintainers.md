@@ -40,4 +40,4 @@ After the first release, make all eight packages public (`charts/yaaf-dataplane`
 
 ## Live model tests
 
-`.github/workflows/live-tests.yml` runs nightly and on demand. It calls the real Anthropic, OpenAI and Gemini APIs through yaaf's LLM proxy, which catches SDK changes the simulators cannot. It needs the repository secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY` (keys with a low spend limit). A provider whose key is missing fails.
+`.github/workflows/live-tests.yml` runs nightly and on demand. It calls the real Anthropic, OpenAI and Gemini APIs through yaaf's LLM proxy, which catches SDK changes the simulators cannot. It needs the repository secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY` (keys with a low spend limit). A job fails if its key is missing or its test does not run.
