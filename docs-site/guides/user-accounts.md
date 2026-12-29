@@ -21,7 +21,7 @@ Register an OAuth app with the provider first. Use this as the callback URL:
 https://<your yaaf address>/v1/oauth/callback
 ```
 
-Then add the app in Studio under **Integrations**. Templates for common providers, including GitHub, Google, Slack, Linear, Notion and Jira, fill in the URLs, so you only need the client ID and secret. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
+Then add the app in Studio under **Integrations**. This needs the `admin` role in the control plane's home workspace, so it works when you host yaaf yourself, not on yaaf Cloud. Templates for common providers, including GitHub, Google, Slack, Linear, Notion and Jira, fill in the URLs, so you only need the client ID and secret. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
 
 The control plane has to know its public address to build the callback URL. Set `YAAF_PUBLIC_URL`, for example `https://agents.example.com`.
 
