@@ -478,7 +478,7 @@ const DeployClusterDialog: React.FC<{ open: boolean; onClose: () => void }> = ({
             </div>
 
             {isK8s && (
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="animate-reveal grid gap-4 md:grid-cols-2">
                 <Field label="Kubernetes namespace" htmlFor="deploy-ns">
                   <Input id="deploy-ns" className="font-mono" value={namespace} onChange={(e) => setNamespace(e.target.value)} />
                 </Field>

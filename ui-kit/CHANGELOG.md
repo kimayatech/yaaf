@@ -1,6 +1,6 @@
 # Changelog: @yaaf-ai/react
 
-## Unreleased
+## 0.2.0-alpha.3
 
 - `useYaafChat`, `<YaafChat>` and the widget now run on the new package
   [`@yaaf-ai/client`](https://github.com/kimayatech/yaaf/tree/main/clients/js),

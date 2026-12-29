@@ -7,7 +7,7 @@ import { DOCS } from "./docs";
 import { useAgents } from "../api/hooks";
 import { useCan } from "../auth";
 import { useTheme } from "../theme";
-import { Kbd } from "../ui";
+import { Kbd, useOpening } from "../ui";
 import { ALL_NAV_ITEMS } from "./nav";
 import { useNewAgent } from "./NewAgentDialog";
 
@@ -44,6 +44,8 @@ export const CommandPalette: React.FC<{ open: boolean; onOpenChange: (o: boolean
   const newAgent = useNewAgent();
   const { theme, setPreference } = useTheme();
 
+  const opening = useOpening(open);
+
   const run = (fn: () => void) => {
     onOpenChange(false);
     fn();
@@ -56,10 +58,11 @@ export const CommandPalette: React.FC<{ open: boolean; onOpenChange: (o: boolean
 
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
-      <D.Portal>
-        <D.Overlay className="fixed inset-0 z-[var(--yaaf-z-modal)] bg-[var(--yaaf-scrim)] animate-fade-in" />
+      <D.Portal key={opening}>
+        <D.Overlay className="fixed inset-0 z-[var(--yaaf-z-modal)] bg-[var(--yaaf-scrim)] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none!" />
         <D.Content
-          className="fixed left-1/2 top-[12vh] z-[var(--yaaf-z-modal)] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-md border border-line bg-surface shadow-overlay animate-pop-in focus:outline-none"
+          inert={!open}
+          className="fixed left-1/2 top-[12vh] z-[var(--yaaf-z-modal)] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-md border border-line bg-surface shadow-overlay data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out data-[state=closed]:pointer-events-none! focus:outline-none"
           data-testid="command-palette"
         >
           <D.Title className="sr-only">Command palette</D.Title>

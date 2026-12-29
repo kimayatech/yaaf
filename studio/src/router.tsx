@@ -288,12 +288,29 @@ const routeTree = rootRoute.addChildren([
   ...devRoutes,
 ]);
 
+// The routes that render ui/Wizard.
+const WIZARD_PATH = /^\/(agents\/new|evals\/new|channels\/[^/]+\/setup|integrations\/mcp\/(new|[^/]+\/edit))\/?$/;
+
+/**
+ * Leaving a wizard is a view transition, so it can animate out after its route is gone (styled
+ * in studio.css). Every other navigation returns false: pages fade in with plain CSS.
+ */
+function transitionTypes(from: string | undefined, to: string): string[] | false {
+  if (from === undefined || !WIZARD_PATH.test(from) || WIZARD_PATH.test(to)) return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? false : ["wizard-close"];
+}
+
 export const router = createRouter({
   routeTree,
   defaultPreload: "intent",
   defaultErrorComponent: RouteError,
   defaultPendingComponent: RoutePending,
   scrollRestoration: true,
+  // A browser without typed transitions would start one for every navigation, so it gets none.
+  defaultViewTransition:
+    typeof CSS !== "undefined" && CSS.supports?.("selector(:active-view-transition-type(a))")
+      ? { types: ({ fromLocation, toLocation }) => transitionTypes(fromLocation?.pathname, toLocation.pathname) }
+      : false,
 });
 
 declare module "@tanstack/react-router" {
