@@ -77,4 +77,4 @@ Setting `"bash": true` also allows shell commands. It needs a driver that isolat
 { "tools": { "builtIn": { "delegateAgents": ["agt_billing", "agt_research"] } } }
 ```
 
-Adds `delegate_to_agent`, which hands a task to one of the listed agents in the same workspace and returns its answer. Delegation can go three levels deep.
+Adds `delegate_to_agent`, which hands a task to one of the listed agents in the same workspace and returns its answer. Delegation can go three levels deep. A run of an agent's `prod` version calls the `prod` version of the other agent, or its latest version if none is in `prod`. Other runs call the latest version.

@@ -85,6 +85,10 @@ var Environments = []string{"dev", "prod"}
 // taken. The check and the insert are one atomic step in every Repository.
 var ErrAlreadyExists = errors.New("already exists")
 
+// ErrVersionConflict is returned by UpdateAgent when the agent has a newer version than
+// the one the change was based on.
+var ErrVersionConflict = errors.New("someone saved a newer version of this agent")
+
 // ValidEnvironment reports whether env is a known release target.
 func ValidEnvironment(env string) bool {
 	for _, e := range Environments {
@@ -212,7 +216,7 @@ func (s *Store) CreateAgent(a spec.AgentSpec) (AgentRecord, error) {
 	return rec.clone(), nil
 }
 
-func (s *Store) UpdateAgent(id string, a spec.AgentSpec) (AgentRecord, error) {
+func (s *Store) UpdateAgent(id string, a spec.AgentSpec, basedOn int) (AgentRecord, error) {
 	if err := a.Validate(); err != nil {
 		return AgentRecord{}, err
 	}
@@ -221,6 +225,9 @@ func (s *Store) UpdateAgent(id string, a spec.AgentSpec) (AgentRecord, error) {
 	rec, ok := s.state.Agents[id]
 	if !ok {
 		return AgentRecord{}, fmt.Errorf("agent %q not found", id)
+	}
+	if basedOn != 0 && basedOn != rec.LatestVersion {
+		return AgentRecord{}, ErrVersionConflict
 	}
 	nextVer := rec.LatestVersion + 1
 	a.Metadata.ID = id

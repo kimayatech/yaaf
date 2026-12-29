@@ -949,7 +949,13 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			}
 			a.Metadata.Labels["tenantId"] = t
 		}
-		rec, err := s.Store.UpdateAgent(id, a)
+		// Without basedOn, the new version goes on top of whatever is there.
+		basedOn := queryInt(r, "basedOn", 0, 0)
+		rec, err := s.Store.UpdateAgent(id, a, basedOn)
+		if errors.Is(err, store.ErrVersionConflict) {
+			writeErr(w, http.StatusConflict, "someone saved a newer version of this agent; read it again and make the change to that")
+			return
+		}
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return

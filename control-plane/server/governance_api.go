@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -84,7 +85,7 @@ func (s *Server) handleMCPServers(w http.ResponseWriter, r *http.Request) {
 		}
 		s.Governance.RecordAudit(p, "mcp_server.created", rec.ID, map[string]any{
 			"name":    rec.Name,
-			"url":     rec.URL,
+			"host":    appHost(rec.URL),
 			"enabled": rec.Enabled,
 		})
 		writeJSON(w, http.StatusCreated, rec)
@@ -353,6 +354,10 @@ func (s *Server) probeMCPServerForTenant(ctx context.Context, tenant, rawURL str
 		}
 		resp, err := client.Do(req)
 		if err != nil {
+			var ue *url.Error // its text has the whole address, which can hold a key
+			if errors.As(err, &ue) {
+				err = ue.Err
+			}
 			return nil, err
 		}
 		defer resp.Body.Close()

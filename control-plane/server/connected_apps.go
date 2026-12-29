@@ -43,7 +43,7 @@ const (
 	maxClientsCached = 512
 )
 
-var appPermissions = []string{enterprise.AppPermissionRead, enterprise.AppPermissionBuild}
+var appPermissions = []string{enterprise.AppPermissionRead, enterprise.AppPermissionBuild, enterprise.AppPermissionPublish}
 
 // oauthBase is the public origin MCP clients reach this server at, or "" when signing in
 // with OAuth isn't possible: the public URL is this machine but the request came from
@@ -150,7 +150,8 @@ type cachedClient struct {
 const (
 	maxClientFetches      = 64
 	maxKnownClientFetches = 16
-	maxFetchesPerHost     = 4
+	maxFetchesPerHost     = 8
+	maxFetchesPerPair     = 2  // for one caller and one host
 	maxFetchesPerCaller   = 16 // more, because people behind one proxy can share an address
 )
 
@@ -212,7 +213,8 @@ func (c *clientCache) get(ctx context.Context, id, caller string, fetch func(str
 	known := ok && old.err == nil
 	f := c.fetching[id]
 	if f == nil {
-		limits := map[string]int{"new": maxClientFetches, "caller " + caller: maxFetchesPerCaller, "host " + appHost(id): maxFetchesPerHost}
+		limits := map[string]int{"new": maxClientFetches, "caller " + caller: maxFetchesPerCaller, "host " + appHost(id): maxFetchesPerHost,
+			"pair " + caller + " " + appHost(id): maxFetchesPerPair}
 		if known {
 			limits = map[string]int{"known": maxKnownClientFetches}
 		}
@@ -617,6 +619,9 @@ func (s *Server) handleAppRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	granted := []string{enterprise.AppPermissionRead} // the others need it
 	for _, perm := range appPermissions {
+		if perm == enterprise.AppPermissionPublish && role != enterprise.RoleAdmin {
+			continue // or it would start to count if they became an admin later
+		}
 		if perm != enterprise.AppPermissionRead && slices.Contains(q.Permissions, perm) && slices.Contains(body.Permissions, perm) {
 			granted = append(granted, perm)
 		}

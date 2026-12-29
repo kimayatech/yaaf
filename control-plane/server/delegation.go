@@ -6,11 +6,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 const maxDelegationDepth = 3
+
+// delegateSpec is the version of an agent that a delegated call runs. When the calling run
+// is on its agent's prod version, that is the target's prod version, so saving a new
+// version of the target doesn't change what prod users get. Without one it is the latest.
+func (s *Server) delegateSpec(req mcpproxy.DelegationRequest, target store.AgentRecord) spec.AgentSpec {
+	run, ok := s.getRun(req.ParentRunID)
+	parent, found := s.Store.GetAgent(req.ParentAgentID)
+	if ok && found && run.Version > 0 && run.Version == parent.Environments["prod"] {
+		if sp, ok := target.SpecFor("prod"); ok {
+			return sp
+		}
+	}
+	return target.ActiveSpec()
+}
 
 // DelegateToAgent implements mcpproxy.DelegationBroker so an authorized agent
 // can invoke another agent in the same workspace via the delegate_to_agent MCP tool.
@@ -63,7 +79,7 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 	childCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
-	childRun := s.launchRunCtx(withParentRun(childCtx, req.ParentRunID), childThread.ID, targetRec.ActiveSpec(), req.Prompt, "", false)
+	childRun := s.launchRunCtx(withParentRun(childCtx, req.ParentRunID), childThread.ID, s.delegateSpec(req, targetRec), req.Prompt, "", false)
 
 	var finalText strings.Builder
 	for {

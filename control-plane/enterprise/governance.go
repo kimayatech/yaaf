@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -94,16 +95,17 @@ type MeteringSummary struct {
 
 // Governance provides Multi-Tenant API-Key RBAC, Immutable Audit Logging, and Usage Metering.
 type Governance struct {
-	mu          sync.RWMutex
-	EnforceAuth bool
-	apiKeys     map[string]Principal
-	ledgerMu    sync.Mutex // guards ledgerRead, and lets one refreshLedger run
-	ledgerRead  time.Time
-	costMu      sync.Mutex
-	costCache   map[string]costCacheEntry // tenant -> shared-store spend total
-	orgUsage    map[string]orgUsageEntry  // organization -> shared-store usage; guarded by costMu
-	audit       []AuditEntry
-	usage       []UsageRecord
+	reloadedSoonAt atomic.Int64 // when reloadSoon last ran, in Unix nanoseconds
+	mu             sync.RWMutex
+	EnforceAuth    bool
+	apiKeys        map[string]Principal
+	ledgerMu       sync.Mutex // guards ledgerRead, and lets one refreshLedger run
+	ledgerRead     time.Time
+	costMu         sync.Mutex
+	costCache      map[string]costCacheEntry // tenant -> shared-store spend total
+	orgUsage       map[string]orgUsageEntry  // organization -> shared-store usage; guarded by costMu
+	audit          []AuditEntry
+	usage          []UsageRecord
 
 	// Identity: members, managed API keys, SSO sessions, workspace + SSO settings.
 	members              map[string]*Member

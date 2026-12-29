@@ -108,12 +108,16 @@ paths:
       operationId: publishAgent
       tags: [Agents]
       summary: Publish a new version (moves dev to it; prod is unchanged)
+      parameters:
+        - { name: basedOn, in: query, schema: { type: integer }, description: Save only if this is still the latest version. }
+        - { name: note, in: query, schema: { type: string }, description: Note for the version history. }
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/AgentSpec" } } }
       responses:
         "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/AgentRecord" } } } }
         "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteAgent
       tags: [Agents]
@@ -925,7 +929,7 @@ components:
         clientId: { type: string, format: uri, description: URL of the app's client metadata document }
         name: { type: string, description: What the app calls itself }
         redirectUri: { type: string }
-        permissions: { type: array, items: { type: string, enum: [read, build] } }
+        permissions: { type: array, items: { type: string, enum: [read, build, publish] } }
         email: { type: string, description: The person the app acts for }
         createdAt: { type: string, format: date-time }
         lastUsedAt: { type: string, format: date-time }

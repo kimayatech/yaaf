@@ -425,7 +425,7 @@ export interface Member {
 }
 
 /** What a person lets an app do for them. */
-export type AppPermission = "read" | "build";
+export type AppPermission = "read" | "build" | "publish";
 
 /** An AI app someone connected to a workspace over MCP. */
 export interface ConnectedApp {

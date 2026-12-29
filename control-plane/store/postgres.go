@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"embed"
@@ -63,7 +64,9 @@ type Repository interface {
 	// DeleteMemories deletes every memory whose scope starts with scopePrefix.
 	DeleteMemories(scopePrefix string) error
 	CreateAgent(a spec.AgentSpec) (AgentRecord, error)
-	UpdateAgent(id string, a spec.AgentSpec) (AgentRecord, error)
+	// UpdateAgent saves a as the next version and moves dev to it. With basedOn, it fails
+	// with ErrVersionConflict unless that is still the latest version.
+	UpdateAgent(id string, a spec.AgentSpec, basedOn int) (AgentRecord, error)
 	PromoteAgent(id, env string, version int) (AgentRecord, error)
 	GetAgent(id string) (AgentRecord, bool)
 	ListAgents() []AgentRecord
@@ -158,13 +161,16 @@ func (p *PostgresStore) CreateAgent(a spec.AgentSpec) (AgentRecord, error) {
 	}, nil
 }
 
-func (p *PostgresStore) UpdateAgent(id string, a spec.AgentSpec) (AgentRecord, error) {
+func (p *PostgresStore) UpdateAgent(id string, a spec.AgentSpec, basedOn int) (AgentRecord, error) {
 	if err := a.Validate(); err != nil {
 		return AgentRecord{}, err
 	}
 	cur, ok := p.GetAgent(id)
 	if !ok {
 		return AgentRecord{}, fmt.Errorf("agent %q not found", id)
+	}
+	if basedOn != 0 && basedOn != cur.LatestVersion {
+		return AgentRecord{}, ErrVersionConflict
 	}
 	nextVer := cur.LatestVersion + 1
 	a.Metadata.ID = id
@@ -178,12 +184,15 @@ func (p *PostgresStore) UpdateAgent(id string, a spec.AgentSpec) (AgentRecord, e
 	}
 	defer tx.Rollback()
 
-	_, err = tx.Exec(
-		`INSERT INTO agent_versions (agent_id, version, spec_json, created_at) VALUES ($1, $2, $3, $4)`,
+	res, err := tx.Exec(
+		`INSERT INTO agent_versions (agent_id, version, spec_json, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
 		id, nextVer, specJSON, now,
 	)
 	if err != nil {
 		return AgentRecord{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 { // another instance saved this version first
+		return AgentRecord{}, cmp.Or(err, ErrVersionConflict)
 	}
 	_, err = tx.Exec(
 		`UPDATE agents SET name=$1, description=$2, latest_version=$3, env_dev_version=$3, updated_at=$4 WHERE id=$5`,

@@ -56,14 +56,20 @@ const Consent: React.FC<{ request: string; app: AppConnectionRequest }> = ({ req
   const [workspaceId, setWorkspaceId] = useState(app.workspaces.find((w) => w.id === current)?.id ?? app.workspaces[0]?.id ?? "");
   const asksBuild = app.permissions.includes("build");
   const [build, setBuild] = useState(asksBuild);
+  // Off until the person turns it on: it reaches the agents' users, not only the workspace.
+  const asksPublish = app.permissions.includes("publish");
+  const [publish, setPublish] = useState(false);
+  const role = app.workspaces.find((w) => w.id === workspaceId)?.role;
+  const isAdmin = role === "admin";
   const answer = useMutation({
     mutationFn: (approve: boolean) => {
-      const permissions: AppPermission[] = build ? ["read", "build"] : ["read"];
+      const permissions: AppPermission[] = ["read"];
+      if (build) permissions.push("build");
+      if (publish && isAdmin) permissions.push("publish");
       return client.answerAppConnectionRequest(request, approve ? { approve, workspaceId, permissions } : { approve });
     },
     onSuccess: (r) => window.location.assign(r.redirectTo),
   });
-  const role = app.workspaces.find((w) => w.id === workspaceId)?.role;
   // Stay busy after a success too: the browser is on its way to the app.
   const busy = answer.isPending || answer.isSuccess;
 
@@ -120,8 +126,20 @@ const Consent: React.FC<{ request: string; app: AppConnectionRequest }> = ({ req
                 <span className="flex flex-col">
                   <span className="text-fg">Build</span>
                   <span className="text-xs text-fg-muted">
-                    Create agents and test them in dev. Tests use your model provider and the agent's tools.
+                    Create and change agents, and test them in dev. Tests use your model provider and the agent's tools.
                     {role === "viewer" && " As a viewer in this workspace you can't do this, so the app can't either."}
+                  </span>
+                </span>
+              </label>
+            )}
+            {asksPublish && (
+              <label className="flex cursor-pointer items-start gap-2.5 text-[13px]">
+                <Checkbox className="mt-0.5" checked={publish && isAdmin} onCheckedChange={(v) => setPublish(v === true)} disabled={busy || !isAdmin} data-testid="connect-app-publish" />
+                <span className="flex flex-col">
+                  <span className="text-fg">Publish</span>
+                  <span className="text-xs text-fg-muted">
+                    Put agent versions in prod, where your users talk to them, and add tool servers.
+                    {!isAdmin && " Only admins of this workspace can allow this."}
                   </span>
                 </span>
               </label>

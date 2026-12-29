@@ -8,7 +8,7 @@ import { DOCS } from "../shell/docs";
 import { friendlyMessage } from "../lib/errors";
 import { relativeTime } from "../lib/format";
 
-const PERMISSION_LABEL = { read: "Read", build: "Build" } as const;
+const PERMISSION_LABEL = { read: "Read", build: "Build", publish: "Publish" } as const;
 
 function host(url: string): string {
   try {
@@ -29,7 +29,7 @@ export const ConnectedApps: React.FC = () => {
   return (
     <div className="flex max-w-5xl flex-col gap-6">
       <Card>
-        <CardHeader title="Connect an AI app" description="Set up yaaf, create agents and test them from Claude, ChatGPT or another app that supports MCP." />
+        <CardHeader title="Connect an AI app" description="Set up yaaf and create, test and publish agents from Claude, ChatGPT or another app that supports MCP." />
         <CardBody className="flex flex-col gap-3 text-[13px] text-fg-secondary">
           {q.isPending ? (
             <Skeleton className="h-9 max-w-xl" />
