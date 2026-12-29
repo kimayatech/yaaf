@@ -418,7 +418,7 @@ const PromoteDialog: React.FC<{ state: { env: string; version: number } | null; 
           <>
             <Button onClick={close}>Cancel</Button>
             <Button
-              variant={isProd ? "danger" : "primary"}
+              variant={isProd && rollback ? "danger" : "primary"}
               onClick={submit}
               loading={promote.isPending}
               disabled={!ready}

@@ -39,13 +39,19 @@ export const Badge: React.FC<BadgeProps> = ({ className, tone, size, dot, childr
 
 export type EnvKind = "production" | "staging" | "development" | "other";
 
-/** What sort of environment a name stands for. Unrecognised names (a hostname, say) are "other". */
+/**
+ * What sort of environment a name stands for. Hostnames and unrecognised names are "other":
+ * a word in a domain (yaaf.dev, test.example.com) says nothing reliable about what runs there.
+ */
 export function envKind(name: string): EnvKind {
-  const words = name.toLowerCase().split(/[^a-z]+/);
+  const n = name.trim().toLowerCase();
+  if (n.includes(".")) return "other";
+  const words = n.split(/[^a-z]+/);
   const has = (...names: string[]) => words.some((w) => names.includes(w));
-  if (has("stag", "stage", "staging", "preview", "preprod", "uat", "qa", "test", "testing") || (has("pre") && has("prod", "production"))) return "staging";
+  const prod = has("prod", "prd", "production");
+  if (has("stag", "stg", "stage", "staging", "preview", "preprod", "preproduction", "uat", "qa", "test", "testing") || (prod && has("pre"))) return "staging";
   if (has("dev", "develop", "development", "local", "localhost")) return "development";
-  if (has("prod", "production")) return "production";
+  if (prod && !has("non", "not", "no")) return "production";
   return "other";
 }
 

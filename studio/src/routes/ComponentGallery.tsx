@@ -76,6 +76,7 @@ const SWATCHES: { group: string; tokens: string[] }[] = [
   { group: "Text", tokens: ["text-primary", "text-secondary", "text-muted", "text-disabled"] },
   { group: "Accent", tokens: ["accent", "accent-hover", "accent-subtle", "focus-ring"] },
   { group: "Status", tokens: ["success", "warning", "danger", "info"] },
+  { group: "Environments", tokens: ["env-production", "env-production-subtle", "env-staging", "env-staging-subtle"] },
   { group: "Harness (data only)", tokens: ["harness-claude", "harness-openai", "harness-pi", "harness-adk"] },
 ];
 

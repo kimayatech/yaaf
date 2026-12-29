@@ -126,16 +126,17 @@
   --yaaf-indigo-975: #0b0b1a;
 
   /* Status hues, mixed for yaaf to sit next to the indigo accent. Each -700 (light)
-   * and -400 (dark) is >= 4.5:1 on its own subtle fill and on every surface it is used on. */
+   * and -400 (dark) is >= 4.5:1 on its own subtle fill and on every surface token. Pine-400
+   * is much lighter than garnet-400 so the two stay apart without red-green vision. */
   --yaaf-pine-50: #e8f3ef;
-  --yaaf-pine-400: #6cc5ac;
+  --yaaf-pine-400: #96e3cc;
   --yaaf-pine-700: #1c6b5a;
   --yaaf-ochre-50: #faf2df;
   --yaaf-ochre-400: #e0b35a;
   --yaaf-ochre-700: #855609;
   --yaaf-garnet-50: #fbedf2;
   --yaaf-garnet-300: #f6b0c3;
-  --yaaf-garnet-400: #f08ca8;
+  --yaaf-garnet-400: #f191ac;
   --yaaf-garnet-600: #b3305c;
   --yaaf-garnet-700: #a3264f;
   --yaaf-garnet-800: #841c3f;
@@ -168,9 +169,9 @@
   --yaaf-slate-900-a40: rgba(15, 23, 42, 0.4);
   --yaaf-slate-900-a86: rgba(15, 23, 42, 0.86);
   --yaaf-slate-975-a60: rgba(2, 6, 23, 0.6);
-  --yaaf-pine-400-a14: rgba(108, 197, 172, 0.14);
+  --yaaf-pine-400-a14: rgba(150, 227, 204, 0.14);
   --yaaf-ochre-400-a14: rgba(224, 179, 90, 0.14);
-  --yaaf-garnet-400-a14: rgba(240, 140, 168, 0.14);
+  --yaaf-garnet-400-a14: rgba(241, 145, 172, 0.14);
   --yaaf-steel-400-a14: rgba(141, 180, 226, 0.14);
   --yaaf-plum-400-a14: rgba(207, 160, 220, 0.14);
   --yaaf-orange-400-a13: rgba(251, 146, 60, 0.13);
