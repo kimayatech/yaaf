@@ -33,6 +33,7 @@ tags:
   - name: Threads
   - name: End users
   - name: Webhooks
+  - name: Connected apps
   - name: Evals
   - name: Schedules & Jobs
   - name: Security
@@ -413,6 +414,32 @@ paths:
                   token: { type: string }
                   expiresIn: { type: integer }
                   environment: { $ref: "#/components/schemas/Environment" }
+  /v1/connected-apps:
+    get:
+      operationId: listConnectedApps
+      tags: [Connected apps]
+      summary: List the AI apps connected to the workspace over MCP
+      description: Admins see everyone's connections. Other people see their own.
+      responses:
+        "200":
+          description: Connections, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apps: { type: array, items: { $ref: "#/components/schemas/ConnectedApp" } }
+                  mcpUrl: { type: string, description: Address of the MCP server; empty when apps can't sign in to this server }
+  /v1/connected-apps/{appId}:
+    delete:
+      operationId: disconnectApp
+      tags: [Connected apps]
+      summary: Disconnect an app and end its tokens
+      parameters:
+        - { name: appId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Disconnected }
+        "404": { description: No such connection, or it belongs to someone else and the caller isn't an admin }
   /v1/webhooks:
     get:
       operationId: listWebhooks
@@ -890,6 +917,19 @@ components:
         Retry-After: { schema: { type: integer } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
+    ConnectedApp:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        clientId: { type: string, format: uri, description: URL of the app's client metadata document }
+        name: { type: string, description: What the app calls itself }
+        redirectUri: { type: string }
+        permissions: { type: array, items: { type: string, enum: [read, build] } }
+        email: { type: string, description: The person the app acts for }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time, description: When it ends unless it is used before }
     Organization:
       type: object
       properties:

@@ -424,6 +424,36 @@ export interface Member {
   lastActiveAt?: string;
 }
 
+/** What a person lets an app do for them. */
+export type AppPermission = "read" | "build";
+
+/** An AI app someone connected to a workspace over MCP. */
+export interface ConnectedApp {
+  id: string;
+  tenantId: string;
+  /** URL of the app's client metadata document. Its host is verified; `name` is what the app calls itself. */
+  clientId: string;
+  name: string;
+  redirectUri: string;
+  permissions: AppPermission[];
+  email: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+}
+
+/** An app waiting for the signed-in person to allow or refuse it. */
+export interface AppConnectionRequest {
+  name: string;
+  clientHost: string;
+  redirectHost: string;
+  /** The app runs on the person's own computer. */
+  local: boolean;
+  permissions: AppPermission[];
+  email: string;
+  workspaces: { id: string; name: string; role: Role }[];
+}
+
 export interface APIKeyRecord {
   id: string;
   tenantId: string;
@@ -948,6 +978,27 @@ export class YaafClient {
 
   async revokeAPIKey(id: string): Promise<void> {
     await this.json(`/v1/api-keys/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Apps connected to the workspace: everyone's for admins, otherwise the caller's own. */
+  async listConnectedApps(): Promise<{ apps: ConnectedApp[]; mcpUrl: string }> {
+    return this.json<{ apps: ConnectedApp[]; mcpUrl: string }>("/v1/connected-apps");
+  }
+
+  async disconnectApp(id: string): Promise<void> {
+    await this.json(`/v1/connected-apps/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async getAppConnectionRequest(request: string): Promise<AppConnectionRequest> {
+    return this.json<AppConnectionRequest>(`/v1/connected-apps/request?request=${encodeURIComponent(request)}`);
+  }
+
+  /** Returns the address that takes the browser back to the app. */
+  async answerAppConnectionRequest(
+    request: string,
+    answer: { approve: false } | { approve: true; workspaceId: string; permissions: AppPermission[] },
+  ): Promise<{ redirectTo: string }> {
+    return this.json<{ redirectTo: string }>("/v1/connected-apps/request", "POST", { request, ...answer });
   }
 
   // ---------------------------------------------------------------- fleet, usage, audit, channels

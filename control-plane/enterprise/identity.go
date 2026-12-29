@@ -1058,9 +1058,11 @@ func (g *Governance) RemoveMemberForTenant(tenantID, id string) error {
 	return nil
 }
 
-// endSessionsLocked ends email's sessions that were opened in tenantID. The person's
+// endSessionsLocked ends email's sessions that were opened in tenantID, and the apps
+// connected to it for them. The person's
 // sessions in other workspaces are none of that workspace's business.
 func (g *Governance) endSessionsLocked(tenantID, email string) {
+	g.endAppsLocked(tenantID, email)
 	for sid, s := range g.sessions {
 		if s.Email == email && s.Principal.TenantID == tenantID {
 			delete(g.sessions, sid)

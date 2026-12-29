@@ -52,6 +52,7 @@ export const qk = {
   memory: ["memory"] as const,
   members: ["members"] as const,
   apiKeys: ["api-keys"] as const,
+  connectedApps: ["connected-apps"] as const,
   workspace: ["workspace"] as const,
   workspaces: ["workspaces"] as const,
   sso: ["sso"] as const,
@@ -195,6 +196,7 @@ export const useConnections = (enabled = true) =>
   useQuery({ queryKey: qk.connections, queryFn: () => client.listUserConnections(STUDIO_END_USER), enabled });
 export const useMemory = () => useQuery({ queryKey: qk.memory, queryFn: () => client.listMemory() });
 export const useMembers = () => useQuery({ queryKey: qk.members, queryFn: () => client.listMembers() });
+export const useConnectedApps = () => useQuery({ queryKey: qk.connectedApps, queryFn: () => client.listConnectedApps() });
 export const useApiKeys = (enabled: boolean) => useQuery({ queryKey: qk.apiKeys, queryFn: () => client.listAPIKeys(), enabled });
 export const useWorkspace = () => useQuery({ queryKey: qk.workspace, queryFn: () => client.getWorkspace() });
 export const useWorkspaces = () => useQuery({ queryKey: qk.workspaces, queryFn: () => client.listWorkspaces(), staleTime: 60_000 });
@@ -300,6 +302,14 @@ export function useCreateApiKey() {
   return useMutation({
     mutationFn: ({ name, role }: { name: string; role: Role }) => client.createAPIKey(name, role),
     onSuccess: () => inv(["api-keys"], ["audit"]),
+  });
+}
+
+export function useDisconnectApp() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.disconnectApp(id),
+    onSuccess: () => inv(["connected-apps"], ["audit"]),
   });
 }
 

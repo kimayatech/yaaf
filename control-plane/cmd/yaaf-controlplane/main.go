@@ -197,6 +197,7 @@ func main() {
 	}
 	srv.TrustProxyHeaders = os.Getenv("YAAF_TRUST_PROXY_HEADERS") == "1" || os.Getenv("YAAF_TRUST_PROXY_HEADERS") == "true"
 	srv.AllowedOrigins = append(srv.AllowedOrigins, pub)
+	srv.PublicURL = pub
 	for _, o := range strings.Split(os.Getenv("YAAF_ALLOWED_ORIGINS"), ",") {
 		if o = strings.TrimSpace(o); o == "" {
 			continue

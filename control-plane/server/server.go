@@ -90,6 +90,9 @@ type Server struct {
 	// loopback ones. Their hosts are also accepted as the request Host
 	// (YAAF_ALLOWED_ORIGINS and the public URL).
 	AllowedOrigins []string
+	// PublicURL is the address people and MCP clients reach this server at. Clients can
+	// sign in to /mcp only when it is https, or when everything is on one machine.
+	PublicURL string
 	// AllowPrivateWebhooks lets run webhooks target private and loopback addresses, for
 	// local development and tests (YAAF_ALLOW_PRIVATE_WEBHOOKS).
 	AllowPrivateWebhooks bool
@@ -149,6 +152,9 @@ type Server struct {
 
 	limiter *endUserLimiter
 
+	appClients *clientCache
+	mcp        http.Handler
+
 	// OTel, when set, receives a trace per finished run.
 	OTel *OTelExporter
 
@@ -188,6 +194,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		mux:        http.NewServeMux(),
 		runs:       make(map[string]*RunRecord),
 		limiter:    newEndUserLimiter(),
+		appClients: newClientCache(),
 		turns:      newTurnSlots(),
 		clock:      newRunClock(),
 		life:       newLifecycle(),
@@ -271,6 +278,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	}
 	s.MaxWorkspacesPerOrg = DefaultMaxWorkspacesPerOrg
 	s.MaxClustersPerOrg = DefaultMaxClustersPerOrg
+	s.mcp = s.newMCPHandler()
 	s.routes()
 	return s
 }
@@ -472,6 +480,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/api-keys", s.handleAPIKeys)
 	s.mux.HandleFunc("/v1/api-keys/", s.handleAPIKeyByID)
 	s.mux.HandleFunc("/v1/auth/me", s.handleAuthMe)
+	s.connectedAppRoutes()
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
@@ -2063,7 +2072,8 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-Yaaf-API-Key, X-Yaaf-Cluster-Token, X-Yaaf-Release-Note, X-Yaaf-Workspace")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-Yaaf-API-Key, X-Yaaf-Cluster-Token, X-Yaaf-Release-Note, X-Yaaf-Workspace, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name")
+		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

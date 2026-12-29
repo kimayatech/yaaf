@@ -281,6 +281,9 @@ func (g *Governance) RemoveAccess(orgID, tenant string) error {
 			return err
 		}
 	}
+	if err := g.deleteApps(tenant); err != nil {
+		return err
+	}
 	if p != nil {
 		if err := DeleteStateWhere(p, StateWebhook, "tenantId", tenant); err != nil {
 			return err

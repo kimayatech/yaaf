@@ -38,9 +38,10 @@ func agentTenant(rec store.AgentRecord) string {
 	return defaultTenant
 }
 
-// isOperator reports whether p belongs to the operator (Studio) workspace.
+// isOperator reports whether p belongs to the operator (Studio) workspace. An app
+// connected to it doesn't: it reaches that one workspace and no server-wide settings.
 func (s *Server) isOperator(p enterprise.Principal) bool {
-	return p.TenantID == "" || p.TenantID == s.Governance.Workspace().ID
+	return p.App == "" && (p.TenantID == "" || p.TenantID == s.Governance.Workspace().ID)
 }
 
 // roleInWorkspace returns the role p holds in workspace wsID, and whether p may act

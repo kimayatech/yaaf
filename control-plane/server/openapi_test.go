@@ -31,7 +31,7 @@ func TestOpenAPIRoutesExist(t *testing.T) {
 	methods := map[string]string{"get": http.MethodGet, "post": http.MethodPost, "put": http.MethodPut, "delete": http.MethodDelete, "patch": http.MethodPatch}
 	for path, ops := range doc.Paths {
 		concrete := path
-		for _, p := range []string{"{agentId}", "{runId}", "{threadId}", "{callId}", "{webhookId}", "{evalId}", "{scheduleId}", "{jobId}", "{artifactName}", "{invitationId}", "{organizationId}"} {
+		for _, p := range []string{"{agentId}", "{runId}", "{threadId}", "{callId}", "{webhookId}", "{evalId}", "{scheduleId}", "{jobId}", "{artifactName}", "{invitationId}", "{organizationId}", "{appId}"} {
 			concrete = strings.ReplaceAll(concrete, p, "doc_missing")
 		}
 		for op := range ops {

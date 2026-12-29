@@ -80,6 +80,13 @@ const signInRoute = createRoute({
   component: SignInPage,
 });
 
+const connectAppRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-app",
+  validateSearch: (s: Record<string, unknown>): { request?: string } => ({ request: str(s.request) }),
+  component: page(() => import("./pages/ConnectApp"), "ConnectAppPage"),
+});
+
 const shellRoute = createRoute({ getParentRoute: () => rootRoute, id: "shell", component: AppShell });
 const homeRoute = createRoute({ getParentRoute: () => shellRoute, path: "/", component: page(() => import("./pages/Home"), "HomePage") });
 export interface AgentsSearch {
@@ -216,6 +223,7 @@ const devRoutes = import.meta.env.DEV
 
 const routeTree = rootRoute.addChildren([
   signInRoute,
+  connectAppRoute,
   shellRoute.addChildren([
     homeRoute,
     agentsRoute,
