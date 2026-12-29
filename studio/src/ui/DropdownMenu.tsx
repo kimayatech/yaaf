@@ -1,9 +1,29 @@
-import React from "react";
+import React, { createContext, useContext, useState } from "react";
 import { DropdownMenu as M } from "radix-ui";
 import { Check } from "lucide-react";
 import { cn } from "./cn";
+import { useOpening } from "./motion";
 
-export const DropdownMenu = M.Root;
+const OpeningContext = createContext(0);
+
+export const DropdownMenu: React.FC<React.ComponentPropsWithoutRef<typeof M.Root>> = ({ open, defaultOpen, onOpenChange, children, ...props }) => {
+  const [inner, setInner] = useState(defaultOpen ?? false);
+  const isOpen = open ?? inner;
+  const opening = useOpening(isOpen);
+  return (
+    <M.Root
+      open={isOpen}
+      onOpenChange={(o) => {
+        if (o === isOpen) return;
+        setInner(o);
+        onOpenChange?.(o);
+      }}
+      {...props}
+    >
+      <OpeningContext.Provider value={opening}>{children}</OpeningContext.Provider>
+    </M.Root>
+  );
+};
 export const DropdownMenuTrigger = M.Trigger;
 export const DropdownMenuGroup = M.Group;
 export const DropdownMenuRadioGroup = M.RadioGroup;
@@ -11,20 +31,24 @@ export const DropdownMenuRadioGroup = M.RadioGroup;
 export const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof M.Content>,
   React.ComponentPropsWithoutRef<typeof M.Content>
->(({ className, sideOffset = 6, align = "start", ...props }, ref) => (
-  <M.Portal>
-    <M.Content
-      ref={ref}
-      sideOffset={sideOffset}
-      align={align}
-      className={cn(
-        "z-[var(--yaaf-z-dropdown)] min-w-48 rounded-md border border-line bg-surface p-1 shadow-popover animate-pop-in",
-        className,
-      )}
-      {...props}
-    />
-  </M.Portal>
-));
+>(({ className, sideOffset = 6, align = "start", ...props }, ref) => {
+  const opening = useContext(OpeningContext);
+  return (
+    <M.Portal key={opening}>
+      <M.Content
+        ref={ref}
+        sideOffset={sideOffset}
+        align={align}
+        className={cn(
+          "z-[var(--yaaf-z-dropdown)] min-w-48 rounded-md border border-line bg-surface p-1 shadow-popover",
+          "origin-(--radix-dropdown-menu-content-transform-origin) data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out data-[state=closed]:pointer-events-none!",
+          className,
+        )}
+        {...props}
+      />
+    </M.Portal>
+  );
+});
 DropdownMenuContent.displayName = "DropdownMenuContent";
 
 const itemBase =

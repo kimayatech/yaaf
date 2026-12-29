@@ -5,7 +5,7 @@ import type { AgentSpec } from "@yaaf-ai/react";
 import { useAgent, usePublishVersion } from "../../api/hooks";
 import { useCan } from "../../auth";
 import { Page, PageHeader } from "../../shell/PageHeader";
-import { Badge, Button, Dialog, DialogContent, Field, HarnessBadge, Skeleton, Textarea, cn, useToast } from "../../ui";
+import { Badge, Button, Collapse, Dialog, DialogContent, Field, HarnessBadge, Skeleton, Textarea, cn, useToast } from "../../ui";
 import { EnvBadges, RoleGate } from "../../components/app/common";
 import { ErrorBanner, ErrorBoundary, ErrorState } from "../../components/app/ErrorState";
 import { SpecChanges } from "../../components/app/SpecChanges";
@@ -137,7 +137,7 @@ const AgentFrame: React.FC<{
             <EnvBadges agent={agent} className="hidden md:inline-flex" />
             {agent.archived && <Badge>Archived</Badge>}
             {dirty && (
-              <Badge tone="warning" dot data-testid="draft-indicator">
+              <Badge tone="warning" dot className="animate-fade-in" data-testid="draft-indicator">
                 Unsaved draft
               </Badge>
             )}
@@ -147,7 +147,7 @@ const AgentFrame: React.FC<{
         actions={
           <>
             {dirty && (
-              <Button variant="ghost" onClick={discard} data-testid="discard-draft-btn">
+              <Button variant="ghost" className="animate-fade-in" onClick={discard} data-testid="discard-draft-btn">
                 <Undo2 /> Discard
               </Button>
             )}
@@ -182,12 +182,12 @@ const AgentFrame: React.FC<{
         </nav>
       </PageHeader>
 
-      {(refreshError || ws.newerVersion) && (
+      <Collapse open={Boolean(refreshError || ws.newerVersion)}>
         <div className="flex shrink-0 flex-col gap-2 border-b border-line bg-canvas px-6 py-2">
           {refreshError ? <ErrorBanner error={refreshError} what="this agent" onRetry={onRetry} /> : null}
           {ws.newerVersion && <NewerVersionBanner />}
         </div>
-      )}
+      </Collapse>
 
       <div className="min-h-0 flex-1 overflow-hidden">
         <ErrorBoundary area="this tab" resetKey={pathname}>
@@ -195,7 +195,7 @@ const AgentFrame: React.FC<{
         </ErrorBoundary>
       </div>
 
-      {dirty && (
+      <Collapse open={dirty}>
         <div
           role="region"
           aria-label="Unsaved changes"
@@ -220,7 +220,7 @@ const AgentFrame: React.FC<{
             </RoleGate>
           </span>
         </div>
-      )}
+      </Collapse>
 
       <PublishDialog open={publishOpen} onOpenChange={setPublishOpen} />
 

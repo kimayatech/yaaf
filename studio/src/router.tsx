@@ -288,12 +288,30 @@ const routeTree = rootRoute.addChildren([
   ...devRoutes,
 ]);
 
+// The routes that render ui/Wizard.
+const WIZARD_PATH = /^\/(agents\/new|evals\/new|channels\/[^/]+\/setup|integrations\/mcp\/(new|[^/]+\/edit))\/?$/;
+
+/** Which animation a navigation gets (styled in studio.css), or false for none. */
+function transitionTypes(from: string | undefined, to: string): string[] | false {
+  // Search params change while people type in filters and switch tabs: those must stay instant.
+  if (from === undefined || from === to || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+  const wasWizard = WIZARD_PATH.test(from);
+  const isWizard = WIZARD_PATH.test(to);
+  if (wasWizard === isWizard) return ["page"];
+  return [isWizard ? "wizard-open" : "wizard-close"];
+}
+
 export const router = createRouter({
   routeTree,
   defaultPreload: "intent",
   defaultErrorComponent: RouteError,
   defaultPendingComponent: RoutePending,
   scrollRestoration: true,
+  // Without typed transitions a browser would animate every filter keystroke, so it gets none.
+  defaultViewTransition:
+    typeof CSS !== "undefined" && CSS.supports?.("selector(:active-view-transition-type(a))")
+      ? { types: ({ fromLocation, toLocation }) => transitionTypes(fromLocation?.pathname, toLocation.pathname) }
+      : false,
 });
 
 declare module "@tanstack/react-router" {

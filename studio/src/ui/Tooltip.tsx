@@ -25,7 +25,7 @@ export const Tooltip: React.FC<TooltipProps> = ({ content, children, side = "top
         sideOffset={6}
         className={cn(
           "z-[var(--yaaf-z-tooltip)] flex items-center gap-2 rounded-sm bg-inverse px-2 py-1",
-          "text-xs font-medium text-fg-inverse shadow-popover animate-fade-in",
+          "text-xs font-medium text-fg-inverse shadow-popover animate-fade-in data-[state=closed]:animate-fade-out",
         )}
       >
         {content}
