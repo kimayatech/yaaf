@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -142,6 +143,10 @@ func TestMCPToolServers(t *testing.T) {
 	var auth []string
 	tools := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = append(auth, r.Header.Get("Authorization"))
+		if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			http.Error(w, "not acceptable", http.StatusNotAcceptable)
+			return
+		}
 		var req struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
@@ -151,7 +156,9 @@ func TestMCPToolServers(t *testing.T) {
 		if req.Method == "tools/list" {
 			res = map[string]any{"tools": []map[string]any{{"name": "lookup", "description": "Look something up"}}}
 		}
-		writeJSON(w, 200, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		// Many servers answer with an event stream, which the protocol allows.
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: message\ndata: %s\n\n", toJSON(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res}))
 	}))
 	defer tools.Close()
 
