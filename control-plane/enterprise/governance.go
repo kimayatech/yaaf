@@ -42,6 +42,10 @@ type Principal struct {
 	// App names the connected app that acts for the person, or the MCP client using a key.
 	// Such a principal works only in TenantID, also when that is the operator's workspace.
 	App string `json:"app,omitempty"`
+	// AppID is the connection, and AppHost the host of the app's metadata document: an app
+	// chooses its own name. Both are empty for an API key.
+	AppID   string `json:"appId,omitempty"`
+	AppHost string `json:"appHost,omitempty"`
 }
 
 type AuditEntry struct {
@@ -251,6 +255,9 @@ func (g *Governance) RecordAudit(p Principal, action, resourceID string, details
 			details = map[string]any{}
 		}
 		details["app"] = p.App
+		if p.AppID != "" {
+			details["appId"], details["appHost"] = p.AppID, p.AppHost
+		}
 	}
 	entry := AuditEntry{
 		ID:         newGovID("aud"),
