@@ -143,7 +143,14 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	// The public address sends everything to B. Turns start on A.
 	addrA, addrB := freeAddr(t), freeAddr(t)
 	target, _ := url.Parse("http://" + addrB)
-	public := httptest.NewServer(httputil.NewSingleHostReverseProxy(target))
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// B can start a streamed answer before the proxy has seen the end of the request
+		// body. Without full duplex, the server then closes that body, and the transport
+		// drops the connection to B in the middle of the answer.
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		proxy.ServeHTTP(w, r)
+	}))
 	defer public.Close()
 
 	database := testDatabase(t, pgURL)
