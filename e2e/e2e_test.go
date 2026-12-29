@@ -39,7 +39,10 @@ type testEnv struct {
 	apiKey string
 }
 
-func setupTestEnv(t *testing.T) *testEnv {
+func setupTestEnv(t *testing.T) *testEnv { return setupTestEnvWith(t, nil) }
+
+// setupTestEnvWith is setupTestEnv with more environment variables for the workers.
+func setupTestEnvWith(t *testing.T, workerEnv map[string]string) *testEnv {
 	t.Helper()
 	repoRoot, err := filepath.Abs("..")
 	if err != nil {
@@ -60,23 +63,27 @@ func setupTestEnv(t *testing.T) *testEnv {
 	}
 	v := vault.New("test-master-vault-secret", "")
 	br := broker.New()
+	providerEnv := map[string]string{
+		"ANTHROPIC_BASE_URL": sims.AnthropicBaseURL(),
+		"ANTHROPIC_API_KEY":  "sim-anthropic-key",
+		"OPENAI_BASE_URL":    sims.OpenAIBaseURL(),
+		"OPENAI_API_KEY":     "sim-openai-key",
+		"PI_BASE_URL":        sims.PiBaseURL(),
+		"PI_API_KEY":         "sim-pi-key",
+	}
+	for k, v := range workerEnv {
+		providerEnv[k] = v
+	}
 
 	dp, err := dataplane.New(dataplane.Config{
 		DataDir:                       dataDir,
 		RepoRoot:                      repoRoot,
 		DriverMode:                    "process",
 		AllowPrivateProviderOverrides: true, // local E2E simulators listen on 127.0.0.1
-		ProviderEnv: map[string]string{
-			"ANTHROPIC_BASE_URL": sims.AnthropicBaseURL(),
-			"ANTHROPIC_API_KEY":  "sim-anthropic-key",
-			"OPENAI_BASE_URL":    sims.OpenAIBaseURL(),
-			"OPENAI_API_KEY":     "sim-openai-key",
-			"PI_BASE_URL":        sims.PiBaseURL(),
-			"PI_API_KEY":         "sim-pi-key",
-		},
-		MemoryStore:    st,
-		AuthBroker:     v,
-		ApprovalBroker: br,
+		ProviderEnv:                   providerEnv,
+		MemoryStore:                   st,
+		AuthBroker:                    v,
+		ApprovalBroker:                br,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -376,13 +383,24 @@ func TestE2E_CrossHarnessMemoryPersistence(t *testing.T) {
 }
 
 func TestE2E_ZeroSecretOAuthConnectAndHITLApproval(t *testing.T) {
-	env := setupTestEnv(t)
+	t.Run("openai-agents-sdk", func(t *testing.T) {
+		testOAuthConnectAndApproval(t, setupTestEnv(t), spec.RuntimeSpec{Harness: spec.HarnessOpenAIAgents, Model: "gpt-4.1"})
+	})
+	// On a local endpoint the Claude worker calls the Messages API itself, unless
+	// told to use the Claude Agent SDK, which is what runs in production.
+	t.Run("claude-agent-sdk", func(t *testing.T) {
+		env := setupTestEnvWith(t, map[string]string{"YAAF_CLAUDE_MODE": "agent-sdk"})
+		testOAuthConnectAndApproval(t, env, spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-haiku-4-5-20251001"})
+	})
+}
+
+func testOAuthConnectAndApproval(t *testing.T, env *testEnv, runtime spec.RuntimeSpec) {
 	env.sims.AutoApproveAuthorize = true
 
 	agentSpec := spec.AgentSpec{
 		Metadata:     spec.AgentMetadata{Name: "github-assistant"},
 		Instructions: spec.InstructionsSpec{System: "Help user manage GitHub."},
-		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessOpenAIAgents, Model: "gpt-4.1"},
+		Runtime:      runtime,
 		Tools: spec.ToolsSpec{
 			MCPServers: []spec.MCPServerSpec{
 				{

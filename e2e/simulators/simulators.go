@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Bundle starts real local HTTP wire-protocol simulators for:
@@ -206,6 +207,9 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 
 // --- 1. Anthropic Messages API Simulator ---
 
+// anthropicMessages counts the messages that handleAnthropicMessages has sent.
+var anthropicMessages atomic.Int64
+
 func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	b.recordReq("anthropic:" + r.URL.Path)
 	raw, _ := io.ReadAll(r.Body)
@@ -217,6 +221,9 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 			Role    string `json:"role"`
 			Content any    `json:"content"`
 		} `json:"messages"`
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
 	}
 	_ = json.Unmarshal(raw, &req)
 	if req.Model == "" {
@@ -238,12 +245,20 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 
 	var lastUser string
 	var toolResults []string
+	// The Claude Agent SDK sends the whole conversation, with the tool results of
+	// earlier turns, and adds reminders of its own to the user's messages. Only
+	// what came after the user's last words is part of this turn.
+	userSaid := func(text string) {
+		if !strings.HasPrefix(strings.TrimSpace(text), "<system-reminder>") {
+			lastUser, toolResults = text, nil
+		}
+	}
 	for _, msg := range req.Messages {
 		switch c := msg.Content.(type) {
 		case string:
 			allText.WriteString(c + "\n")
 			if msg.Role == "user" {
-				lastUser = c
+				userSaid(c)
 			}
 		case []any:
 			for _, block := range c {
@@ -256,7 +271,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 					if t, ok := bm["text"].(string); ok {
 						allText.WriteString(t + "\n")
 						if msg.Role == "user" {
-							lastUser = t
+							userSaid(t)
 						}
 					}
 				case "tool_result":
@@ -277,6 +292,17 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 
 	plan := planTurn("claude-harness", allText.String(), lastUser, toolResults)
+	// It also puts its own prefix before the names of tools.
+	for _, tool := range req.Tools {
+		if plan.ToolName != "" && strings.HasSuffix(tool.Name, "__"+plan.ToolName) {
+			plan.ToolName = tool.Name
+		}
+	}
+
+	// Ids are unique, as in the real API: the Agent SDK takes two messages with
+	// one id for the same message.
+	n := anthropicMessages.Add(1)
+	messageID, toolID := fmt.Sprintf("msg_sim_%d", n), fmt.Sprintf("toolu_claude_%d", n)
 
 	if !req.Stream {
 		content := []map[string]any{}
@@ -285,7 +311,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 			stopReason = "tool_use"
 			content = append(content, map[string]any{
 				"type":  "tool_use",
-				"id":    "toolu_claude_01",
+				"id":    toolID,
 				"name":  plan.ToolName,
 				"input": plan.ToolArgs,
 			})
@@ -297,7 +323,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":            "msg_sim_01",
+			"id":            messageID,
 			"type":          "message",
 			"role":          "assistant",
 			"model":         req.Model,
@@ -324,7 +350,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	send("message_start", map[string]any{
 		"type": "message_start",
 		"message": map[string]any{
-			"id": "msg_sim_stream_01", "type": "message", "role": "assistant",
+			"id": messageID, "type": "message", "role": "assistant",
 			"model": req.Model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil,
 			"usage": map[string]any{"input_tokens": 45, "output_tokens": 1},
 		},
@@ -333,7 +359,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if plan.ToolName != "" {
 		send("content_block_start", map[string]any{
 			"type": "content_block_start", "index": 0,
-			"content_block": map[string]any{"type": "tool_use", "id": "toolu_claude_01", "name": plan.ToolName, "input": map[string]any{}},
+			"content_block": map[string]any{"type": "tool_use", "id": toolID, "name": plan.ToolName, "input": map[string]any{}},
 		})
 		argsBytes, _ := json.Marshal(plan.ToolArgs)
 		send("content_block_delta", map[string]any{
