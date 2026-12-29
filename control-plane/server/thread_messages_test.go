@@ -63,11 +63,80 @@ func TestUnreadableThreadMessages(t *testing.T) {
 	}
 }
 
+// The transcript is read from events, and a customer's cluster can put anything in those.
+func TestClusterEventsStayInTheirThread(t *testing.T) {
+	try := func(t *testing.T, e *testEnv) {
+		cmds := connectCluster(t, e, "east")
+		sp := spec.AgentSpec{
+			Metadata:     spec.AgentMetadata{ID: "agt_byoc", Name: "byoc"},
+			Instructions: spec.InstructionsSpec{System: "hi"},
+			Runtime:      spec.RuntimeSpec{Harness: spec.HarnessDemo, Model: "demo", ClusterID: "east"},
+		}
+		rec, err := e.srv.Store.CreateAgent(sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := e.srv.Store.CreateThread(rec.ID, "someone else")
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken := e.srv.Store.AppendEvent(protocol.CanonicalEvent{ThreadID: other.ID, Type: protocol.EventMessageDelta}).ID
+		tr, err := e.srv.Store.CreateThread(rec.ID, "u")
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn := func(prompt, runError string, events ...protocol.CanonicalEvent) RunRecord {
+			run := e.srv.launchRun(tr.ID, rec.ActiveSpec(), prompt, "")
+			select {
+			case <-cmds:
+			case <-time.After(5 * time.Second):
+				t.Fatal("run was not dispatched")
+			}
+			for _, ev := range events {
+				if code := postFleet(t, e, "/v1/fleet/runs/"+run.ID+"/events", ev); code != http.StatusAccepted {
+					t.Fatalf("post %s: %d", ev.Type, code)
+				}
+			}
+			if code := postFleet(t, e, "/v1/fleet/runs/"+run.ID+"/done", map[string]any{"error": runError}); code != http.StatusOK {
+				t.Fatalf("post done: %d", code)
+			}
+			return ended(t, e, run)
+		}
+		if got := turn("one", "it broke"); got.Status != "failed" {
+			t.Errorf("first turn: %s", got.Status)
+		}
+		// No finalText, another thread's ID and an event ID that exists already.
+		if got := turn("two", "",
+			protocol.CanonicalEvent{Type: protocol.EventMessageDelta, Payload: map[string]any{"delta": "reply"}},
+			protocol.CanonicalEvent{ID: taken, RunID: "run_x", ThreadID: other.ID, AgentID: "agt_x", Harness: "x", Type: protocol.EventRunCompleted},
+		); got.Status != "completed" {
+			t.Errorf("second turn: %s %s", got.Status, got.Error)
+		}
+		got, err := e.srv.Store.ThreadMessages(tr.ID, other.ID)
+		want := map[string][]protocol.CanonicalMessage{tr.ID: {
+			{Role: "user", Content: "one"},
+			{Role: "user", Content: "two"},
+			{Role: "assistant", Content: "reply", Harness: "demo", Model: "demo"},
+		}}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("messages: %v\n got %+v\nwant %+v", err, got, want)
+		}
+		if evs := e.srv.Store.ListEvents(other.ID, 0); len(evs) != 1 {
+			t.Errorf("the other thread got events: %+v", evs)
+		}
+	}
+	t.Run("files", func(t *testing.T) { try(t, newTestEnvWithRuns(t)) })
+	t.Run("postgres", func(t *testing.T) {
+		e, _ := heldInstance(t, store.NewPostgresStore(testDatabase(t)), broker.New(), nil)
+		try(t, e)
+	})
+}
+
 func TestRecentMessages(t *testing.T) {
 	msg := func(n int) protocol.CanonicalMessage {
 		return protocol.CanonicalMessage{Role: "user", Content: strings.Repeat("é", n/2)}
 	}
-	half := maxHandoffBytes / 2
+	half := maxHandoffBytes/2 - handoffLabelBytes
 	for name, c := range map[string]struct {
 		all           []protocol.CanonicalMessage
 		kept, omitted int
@@ -81,7 +150,7 @@ func TestRecentMessages(t *testing.T) {
 		got, omitted := recentMessages(c.all)
 		size := 0
 		for _, m := range got {
-			size += len(m.Content)
+			size += len(m.Content) + handoffLabelBytes
 		}
 		if len(got) != c.kept || omitted != c.omitted || size > maxHandoffBytes+len("…") {
 			t.Errorf("%s: kept %d (%d bytes), left out %d", name, len(got), size, omitted)

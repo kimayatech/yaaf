@@ -95,7 +95,7 @@ The control plane keeps its own log of every thread, independent of any harness.
 
 If the harness is the same as last turn, the worker resumes from its native session state, saved with the thread. If it's different, the new worker gets a handoff built from the thread log, and the thread's workspace files stay in place.
 
-Harnesses that don't resume a session get the thread's messages with every turn. A turn gets the latest 100 KB of them at most, so a long thread doesn't outgrow the model's context. The full thread stays in the log and in Studio.
+A Claude session that missed part of the thread, such as a failed turn, isn't resumed; a new one gets the thread's messages. Harnesses that don't resume a session get them with every turn. A turn gets the latest 100 KB of them at most, so a long thread doesn't outgrow the model's context. The full thread stays in the log and in Studio.
 
 ## Runtime drivers
 

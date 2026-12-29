@@ -1354,17 +1354,20 @@ const genericRunFailure = "run failed"
 // Teams, would otherwise outgrow the model's context and fail every turn from then on.
 const maxHandoffBytes = 100_000
 
+// handoffLabelBytes is about what a worker adds to each message: "[assistant]: ".
+const handoffLabelBytes = 16
+
 // recentMessages returns the latest messages that fit in maxHandoffBytes, and how many came
 // before them. The last message is always there, cut short if it has to be.
 func recentMessages(all []protocol.CanonicalMessage) (recent []protocol.CanonicalMessage, omitted int) {
 	from, size := len(all), 0
-	for from > 0 && size+len(all[from-1].Content) <= maxHandoffBytes {
+	for from > 0 && size+len(all[from-1].Content)+handoffLabelBytes <= maxHandoffBytes {
 		from--
-		size += len(all[from].Content)
+		size += len(all[from].Content) + handoffLabelBytes
 	}
 	if from == len(all) && from > 0 {
 		last := all[from-1]
-		last.Content = strings.ToValidUTF8(last.Content[:maxHandoffBytes], "") + "…"
+		last.Content = strings.ToValidUTF8(last.Content[:maxHandoffBytes-handoffLabelBytes], "") + "…"
 		return []protocol.CanonicalMessage{last}, from - 1
 	}
 	return slices.Clone(all[from:]), from
@@ -1424,6 +1427,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		handoff = &protocol.HandoffContext{
 			FromHarness: tr.LastHarness,
 			Messages:    recent,
+			Total:       carried + omitted,
 		}
 	}
 
@@ -1482,6 +1486,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			return
 		}
 		heard = true
+		// A customer's own cluster can send anything, and what it says goes into this
+		// run's thread only, under an ID of ours.
+		ev.ID, ev.Seq, ev.RunID, ev.ThreadID, ev.AgentID = "", 0, runID, threadID, agentSpec.Metadata.ID
 		// The worker's own failure message says what went wrong (missing key,
 		// refused flag, provider error). Keep it and report one run.failed with
 		// it, instead of a second, generic "exited with error" event. A
@@ -1687,6 +1694,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	if deferredCompleted != nil {
 		completed = *deferredCompleted
 	}
+	completed.Harness, completed.Model = agentSpec.Runtime.Harness, agentSpec.Runtime.Model
 	completed.Payload = maps.Clone(completed.Payload)
 	if completed.Payload == nil {
 		completed.Payload = map[string]any{}
