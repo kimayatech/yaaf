@@ -11,7 +11,7 @@ yaaf is an open source agent platform. Use it on [yaaf Cloud](https://app.yaaf.a
 
 You define an agent once. Its MCP tools, memory, users' connected accounts, approvals, chat UI, Slack and Teams channels and deployment setup stay the same when you switch to another model and its harness, even in the middle of a conversation. Agents never hold your users' OAuth tokens.
 
-> **Alpha.** The current release is `0.2.0-alpha.2`. The API, the agent spec and stored data may change between releases, so pin versions and don't rely on it for production yet. Automated tests run every harness against simulated model APIs, and only the Claude Agent SDK also has a live test. The AWS, Google Cloud and Azure runtime drivers are likewise tested only against simulators.
+> **Alpha.** The current release is `0.2.0-alpha.2`. The API, the agent spec and stored data may change between releases, so pin versions and don't rely on it for production yet. Automated tests run every harness against simulated model APIs, and nightly tests run them with real models. The AWS, Google Cloud and Azure runtime drivers are likewise tested only against simulators.
 
 ## What's in this repository
 

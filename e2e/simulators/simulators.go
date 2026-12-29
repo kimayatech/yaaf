@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -568,8 +569,11 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 		Model    string `json:"model"`
 		Stream   bool   `json:"stream"`
 		Messages []struct {
-			Role    string `json:"role"`
-			Content any    `json:"content"`
+			Role      string `json:"role"`
+			Content   any    `json:"content"`
+			ToolCalls []struct {
+				ExtraContent any `json:"extra_content"`
+			} `json:"tool_calls"`
 		} `json:"messages"`
 	}
 	_ = json.Unmarshal(raw, &req)
@@ -577,10 +581,22 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 		req.Model = "qwen-2.5-72b"
 	}
 
+	// Gemini signs its tool calls, and refuses a call that comes back unsigned.
+	var signature any
+	if harnessTag == "pi-oss-harness" && strings.HasPrefix(req.Model, "gemini-") {
+		signature = map[string]any{"google": map[string]any{"thought_signature": "sim-signature"}}
+	}
+
 	var allText strings.Builder
 	var lastUser string
 	var toolResults []string
 	for _, m := range req.Messages {
+		for _, call := range m.ToolCalls {
+			if signature != nil && !reflect.DeepEqual(call.ExtraContent, signature) {
+				http.Error(w, `[{"error":{"code":400,"message":"Function call is missing a thought_signature in functionCall parts."}}]`, http.StatusBadRequest)
+				return
+			}
+		}
 		text := extractText(m.Content)
 		allText.WriteString(text + "\n")
 		if m.Role == "user" {
@@ -645,20 +661,19 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 
 	if plan.ToolName != "" {
 		argJSON, _ := json.Marshal(plan.ToolArgs)
-		sendChunk(map[string]any{
-			"role": "assistant",
-			"tool_calls": []map[string]any{
-				{
-					"index": 0,
-					"id":    "call_pi_01",
-					"type":  "function",
-					"function": map[string]any{
-						"name":      plan.ToolName,
-						"arguments": string(argJSON),
-					},
-				},
+		call := map[string]any{
+			"index": 0,
+			"id":    "call_pi_01",
+			"type":  "function",
+			"function": map[string]any{
+				"name":      plan.ToolName,
+				"arguments": string(argJSON),
 			},
-		}, nil)
+		}
+		if signature != nil {
+			call["extra_content"] = signature
+		}
+		sendChunk(map[string]any{"role": "assistant", "tool_calls": []map[string]any{call}}, nil)
 		sendChunk(map[string]any{}, "tool_calls")
 	} else {
 		mid := len(plan.FinalText) / 2

@@ -392,6 +392,10 @@ func TestE2E_ZeroSecretOAuthConnectAndHITLApproval(t *testing.T) {
 		env := setupTestEnvWith(t, map[string]string{"YAAF_CLAUDE_MODE": "agent-sdk"})
 		testOAuthConnectAndApproval(t, env, spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-haiku-4-5-20251001"})
 	})
+	// Gemini's OpenAI-compatible API refuses tool calls that lost their signature.
+	t.Run("pi on Gemini", func(t *testing.T) {
+		testOAuthConnectAndApproval(t, setupTestEnv(t), spec.RuntimeSpec{Harness: spec.HarnessPi, Model: "gemini-3.8-flash"})
+	})
 }
 
 func testOAuthConnectAndApproval(t *testing.T, env *testEnv, runtime spec.RuntimeSpec) {

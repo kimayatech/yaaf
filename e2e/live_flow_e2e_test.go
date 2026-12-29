@@ -414,8 +414,9 @@ func TestE2E_LiveRefusedKeys(t *testing.T) {
 			stream := e.openSSE(ctx, threadID, 0)
 			runID := e.postJSON("/v1/threads/"+threadID+"/messages", map[string]any{"content": "Hello"}, http.StatusAccepted)["runId"].(string)
 			_, failure := waitForRunEnd(t, stream, runID, nil)
-			if !strings.Contains(strings.ToLower(failure), "key") {
-				t.Fatalf("the run should fail because of the key, got: %q", failure)
+			// yaaf's hint for a provider's refusal. Its own error for a missing key has no hint.
+			if !strings.Contains(failure, "API rejected the key") {
+				t.Fatalf("the run should fail because the provider refused the key, got: %q", failure)
 			}
 			if strings.Contains(failure, bad) {
 				t.Fatalf("the error shows the key: %s", failure)

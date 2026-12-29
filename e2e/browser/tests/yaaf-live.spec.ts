@@ -8,9 +8,9 @@ async function ask(page: Page, turn: number, text: string, during?: () => Promis
   await page.getByTestId("chat-input").fill(text);
   await page.getByTestId("chat-send-btn").click();
   await during?.();
-  // The badge with the turn's tokens appears when its run is complete.
-  await expect(page.getByTestId("usage-metrics-badge")).toHaveCount(turn);
-  return page.getByTestId("assistant-message").last();
+  const answer = page.getByTestId("assistant-message").nth(turn - 1);
+  await expect(answer).toHaveAttribute("data-state", "completed");
+  return answer;
 }
 
 async function switchTo(page: Page, harness: string, model: string, version: string) {
@@ -44,6 +44,9 @@ test("a conversation in Studio with Claude, then OpenAI, then Gemini", async ({ 
     await page.getByTestId("approve-btn").click();
     await expect(page.getByTestId("approval-status")).toContainText("approved");
   });
+  const trace = page.getByTestId("trace-inspector");
+  await trace.getByRole("button", { name: "tool.call.result" }).last().click();
+  await expect(trace).toContainText("Created GitHub issue #101");
 
   await switchTo(page, "openai-agents-sdk", "gpt-6-luna", "v2");
   await expect(await ask(page, 4, "What was the secret code?")).toContainText("TITAN-909");
