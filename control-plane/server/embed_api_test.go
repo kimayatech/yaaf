@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -97,11 +99,108 @@ func TestMessageClaimAcrossInstances(t *testing.T) {
 	}
 	agent, _ := a.srv.Store.GetAgent("agt_1")
 	id := messageRunID(tr.ID, "m1")
-	if _, taken := a.srv.claimMessageRun(id, tr, agent); taken {
-		t.Fatal("the first claim lost")
+	rec := newRunRecord(id, tr.ID, "u", agent.ActiveSpec(), "hi")
+	if _, taken, err := a.srv.claimMessageRun(rec); taken || err != nil {
+		t.Fatalf("the first claim lost: %v", err)
 	}
-	if run, taken := b.srv.claimMessageRun(id, tr, agent); !taken || run.ID != id {
-		t.Fatalf("both instances got the message: %v %v", run, taken)
+	if run, taken, err := b.srv.claimMessageRun(rec); err != nil || !taken || run.ID != id || run.Harness == "" || run.Version == 0 {
+		t.Fatalf("both instances got the message: %+v %v %v", run, taken, err)
+	}
+}
+
+// An instance that dies right after it took a message must not leave the run "running".
+func TestClaimedMessageOfDeadInstanceFails(t *testing.T) {
+	e := newTestEnvWithRuns(t)
+	p := enterprise.NewMemoryPersistence()
+	e.persistIn(p)
+	e.tenantAgent("agt_1", defaultTenant)
+	tr, err := e.srv.Store.CreateThread("agt_1", "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := e.srv.Store.GetAgent("agt_1")
+	rec := newRunRecord(messageRunID(tr.ID, "m1"), tr.ID, "u", agent.ActiveSpec(), "hi")
+	e.srv.life.instance = "inst_dead"
+	if _, _, err := e.srv.claimMessageRun(rec); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.life.instance = "inst_next"
+	e.srv.failLostRuns(p, func(id string) bool { return id == "inst_dead" })
+	if got, _ := e.srv.getRun(rec.ID); got.Status != "failed" {
+		t.Fatalf("the message's run is %q", got.Status)
+	}
+	if n := e.countEvents(tr.ID, protocol.EventRunFailed); n != 1 {
+		t.Fatalf("the thread has %d failures, want 1", n)
+	}
+
+	// Died between the two writes: nobody has the run, so the message can be sent again.
+	b, _ := json.Marshal(activeRun{Instance: "inst_dead"})
+	rec.ID = messageRunID(tr.ID, "m2")
+	if err := p.SaveState(stateActiveRun, rec.ID, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.srv.claimMessageRun(rec); err == nil {
+		t.Fatal("took a message that another instance is starting")
+	}
+	e.srv.failLostRuns(p, func(id string) bool { return id == "inst_dead" })
+	if _, taken, err := e.srv.claimMessageRun(rec); taken || err != nil {
+		t.Fatalf("the message can't be sent again: %v %v", taken, err)
+	}
+}
+
+func TestAcceptedMessageStaysAcceptedAfterArchive(t *testing.T) {
+	e := newTestEnvWithRuns(t)
+	agent := e.newAgent(t, "a")
+	auth := e.endUserToken(t, "u", agent)
+	thread := e.newThread(t, agent, auth)
+	send := func(id string) (int, any) {
+		resp, out := e.do(http.MethodPost, "/v1/threads/"+thread+"/messages", "", map[string]any{"content": "hi", "messageId": id}, "Authorization", auth)
+		return resp.StatusCode, out["runId"]
+	}
+	code, run := send("m1")
+	if code != http.StatusAccepted {
+		t.Fatalf("send: %d", code)
+	}
+	waitRuns(e, run.(string))
+	if _, err := e.srv.Store.SetArchived(agent, true); err != nil {
+		t.Fatal(err)
+	}
+	if code, again := send("m1"); code != http.StatusAccepted || again != run {
+		t.Fatalf("same message: %d %v, want 202 %v", code, again, run)
+	}
+	if code, _ := send("m2"); code != http.StatusConflict {
+		t.Fatalf("new message: %d, want 409", code)
+	}
+}
+
+// Threads that another agent or a schedule started carry their prompts, not the user's.
+func TestEndUserListLeavesOutInternalThreads(t *testing.T) {
+	e := newTestEnvWithRuns(t)
+	parent, helper := e.newAgent(t, "parent"), e.newAgent(t, "helper")
+	ann := e.endUserToken(t, "ann", parent, helper)
+	mine := e.newThread(t, helper, ann)
+	res, err := e.srv.DelegateToAgent(context.Background(), mcpproxy.DelegationRequest{
+		ParentThreadID: e.newThread(t, parent, e.endUserToken(t, "bob", parent)), ParentAgentID: parent, TargetAgentID: helper,
+		EndUserID: "ann", TenantID: defaultTenant, Prompt: "private instructions",
+	})
+	if err == nil {
+		if tr, ok := e.srv.Store.GetThread(res.ChildThreadID); !ok || tr.EndUserID != "ann" {
+			t.Fatalf("child thread: %+v", tr)
+		}
+	}
+	all := 0
+	for _, tr := range e.srv.Store.ListThreads() {
+		if tr.EndUserID == "ann" {
+			all++
+		}
+	}
+	if all != 2 {
+		t.Fatalf("ann has %d threads, want hers and the delegated one (%v)", all, err)
+	}
+	_, out := e.do(http.MethodGet, "/v1/threads", "", nil, "Authorization", ann)
+	ths := out["threads"].([]any)
+	if len(ths) != 1 || ths[0].(map[string]any)["id"] != mine {
+		t.Fatalf("threads: %v", ths)
 	}
 }
 

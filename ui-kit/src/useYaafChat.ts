@@ -36,6 +36,12 @@ function sessionFor(baseUrl: string, token?: string): YaafSession {
   return isJwt(token) ? { baseUrl, token } : { baseUrl };
 }
 
+async function base64(file: File): Promise<string> {
+  let binary = "";
+  for (const byte of new Uint8Array(await file.arrayBuffer())) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 /** The state of one thread for React, on top of @yaaf-ai/client. */
 export function useYaafChat(
   baseUrl: string,
@@ -46,6 +52,7 @@ export function useYaafChat(
 ) {
   const client = useMemo(() => new YaafClient(baseUrl, token), [baseUrl, token]);
   const [live, setLive] = useState<{ yaaf: Yaaf; chat: Chat } | null>(null);
+  const liveRef = useRef<{ baseUrl: string; threadId: string; chat: Chat } | null>(null);
   const [events, setEvents] = useState<CanonicalEvent[]>([]);
   const [sending, setSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -71,7 +78,11 @@ export function useYaafChat(
     });
     const chat = yaaf.chat({ threadId, onEvent: (ev) => setEvents((prev) => [...prev, ev]) });
     setLive({ yaaf, chat });
-    return () => chat.destroy();
+    liveRef.current = { baseUrl, threadId, chat };
+    return () => {
+      liveRef.current = null;
+      chat.destroy();
+    };
   }, [baseUrl, threadId]);
 
   // A new token gives a new stream but keeps the transcript.
@@ -85,19 +96,38 @@ export function useYaafChat(
   const store = chat ?? NO_CHAT;
   const snapshot = useSyncExternalStore<ChatSnapshot>(store.subscribe, store.getSnapshot, NO_CHAT.getSnapshot);
 
+  // The chat of the thread that a callback was made for. An effect of the app can call it
+  // before the effect above ran, so this waits for the rest of the commit. No chat: the
+  // hook shows another thread by now, or doesn't show this one yet.
+  const chatHere = useCallback(async (): Promise<Chat | undefined> => {
+    await Promise.resolve();
+    const l = liveRef.current;
+    return l && l.baseUrl === baseUrl && l.threadId === threadId ? l.chat : undefined;
+  }, [baseUrl, threadId]);
+
   const sendMessage = useCallback(
     async (text: string) => {
-      if (!chat || !text.trim()) return;
+      if (!threadId || !text.trim()) return;
       setSending(true);
       setErrorBanner(null);
-      const r = await chat.send(text, turnOverrides);
-      if (!r.ok) {
-        setErrorBanner(r.error.message);
-        for (const m of chat.getSnapshot().outgoing) chat.discard(m.id);
+      const here = await chatHere();
+      try {
+        if (here) {
+          const r = await here.send(text, turnOverrides);
+          if (!r.ok) {
+            for (const m of here.getSnapshot().outgoing) here.discard(m.id);
+            throw r.error;
+          }
+        } else {
+          await client.sendMessage(threadId, text, turnOverrides);
+        }
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSending(false);
       }
-      setSending(false);
     },
-    [chat, turnOverrides],
+    [client, threadId, chatHere, turnOverrides],
   );
 
   const resolveApproval = useCallback(
@@ -119,19 +149,31 @@ export function useYaafChat(
   );
 
   const refreshArtifacts = useCallback(async () => {
-    await chat?.refreshFiles();
-  }, [chat]);
+    await (await chatHere())?.refreshFiles();
+  }, [chatHere]);
 
   const uploadFile = useCallback(
     async (file: File): Promise<ArtifactInfo | null> => {
-      if (!chat) return null;
+      if (!threadId) return null;
       setErrorBanner(null);
-      const r = await chat.upload(file);
-      if (r.ok) return r.value;
-      setErrorBanner(r.error.message);
-      return null;
+      const here = await chatHere();
+      try {
+        if (here) {
+          const r = await here.upload(file);
+          if (!r.ok) throw r.error;
+          return r.value;
+        }
+        return await client.uploadAttachment(threadId, {
+          name: file.name,
+          ...(file.type ? { contentType: file.type } : {}),
+          contentBase64: await base64(file),
+        });
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+        return null;
+      }
     },
-    [chat],
+    [client, threadId, chatHere],
   );
 
   const { connection } = snapshot;

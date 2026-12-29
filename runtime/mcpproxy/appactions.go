@@ -78,6 +78,8 @@ func (p *Proxy) callAppAction(ctx context.Context, sc *SessionContext, act spec.
 	res, err := broker.RequestAction(wctx, sc.RunID, callID, toolName, args)
 	if err != nil {
 		if ctx.Err() != nil {
+			// The run or its worker is gone. The app must not go on offering the action.
+			emit(protocol.EventActionResolved, map[string]any{"isError": true, "reason": "the agent stopped waiting"})
 			return nil, ctx.Err()
 		}
 		reason := "the app could not be reached"

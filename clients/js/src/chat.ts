@@ -107,6 +107,16 @@ const SEND_TRIES = 4;
 const active = (t: Turn): boolean => t.status !== "completed" && t.status !== "failed";
 const seg = encodeURIComponent;
 
+interface RunningAction {
+  runId: string;
+  ctrl: AbortController;
+  /** Undefined while the function runs or its result is on the way. */
+  outcome?: Result;
+  current: Promise<Result>;
+  /** Sends the result again, without running the function again. */
+  resend?: () => Promise<Result>;
+}
+
 /** One conversation: its state, and what the user can do in it. */
 export class Chat {
   private snapshot: ChatSnapshot;
@@ -117,7 +127,13 @@ export class Chat {
   private readonly retryOptions = new Map<string, SendOptions>();
   /** Ids of the messages and runs that this instance sent: it runs actions only for them. */
   private readonly mine = new Set<string>();
-  private readonly running = new Map<string, AbortController>();
+  /** The message that started each run this instance sent. */
+  private readonly sent = new Map<string, string>();
+  private readonly running = new Map<string, RunningAction>();
+  /** Messages go out one at a time, so they arrive in order. */
+  private queue: Promise<unknown> = Promise.resolve();
+  /** The error in the snapshot that a working connection clears. */
+  private streamError?: YaafErrorInfo;
   private hideTimer?: ReturnType<typeof setTimeout>;
   private readonly cleanup: Array<() => void> = [];
 
@@ -156,6 +172,7 @@ export class Chat {
    * starts. If it can't be sent it stays in `outgoing` as "failed": see retry() and discard().
    */
   async send(text: string, options: SendOptions = {}): Promise<Result<{ runId: string }>> {
+    if (this.destroyed) return fail(closed());
     const id = newId();
     this.mine.add(id);
     const files = [...(options.attached ?? []), ...(options.files ?? []).map((f) => f.name)];
@@ -213,30 +230,52 @@ export class Chat {
     if (!call || !handler) {
       return fail(new YaafError({ code: "unknown", message: "No pending action with this id has a function here" }));
     }
-    if (this.running.has(callId)) return { ok: true, value: undefined };
-    const ctrl = new AbortController();
-    this.running.set(callId, ctrl);
+    let a = this.running.get(callId);
+    if (a) {
+      // It ran, but its result didn't get through.
+      if (a.outcome && !a.outcome.ok && a.resend) this.track(a, a.resend());
+      return a.current;
+    }
+    a = { runId: call.runId, ctrl: new AbortController(), current: undefined! };
+    this.running.set(callId, a);
+    return this.track(a, this.perform(call, handler, a));
+  }
+
+  private track(a: RunningAction, work: Promise<Result>): Promise<Result> {
+    a.outcome = undefined;
+    a.current = work.then((r) => (a.outcome = r));
+    return a.current;
+  }
+
+  private async perform(call: ActionCall, handler: ActionHandler, a: RunningAction): Promise<Result> {
+    const { runId, callId } = call;
+    const { signal } = a.ctrl;
     let output: unknown;
     let isError = false;
     try {
-      output = await handler(call.args, {
-        runId: call.runId,
-        callId,
-        threadId: this.snapshot.threadId ?? "",
-        signal: ctrl.signal,
-      });
+      output = await handler(call.args, { runId, callId, threadId: this.snapshot.threadId ?? "", signal });
+      JSON.stringify(output); // the agent must hear about a result that can't be sent
     } catch (err) {
-      output = err instanceof Error ? err.message : String(err);
+      output = messageOf(err);
       isError = true;
     }
-    // yaaf stopped waiting, and the event about that has already arrived.
-    if (ctrl.signal.aborted) return fail(new YaafError({ code: "action_answered", message: "yaaf stopped waiting" }));
-    return this.resolveAction(callId, output, { isError });
+    a.resend = async () => {
+      // yaaf stopped waiting, and the event about that has already arrived.
+      if (signal.aborted) return fail(new YaafError({ code: "action_answered", message: "yaaf stopped waiting" }));
+      return this.resolveAction(callId, output, { isError });
+    };
+    const r = await a.resend();
+    if (r.ok || (r.error.status !== 400 && r.error.status !== 413)) return r;
+    // yaaf refused the result, for example because it is too large. Don't let the agent wait.
+    output = r.error.message;
+    isError = true;
+    return a.resend();
   }
 
   /** Answers a pending action yourself, for example from a dialog. */
   async resolveAction(callId: string, output: unknown, options: { isError?: boolean } = {}): Promise<Result> {
     const call = this.findCall((t) => t.actions, callId);
+    if (this.destroyed) return fail(closed());
     if (!call) return fail(new YaafError({ code: "unknown", message: "No action has this id" }));
     try {
       await this.persist(() =>
@@ -257,7 +296,7 @@ export class Chat {
   /** Uploads a file to the conversation's workspace without sending a message. */
   upload(file: File): Promise<Result<FileInfo>> {
     return this.attempt(async () => {
-      const info = await this.put(file);
+      const info = await this.put(await this.ensureThread(), file);
       await this.refreshFiles();
       return info;
     });
@@ -286,7 +325,7 @@ export class Chat {
 
   /** Connects again after "closed", or right away instead of waiting. */
   reconnect(): void {
-    this.stream?.start();
+    if (!this.destroyed) this.stream?.start();
   }
 
   dismissError(): void {
@@ -299,7 +338,7 @@ export class Chat {
     this.destroyed = true;
     this.stream?.stop();
     clearTimeout(this.hideTimer);
-    for (const c of this.running.values()) c.abort();
+    for (const a of this.running.values()) a.ctrl.abort();
     for (const f of this.cleanup) f();
     this.listeners.clear();
     this.onDestroy(this);
@@ -307,15 +346,21 @@ export class Chat {
 
   // ------------------------------------------------------------------ sending
 
-  private async deliver(id: string): Promise<Result<{ runId: string }>> {
+  private deliver(id: string): Promise<Result<{ runId: string }>> {
     const message = this.snapshot.outgoing.find((o) => o.id === id)!;
+    const result = this.queue.then(() => this.post(id, message));
+    this.queue = result;
+    return result;
+  }
+
+  private async post(id: string, message: OutgoingMessage): Promise<Result<{ runId: string }>> {
     const options = this.retryOptions.get(id) ?? {};
     try {
       const threadId = await this.ensureThread();
       let upload: File | undefined;
       const names = [...(options.attached ?? [])];
       while ((upload = options.files?.[0])) {
-        const { name } = await this.put(upload);
+        const { name } = await this.put(threadId, upload);
         names.push(name);
         // A retry doesn't upload it again.
         options.files = options.files!.slice(1);
@@ -332,11 +377,12 @@ export class Chat {
         }),
       );
       this.mine.add(runId);
+      this.sent.set(runId, id);
       this.retryOptions.delete(id);
       if (names.length) void this.refreshFiles();
       // Normally run.started, which carries the message's id, has removed it already or will.
-      if (this.snapshot.turns.some((t) => t.runId === runId)) this.dropOutgoing(new Set([id]));
-      this.wake();
+      this.set(this.settle(this.snapshot.turns, new Set()));
+      this.wake(true);
       return { ok: true, value: { runId } };
     } catch (err) {
       const error = toYaafError(err);
@@ -352,14 +398,17 @@ export class Chat {
   private ensureThread(): Promise<string> {
     if (this.snapshot.threadId) return Promise.resolve(this.snapshot.threadId);
     // Messages sent together share one new thread.
-    this.thread ??= this.transport
-      .json<{ id: string }>("/v1/threads", "POST", { agentId: this.options.agentId })
+    // Repeating this can leave an empty thread behind, which nobody sees.
+    this.thread ??= this.persist(() =>
+      this.transport.json<{ id: string }>("/v1/threads", "POST", { agentId: this.options.agentId }),
+    )
       .then((t) => {
         this.open(t.id);
         return t.id;
       })
-      .finally(() => {
-        this.thread = undefined;
+      .catch((err: unknown) => {
+        this.thread = undefined; // the next message tries again
+        throw err;
       });
     return this.thread;
   }
@@ -379,13 +428,13 @@ export class Chat {
     }
   }
 
-  private async put(file: File): Promise<FileInfo> {
-    const threadId = await this.ensureThread();
-    return this.transport.json<FileInfo>(`/v1/threads/${seg(threadId)}/attachments`, "POST", {
+  private async put(threadId: string, file: File): Promise<FileInfo> {
+    const body = {
       name: file.name,
       ...(file.type ? { contentType: file.type } : {}),
       contentBase64: base64(new Uint8Array(await file.arrayBuffer())),
-    });
+    };
+    return this.persist(() => this.transport.json<FileInfo>(`/v1/threads/${seg(threadId)}/attachments`, "POST", body));
   }
 
   private answer(callId: string, body: Record<string, unknown>): Promise<Result> {
@@ -397,6 +446,7 @@ export class Chat {
   }
 
   private async attempt<T>(work: () => Promise<T>): Promise<Result<T>> {
+    if (this.destroyed) return fail(closed());
     this.set({ error: null });
     try {
       return { ok: true, value: await work() };
@@ -427,12 +477,15 @@ export class Chat {
     this.set({ threadId });
     this.stream = new EventStream(this.transport, threadId, {
       onEvents: (events) => this.receive(events),
-      onState: (connection, error) =>
-        this.set({
-          connection,
-          ...(error && (connection === "closed" || error.code === "session") ? { error: error.toJSON() } : {}),
-          ...(connection === "open" && this.snapshot.error?.code === "session" ? { error: null } : {}),
-        }),
+      onState: (connection, error) => {
+        const patch: Partial<ChatSnapshot> = { connection };
+        if (error && (connection === "closed" || error.code === "session")) {
+          patch.error = this.streamError = error.toJSON();
+        } else if (connection === "open" && this.snapshot.error && this.snapshot.error === this.streamError) {
+          patch.error = null;
+        }
+        this.set(patch);
+      },
     });
     this.stream.start();
     void this.refreshFiles();
@@ -450,9 +503,12 @@ export class Chat {
         if (this.mine.has(messageId)) this.mine.add(ev.runId);
       }
       if (ev.type === "artifact.created") files = true;
-      if (ev.type === "interrupt.action_resolved") this.running.get(String(ev.payload?.callId))?.abort();
+      if (ev.type === "interrupt.action_resolved") this.running.get(String(ev.payload?.callId))?.ctrl.abort();
+      if (ev.type === "run.completed" || ev.type === "run.failed") {
+        for (const a of this.running.values()) if (a.runId === ev.runId) a.ctrl.abort();
+      }
     }
-    this.set({ turns, outgoing: this.withoutOutgoing(arrived) });
+    this.set(this.settle(turns, arrived));
     for (const ev of events) guard(() => this.options.onEvent?.(ev));
     if (files) void this.refreshFiles();
     if (this.actionsToRun().length) {
@@ -474,12 +530,21 @@ export class Chat {
     return actions && Object.prototype.hasOwnProperty.call(actions, name) ? actions[name] : undefined;
   }
 
-  private withoutOutgoing(ids: Set<string>): OutgoingMessage[] {
-    return ids.size ? this.snapshot.outgoing.filter((o) => !ids.has(o.id)) : this.snapshot.outgoing;
-  }
-
-  private dropOutgoing(ids: Set<string>): void {
-    this.set({ outgoing: this.withoutOutgoing(ids) });
+  /** Takes the messages out of `outgoing` that arrived or whose run has a turn. */
+  private settle(turns: Turn[], arrived: Set<string>): Pick<ChatSnapshot, "turns" | "outgoing"> {
+    const done = new Set(arrived);
+    for (const o of this.snapshot.outgoing) {
+      if (done.has(o.id)) continue;
+      const i = turns.findIndex((t) => this.sent.get(t.runId) === o.id);
+      if (i < 0) continue;
+      done.add(o.id);
+      // A run that ends before it starts never says which message it was for.
+      if (!turns[i].messageId) {
+        const t = { ...turns[i], messageId: o.id, userText: o.text, userPrompt: o.text, userFiles: o.files };
+        turns = turns.map((old, n) => (n === i ? t : old));
+      }
+    }
+    return { turns, outgoing: done.size ? this.snapshot.outgoing.filter((o) => !done.has(o.id)) : this.snapshot.outgoing };
   }
 
   private patchOutgoing(id: string, patch: Partial<OutgoingMessage>): void {
@@ -553,9 +618,12 @@ export class Chat {
     }, HIDDEN_IDLE_MS);
   }
 
-  private wake(): void {
+  /** `accepted` means that yaaf has just taken a request, so a refused connection may work now. */
+  private wake(accepted = false): void {
+    if (this.destroyed) return;
     clearTimeout(this.hideTimer);
-    if (this.snapshot.connection === "paused") this.stream?.start();
+    const { connection } = this.snapshot;
+    if (connection === "paused" || (accepted && connection === "closed")) this.stream?.start();
     else this.stream?.hurry();
   }
 }
@@ -563,6 +631,9 @@ export class Chat {
 function fail(error: YaafError): { ok: false; error: YaafError } {
   return { ok: false, error };
 }
+
+const closed = () => new YaafError({ code: "closed", message: "The chat was destroyed" });
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Reports an error in the app's own callback without breaking the chat. */
 function guard(f: () => void): void {

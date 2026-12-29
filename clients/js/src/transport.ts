@@ -45,16 +45,15 @@ export class Transport {
     if (!this.renewable) this.getSession = () => s;
   }
 
-  private session(rejected?: string): Promise<Current> {
+  private session(rejected?: Current): Promise<Current> {
     const cur = this.current;
-    if (cur && cur.token !== rejected && (!this.renewable || cur.endsAt - Date.now() > RENEW_EARLY_MS)) {
+    if (cur && cur !== rejected && (!this.renewable || cur.endsAt - Date.now() > RENEW_EARLY_MS)) {
       return Promise.resolve(cur);
     }
     // One renewal at a time, shared by every request that needs it.
     if (!this.pending) {
-      const mine: Promise<Current> = (async () => this.getSession())().then(
-        (s) => {
-          const next = check(s);
+      const mine: Promise<Current> = (async () => check(await this.getSession()))().then(
+        (next) => {
           if (this.pending !== mine) return this.current ?? next;
           this.current = next;
           this.pending = undefined;
@@ -78,9 +77,9 @@ export class Transport {
     let s = await this.session();
     let res = await this.send(s, path, init);
     if (res.status === 401 && this.renewable) {
-      const refused = s.token;
+      const refused = s;
       s = await this.session(refused);
-      if (s.token !== refused) {
+      if (s.token !== refused.token) {
         void res.body?.cancel().catch(() => {});
         res = await this.send(s, path, init);
       }

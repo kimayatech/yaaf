@@ -274,6 +274,7 @@ paths:
         "200": { description: Delivered to the agent, content: { application/json: { schema: { type: object } } } }
         "404": { $ref: "#/components/responses/Error" }
         "409": { description: The action no longer waits (code `action_answered`), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: The result could not be passed on (code `busy`). Send it again after `Retry-After` seconds, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/threads:
     get:
       operationId: listThreads
@@ -282,8 +283,9 @@ paths:
       description: |
         With a workspace API key or session (viewer or above), lists the threads
         of the workspaces the caller can see. With an end-user JWT, lists that
-        user's own threads on the agents the token is for, latest first. Each has
-        `id`, `agentId`, `firstMessage`, `createdAt` and `updatedAt`.
+        user's own threads on the agents the token is for, latest first, without
+        those that a schedule or another agent started. Each has `id`, `agentId`,
+        `firstMessage`, `createdAt` and `updatedAt`.
       parameters:
         - { name: agentId, in: query, schema: { type: string } }
         - { name: limit, in: query, description: "With an end-user JWT: 20 by default, at most 100", schema: { type: integer } }

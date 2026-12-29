@@ -1131,14 +1131,22 @@ func (s *Server) handleThreadStream(w http.ResponseWriter, r *http.Request, thre
 
 	// Replay missed events first so clients never miss state transitions.
 	var lastSent int64 = afterSeq
-	sendStored := func() {
-		for _, ev := range s.Store.ListEvents(threadID, lastSent) {
+	sendStored := func() bool {
+		evs, err := s.Store.ReadEvents(threadID, lastSent)
+		for _, ev := range evs {
 			writeSSE(w, ev)
 			lastSent = ev.Seq
 		}
 		flusher.Flush()
+		if err != nil {
+			// The client connects again and asks for what it hasn't got.
+			log.Printf("thread %s: reading events for a stream: %v", threadID, err)
+		}
+		return err == nil
 	}
-	sendStored()
+	if !sendStored() {
+		return
+	}
 
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
@@ -1151,12 +1159,16 @@ func (s *Server) handleThreadStream(w http.ResponseWriter, r *http.Request, thre
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		case <-lagged:
-			sendStored()
+			if !sendStored() {
+				return
+			}
 		case ev := <-ch:
 			// An event that came before this one may have been dropped.
 			select {
 			case <-lagged:
-				sendStored()
+				if !sendStored() {
+					return
+				}
 			default:
 			}
 			if ev.Seq <= lastSent {
@@ -1179,11 +1191,6 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		writeErr(w, http.StatusNotFound, "agent not found")
 		return
 	}
-	if agentRec.Archived {
-		writeErrCode(w, http.StatusConflict, codeAgentArchived, "agent is archived; restore it before running")
-		return
-	}
-
 	var body struct {
 		Content string `json:"content"`
 		// Optional per-turn override for harness/model testing in Playground.
@@ -1206,6 +1213,26 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 	}
 	if len(body.MessageID) > maxMessageID {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("messageId may have at most %d characters", maxMessageID))
+		return
+	}
+
+	msg := chatMessage{ID: body.MessageID, AppActions: body.AppActions}
+	accept := func(run RunRecord) {
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"runId": run.ID, "threadId": threadID, "harness": run.Harness, "model": run.Model, "version": run.Version,
+		})
+	}
+	// First of all: a message that was accepted stays accepted, whatever changed since.
+	if msg.ID != "" {
+		msg.RunID = messageRunID(threadID, msg.ID)
+		defer s.sending.lock(msg.RunID)()
+		if run, sent := s.getRun(msg.RunID); sent {
+			accept(run)
+			return
+		}
+	}
+	if agentRec.Archived {
+		writeErrCode(w, http.StatusConflict, codeAgentArchived, "agent is archived; restore it before running")
 		return
 	}
 
@@ -1234,20 +1261,6 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		return
 	}
 
-	msg := chatMessage{ID: body.MessageID, AppActions: body.AppActions}
-	accept := func(run RunRecord) {
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"runId": run.ID, "threadId": threadID, "harness": run.Harness, "model": run.Model, "version": run.Version,
-		})
-	}
-	if msg.ID != "" {
-		msg.RunID = messageRunID(threadID, msg.ID)
-		defer s.sending.lock(msg.RunID)()
-		if run, sent := s.getRun(msg.RunID); sent {
-			accept(run)
-			return
-		}
-	}
 	if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
 		return
 	}
@@ -1255,7 +1268,14 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		return
 	}
 	if msg.RunID != "" {
-		if run, taken := s.claimMessageRun(msg.RunID, tr, agentRec); taken {
+		run, taken, err := s.claimMessageRun(newRunRecord(msg.RunID, tr.ID, tr.EndUserID, agentSpec, body.Content))
+		if err != nil {
+			log.Printf("runs: claiming %s: %v", msg.RunID, err)
+			w.Header().Set("Retry-After", "1")
+			writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the message could not be recorded; send it again")
+			return
+		}
+		if taken {
 			accept(run) // another instance got the same message at the same time
 			return
 		}
@@ -1328,6 +1348,30 @@ func (s *Server) launchRun(threadID string, agentSpec spec.AgentSpec, prompt, we
 	return s.launchRunCtx(context.Background(), threadID, agentSpec, prompt, webhookURL, false)
 }
 
+// newRunRecord is the record of a turn that starts now.
+func newRunRecord(runID, threadID, endUser string, sp spec.AgentSpec, prompt string) RunRecord {
+	cluster := sp.Runtime.ClusterID
+	if cluster == "" {
+		cluster = "local"
+	}
+	now := time.Now().UTC()
+	return RunRecord{
+		ID:        runID,
+		ThreadID:  threadID,
+		AgentID:   sp.Metadata.ID,
+		TenantID:  runTenant(sp),
+		Version:   sp.Metadata.Version,
+		EndUserID: endUser,
+		Harness:   sp.Runtime.Harness,
+		Model:     sp.Runtime.Model,
+		ClusterID: cluster,
+		Prompt:    truncate(prompt, 280),
+		Status:    "running",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+}
+
 // launchRunCtx is launchRun with a context that cancels the run. isEval marks
 // runs started by the eval runner.
 func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, isEval bool) *RunRecord {
@@ -1335,42 +1379,19 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	if runID == "" {
 		runID = newRandID("run")
 	}
-	now := time.Now().UTC()
 	limitCustomerTurn(&agentSpec)
 	offerAppActions(ctx, &agentSpec)
-	cluster := agentSpec.Runtime.ClusterID
-	if cluster == "" {
-		cluster = "local"
-	}
 	endUser := ""
 	if tr, ok := s.Store.GetThread(threadID); ok {
 		endUser = tr.EndUserID
 	}
-	tenant := defaultTenant
-	if agentSpec.Metadata.Labels != nil && agentSpec.Metadata.Labels["tenantId"] != "" {
-		tenant = agentSpec.Metadata.Labels["tenantId"]
-	}
-	rec := &RunRecord{
-		ID:         runID,
-		ThreadID:   threadID,
-		AgentID:    agentSpec.Metadata.ID,
-		TenantID:   tenant,
-		Version:    agentSpec.Metadata.Version,
-		EndUserID:  endUser,
-		Harness:    agentSpec.Runtime.Harness,
-		Model:      agentSpec.Runtime.Model,
-		ClusterID:  cluster,
-		Prompt:     truncate(prompt, 280),
-		Status:     "running",
-		WebhookURL: webhookURL,
-		IsEval:     isEval,
-		CreatedAt:  now,
-		UpdatedAt:  now,
-	}
+	r := newRunRecord(runID, threadID, endUser, agentSpec, prompt)
+	r.WebhookURL, r.IsEval = webhookURL, isEval
+	rec := &r
 	s.putRun(rec)
 
 	free := s.reserveTurn(ctx, agentSpec)
-	ctx, done := s.beginRun(ctx, runID, tenant, agentSpec.Metadata.ID)
+	ctx, done := s.beginRun(ctx, runID, rec.TenantID, agentSpec.Metadata.ID)
 	go func() {
 		defer done()
 		defer free()

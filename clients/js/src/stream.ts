@@ -85,7 +85,7 @@ export class EventStream {
         clearTimeout(watchdog);
         watchdog = setTimeout(() => ctrl.abort(), SILENCE_MS);
         this.failures = 0;
-        rest += decoder.decode(value, { stream: true });
+        rest = (rest + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
         const end = rest.lastIndexOf("\n\n");
         if (end < 0) continue;
         const events = this.parse(rest.slice(0, end));

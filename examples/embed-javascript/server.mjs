@@ -32,7 +32,10 @@ function currentUserId(_req) {
 // every POST.
 function allowed(req) {
   const { origin, host } = req.headers;
-  return Boolean(origin) && (ALLOWED_ORIGINS.includes(origin) || new URL(origin).host === host);
+  if (!origin) return false;
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  // A sandboxed frame sends "null", which is no URL.
+  return URL.canParse(origin) && new URL(origin).host === host;
 }
 
 function json(res, status, body) {
@@ -64,6 +67,7 @@ async function file(res, path) {
 }
 
 createServer(async (req, res) => {
+  if (!URL.canParse(req.url, "http://localhost")) return json(res, 400, { error: "bad address" });
   const { pathname } = new URL(req.url, "http://localhost");
   if (req.method === "GET") return file(res, pathname);
   if (req.method !== "POST" || pathname !== "/api/yaaf-session") return res.writeHead(404).end();

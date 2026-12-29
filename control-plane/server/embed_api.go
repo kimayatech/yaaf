@@ -5,15 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"hash/fnv"
 	"log"
 	"net/http"
-	"sort"
 	"sync"
 	"time"
 
+	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
-	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -71,33 +71,45 @@ func messageRunID(threadID, messageID string) string {
 }
 
 // claimMessageRun takes a message's run id for this instance. taken means that another
-// instance has it, and run is what that one starts.
-func (s *Server) claimMessageRun(runID string, tr store.ThreadRecord, agent store.AgentRecord) (run RunRecord, taken bool) {
-	sc, ok := s.runPersistence().(enterprise.StateCreator)
+// instance has it, and stored is what that one starts. An error means that nobody can say
+// yet: the message can be sent again.
+func (s *Server) claimMessageRun(run RunRecord) (stored RunRecord, taken bool, err error) {
+	p := s.runPersistence()
+	sc, ok := p.(enterprise.StateCreator)
 	if !ok {
-		return RunRecord{}, false
+		return RunRecord{}, false, nil
 	}
-	now := time.Now().UTC()
-	run = RunRecord{
-		ID: runID, ThreadID: tr.ID, AgentID: tr.AgentID, TenantID: agentTenant(agent), EndUserID: tr.EndUserID,
-		Status: "running", CreatedAt: now, UpdatedAt: now,
+	// Registered first, like every turn: if this instance dies from here on, the others
+	// fail the run instead of leaving it "running" for good.
+	active, _ := json.Marshal(activeRun{Instance: s.life.instance})
+	mine, err := sc.CreateState(stateActiveRun, run.ID, active)
+	if err != nil {
+		return RunRecord{}, false, err
+	}
+	if !mine {
+		if stored, ok := s.getRun(run.ID); ok {
+			return stored, true, nil
+		}
+		return RunRecord{}, false, errors.New("another instance is starting it")
 	}
 	b, err := json.Marshal(run)
 	if err != nil {
-		return RunRecord{}, false
+		return RunRecord{}, false, err
 	}
-	created, err := sc.CreateState(enterprise.StateRun, runID, b)
-	if err != nil {
-		log.Printf("runs: claiming %s: %v", runID, err)
-		return RunRecord{}, false
-	}
+	created, err := sc.CreateState(enterprise.StateRun, run.ID, b)
 	if created {
-		return RunRecord{}, false
+		return RunRecord{}, false, nil
 	}
-	if stored, ok := s.getRun(runID); ok {
-		run = stored
+	_, _ = p.TakeState(stateActiveRun, run.ID)
+	if err != nil {
+		return RunRecord{}, false, err
 	}
-	return run, true
+	// The other instance's turn is already over.
+	stored, ok = s.getRun(run.ID)
+	if !ok {
+		return RunRecord{}, false, errors.New("the run it started can't be read")
+	}
+	return stored, true, nil
 }
 
 // keyedLocks serializes work by key. Different keys may share a lock.
@@ -124,6 +136,12 @@ func (s *Server) handleActionResult(w http.ResponseWriter, r *http.Request, runI
 		return
 	}
 	if err := s.Broker.ResolveAction(rec.ID, callID, res); err != nil {
+		if !errors.Is(err, broker.ErrNotWaiting) {
+			log.Printf("run %s: passing on the result of an app action: %v", rec.ID, err)
+			w.Header().Set("Retry-After", "1")
+			writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the result could not be passed to the agent; try again")
+			return
+		}
 		writeErrCode(w, http.StatusConflict, codeActionAnswered, "this app action no longer waits for an answer")
 		return
 	}
@@ -150,8 +168,14 @@ func (s *Server) listEndUserThreads(w http.ResponseWriter, r *http.Request, toke
 	agentID := r.URL.Query().Get("agentId")
 	out := []endUserThread{}
 	visible := map[string]bool{}
-	for _, t := range s.Store.ListThreads() {
-		if t.EndUserID != claims.Sub || (agentID != "" && t.AgentID != agentID) || !claimsAllowAgent(claims, t.AgentID) {
+	threads, err := s.Store.ListUserThreads(claims.Sub, agentID)
+	if err != nil {
+		log.Printf("threads of an end user: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not read the threads; try again")
+		return
+	}
+	for _, t := range threads {
+		if !claimsAllowAgent(claims, t.AgentID) {
 			continue
 		}
 		see, known := visible[t.AgentID]
@@ -167,7 +191,6 @@ func (s *Server) listEndUserThreads(w http.ResponseWriter, r *http.Request, toke
 		}
 		out = append(out, endUserThread{ID: t.ID, AgentID: t.AgentID, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	total := len(out)
 	limit := queryInt(r, "limit", 20, 100)
 	if limit == 0 {

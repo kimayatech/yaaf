@@ -314,3 +314,152 @@ test("the server entry makes a session with the API key", async (t) => {
   y.replies.push({ match: "POST /v1/auth/end-user-token", status: 403, body: { error: "no" } });
   await assert.rejects(server.createSession({ endUserId: "ann", agentIds: ["a"] }), { status: 403, message: "no" });
 });
+
+test("a bad answer from getSession is reported, and the next one is used", async (t) => {
+  const y = await fakeYaaf(t);
+  let calls = 0;
+  const yaaf = createYaaf({ getSession: () => (++calls === 1 ? { error: "sign in" } : { baseUrl: y.url, token: jwt("a") }) });
+  const chat = yaaf.chat({ threadId: "thr_1" });
+  t.after(() => chat.destroy());
+  await until(() => chat.getSnapshot().error?.code === "session", "the error");
+  await until(() => chat.getSnapshot().connection === "open", "a connection");
+  assert.equal(chat.getSnapshot().error, null);
+});
+
+test("a session without a token is asked for once", async (t) => {
+  const y = await fakeYaaf(t);
+  let calls = 0;
+  const yaaf = createYaaf({ getSession: () => (calls++, { baseUrl: y.url }) });
+  const chat = yaaf.chat({ agentId: "agt_1" });
+  t.after(() => chat.destroy());
+  for (const m of ["one", "two", "three"]) assert.equal((await chat.send(m)).ok, true);
+  assert.equal(calls, 1);
+});
+
+test("a message whose run ends before it starts becomes a failed turn", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y);
+  await chat.send("hello");
+  await until(() => y.streams.size);
+  y.send("run.failed", { error: "the server stopped" });
+  await until(() => state().turns.length === 1);
+  assert.equal(state().outgoing.length, 0);
+  assert.equal(state().status, "idle");
+  assert.equal(state().turns[0].userText, "hello");
+  assert.equal(state().turns[0].status, "failed");
+});
+
+test("sending after a refused connection opens it again and clears its error", async (t) => {
+  const y = await fakeYaaf(t);
+  const old = jwt("old");
+  y.refuse.add(old);
+  let token = old;
+  const yaaf = createYaaf({ getSession: () => ({ baseUrl: y.url, token }) });
+  const chat = yaaf.chat({ threadId: "thr_1" });
+  t.after(() => chat.destroy());
+  const state = () => chat.getSnapshot();
+  await until(() => state().connection === "closed");
+  assert.equal(state().error.code, "token_invalid");
+  chat.reconnect();
+  token = jwt("new");
+  await until(() => state().connection === "open", "the new token");
+  assert.equal(state().error, null, "the error is over");
+
+  y.refuse.add(token);
+  y.dropStreams();
+  await until(() => state().connection === "closed");
+  token = jwt("newer");
+  assert.equal((await chat.send("hi")).ok, true);
+  await until(() => state().connection === "open", "the stream after a message");
+});
+
+async function withAction(t, handler) {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { actions: { go: handler } });
+  await chat.send("hi");
+  await until(() => y.streams.size);
+  y.send("run.started", { prompt: "hi" });
+  y.send("interrupt.action_required", { callId: "act_1", name: "go", args: {} });
+  return { y, chat, state, results: () => y.to("/v1/runs/run_1/actions/act_1").map((r) => r.body) };
+}
+
+test("the agent hears about a result that can't be sent", async (t) => {
+  const { results } = await withAction(t, () => ({ big: 1n }));
+  await until(() => results().length === 1);
+  assert.equal(results()[0].isError, true);
+  assert.match(results()[0].output, /BigInt/);
+});
+
+test("a refused result is replaced with the reason", async (t) => {
+  const { y, results } = await withAction(t, async () => {
+    y.replies.push({ match: "POST /v1/runs/run_1/actions/act_1", status: 400, body: { error: "too large" } });
+    return "x";
+  });
+  await until(() => results().length === 2);
+  assert.deepEqual(results()[1], { output: "too large", isError: true });
+});
+
+test("a result that didn't get through is sent again without running the action again", async (t) => {
+  let ran = 0;
+  let y;
+  const a = await withAction(t, async () => {
+    ran++;
+    y.replies.push({ match: "POST /v1/runs/run_1/actions/act_1", status: 500, body: { error: "oops" } });
+    return "done";
+  }).then((x) => ((y = x.y), x));
+  await until(() => a.results().length === 1 && a.state().error);
+  assert.equal((await a.chat.runAction("act_1")).ok, true);
+  assert.deepEqual([ran, a.results().length, a.results()[1].output], [1, 2, "done"]);
+});
+
+test("an action is told when its run ends", async (t) => {
+  let signal;
+  const { y } = await withAction(t, (_, ctx) => ((signal = ctx.signal), new Promise(() => {})));
+  await until(() => signal);
+  assert.equal(signal.aborted, false);
+  y.send("run.failed", { error: "stopped" });
+  await until(() => signal.aborted);
+});
+
+test("a first message survives a dropped connection", async (t) => {
+  const y = await fakeYaaf(t);
+  y.replies.push({ match: "POST /v1/threads", drop: true });
+  const { chat } = open(t, y);
+  assert.equal((await chat.send("hi")).ok, true);
+});
+
+test("messages arrive in the order they were sent", async (t) => {
+  const y = await fakeYaaf(t);
+  y.replies.push({ match: "POST /v1/threads/thr_1/messages", drop: true });
+  const { chat } = open(t, y);
+  await Promise.all([chat.send("first"), chat.send("second")]);
+  assert.deepEqual(y.to("/v1/threads/thr_1/messages").map((r) => r.body.content), ["first", "first", "second"]);
+});
+
+test("what was sent before destroy still arrives in one thread, and nothing starts after", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat } = open(t, y);
+  const sent = [chat.send("with a file", { files: [new File(["x"], "a.txt")] }), chat.send("and this")];
+  chat.destroy();
+  for (const r of await Promise.all(sent)) assert.equal(r.ok, true);
+  assert.equal(y.to("/v1/threads").filter((r) => r.path === "/v1/threads").length, 1);
+  const before = y.requests.length;
+  for (const r of [await chat.send("late"), await chat.upload(new File(["x"], "b.txt")), await chat.approve("c")]) {
+    assert.equal(r.error.code, "closed");
+  }
+  chat.reconnect();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(y.requests.length, before);
+});
+
+test("events survive CRLF line ends and any split into chunks", async (t) => {
+  const events = ["é", "👋"].map((delta, i) => ({ id: `e${i}`, seq: i + 1, runId: "run_1", threadId: "thr_1", type: "message.delta", timestamp: "", payload: { delta } }));
+  const bytes = new TextEncoder().encode(events.map((e) => `id: ${e.seq}\r\ndata: ${JSON.stringify(e)}\r\n\r\n`).join(""));
+  const doFetch = async (url) =>
+    url.endsWith("/stream")
+      ? new Response(new ReadableStream({ start: (c) => bytes.forEach((b) => c.enqueue(new Uint8Array([b]))) }))
+      : Response.json({});
+  const chat = createYaaf({ session: { baseUrl: "http://x" }, fetch: doFetch }).chat({ threadId: "thr_1" });
+  t.after(() => chat.destroy());
+  await until(() => chat.getSnapshot().turns[0]?.assistantText === "é👋");
+});

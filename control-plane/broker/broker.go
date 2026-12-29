@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -311,7 +312,7 @@ func (b *Broker) RequestAction(ctx context.Context, runID, callID, toolName stri
 // ResolveAction gives the app's answer to the run that waits for it, on any instance.
 func (b *Broker) ResolveAction(runID, callID string, res protocol.ActionResult) error {
 	if !isAction(callID) {
-		return fmt.Errorf("no pending app action for run=%s call=%s", runID, callID)
+		return fmt.Errorf("%w: no pending app action for run=%s call=%s", ErrNotWaiting, runID, callID)
 	}
 	return b.decide(runID, callID, ApprovalDecision{Action: &res})
 }
@@ -356,6 +357,9 @@ func (b *Broker) ResolveApprovalWithEdits(runID, callID string, approved bool, r
 	return b.decide(runID, callID, ApprovalDecision{Approved: approved, Reason: reason, EditedArgs: editedArgs})
 }
 
+// ErrNotWaiting means that no tool call waits for this answer: it has one, or it gave up.
+var ErrNotWaiting = errors.New("nothing waits for this answer")
+
 func (b *Broker) decide(runID, callID string, d ApprovalDecision) error {
 	k := approvalKey(runID, callID)
 	b.mu.RLock()
@@ -368,7 +372,7 @@ func (b *Broker) decide(runID, callID string, d ApprovalDecision) error {
 	case pa.ch <- d:
 		return nil
 	default:
-		return fmt.Errorf("already answered")
+		return fmt.Errorf("%w: already answered", ErrNotWaiting)
 	}
 }
 
@@ -385,7 +389,7 @@ type peerApproval struct {
 
 // resolveOnPeer passes a decision to the instance whose run waits for it.
 func (b *Broker) resolveOnPeer(runID, callID string, d ApprovalDecision) error {
-	none := fmt.Errorf("no pending approval for run=%s call=%s", runID, callID)
+	none := fmt.Errorf("%w: no pending approval for run=%s call=%s", ErrNotWaiting, runID, callID)
 	peers := b.Peers()
 	if peers == nil {
 		return none
@@ -404,6 +408,9 @@ func (b *Broker) resolveOnPeer(runID, callID string, d ApprovalDecision) error {
 		return err
 	}
 	_, err = peers.Call(ctx, owner, "approval", payload)
+	if err != nil && strings.Contains(err.Error(), ErrNotWaiting.Error()) {
+		return none // errors cross instances as text
+	}
 	return err
 }
 

@@ -165,18 +165,27 @@ func (ap *AgentPlane) serveMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	stop := mcpproxy.KeepAlive(w)
 	ans, err := ap.forward(r.Context(), owner, token, body)
+	started := stop()
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("run %s: forwarding a tool call: %v", sess.RunID, err)
 		}
-		http.Error(w, "the server instance running this turn can't be reached", http.StatusBadGateway)
+		const msg = "the server instance running this turn can't be reached"
+		if started { // too late for a status
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"`+msg+`"}}`)
+			return
+		}
+		http.Error(w, msg, http.StatusBadGateway)
 		return
 	}
 	if ans.ContentType != "" {
 		w.Header().Set("Content-Type", ans.ContentType)
 	}
-	w.WriteHeader(ans.Status)
+	if !started {
+		w.WriteHeader(ans.Status)
+	}
 	_, _ = w.Write(ans.Body)
 }
 

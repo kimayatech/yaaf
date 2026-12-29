@@ -35,7 +35,11 @@ A backend in another language can call `POST /v1/auth/end-user-token` and return
 import { createYaaf } from "@yaaf-ai/client";
 
 const yaaf = createYaaf({
-  getSession: () => fetch("/api/yaaf-session", { method: "POST" }).then((r) => r.json()),
+  getSession: async () => {
+    const res = await fetch("/api/yaaf-session", { method: "POST" });
+    if (!res.ok) throw new Error("Sign in again");
+    return res.json();
+  },
 });
 
 const chat = yaaf.chat({ agentId: "agt_..." });
@@ -81,7 +85,7 @@ Text from an agent is untrusted. Render it as text, or sanitize the HTML you mak
 
 `send`, `retry`, `approve`, `reject`, `upload`, `download` and the action methods don't throw. They resolve to `{ ok: true, value }` or `{ ok: false, error }`, and the error is also in the state.
 
-The SDK retries when yaaf is briefly unreachable. Each message has an id, so yaaf never runs it twice. A dropped stream resumes after the last event it got.
+The SDK sends messages, files and action results again when yaaf is briefly unreachable. Messages go out one at a time, in the order you sent them. Each message has an id, so yaaf never runs it twice. A dropped stream resumes after the last event it got.
 
 ### Error codes
 
@@ -140,7 +144,7 @@ The agent gets what the function returns, as text or JSON of up to 256 KB. If it
 - The agent is offered only actions that your page passed. A conversation in Slack or a scheduled run gets none.
 - [Tool rules](https://github.com/kimayatech/yaaf/blob/main/docs-site/guides/tool-rules.mdx) apply to an action as `app:open_record`, so you can require an approval first.
 - The chat that sent the message runs the action, once. After a reload, or in another tab, it waits in `state.pending.actions` until you call `runAction(callId)`.
-- yaaf waits 60 seconds for the result, or as long as the action's `timeoutSec` says. Then `signal` is aborted.
+- yaaf waits 60 seconds for the result, or as long as the action's `timeoutSec` says. Then, or when the run ends, `signal` is aborted.
 
 ## More options
 

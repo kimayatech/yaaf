@@ -122,6 +122,8 @@ type ThreadRecord struct {
 	Messages    []protocol.CanonicalMessage `json:"messages"`
 	CreatedAt   time.Time                   `json:"createdAt"`
 	UpdatedAt   time.Time                   `json:"updatedAt"`
+	// Internal marks a thread that the end user didn't start: see CreateInternalThread.
+	Internal bool `json:"internal,omitempty"`
 }
 
 type persistedState struct {
@@ -394,6 +396,14 @@ func (s *Store) ListAgents() []AgentRecord {
 }
 
 func (s *Store) CreateThread(agentID, endUserID string) (ThreadRecord, error) {
+	return s.createThread(agentID, endUserID, false)
+}
+
+func (s *Store) CreateInternalThread(agentID, endUserID string) (ThreadRecord, error) {
+	return s.createThread(agentID, endUserID, true)
+}
+
+func (s *Store) createThread(agentID, endUserID string, internal bool) (ThreadRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Agents[agentID]; !ok {
@@ -407,6 +417,7 @@ func (s *Store) CreateThread(agentID, endUserID string) (ThreadRecord, error) {
 		ID:        newID("thr"),
 		AgentID:   agentID,
 		EndUserID: endUserID,
+		Internal:  internal,
 		Messages:  []protocol.CanonicalMessage{},
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -432,6 +443,24 @@ func (s *Store) ListThreads() []ThreadRecord {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
+}
+
+func (s *Store) ListUserThreads(endUserID, agentID string) ([]ThreadRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []ThreadRecord
+	for _, t := range s.state.Threads {
+		if t.EndUserID == endUserID && (agentID == "" || t.AgentID == agentID) && !t.Internal {
+			out = append(out, t)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 
 func (s *Store) AppendThreadMessage(threadID string, msg protocol.CanonicalMessage) error {
@@ -484,6 +513,10 @@ func (s *Store) ListEvents(threadID string, afterSeq int64) []protocol.Canonical
 		}
 	}
 	return out
+}
+
+func (s *Store) ReadEvents(threadID string, afterSeq int64) ([]protocol.CanonicalEvent, error) {
+	return s.ListEvents(threadID, afterSeq), nil
 }
 
 // FirstPrompt returns the first message of a thread, or "" if it has none.

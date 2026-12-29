@@ -121,7 +121,11 @@ npm install @yaaf-ai/client@next
 import { createYaaf } from "@yaaf-ai/client";
 
 const yaaf = createYaaf({
-  getSession: () => fetch("/api/assistant-session", { method: "POST" }).then((r) => r.json()),
+  getSession: async () => {
+    const res = await fetch("/api/assistant-session", { method: "POST" });
+    if (!res.ok) throw new Error("Sign in again");
+    return res.json();
+  },
 });
 
 const chat = yaaf.chat({ agentId: "agt_..." });
