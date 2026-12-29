@@ -111,6 +111,30 @@ The control plane serves a floating chat widget:
 Your server fills in `data-token` when it renders the page.
 
 </TabItem>
+<TabItem label="Your own interface">
+
+```bash
+npm install @yaaf-ai/client@next
+```
+
+```js
+import { createYaaf } from "@yaaf-ai/client";
+
+const yaaf = createYaaf({
+  getSession: () => fetch("/api/assistant-session", { method: "POST" }).then((r) => r.json()),
+});
+
+const chat = yaaf.chat({ agentId: "agt_..." });
+
+chat.subscribe((state) => render(state));
+chat.send("What can you help with?");
+```
+
+This works in any framework. The SDK starts the thread with the first message, so your server only needs to return `baseUrl` and `token`. It asks for a new token before the hour is up.
+
+The agent can also call functions in your page. The [JavaScript SDK reference](../../clients/js/README.md) covers that, the state you draw from, and errors.
+
+</TabItem>
 </Tabs>
 
 ## Try the dev version first
@@ -127,4 +151,4 @@ Add `"environment": "dev"` when you mint the token, and that session runs your `
 | 429 | The user reached a run limit. Wait for the seconds in `Retry-After`. |
 | Requests refused from your site while authentication is off | List your site's origin in `YAAF_ALLOWED_ORIGINS`. |
 
-For a complete app to copy from, see [`examples/embed-quickstart`](../../examples/embed-quickstart).
+For complete apps to copy from, see the examples in [React](../../examples/embed-quickstart), [plain JavaScript](../../examples/embed-javascript) and [Vue](../../examples/embed-vue).

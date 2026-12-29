@@ -1,5 +1,16 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `useYaafChat`, `<YaafChat>` and the widget now run on the new package
+  [`@yaaf-ai/client`](https://github.com/kimayatech/yaaf/tree/main/clients/js),
+  which is a dependency. Props, exports and what the hook returns are the same.
+  Turns also have `messageId`, `userText`, `userFiles` and `actions`.
+- A message is sent again if yaaf is briefly unreachable, and never runs twice.
+- The stream closes while the page is hidden and nothing runs, and reopens when
+  the user comes back.
+- New type `AppActionSpec`, and `AgentSpec.tools.appActions`.
+
 ## 0.2.0-alpha.2
 
 - `YaafClient` manages an organization's own single sign-on: `getOrgSSO()`,

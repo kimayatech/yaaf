@@ -1260,7 +1260,9 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 			return
 		}
 	}
-	accept(*s.launchRunCtx(withChatMessage(context.Background(), msg), threadID, agentSpec, body.Content, "", false))
+	launched := s.launchRunCtx(withChatMessage(context.Background(), msg), threadID, agentSpec, body.Content, "", false)
+	run, _ := s.getRun(launched.ID) // a copy: the turn is already changing the record
+	accept(run)
 }
 
 // RunTenant implements channels.RunStarter.

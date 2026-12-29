@@ -51,6 +51,26 @@ A tool that's filtered out isn't shown to the model at all. To show a tool but c
 
 A server that an agent defines itself must have a public address. Put an internal server in the workspace catalog instead, where an admin vouches for it.
 
+## In-app actions
+
+An agent embedded in your product can call functions in the page, for example to open a record or fill in a form. List them in the spec:
+
+```json
+{
+  "tools": {
+    "appActions": [
+      {
+        "name": "open_record",
+        "description": "Open a customer on the page the user is looking at.",
+        "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+      }
+    ]
+  }
+}
+```
+
+Your page passes the matching functions to the [JavaScript SDK](../../clients/js/README.md#in-app-actions). The agent sees `app__open_record`, and [tool rules](tool-rules.mdx) call it `app:open_record`. Conversations that don't come from your page, such as Slack or a schedule, don't get these tools.
+
 ## Built-in tools
 
 ### Memory

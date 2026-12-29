@@ -43,9 +43,11 @@ jobs:
           python-version: "3.12"
       - name: Install npm dependencies
         run: npm ci --no-audit --no-fund
-      - name: Build workers, @yaaf-ai/react and Studio
+      - name: Build workers, the npm packages and Studio
         run: npm run build
-      - name: Build the embed example
+      - name: Test @yaaf-ai/client and check its size
+        run: npm run test:client
+      - name: Build the embed examples
         run: npm run build:examples
       - name: Typecheck Studio
         run: npm --workspace=@yaaf-ai/studio run typecheck

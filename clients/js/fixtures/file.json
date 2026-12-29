@@ -1,0 +1,195 @@
+{
+  "events": [
+    {
+      "id": "evt_1",
+      "seq": 1,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.started",
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "payload": {
+        "fromHarness": "",
+        "harness": "claude-agent-sdk",
+        "messageId": "m1",
+        "model": "claude-sonnet-4-6",
+        "prompt": "[Attached workspace files: a.txt, b.txt]\nwrite file",
+        "switched": false
+      }
+    },
+    {
+      "id": "evt_2",
+      "seq": 2,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "tool.call.started",
+      "timestamp": "2026-01-01T00:00:00.100Z",
+      "payload": {
+        "args": {
+          "content": "Project Phoenix launch checklist verified by claude-harness",
+          "path": "handoff-notes.txt"
+        },
+        "callId": "toolu_1",
+        "toolName": "workspace_write_file"
+      }
+    },
+    {
+      "id": "evt_3",
+      "seq": 3,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "artifact.created",
+      "timestamp": "2026-01-01T00:00:00.200Z",
+      "payload": {
+        "name": "handoff-notes.txt",
+        "sizeBytes": 59
+      }
+    },
+    {
+      "id": "evt_4",
+      "seq": 4,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "tool.call.result",
+      "timestamp": "2026-01-01T00:00:00.300Z",
+      "payload": {
+        "callId": "toolu_1",
+        "isError": false,
+        "output": "Wrote 59 bytes to handoff-notes.txt",
+        "toolName": "workspace_write_file"
+      }
+    },
+    {
+      "id": "evt_5",
+      "seq": 5,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.400Z",
+      "payload": {
+        "delta": "[claude-harness] Tool completed: W"
+      }
+    },
+    {
+      "id": "evt_6",
+      "seq": 6,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.delta",
+      "timestamp": "2026-01-01T00:00:00.500Z",
+      "payload": {
+        "delta": "rote 59 bytes to handoff-notes.txt"
+      }
+    },
+    {
+      "id": "evt_7",
+      "seq": 7,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "usage.metrics",
+      "timestamp": "2026-01-01T00:00:00.600Z",
+      "payload": {
+        "harness": "claude-agent-sdk",
+        "inputTokens": 90,
+        "model": "claude-sonnet-4-6",
+        "outputTokens": 44
+      }
+    },
+    {
+      "id": "evt_8",
+      "seq": 8,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "message.completed",
+      "timestamp": "2026-01-01T00:00:00.700Z",
+      "payload": {
+        "text": "[claude-harness] Tool completed: Wrote 59 bytes to handoff-notes.txt"
+      }
+    },
+    {
+      "id": "evt_9",
+      "seq": 9,
+      "runId": "run_1",
+      "threadId": "thr_1",
+      "agentId": "agt_1",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "type": "run.completed",
+      "timestamp": "2026-01-01T00:00:00.800Z",
+      "payload": {
+        "finalText": "[claude-harness] Tool completed: Wrote 59 bytes to handoff-notes.txt"
+      }
+    }
+  ],
+  "turns": [
+    {
+      "runId": "run_1",
+      "userPrompt": "[Attached workspace files: a.txt, b.txt]\nwrite file",
+      "userText": "write file",
+      "userFiles": [
+        "a.txt",
+        "b.txt"
+      ],
+      "assistantText": "[claude-harness] Tool completed: Wrote 59 bytes to handoff-notes.txt",
+      "reasoningText": "",
+      "harness": "claude-agent-sdk",
+      "model": "claude-sonnet-4-6",
+      "tools": [
+        {
+          "callId": "toolu_1",
+          "toolName": "workspace_write_file",
+          "args": {
+            "content": "Project Phoenix launch checklist verified by claude-harness",
+            "path": "handoff-notes.txt"
+          },
+          "status": "done",
+          "startedAtMs": 1767225600100,
+          "output": "Wrote 59 bytes to handoff-notes.txt",
+          "isError": false,
+          "durationMs": 200
+        }
+      ],
+      "approvals": [],
+      "authRequests": [],
+      "actions": [],
+      "policyNotices": [],
+      "artifacts": [
+        {
+          "name": "handoff-notes.txt",
+          "sizeBytes": 59
+        }
+      ],
+      "startedAtMs": 1767225600000,
+      "status": "completed",
+      "messageId": "m1",
+      "usage": {
+        "inputTokens": 90,
+        "outputTokens": 44
+      },
+      "durationMs": 800
+    }
+  ]
+}
