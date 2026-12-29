@@ -1,6 +1,7 @@
 package mcpproxy
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,7 +58,7 @@ func TestReadRPCResponseErrors(t *testing.T) {
 			Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body)),
 		}, limit)
 	}
-	if _, err := read("text/event-stream", "data: {\"method\":\"ping\",\"id\":1}\n\n", 0); err == nil {
+	if _, err := read("text/event-stream", "data: {\"method\":\"ping\",\"id\":1}\n\n", 100); err == nil {
 		t.Error("a stream without a response was accepted")
 	}
 	for _, ct := range []string{"application/json", "text/event-stream"} {
@@ -69,3 +70,48 @@ func TestReadRPCResponseErrors(t *testing.T) {
 		t.Errorf("a body of exactly the limit: %q, %v", got, err)
 	}
 }
+
+// The limits hold for what a compressed answer unpacks to.
+func TestRemoteAnswersAreLimited(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(w)
+		defer z.Close()
+		io.WriteString(z, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+		pad := strings.Repeat(" ", 1<<20)
+		for range 17 {
+			io.WriteString(z, pad)
+		}
+	}))
+	defer remote.Close()
+	p := New(nil, nil, nil)
+	sc := sessionWithServer(remote.URL, "")
+	srv := sc.Agent.Tools.MCPServers[0]
+	if _, err := p.fetchRemoteTools(context.Background(), sc, srv, ""); !errors.Is(err, errResponseTooLarge) {
+		t.Errorf("tools/list: %v", err)
+	}
+	if _, err := p.callRemoteTool(context.Background(), sc, srv, "echo", nil, ""); !errors.Is(err, errResponseTooLarge) {
+		t.Errorf("tools/call: %v", err)
+	}
+}
+
+func TestReadRPCResponseAfterBrokenConnection(t *testing.T) {
+	read := func(body string) error {
+		_, err := ReadRPCResponse(&http.Response{
+			Header: http.Header{"Content-Type": {"application/json"}},
+			Body:   io.NopCloser(io.MultiReader(strings.NewReader(body), brokenReader{})),
+		}, 100)
+		return err
+	}
+	if err := read(`{"result":{}}`); err != nil {
+		t.Errorf("a whole answer was refused: %v", err)
+	}
+	if err := read(`{"result":`); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("half an answer: %v", err)
+	}
+}
+
+type brokenReader struct{}
+
+func (brokenReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }

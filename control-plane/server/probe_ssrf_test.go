@@ -152,3 +152,16 @@ func TestCustomMCPURLVariantNeedsCatalogOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPProbeLimitsTheAnswer(t *testing.T) {
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}` + strings.Repeat(" ", 3<<20)))
+	}))
+	defer big.Close()
+	e := newTestEnv(t)
+	e.srv.AllowPrivateProbes = true
+	if _, _, err := e.srv.probeMCPServer(context.Background(), big.URL, specAuthNone()); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("an answer over the limit: %v", err)
+	}
+}

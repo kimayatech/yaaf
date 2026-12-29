@@ -143,6 +143,10 @@ func TestMCPToolServers(t *testing.T) {
 	var auth []string
 	tools := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = append(auth, r.Header.Get("Authorization"))
+		if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			http.Error(w, "not acceptable", http.StatusNotAcceptable)
+			return
+		}
 		var req struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`

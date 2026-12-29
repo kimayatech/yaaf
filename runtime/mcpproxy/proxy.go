@@ -988,7 +988,7 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := ReadRPCResponse(resp, 0)
+	raw, err := ReadRPCResponse(resp, MaxToolListBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read remote tools/list: %w", err)
 	}
@@ -1028,7 +1028,7 @@ func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := ReadRPCResponse(resp, 0)
+	raw, err := ReadRPCResponse(resp, maxToolResultBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read remote tools/call: %w", err)
 	}

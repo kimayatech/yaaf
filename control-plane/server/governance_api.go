@@ -365,7 +365,7 @@ func (s *Server) probeMCPServerForTenant(ctx context.Context, tenant, rawURL str
 			// The body is not echoed: this endpoint must not read arbitrary URLs.
 			return nil, fmt.Errorf("MCP server answered HTTP %d", resp.StatusCode)
 		}
-		return mcpproxy.ReadRPCResponse(resp, 2<<20)
+		return mcpproxy.ReadRPCResponse(resp, mcpproxy.MaxToolListBytes)
 	}
 
 	// Best-effort initialize (some stateless MCP HTTP servers jump straight to tools/list).

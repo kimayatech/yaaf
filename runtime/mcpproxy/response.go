@@ -15,20 +15,29 @@ import (
 // server picks which of the two it answers with.
 const AcceptMCP = "application/json, text/event-stream"
 
+// The most yaaf reads of one answer, after decompression. Agents' owners pick
+// the servers, so without a limit one could use up the process's memory. A
+// tool's result can hold files or images, so it gets more room than a list.
+const (
+	MaxToolListBytes   = 2 << 20
+	maxToolResultBytes = 16 << 20
+)
+
 // ReadRPCResponse reads the JSON-RPC response to one request from resp, which
 // is either a JSON body or an event stream. A stream can carry notifications
 // and requests before the response, and can stay open after it, so reading
-// stops at the response. More than limit bytes is an error; 0 is no limit.
+// stops at the response. More than limit bytes is an error.
 func ReadRPCResponse(resp *http.Response, limit int64) ([]byte, error) {
-	body := io.Reader(resp.Body)
-	if limit > 0 {
-		body = &cappedReader{r: body, left: limit}
-	}
+	body := &cappedReader{r: resp.Body, left: limit}
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "text/event-stream" {
-		return io.ReadAll(body)
+		raw, err := io.ReadAll(body)
+		if err != nil && !errors.Is(err, errResponseTooLarge) && json.Valid(raw) {
+			err = nil // the whole answer came before the connection broke
+		}
+		return raw, err
 	}
 	lines := bufio.NewReader(body)
-	var data []string
+	var data []byte
 	for {
 		line, err := lines.ReadString('\n')
 		if err != nil && err != io.EOF {
@@ -36,14 +45,13 @@ func ReadRPCResponse(resp *http.Response, limit int64) ([]byte, error) {
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if v, ok := strings.CutPrefix(line, "data:"); ok {
-			data = append(data, strings.TrimPrefix(v, " "))
+			data = append(append(data, strings.TrimPrefix(v, " ")...), '\n')
 		}
 		if line == "" || err == io.EOF { // the end of an event
-			msg := []byte(strings.Join(data, "\n"))
-			data = nil
-			if isRPCResponse(msg) {
-				return msg, nil
+			if isRPCResponse(data) {
+				return data, nil
 			}
+			data = data[:0]
 		}
 		if err == io.EOF {
 			return nil, errors.New("the MCP server's event stream ended without a response")
