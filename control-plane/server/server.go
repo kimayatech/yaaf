@@ -1261,14 +1261,9 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 		return
 	}
 
-	if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
-		return
-	}
-	if access.EndUser != "" && !s.allowEndUserRun(w, agentTenant(agentRec), access.EndUser) {
-		return
-	}
+	launched := false
 	if msg.RunID != "" {
-		run, taken, err := s.claimMessageRun(newRunRecord(msg.RunID, tr.ID, tr.EndUserID, agentSpec, body.Content))
+		run, taken, err := s.claimMessageRun(msg.RunID)
 		if err != nil {
 			log.Printf("runs: claiming %s: %v", msg.RunID, err)
 			w.Header().Set("Retry-After", "1")
@@ -1279,9 +1274,21 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 			accept(run) // another instance got the same message at the same time
 			return
 		}
+		defer func() {
+			if !launched {
+				s.releaseMessageRun(msg.RunID)
+			}
+		}()
 	}
-	launched := s.launchRunCtx(withChatMessage(context.Background(), msg), threadID, agentSpec, body.Content, "", false)
-	run, _ := s.getRun(launched.ID) // a copy: the turn is already changing the record
+	if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
+		return
+	}
+	if access.EndUser != "" && !s.allowEndUserRun(w, agentTenant(agentRec), access.EndUser) {
+		return
+	}
+	launched = true
+	started := s.launchRunCtx(withChatMessage(context.Background(), msg), threadID, agentSpec, body.Content, "", false)
+	run, _ := s.getRun(started.ID) // a copy: the turn is already changing the record
 	accept(run)
 }
 

@@ -379,6 +379,7 @@ func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 		// A call can wait for a person or an app for many minutes, and HTTP clients and
 		// load balancers give up on a silent response long before that.
 		stop := KeepAlive(w)
+		defer stop() // also if the call panics
 		res, err := p.callTool(r.Context(), sc, params.Name, params.Arguments)
 		stop()
 		if err != nil {
@@ -1076,7 +1077,8 @@ func mcpTextResult(text string, isError bool) map[string]any {
 var keepAliveEvery = 15 * time.Second
 
 // KeepAlive sends a space now and then until stop is called: JSON allows it in front of
-// the result. The caller must not write to w before that. started says whether anything
+// the result. Defer stop, or a panic leaves it writing to a finished response, and call it
+// again before the result. The caller must not write to w before that. started says whether anything
 // was sent, and with it status 200.
 func KeepAlive(w http.ResponseWriter) (stop func() (started bool)) {
 	flusher, ok := w.(http.Flusher)
@@ -1102,8 +1104,9 @@ func KeepAlive(w http.ResponseWriter) (stop func() (started bool)) {
 			}
 		}
 	}()
+	var once sync.Once
 	return func() bool {
-		close(quit)
+		once.Do(func() { close(quit) })
 		<-done
 		return started
 	}

@@ -70,46 +70,64 @@ func messageRunID(threadID, messageID string) string {
 	return "run_" + hex.EncodeToString(sum[:12])
 }
 
-// claimMessageRun takes a message's run id for this instance. taken means that another
-// instance has it, and stored is what that one starts. An error means that nobody can say
-// yet: the message can be sent again.
-func (s *Server) claimMessageRun(run RunRecord) (stored RunRecord, taken bool, err error) {
+// claimMessageRun takes a message's run id for this instance, which then launches the run
+// or calls releaseMessageRun. taken means that another instance had it, and stored is the
+// run it started. An error means that nobody can say yet: the message can be sent again.
+// The caller holds the message's lock in s.sending and found no such run.
+//
+// The claim is the run's registration in active_run, which every turn has. If this
+// instance dies, the others remove it (failLostRuns).
+func (s *Server) claimMessageRun(runID string) (stored RunRecord, taken bool, err error) {
 	p := s.runPersistence()
 	sc, ok := p.(enterprise.StateCreator)
 	if !ok {
 		return RunRecord{}, false, nil
 	}
-	// Registered first, like every turn: if this instance dies from here on, the others
-	// fail the run instead of leaving it "running" for good.
-	active, _ := json.Marshal(activeRun{Instance: s.life.instance})
-	mine, err := sc.CreateState(stateActiveRun, run.ID, active)
+	mine, err := sc.CreateState(stateActiveRun, runID, s.activeRunState())
 	if err != nil {
 		return RunRecord{}, false, err
 	}
 	if !mine {
-		if stored, ok := s.getRun(run.ID); ok {
-			return stored, true, nil
+		b, found, err := p.GetState(stateActiveRun, runID)
+		if err != nil {
+			return RunRecord{}, false, err
 		}
-		return RunRecord{}, false, errors.New("another instance is starting it")
+		var owner activeRun
+		if found {
+			if err := json.Unmarshal(b, &owner); err != nil {
+				return RunRecord{}, false, err
+			}
+		}
+		// Ours without a run is left from a try whose answer from the database got lost.
+		if owner.Instance != s.life.instance {
+			if run, ok := s.getRun(runID); ok {
+				return run, true, nil
+			}
+			return RunRecord{}, false, errors.New("another instance is starting it")
+		}
 	}
-	b, err := json.Marshal(run)
+	// The other instance's turn may be over already.
+	b, found, err := p.GetState(enterprise.StateRun, runID)
 	if err != nil {
-		return RunRecord{}, false, err
+		return RunRecord{}, false, err // the next try finds our claim
 	}
-	created, err := sc.CreateState(enterprise.StateRun, run.ID, b)
-	if created {
+	if !found {
 		return RunRecord{}, false, nil
 	}
-	_, _ = p.TakeState(stateActiveRun, run.ID)
-	if err != nil {
+	s.releaseMessageRun(runID)
+	if err := json.Unmarshal(b, &stored); err != nil {
 		return RunRecord{}, false, err
 	}
-	// The other instance's turn is already over.
-	stored, ok = s.getRun(run.ID)
-	if !ok {
-		return RunRecord{}, false, errors.New("the run it started can't be read")
-	}
 	return stored, true, nil
+}
+
+// releaseMessageRun gives up a claim whose run was not launched.
+func (s *Server) releaseMessageRun(runID string) {
+	if p := s.runPersistence(); p != nil {
+		if _, err := p.TakeState(stateActiveRun, runID); err != nil {
+			log.Printf("runs: releasing %s: %v", runID, err) // the next try finds our claim
+		}
+	}
 }
 
 // keyedLocks serializes work by key. Different keys may share a lock.

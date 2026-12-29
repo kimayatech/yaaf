@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -77,6 +79,28 @@ func TestLongCallKeepsConnectionAlive(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
 		t.Fatalf("content type %q", ct)
 	}
+}
+
+// net/http contains a panic in a handler; a goroutine that goes on writing would not.
+func TestKeepAliveStopsWhenTheCallPanics(t *testing.T) {
+	defer func(d time.Duration) { keepAliveEvery = d }(keepAliveEvery)
+	keepAliveEvery = 5 * time.Millisecond
+	p := New(nil, nil, panickyApp{})
+	srv := httptest.NewUnstartedServer(p.Handler())
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.Start()
+	defer srv.Close()
+	token := p.RegisterSession(actionSession(make(chan protocol.CanonicalEvent, 8)))
+	if resp, err := callOpen(t, context.Background(), srv.URL, token); err == nil {
+		resp.Body.Close()
+	}
+	time.Sleep(50 * time.Millisecond)
+}
+
+type panickyApp struct{ slowApp }
+
+func (panickyApp) RequestAction(context.Context, string, string, string, map[string]any) (protocol.ActionResult, error) {
+	panic("a bug")
 }
 
 func TestActionEndsWhenTheWorkerGivesUp(t *testing.T) {

@@ -166,6 +166,7 @@ func (ap *AgentPlane) serveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stop := mcpproxy.KeepAlive(w)
+	defer stop()
 	ans, err := ap.forward(r.Context(), owner, token, body)
 	started := stop()
 	if err != nil {
@@ -174,7 +175,11 @@ func (ap *AgentPlane) serveMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		const msg = "the server instance running this turn can't be reached"
 		if started { // too late for a status
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"`+msg+`"}}`)
+			var req struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(body, &req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": msg}})
 			return
 		}
 		http.Error(w, msg, http.StatusBadGateway)

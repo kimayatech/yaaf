@@ -463,3 +463,32 @@ test("events survive CRLF line ends and any split into chunks", async (t) => {
   t.after(() => chat.destroy());
   await until(() => chat.getSnapshot().turns[0]?.assistantText === "é👋");
 });
+
+test("a request that hangs doesn't hold up the messages after it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const posts = [];
+  let push;
+  const doFetch = async (url, init) => {
+    if (url.endsWith("/stream")) return new Response(new ReadableStream({ start: (c) => (push = (e) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`))) }));
+    if (!url.endsWith("/messages")) return Response.json({});
+    posts.push(JSON.parse(init.body));
+    return posts.length < 3 ? new Promise(() => {}) : Response.json({ runId: `run_${posts.length}` });
+  };
+  const chat = createYaaf({ session: { baseUrl: "http://x" }, fetch: doFetch }).chat({ threadId: "thr_1" });
+  t.after(() => chat.destroy());
+  const settle = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) { await tick(); await new Promise((r) => setImmediate(r)); } assert.ok(ok()); };
+  void chat.send("one");
+  const two = chat.send("two");
+  await settle(() => posts.length === 1 && push);
+  // The stream shows the first one: the second need not wait for the answer.
+  push({ id: "e1", seq: 1, runId: "run_1", threadId: "thr_1", type: "run.started", timestamp: "", payload: { prompt: "one", messageId: posts[0].messageId } });
+  await settle(() => posts.length === 2);
+  // Nothing shows the second one: after the time limit it is sent again.
+  t.mock.timers.tick(30_000);
+  await settle(() => true);
+  await tick();
+  t.mock.timers.tick(5_000);
+  await settle(() => posts.some((p, i) => i > 1 && p.messageId === posts[1].messageId));
+  assert.equal((await two).ok, true);
+});

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -92,58 +93,165 @@ func TestSameMessageStartsOneRun(t *testing.T) {
 
 func TestMessageClaimAcrossInstances(t *testing.T) {
 	a, b, _, _ := twoInstances(t)
-	a.tenantAgent("agt_1", "default")
+	sp := a.tenantAgent("agt_1", "default")
 	tr, err := a.srv.Store.CreateThread("agt_1", "u")
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, _ := a.srv.Store.GetAgent("agt_1")
 	id := messageRunID(tr.ID, "m1")
-	rec := newRunRecord(id, tr.ID, "u", agent.ActiveSpec(), "hi")
-	if _, taken, err := a.srv.claimMessageRun(rec); taken || err != nil {
+	if _, taken, err := a.srv.claimMessageRun(id); taken || err != nil {
 		t.Fatalf("the first claim lost: %v", err)
 	}
-	if run, taken, err := b.srv.claimMessageRun(rec); err != nil || !taken || run.ID != id || run.Harness == "" || run.Version == 0 {
-		t.Fatalf("both instances got the message: %+v %v %v", run, taken, err)
+	if _, taken, err := b.srv.claimMessageRun(id); taken || err == nil {
+		t.Fatalf("both instances got the message: %v %v", taken, err)
+	}
+	a.srv.launchRunCtx(withChatMessage(context.Background(), chatMessage{RunID: id}), tr.ID, sp, "hi", "", false)
+	if run, taken, err := b.srv.claimMessageRun(id); err != nil || !taken || run.ID != id || run.Harness == "" {
+		t.Fatalf("the run it started: %+v %v %v", run, taken, err)
 	}
 }
 
-// An instance that dies right after it took a message must not leave the run "running".
-func TestClaimedMessageOfDeadInstanceFails(t *testing.T) {
+// A refused message leaves no claim, or it could not be sent once the user may run again.
+func TestRefusedMessageCanBeSentLater(t *testing.T) {
 	e := newTestEnvWithRuns(t)
 	p := enterprise.NewMemoryPersistence()
 	e.persistIn(p)
-	e.tenantAgent("agt_1", defaultTenant)
+	agent := e.newAgent(t, "a")
+	auth := e.endUserToken(t, "u", agent)
+	path := "/v1/threads/" + e.newThread(t, agent, auth) + "/messages"
+	body := map[string]any{"content": "hi", "messageId": "m1"}
+	e.srv.life.mu.Lock()
+	e.srv.life.draining = true
+	e.srv.life.mu.Unlock()
+	if resp, _ := e.do(http.MethodPost, path, "", body, "Authorization", auth); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("while restarting: %d", resp.StatusCode)
+	}
+	if left, _ := p.ListState(stateActiveRun); len(left) != 0 {
+		t.Fatalf("the refused message is still claimed: %v", left)
+	}
+	e.srv.life.mu.Lock()
+	e.srv.life.draining = false
+	e.srv.life.mu.Unlock()
+	resp, out := e.do(http.MethodPost, path, "", body, "Authorization", auth)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("later: %d %v", resp.StatusCode, out)
+	}
+	waitRuns(e, out["runId"].(string))
+}
+
+// flakyState fails chosen calls, before or after they took effect.
+type flakyState struct {
+	*enterprise.MemoryPersistence
+	mu    sync.Mutex
+	fails map[string]bool // "create active_run after", used once each
+}
+
+func (f *flakyState) fail(call string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.fails[call] {
+		return nil
+	}
+	delete(f.fails, call)
+	return errors.New("connection reset")
+}
+
+func (f *flakyState) CreateState(kind, id string, data []byte) (bool, error) {
+	if err := f.fail("create " + kind + " before"); err != nil {
+		return false, err
+	}
+	created, err := f.MemoryPersistence.CreateState(kind, id, data)
+	if lost := f.fail("create " + kind + " after"); lost != nil {
+		return false, lost
+	}
+	return created, err
+}
+
+func (f *flakyState) GetState(kind, id string) ([]byte, bool, error) {
+	if err := f.fail("get " + kind); err != nil {
+		return nil, false, err
+	}
+	return f.MemoryPersistence.GetState(kind, id)
+}
+
+// A message that gets a 503 because the database failed must run when it is sent again.
+func TestMessageSurvivesDatabaseErrors(t *testing.T) {
+	for _, fault := range []string{"create " + stateActiveRun + " before", "create " + stateActiveRun + " after"} {
+		t.Run(fault, func(t *testing.T) {
+			e := newTestEnvWithRuns(t)
+			p := &flakyState{MemoryPersistence: enterprise.NewMemoryPersistence()}
+			e.persistIn(p)
+			agent := e.newAgent(t, "a")
+			auth := e.endUserToken(t, "u", agent)
+			thread := e.newThread(t, agent, auth)
+			send := func() (int, map[string]any) {
+				resp, out := e.do(http.MethodPost, "/v1/threads/"+thread+"/messages", "", map[string]any{"content": "hi", "messageId": "m1"}, "Authorization", auth)
+				return resp.StatusCode, out
+			}
+			p.mu.Lock()
+			p.fails = map[string]bool{fault: true}
+			p.mu.Unlock()
+			if code, out := send(); code != http.StatusServiceUnavailable {
+				t.Fatalf("during the outage: %d %v", code, out)
+			}
+			code, out := send()
+			if code != http.StatusAccepted {
+				t.Fatalf("after it: %d %v", code, out)
+			}
+			waitRuns(e, out["runId"].(string))
+			if n := e.countEvents(thread, protocol.EventRunStarted); n != 1 {
+				t.Fatalf("the message ran %d times", n)
+			}
+		})
+	}
+
+	// The claim worked, but whether the run exists could not be read.
+	e := newTestEnvWithRuns(t)
+	p := &flakyState{MemoryPersistence: enterprise.NewMemoryPersistence(), fails: map[string]bool{"get " + enterprise.StateRun: true}}
+	e.persistIn(p)
+	if _, _, err := e.srv.claimMessageRun("run_1"); err == nil {
+		t.Fatal("no error")
+	}
+	if _, taken, err := e.srv.claimMessageRun("run_1"); taken || err != nil {
+		t.Fatalf("the next try: %v %v", taken, err)
+	}
+}
+
+// An instance that dies right after it took a message must not keep it.
+func TestClaimedMessageOfDeadInstance(t *testing.T) {
+	e := newTestEnvWithRuns(t)
+	p := enterprise.NewMemoryPersistence()
+	e.persistIn(p)
+	sp := e.tenantAgent("agt_1", defaultTenant)
 	tr, err := e.srv.Store.CreateThread("agt_1", "u")
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, _ := e.srv.Store.GetAgent("agt_1")
-	rec := newRunRecord(messageRunID(tr.ID, "m1"), tr.ID, "u", agent.ActiveSpec(), "hi")
-	e.srv.life.instance = "inst_dead"
-	if _, _, err := e.srv.claimMessageRun(rec); err != nil {
-		t.Fatal(err)
+	claimAndDie := func(id string, recorded bool) {
+		t.Helper()
+		e.srv.life.instance = "inst_dead"
+		if _, taken, err := e.srv.claimMessageRun(id); taken || err != nil {
+			t.Fatal(taken, err)
+		}
+		if recorded {
+			rec := newRunRecord(id, tr.ID, "u", sp, "hi")
+			e.srv.putRun(&rec)
+		}
+		e.srv.life.instance = "inst_next"
+		if _, taken, err := e.srv.claimMessageRun(id); !recorded && (taken || err == nil) {
+			t.Fatal("took a message that another instance is starting")
+		}
+		e.srv.failLostRuns(p, func(inst string) bool { return inst == "inst_dead" })
 	}
-	e.srv.life.instance = "inst_next"
-	e.srv.failLostRuns(p, func(id string) bool { return id == "inst_dead" })
-	if got, _ := e.srv.getRun(rec.ID); got.Status != "failed" {
+	claimAndDie("run_1", true)
+	if got, _ := e.srv.getRun("run_1"); got.Status != "failed" {
 		t.Fatalf("the message's run is %q", got.Status)
 	}
 	if n := e.countEvents(tr.ID, protocol.EventRunFailed); n != 1 {
 		t.Fatalf("the thread has %d failures, want 1", n)
 	}
-
-	// Died between the two writes: nobody has the run, so the message can be sent again.
-	b, _ := json.Marshal(activeRun{Instance: "inst_dead"})
-	rec.ID = messageRunID(tr.ID, "m2")
-	if err := p.SaveState(stateActiveRun, rec.ID, b); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := e.srv.claimMessageRun(rec); err == nil {
-		t.Fatal("took a message that another instance is starting")
-	}
-	e.srv.failLostRuns(p, func(id string) bool { return id == "inst_dead" })
-	if _, taken, err := e.srv.claimMessageRun(rec); taken || err != nil {
+	claimAndDie("run_2", false)
+	if _, taken, err := e.srv.claimMessageRun("run_2"); taken || err != nil {
 		t.Fatalf("the message can't be sent again: %v %v", taken, err)
 	}
 }

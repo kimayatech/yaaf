@@ -21,6 +21,9 @@ const RENEW_EARLY_MS = 60_000;
 /** Use a new token at least this long, whatever a wrong clock on this device says. */
 const MIN_USE_MS = 5 * 60_000;
 
+/** Longer than any answer takes. Without a limit, a lost connection can hang for minutes. */
+const TIMEOUT_MS = 30_000;
+
 /** Requests to yaaf with a session that renews itself. */
 export class Transport {
   private current?: Current;
@@ -52,7 +55,7 @@ export class Transport {
     }
     // One renewal at a time, shared by every request that needs it.
     if (!this.pending) {
-      const mine: Promise<Current> = (async () => check(await this.getSession()))().then(
+      const mine: Promise<Current> = within(TIMEOUT_MS, (async () => check(await this.getSession()))()).then(
         (next) => {
           if (this.pending !== mine) return this.current ?? next;
           this.current = next;
@@ -88,9 +91,16 @@ export class Transport {
     return res;
   }
 
-  async json<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  json<T>(path: string, method = "GET", body?: unknown, timeoutMs = TIMEOUT_MS): Promise<T> {
+    const ctrl = new AbortController();
+    const work = this.readJson<T>(path, method, body, ctrl.signal);
+    return within(timeoutMs, work).finally(() => ctrl.abort());
+  }
+
+  private async readJson<T>(path: string, method: string, body: unknown, signal: AbortSignal): Promise<T> {
     const res = await this.request(path, {
       method,
+      signal,
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -116,6 +126,14 @@ export class Transport {
       throw new YaafError({ code: "network", message: "yaaf can't be reached" });
     }
   }
+}
+
+function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new YaafError({ code: "network", message: "No answer in time" })), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 function check(s: YaafSession): Current {

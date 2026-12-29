@@ -103,6 +103,7 @@ const HIDDEN_IDLE_MS = 60_000;
 /** Lets the end of a replay arrive, which may say that an action is already answered. */
 const ACTION_DELAY_MS = 50;
 const SEND_TRIES = 4;
+const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 
 const active = (t: Turn): boolean => t.status !== "completed" && t.status !== "failed";
 const seg = encodeURIComponent;
@@ -132,6 +133,8 @@ export class Chat {
   private readonly running = new Map<string, RunningAction>();
   /** Messages go out one at a time, so they arrive in order. */
   private queue: Promise<unknown> = Promise.resolve();
+  /** Lets the queue go on when the stream shows a message before the answer to it. */
+  private readonly onArrival = new Map<string, () => void>();
   /** The error in the snapshot that a working connection clears. */
   private streamError?: YaafErrorInfo;
   private hideTimer?: ReturnType<typeof setTimeout>;
@@ -349,7 +352,8 @@ export class Chat {
   private deliver(id: string): Promise<Result<{ runId: string }>> {
     const message = this.snapshot.outgoing.find((o) => o.id === id)!;
     const result = this.queue.then(() => this.post(id, message));
-    this.queue = result;
+    this.queue = Promise.race([result, new Promise<void>((r) => this.onArrival.set(id, r))]);
+    void result.then(() => this.onArrival.delete(id));
     return result;
   }
 
@@ -434,7 +438,7 @@ export class Chat {
       ...(file.type ? { contentType: file.type } : {}),
       contentBase64: base64(new Uint8Array(await file.arrayBuffer())),
     };
-    return this.persist(() => this.transport.json<FileInfo>(`/v1/threads/${seg(threadId)}/attachments`, "POST", body));
+    return this.persist(() => this.transport.json<FileInfo>(`/v1/threads/${seg(threadId)}/attachments`, "POST", body, UPLOAD_TIMEOUT_MS));
   }
 
   private answer(callId: string, body: Record<string, unknown>): Promise<Result> {
@@ -544,6 +548,7 @@ export class Chat {
         turns = turns.map((old, n) => (n === i ? t : old));
       }
     }
+    for (const id of done) this.onArrival.get(id)?.();
     return { turns, outgoing: done.size ? this.snapshot.outgoing.filter((o) => !done.has(o.id)) : this.snapshot.outgoing };
   }
 
