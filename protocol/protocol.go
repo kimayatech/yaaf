@@ -57,6 +57,8 @@ type HandoffContext struct {
 	FromHarness string             `json:"fromHarness,omitempty"`
 	Summary     string             `json:"summary,omitempty"`
 	Messages    []CanonicalMessage `json:"messages,omitempty"`
+	// Total is how many messages the thread has. Messages may hold only the latest.
+	Total int `json:"total,omitempty"`
 }
 
 type StartRunCommand struct {

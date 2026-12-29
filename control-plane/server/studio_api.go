@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -806,20 +808,38 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, p enterpris
 		if search != "" && !strings.Contains(strings.ToLower(t.ID), search) && !strings.Contains(strings.ToLower(t.EndUserID), search) {
 			continue
 		}
-		sum := ThreadSummary{ThreadRecord: t, Channel: ch, MessageCount: len(t.Messages)}
-		if n := len(t.Messages); n > 0 {
-			sum.LastMessage = truncate(t.Messages[n-1].Content, 160)
-		}
-		if !full {
-			sum.Messages = nil
-		}
-		matches = append(matches, sum)
+		t.Messages = nil
+		matches = append(matches, ThreadSummary{ThreadRecord: t, Channel: ch})
 	}
 	sort.SliceStable(matches, func(i, j int) bool { return matches[i].UpdatedAt.After(matches[j].UpdatedAt) })
 	total := len(matches)
 	limit := queryInt(r, "limit", 0, 500)
 	offset := queryInt(r, "offset", 0, 0)
-	writeJSON(w, http.StatusOK, map[string]any{"threads": paginate(matches, offset, limit), "total": total})
+	page := paginate(matches, offset, limit)
+	ids := make([]string, len(page))
+	for i := range page {
+		ids[i] = page[i].ID
+	}
+	previews, err := s.Store.ThreadPreviews(ids)
+	if err != nil {
+		log.Printf("threads: reading previews: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not read the threads' messages; try again")
+		return
+	}
+	var messages map[string][]protocol.CanonicalMessage
+	if full {
+		if messages, err = s.Store.ThreadMessages(ids...); err != nil {
+			log.Printf("threads: reading messages: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not read the threads' messages; try again")
+			return
+		}
+	}
+	for i := range page {
+		page[i].Messages = messages[page[i].ID]
+		tp := previews[page[i].ID]
+		page[i].MessageCount, page[i].LastMessage = tp.MessageCount, truncate(tp.LastMessage, 160)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"threads": page, "total": total})
 }
 
 // GET /v1/runs?agentId=&threadId=&clusterId=&status=&harness=&sort=newest|oldest|cost|duration&limit=&offset=
