@@ -1391,10 +1391,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 
 	// Persist user message in canonical thread log.
-	_ = s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+	if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
 		Role:    "user",
 		Content: prompt,
-	})
+	}); err != nil {
+		log.Printf("run %s: saving the user's message: %v", runID, err)
+	}
 
 	emit(protocol.CanonicalEvent{
 		Type: protocol.EventRunStarted,
@@ -1610,12 +1612,14 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		assistantText = finalText.String()
 	}
 	if assistantText != "" {
-		_ = s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+		if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
 			Role:    "assistant",
 			Content: assistantText,
 			Harness: agentSpec.Runtime.Harness,
 			Model:   agentSpec.Runtime.Model,
-		})
+		}); err != nil {
+			log.Printf("run %s: saving the reply: %v", runID, err)
+		}
 	}
 	usageTenant := defaultTenant
 	if agentSpec.Metadata.Labels != nil && agentSpec.Metadata.Labels["tenantId"] != "" {
