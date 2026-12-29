@@ -34,6 +34,16 @@ function summary(ev: CanonicalEvent): string {
   return "";
 }
 
+/** Its own component so that only open rows pay for formatting their payload. */
+const Payload: React.FC<{ event: CanonicalEvent }> = ({ event }) => (
+  // The space below is padding on a wrapper, so it is part of the height Collapse animates.
+  <div className="px-3 pb-2">
+    <pre className="max-h-64 overflow-auto rounded-sm border border-line-subtle bg-subtle p-2 font-mono text-[11px] leading-relaxed text-fg-secondary">
+      {JSON.stringify(event.payload ?? {}, null, 2)}
+    </pre>
+  </div>
+);
+
 /** Chronological event list with filters and expandable payloads. */
 export const TraceList: React.FC<{ events: CanonicalEvent[]; className?: string; compact?: boolean }> = ({ events, className, compact }) => {
   const [filter, setFilter] = useState<TraceFilter>("all");
@@ -105,12 +115,7 @@ export const TraceList: React.FC<{ events: CanonicalEvent[]; className?: string;
                     <span className="min-w-0 flex-1 truncate text-fg-secondary">{summary(ev)}</span>
                   </button>
                   <Collapse open={isOpen}>
-                    {/* The bottom margin is padding on the wrapper, so it is part of the animated height. */}
-                    <div className="px-3 pb-2">
-                      <pre className="max-h-64 overflow-auto rounded-sm border border-line-subtle bg-subtle p-2 font-mono text-[11px] leading-relaxed text-fg-secondary">
-                        {JSON.stringify(ev.payload ?? {}, null, 2)}
-                      </pre>
-                    </div>
+                    <Payload event={ev} />
                   </Collapse>
                 </li>
               );

@@ -291,14 +291,13 @@ const routeTree = rootRoute.addChildren([
 // The routes that render ui/Wizard.
 const WIZARD_PATH = /^\/(agents\/new|evals\/new|channels\/[^/]+\/setup|integrations\/mcp\/(new|[^/]+\/edit))\/?$/;
 
-/** Which animation a navigation gets (styled in studio.css), or false for none. */
+/**
+ * Leaving a wizard is a view transition, so it can animate out after its route is gone (styled
+ * in studio.css). Every other navigation returns false: pages fade in with plain CSS.
+ */
 function transitionTypes(from: string | undefined, to: string): string[] | false {
-  // Search params change while people type in filters and switch tabs: those must stay instant.
-  if (from === undefined || from === to || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
-  const wasWizard = WIZARD_PATH.test(from);
-  const isWizard = WIZARD_PATH.test(to);
-  if (wasWizard === isWizard) return ["page"];
-  return [isWizard ? "wizard-open" : "wizard-close"];
+  if (from === undefined || !WIZARD_PATH.test(from) || WIZARD_PATH.test(to)) return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? false : ["wizard-close"];
 }
 
 export const router = createRouter({
@@ -307,7 +306,7 @@ export const router = createRouter({
   defaultErrorComponent: RouteError,
   defaultPendingComponent: RoutePending,
   scrollRestoration: true,
-  // Without typed transitions a browser would animate every filter keystroke, so it gets none.
+  // A browser without typed transitions would start one for every navigation, so it gets none.
   defaultViewTransition:
     typeof CSS !== "undefined" && CSS.supports?.("selector(:active-view-transition-type(a))")
       ? { types: ({ fromLocation, toLocation }) => transitionTypes(fromLocation?.pathname, toLocation.pathname) }

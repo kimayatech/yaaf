@@ -185,13 +185,16 @@ const AgentFrame: React.FC<{
       <Collapse open={Boolean(refreshError || ws.newerVersion)}>
         <div className="flex shrink-0 flex-col gap-2 border-b border-line bg-canvas px-6 py-2">
           {refreshError ? <ErrorBanner error={refreshError} what="this agent" onRetry={onRetry} /> : null}
-          {ws.newerVersion && <NewerVersionBanner />}
+          {ws.newerVersion && <NewerVersionBanner version={ws.newerVersion} baseVersion={ws.baseVersion} />}
         </div>
       </Collapse>
 
       <div className="min-h-0 flex-1 overflow-hidden">
         <ErrorBoundary area="this tab" resetKey={pathname}>
-          <Outlet />
+          {/* Keyed by tab, not by path, so opening a version inside Versions doesn't remount the tab. */}
+          <div key={pathname.split("/")[3]} className="h-full animate-fade-in">
+            <Outlet />
+          </div>
         </ErrorBoundary>
       </div>
 
@@ -245,10 +248,12 @@ const AgentFrame: React.FC<{
   );
 };
 
-/** Someone published while this draft had unsaved edits: keep the draft, let the user decide. */
-const NewerVersionBanner: React.FC = () => {
+/**
+ * Someone published while this draft had unsaved edits: keep the draft, let the user decide.
+ * The versions are props because the workspace forgets them while the banner is still closing.
+ */
+const NewerVersionBanner: React.FC<{ version: number; baseVersion: number }> = ({ version: v, baseVersion }) => {
   const ws = useAgentWorkspace();
-  const v = ws.newerVersion!;
   const author = ws.agent.versionMeta?.[String(v)]?.author;
   return (
     <div
@@ -261,7 +266,7 @@ const NewerVersionBanner: React.FC = () => {
         <span className="font-medium">
           v{v} was published{author ? ` by ${author}` : ""} while you were editing.
         </span>{" "}
-        <span className="text-fg-secondary">Your draft is based on v{ws.baseVersion} and has been kept.</span>
+        <span className="text-fg-secondary">Your draft is based on v{baseVersion} and has been kept.</span>
       </span>
       <span className="flex items-center gap-2">
         <Button size="sm" onClick={ws.loadLatest} data-testid="load-newer-version">

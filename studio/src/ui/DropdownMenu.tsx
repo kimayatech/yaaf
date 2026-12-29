@@ -1,42 +1,72 @@
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { DropdownMenu as M } from "radix-ui";
 import { Check } from "lucide-react";
 import { cn } from "./cn";
-import { useOpening } from "./motion";
+import { useFocusTriggerOnClose, useOpening } from "./motion";
 
-const OpeningContext = createContext(0);
+const MenuContext = createContext<{ open: boolean; opening: number; trigger: React.RefObject<HTMLButtonElement | null> }>({
+  open: true,
+  opening: 0,
+  trigger: { current: null },
+});
 
 export const DropdownMenu: React.FC<React.ComponentPropsWithoutRef<typeof M.Root>> = ({ open, defaultOpen, onOpenChange, children, ...props }) => {
   const [inner, setInner] = useState(defaultOpen ?? false);
   const isOpen = open ?? inner;
   const opening = useOpening(isOpen);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useMemo(() => ({ open: isOpen, opening, trigger }), [isOpen, opening]);
   return (
     <M.Root
       open={isOpen}
       onOpenChange={(o) => {
+        // A menu on its way out still reports clicks outside it.
         if (o === isOpen) return;
         setInner(o);
         onOpenChange?.(o);
       }}
       {...props}
     >
-      <OpeningContext.Provider value={opening}>{children}</OpeningContext.Provider>
+      <MenuContext.Provider value={menu}>{children}</MenuContext.Provider>
     </M.Root>
   );
 };
-export const DropdownMenuTrigger = M.Trigger;
+
+export const DropdownMenuTrigger = React.forwardRef<
+  React.ComponentRef<typeof M.Trigger>,
+  React.ComponentPropsWithoutRef<typeof M.Trigger>
+>((props, ref) => {
+  const { trigger } = useContext(MenuContext);
+  const setRef = useCallback(
+    (el: HTMLButtonElement | null) => {
+      trigger.current = el;
+      if (typeof ref === "function") ref(el);
+      else if (ref) ref.current = el;
+    },
+    [ref, trigger],
+  );
+  return <M.Trigger ref={setRef} {...props} />;
+});
+DropdownMenuTrigger.displayName = "DropdownMenuTrigger";
+
 export const DropdownMenuGroup = M.Group;
 export const DropdownMenuRadioGroup = M.RadioGroup;
 
-export const DropdownMenuContent = React.forwardRef<
-  React.ComponentRef<typeof M.Content>,
-  React.ComponentPropsWithoutRef<typeof M.Content>
->(({ className, sideOffset = 6, align = "start", ...props }, ref) => {
-  const opening = useContext(OpeningContext);
+export const DropdownMenuContent: React.FC<Omit<React.ComponentPropsWithoutRef<typeof M.Content>, "onCloseAutoFocus">> = ({
+  className,
+  sideOffset = 6,
+  align = "start",
+  ...props
+}) => {
+  const { open, opening, trigger } = useContext(MenuContext);
+  const content = useRef<HTMLDivElement>(null);
+  useFocusTriggerOnClose(open, trigger, content);
   return (
     <M.Portal key={opening}>
       <M.Content
-        ref={ref}
+        ref={content}
+        inert={!open}
+        onCloseAutoFocus={(e) => e.preventDefault()}
         sideOffset={sideOffset}
         align={align}
         className={cn(
@@ -48,8 +78,7 @@ export const DropdownMenuContent = React.forwardRef<
       />
     </M.Portal>
   );
-});
-DropdownMenuContent.displayName = "DropdownMenuContent";
+};
 
 const itemBase =
   "relative flex h-8 cursor-pointer select-none items-center gap-2 rounded-sm px-2 text-[13px] text-fg outline-none " +

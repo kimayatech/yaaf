@@ -3,7 +3,7 @@ import { Popover } from "radix-ui";
 import { Command } from "cmdk";
 import { Check, ChevronsUpDown } from "lucide-react";
 import { cn } from "./cn";
-import { useHeldWhileClosing, useOpening } from "./motion";
+import { useFocusTriggerOnClose, useHeldWhileClosing, useOpening } from "./motion";
 
 export interface ComboboxOption {
   value: string;
@@ -39,6 +39,9 @@ export const Combobox: React.FC<ComboboxProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const opening = useOpening(open);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const contentRef = React.useRef<HTMLDivElement>(null);
+  useFocusTriggerOnClose(open, triggerRef, contentRef);
   const [query, setQuery] = useState("");
   const current = options.find((o) => o.value === value);
   const showCustom = allowCustom && query.trim() && !options.some((o) => o.value === query.trim());
@@ -53,6 +56,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild disabled={disabled}>
         <button
+          ref={triggerRef}
           id={id}
           type="button"
           role="combobox"
@@ -73,6 +77,9 @@ export const Combobox: React.FC<ComboboxProps> = ({
       </Popover.Trigger>
       <Popover.Portal key={opening}>
         <Popover.Content
+          ref={contentRef}
+          inert={!open}
+          onCloseAutoFocus={(e) => e.preventDefault()}
           align="start"
           sideOffset={4}
           className="z-[var(--yaaf-z-dropdown)] w-[var(--radix-popover-trigger-width)] min-w-56 rounded-md border border-line bg-surface p-1 shadow-popover origin-(--radix-popover-content-transform-origin) data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out data-[state=closed]:pointer-events-none!"

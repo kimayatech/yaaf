@@ -136,44 +136,24 @@
 }
 
 /* ---------------------------------------------------------------------------
- * Moving between pages (view transitions; router.tsx picks the type). Pages
- * cross-fade. Full-page wizards rise over the page they were opened from and
- * drop away to uncover the page they lead to.
+ * Moving between pages. Each page fades in by itself (Page in PageHeader.tsx),
+ * and full-page wizards rise over the shell. Only a wizard on its way out uses
+ * a view transition (started in router.tsx), because by then it is unmounted.
+ *
+ * The page is never part of one: the browser ignores clicks and typing on
+ * whatever a view transition captures until the transition ends.
  * ------------------------------------------------------------------------- */
 
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: var(--yaaf-duration-fast);
+html {
+  view-transition-name: none;
 }
 
-/* The page underneath is live again at once, so a quick next click isn't swallowed. */
 ::view-transition {
   pointer-events: none;
 }
 
 [data-wizard] {
   view-transition-name: wizard;
-}
-
-@supports not selector(:active-view-transition-type(a)) {
-  [data-wizard] {
-    animation: yaaf-wizard-in 260ms var(--yaaf-ease);
-  }
-}
-
-/* While a wizard moves, the page behind it holds still: the old one on the way in, the new one on the way out. */
-html:active-view-transition-type(wizard-open)::view-transition-old(root),
-html:active-view-transition-type(wizard-close)::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-
-html:active-view-transition-type(wizard-open)::view-transition-new(root),
-html:active-view-transition-type(wizard-close)::view-transition-old(root) {
-  display: none;
-}
-
-::view-transition-new(wizard):only-child {
   animation: yaaf-wizard-in 260ms var(--yaaf-ease);
 }
 

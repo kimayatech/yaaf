@@ -43,7 +43,7 @@ test("motion: wizards and dialogs animate in and out", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const seen = await motion(page);
-  for (const name of ["wizard-open", "yaaf-step-next", "yaaf-expand", "wizard-close", "yaaf-pop-in", "yaaf-pop-out"]) {
+  for (const name of ["yaaf-wizard-in", "yaaf-step-next", "yaaf-expand", "wizard-close", "yaaf-pop-in", "yaaf-pop-out"]) {
     expect(seen).toContain(name);
   }
 });
@@ -59,12 +59,47 @@ test("motion: nothing animates when the person asked for reduced motion", async 
   expect((await motion(page)).filter((name) => name !== "spin")).toEqual([]);
 });
 
-test("motion: typing in a filter does not animate the page", async ({ page }) => {
-  await recordMotion(page);
+test("motion: a page takes clicks and typing right after navigating to it", async ({ page }) => {
+  await page.goto("/runs");
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  for (const wait of [80, 160, 240]) {
+    await nav.getByRole("link", { name: "Agents" }).click();
+    await page.waitForTimeout(wait);
+    // Raw mouse events: locator.click() would wait for the page to become clickable.
+    const box = (await nav.getByRole("link", { name: "Audit log" }).boundingBox())!;
+    await page.mouse.click(box.x + 20, box.y + 10);
+    await expect(page).toHaveURL(/\/audit/);
+  }
+});
+
+test("motion: a menu item can't be chosen twice while the menu is closing", async ({ page }) => {
+  let archives = 0;
+  await page.route(/\/v1\/agents\/[^/]+\/archive$/, async (route) => {
+    archives++;
+    await route.abort();
+  });
   await page.goto("/agents");
-  await page.getByPlaceholder("Search by name, model or id").pressSequentially("ops");
-  await expect(page).toHaveURL(/q=ops/);
-  expect((await motion(page)).filter((name) => ["page", "untyped"].includes(name))).toEqual([]);
+  await slowClosing(page);
+  await page.locator("main tbody tr").first().getByRole("button", { name: /actions/i }).click();
+  await page.getByRole("menuitem", { name: "Archive" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[role=menu][data-state=closed]")).toBeVisible();
+  // Focus goes back to the button that opened the menu, so this may open it again, nothing more.
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect(archives).toBe(1);
+});
+
+test("motion: a closing menu leaves focus where the person put it", async ({ page }) => {
+  await page.goto("/agents");
+  await slowClosing(page);
+  const search = page.getByPlaceholder("Search by name, model or id");
+  await page.getByTestId("user-menu").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("user-menu")).toBeFocused();
+  await search.click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(search).toBeFocused();
 });
 
 test("motion: a menu or dialog reopened while it is still closing stays open", async ({ page }) => {
