@@ -225,7 +225,7 @@ func TestPromoteWarnsAboutUnpublishedHelpers(t *testing.T) {
 		return p.must(201, "POST", "/v1/agents", a, "")["id"].(string)
 	}
 	draft, live, foreign := create(pat, "draft-helper"), create(pat, "live-helper"), create(other, "not-yours")
-	parent := create(pat, "parent", draft, live, foreign, "agt_missing")
+	parent, second := create(pat, "parent", draft, live, foreign, "agt_missing"), create(pat, "second", draft)
 	promote := func(id, env string) any {
 		t.Helper()
 		return pat.must(200, "POST", "/v1/agents/"+id+"/promote", map[string]any{"environment": env, "version": 1}, "")["warnings"]
@@ -245,7 +245,9 @@ func TestPromoteWarnsAboutUnpublishedHelpers(t *testing.T) {
 		t.Errorf("archived helper: %s", got)
 	}
 	chat := e.mcpWith(first(pat.connect(pat.home, "read", "build", "publish")))
-	if got := toJSON(mustTool(t, chat, "publish_agent", map[string]any{"agentId": parent, "version": 1})["warnings"]); !strings.Contains(got, "draft-helper") {
-		t.Errorf("publish_agent: %s", got)
+	for _, when := range []string{"first time", "already in prod"} {
+		if got := toJSON(mustTool(t, chat, "publish_agent", map[string]any{"agentId": second, "version": 1})["warnings"]); !strings.Contains(got, "draft-helper") {
+			t.Errorf("publish_agent, %s: %s", when, got)
+		}
 	}
 }
