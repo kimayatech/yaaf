@@ -45,9 +45,11 @@ type person struct {
 	member enterprise.Member
 }
 
+// signIn signs someone in. At their first time they start an organization of their own,
+// even if they have invitations; joining_test.go covers the choice.
 func (e *testEnv) signIn(email string) person {
 	e.t.Helper()
-	r, err := e.srv.Governance.SignInSSOIdentityWithMeta(enterprise.SSOIdentity{Issuer: "https://idp", Subject: "s-" + email, Email: email})
+	r, err := e.srv.Governance.SignInSSOIdentityWithMeta(enterprise.SSOIdentity{Issuer: "https://idp", Subject: "s-" + email, Email: email, Join: enterprise.JoinNone})
 	if err != nil {
 		e.t.Fatalf("sign in %s: %v", email, err)
 	}

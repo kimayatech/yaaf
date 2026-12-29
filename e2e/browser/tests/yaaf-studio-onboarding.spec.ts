@@ -99,7 +99,7 @@ test("missing provider key shows setup notice and switching to demo clears it", 
   }
 });
 
-test("setup asks for the organization, then the cluster, then model keys", async ({ page }) => {
+test("setup asks for a name, then the cluster, then model keys", async ({ page }) => {
   // A fresh install, simulated so the shared server's workspace is untouched.
   const workspace: Record<string, unknown> = {
     id: "default",

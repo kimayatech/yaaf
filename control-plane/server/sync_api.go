@@ -217,7 +217,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		ws, err := s.Governance.CreateWorkspaceWithLimit(body, maxPerOrg)
 		if errors.Is(err, enterprise.ErrWorkspaceLimit) {
-			writeErr(w, http.StatusConflict, err.Error())
+			writeLimitErr(w, http.StatusConflict, err)
 			return
 		}
 		if err != nil {

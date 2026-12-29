@@ -47,7 +47,7 @@ func (s *Server) handleWebhooks(w http.ResponseWriter, r *http.Request) {
 		if !s.isOperator(p) {
 			filtered := make([]string, 0, len(enterprise.WebhookEvents))
 			for _, ev := range enterprise.WebhookEvents {
-				if ev == enterprise.WebhookMemberSignedUp {
+				if enterprise.OperatorWebhookEvent(ev) {
 					continue
 				}
 				filtered = append(filtered, ev)
@@ -80,8 +80,8 @@ func (s *Server) handleWebhooks(w http.ResponseWriter, r *http.Request) {
 			tenant = strings.TrimSpace(req.TenantID)
 		} else {
 			for _, ev := range req.Events {
-				if strings.TrimSpace(ev) == enterprise.WebhookMemberSignedUp {
-					writeErr(w, http.StatusForbidden, "member.signed_up webhook events are restricted to workspace operators")
+				if ev = strings.TrimSpace(ev); enterprise.OperatorWebhookEvent(ev) {
+					writeErr(w, http.StatusForbidden, ev+" webhook events are restricted to workspace operators")
 					return
 				}
 			}

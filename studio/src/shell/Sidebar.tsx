@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import type { HarnessName } from "@yaaf-ai/react";
 import {
   BookOpen,
@@ -20,6 +20,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { client, selectWorkspace } from "../api/client";
 import { useCreateWorkspace, useHealth, useMe, useWorkspaces } from "../api/hooks";
+import { accountStatusText, openAccountPage } from "../lib/account";
 import { forgetUser } from "../lib/analytics";
 import { friendlyMessage } from "../lib/errors";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../lib/format";
@@ -48,6 +49,7 @@ import {
   useToast,
 } from "../ui";
 import { NAV } from "./nav";
+import { useSwitchWorkspace } from "./useSwitchWorkspace";
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -145,6 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggleCollapsed, 
                     </li>
                   );
                 })}
+              {section.label === "Admin" && <AccountNavItem collapsed={collapsed} />}
             </ul>
           </div>
         ))}
@@ -207,7 +210,6 @@ const WorkspaceSwitcher: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
   const canCreate = isAdmin && me.isOrgAdmin !== false;
   const workspaces = useWorkspaces();
   const qc = useQueryClient();
-  const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
   const others = (workspaces.data ?? []).filter((w) => !w.current && w.id !== me.workspace.id);
 
@@ -221,13 +223,7 @@ const WorkspaceSwitcher: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
     }
   }, [meQuery.isFetching, meQuery.isPending, selected, me.workspace.id, qc]);
 
-  const switchTo = async (id: string) => {
-    selectWorkspace(id === "default" ? undefined : id);
-    // Reset queries first so /v1/me immediately enters pending/fetching with the new header.
-    await qc.resetQueries();
-    // Pages for one workspace's agents and threads don't exist in another: start at home.
-    await navigate({ to: "/" });
-  };
+  const switchTo = useSwitchWorkspace();
   const mark = (
     <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-accent font-mono text-sm font-semibold text-on-accent">
       y
@@ -236,7 +232,7 @@ const WorkspaceSwitcher: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
   const label = (
     <span className="flex min-w-0 flex-1 flex-col leading-tight">
       <span className="truncate text-[13px] font-semibold text-fg">{me.workspace.name}</span>
-      <span className="truncate text-[11px] text-fg-muted">yaaf Studio · {ROLE_LABEL[me.principal.role]}</span>
+      <span className="truncate text-[11px] text-fg-muted">{me.organization?.name ?? "yaaf Studio"} · {ROLE_LABEL[me.principal.role]}</span>
     </span>
   );
 
@@ -456,6 +452,54 @@ const CreateWorkspaceDialog: React.FC<{ open: boolean; onClose: () => void; onCr
   );
 };
 
+function useOpenAccount(): () => void {
+  const me = useCurrentUser();
+  const toast = useToast();
+  return () =>
+    void openAccountPage(me.orgId ?? "").catch((e) =>
+      toast({ title: `Couldn't open ${me.accountPage}`, description: friendlyMessage(e), tone: "danger" }),
+    );
+}
+
+/** The operator's account page, for those who may open it, with the note the operator put on it. */
+const AccountNavItem: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
+  const { accountPage, organization } = useCurrentUser();
+  const open = useOpenAccount();
+  if (!accountPage) return null;
+  const status = organization?.account ? accountStatusText(organization.account) : "";
+  const button = (
+    <button
+      type="button"
+      onClick={open}
+      data-testid="nav-account"
+      aria-label={collapsed ? accountPage : undefined}
+      className={cn(
+        "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-sm text-[13px] font-medium text-fg-secondary transition-colors hover:bg-subtle hover:text-fg",
+        collapsed ? "justify-center" : "px-2",
+      )}
+    >
+      <Building2 className="size-4 shrink-0" />
+      {!collapsed && <span className="shrink-0">{accountPage}</span>}
+      {!collapsed && status && (
+        <span className="ml-auto truncate text-[11px] font-normal text-fg-muted" title={status}>
+          {status}
+        </span>
+      )}
+    </button>
+  );
+  return (
+    <li>
+      {collapsed ? (
+        <Tooltip content={status ? `${accountPage}: ${status}` : accountPage} side="right">
+          {button}
+        </Tooltip>
+      ) : (
+        button
+      )}
+    </li>
+  );
+};
+
 const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = ({ collapsed, onOpenShortcuts }) => {
   const me = useCurrentUser();
   const { preference, setPreference, theme } = useTheme();
@@ -465,6 +509,7 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
   const method =
     me.authMethod === "session" ? "Signed in with SSO" : me.authMethod === "api-key" ? "API key" : "Local development mode";
 
+  const openAccount = useOpenAccount();
   const signOut = async () => {
     try {
       await client.logout();
@@ -473,25 +518,6 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
       window.location.assign("/signin");
     } catch (e) {
       toast({ title: "Couldn't sign out", description: friendlyMessage(e), tone: "danger" });
-    }
-  };
-
-  const openAccountPage = async () => {
-    try {
-      const { url, token } = await client.createAccountToken(me.orgId ?? "");
-      // A form, so the token stays out of URLs and the logs that keep them.
-      const form = document.createElement("form");
-      form.method = "post";
-      form.action = url;
-      const field = document.createElement("input");
-      field.type = "hidden";
-      field.name = "token";
-      field.value = token;
-      form.append(field);
-      document.body.append(form);
-      form.submit();
-    } catch (e) {
-      toast({ title: `Couldn't open ${me.accountPage}`, description: friendlyMessage(e), tone: "danger" });
     }
   };
 
@@ -549,7 +575,7 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         {me.accountPage && (
-          <DropdownMenuItem icon={<Building2 />} onSelect={() => void openAccountPage()} data-testid="account-page">
+          <DropdownMenuItem icon={<Building2 />} onSelect={openAccount} data-testid="account-page">
             {me.accountPage}
           </DropdownMenuItem>
         )}

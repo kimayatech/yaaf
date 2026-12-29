@@ -12,6 +12,12 @@ export const isUnauthorized = (err: unknown) => errorStatus(err) === 401;
 export const isForbidden = (err: unknown) => errorStatus(err) === 403;
 export const isNotFound = (err: unknown) => errorStatus(err) === 404;
 
+/** The whole organization reached a limit that the operator set, not a workspace's own budget. */
+export const isOrganizationLimit = (err: unknown) =>
+  err instanceof YaafApiError && (err.body as { code?: string } | undefined)?.code === "organization_limit";
+
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".");
+
 export interface FriendlyError {
   title: string;
   message: string;
@@ -28,6 +34,8 @@ export function friendlyError(err: unknown, what = "this"): FriendlyError {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err);
   const details = status !== undefined && status > 0 ? `HTTP ${status}: ${raw}` : raw;
   switch (true) {
+    case isOrganizationLimit(err):
+      return { title: "Your organization reached a limit", message: sentence(raw ?? ""), details };
     case status === 0:
       return { title: "Can't reach the control plane", message: "Check your network connection, then try again.", details };
     case status === 401:
@@ -79,6 +87,7 @@ export function serverReason(err: unknown): string {
 /** One-line friendly description, for toasts. */
 export function friendlyMessage(err: unknown, what?: string): string {
   const f = friendlyError(err, what);
+  if (isOrganizationLimit(err)) return f.message;
   // For validation problems, limits and the budget, the server's reason is
   // usually what the user needs ("name is required", "retry in 12s", "monthly
   // budget of $50.00 reached").

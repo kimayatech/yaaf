@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Unlimited is the OrgLimits value for no limit.
@@ -13,6 +16,9 @@ const Unlimited = -1
 
 // ErrMemberLimit is returned for adding someone past the organization's member limit.
 var ErrMemberLimit = errors.New("the organization has as many members as it may have")
+
+// ErrInvalidLabel is returned for a name or status that is missing, too long or not text.
+var ErrInvalidLabel = errors.New("invalid value")
 
 // OrgLimits caps what a customer organization can use. A nil field inherits the
 // server's default; Unlimited turns that limit off.
@@ -111,6 +117,58 @@ func (g *Governance) SetOrganizationLimits(orgID string, l OrgLimits) (Organizat
 	if err := l.Validate(); err != nil {
 		return Organization{}, err
 	}
+	return g.updateOrganization(orgID, func(o *Organization) { o.Limits = &l })
+}
+
+// MaxOrgNameLength is the most characters an organization's name may have.
+const MaxOrgNameLength = 80
+
+// RenameOrganization gives an organization the name its people chose.
+func (g *Governance) RenameOrganization(orgID, name string) (Organization, error) {
+	name = strings.TrimSpace(name)
+	if err := checkLabel("name", name, MaxOrgNameLength); err != nil {
+		return Organization{}, err
+	}
+	if name == "" {
+		return Organization{}, fmt.Errorf("%w: name is required", ErrInvalidLabel)
+	}
+	return g.updateOrganization(orgID, func(o *Organization) { o.Name, o.NamePending = name, false })
+}
+
+// AccountStatus is a short note about an organization's account with the operator, such
+// as "Active", and the day it holds until, if there is one.
+type AccountStatus struct {
+	Status string     `json:"status"`
+	Until  *time.Time `json:"until,omitempty"`
+}
+
+// SetOrganizationAccount replaces the note; an empty status removes it.
+func (g *Governance) SetOrganizationAccount(orgID string, a AccountStatus) (Organization, error) {
+	a.Status = strings.TrimSpace(a.Status)
+	if err := checkLabel("status", a.Status, 40); err != nil {
+		return Organization{}, err
+	}
+	return g.updateOrganization(orgID, func(o *Organization) {
+		o.Account = &a
+		if a.Status == "" {
+			o.Account = nil
+		}
+	})
+}
+
+func checkLabel(field, v string, most int) error {
+	if utf8.RuneCountInString(v) > most {
+		return fmt.Errorf("%w: %s can have at most %d characters", ErrInvalidLabel, field, most)
+	}
+	if !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl) {
+		return fmt.Errorf("%w: %s has characters that can't be shown", ErrInvalidLabel, field)
+	}
+	return nil
+}
+
+// updateOrganization changes an organization's record. Callers hold a lock on it across
+// instances, because the whole record is saved.
+func (g *Governance) updateOrganization(orgID string, change func(*Organization)) (Organization, error) {
 	// Not from memory: another instance may have begun to delete it.
 	if err := g.reloadState(true); err != nil {
 		return Organization{}, err
@@ -121,7 +179,7 @@ func (g *Governance) SetOrganizationLimits(orgID string, l OrgLimits) (Organizat
 	if !ok || org.DeletingAt != nil {
 		return Organization{}, ErrNotFound
 	}
-	org.Limits = &l
+	change(&org)
 	if err := g.saveStateErr(StateOrganization, orgID, org); err != nil {
 		return Organization{}, err
 	}

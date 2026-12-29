@@ -364,3 +364,101 @@ func TestAccountPage(t *testing.T) {
 		}
 	}
 }
+
+func TestNamingAnOrganization(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	a, b := e.signIn("a@one.test"), e.signIn("b@two.test")
+	path := "/v1/organizations/" + a.org()
+	mine := func(p person, ws string) map[string]any {
+		t.Helper()
+		org, _ := p.must(200, "GET", "/v1/me", nil, ws)["organization"].(map[string]any)
+		return org
+	}
+	if org := mine(a, ""); org["name"] != "a" || org["namePending"] != true {
+		t.Errorf("after signup: %v", org)
+	}
+	for _, name := range []string{"", "  ", "a\nb", strings.Repeat("é", 81)} {
+		a.must(400, "PATCH", path, map[string]any{"name": name}, "")
+	}
+	b.must(403, "PATCH", path, map[string]any{"name": "Mine"}, "")
+	a.must(201, "POST", "/v1/members", map[string]any{"email": "b@two.test", "role": "developer"}, "")
+	b.accept()
+	b.must(403, "PATCH", path, map[string]any{"name": "Mine"}, a.home)
+	if out := a.must(200, "PATCH", path, map[string]any{"name": " Acme "}, ""); out["name"] != "Acme" || out["namePending"] != nil {
+		t.Errorf("renamed: %v", out)
+	}
+	for who, org := range map[string]map[string]any{"admin": mine(a, ""), "member": mine(b, a.home)} {
+		if org["name"] != "Acme" || org["namePending"] != false {
+			t.Errorf("%s sees %v", who, org)
+		}
+	}
+	if resp, _ := e.do("PATCH", path, "root", map[string]any{"name": "Acme Inc"}); resp.StatusCode != 200 {
+		t.Errorf("operator renaming: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do("PATCH", "/v1/organizations/"+enterprise.DefaultOrgID, "root", map[string]any{"name": "X"}); resp.StatusCode != 400 {
+		t.Errorf("renaming the operator's own: %d", resp.StatusCode)
+	}
+	if resp, me := e.do("GET", "/v1/me", "root", nil); resp.StatusCode != 200 || me["organization"] != nil {
+		t.Errorf("the operator's own organization: %v", me["organization"])
+	}
+	// The limits and the name are saved in one record, and keep each other.
+	if resp, out := e.do("PUT", path+"/limits", "root", map[string]any{"maxClusters": 9}); resp.StatusCode != 200 || out["name"] != "Acme Inc" {
+		t.Errorf("limits: %d %v", resp.StatusCode, out)
+	}
+}
+
+func TestAccountStatus(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	a, b := e.signIn("a@one.test"), e.signIn("b@two.test")
+	path := "/v1/organizations/" + a.org() + "/account"
+	a.must(403, "PUT", path, map[string]any{"status": "Gold"}, "")
+	put := func(want int, body map[string]any) {
+		t.Helper()
+		if resp, out := e.do("PUT", path, "root", body); resp.StatusCode != want {
+			t.Errorf("PUT %v: %d %v", body, resp.StatusCode, out)
+		}
+	}
+	put(200, map[string]any{"status": "Active", "until": "2031-02-03T00:00:00Z"})
+	put(400, map[string]any{"status": strings.Repeat("x", 41)})
+	account := func(p person, ws string) any {
+		t.Helper()
+		return p.must(200, "GET", "/v1/me", nil, ws)["organization"].(map[string]any)["account"]
+	}
+	if got := account(a, ""); got != nil {
+		t.Errorf("shown without an account page: %v", got)
+	}
+	page, err := NewAccountPage("https://account.example.com/open", "", strings.Repeat("s", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.AccountPage = page
+	if got, _ := account(a, "").(map[string]any); got["status"] != "Active" || got["until"] != "2031-02-03T00:00:00Z" {
+		t.Errorf("admin sees %v", got)
+	}
+	a.must(201, "POST", "/v1/members", map[string]any{"email": "b@two.test", "role": "developer"}, "")
+	b.accept()
+	if got := account(b, a.home); got != nil {
+		t.Errorf("a developer sees %v", got)
+	}
+	put(200, map[string]any{"status": ""})
+	if got := account(a, ""); got != nil {
+		t.Errorf("after removing it: %v", got)
+	}
+}
+
+func TestLimitErrorsAreMarked(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	a := e.signIn("a@one.test")
+	if resp, _ := e.do("PUT", "/v1/organizations/"+a.org()+"/limits", "root", map[string]any{"maxWorkspaces": 1, "maxMembers": 1}); resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode)
+	}
+	if out := a.must(409, "POST", "/v1/workspaces", map[string]any{"name": "Two"}, ""); out["code"] != limitCode {
+		t.Errorf("workspace: %v", out)
+	}
+	if out := a.must(409, "POST", "/v1/members", map[string]any{"email": "c@one.test", "role": "viewer"}, ""); out["code"] != limitCode {
+		t.Errorf("member: %v", out)
+	}
+	if out := a.must(400, "POST", "/v1/members", map[string]any{"email": "no", "role": "viewer"}, ""); out["code"] != nil {
+		t.Errorf("another error: %v", out)
+	}
+}

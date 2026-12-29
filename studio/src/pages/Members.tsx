@@ -201,7 +201,7 @@ const InviteDialog: React.FC<{ open: boolean; onOpenChange: (o: boolean) => void
       { email, role },
       {
         onSuccess: () => {
-          toast({ title: `Invited ${email}`, description: "They'll get access when they sign in with SSO.", tone: "success" });
+          toast({ title: `Invited ${email}`, description: `They join when they sign in at ${window.location.origin} with this address.`, tone: "success" });
           setEmail("");
           onOpenChange(false);
         },
@@ -213,12 +213,12 @@ const InviteDialog: React.FC<{ open: boolean; onOpenChange: (o: boolean) => void
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title="Invite member"
-        description="Invited members get their role the first time they sign in."
+        description="They join your organization when they sign in with this address."
         footer={
           <>
             <Button onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button variant="primary" type="submit" form="invite-form" disabled={!valid} loading={invite.isPending} data-testid="invite-confirm">
-              Send invite
+              Invite
             </Button>
           </>
         }
