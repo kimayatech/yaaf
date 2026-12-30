@@ -611,7 +611,7 @@ const userThreadBatch = 100
 
 // threadFilesWait is how long the deletion of a user waits for one conversation before it
 // goes on with the others. It is a variable for tests.
-var threadFilesWait = 30 * time.Second
+var threadFilesWait = 45 * time.Second
 
 // threadGone reports whether a conversation was deleted or is being deleted with its user.
 func (s *Server) threadGone(id string) (bool, error) {

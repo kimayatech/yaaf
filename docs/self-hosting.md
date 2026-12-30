@@ -159,7 +159,7 @@ Several control-plane instances can serve the same install, so one can stop, fai
 
 A turn runs on the instance that started it. Everything else works through any instance: approvals, sign-ins, live events, a thread's files, Slack and Teams messages, and the calls of agents on [Vertex AI](vertex-ai.md) or on [clusters that joined with a token](#the-agent-plane-chart). Settings changed on one instance reach the others within a few seconds.
 
-**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process.
+**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process. With the `docker` and Kubernetes drivers, make it 60 seconds longer: the sandboxes then have time to save their threads' files. The Helm chart does.
 
 **When an instance dies,** another one records its turns as failed after `YAAF_INSTANCE_TIMEOUT_SECONDS` (60) without a sign of life. An install without Postgres does this when it starts again.
 

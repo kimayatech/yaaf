@@ -433,3 +433,49 @@ func TestPutReplacesLinks(t *testing.T) {
 		t.Fatal("wrote through a link")
 	}
 }
+
+// Whatever the agent does to a name, what a person put there meanwhile stays.
+func TestNothingFromThePlaneIsReplacedForGood(t *testing.T) {
+	files, _, url := newPlane(t)
+	write(t, files, "dir/a", "a", 0o644)
+	write(t, files, "file", "old", 0o644)
+	write(t, files, "n.txt", "old", 0o644)
+	write(t, files, "n.older.txt", "the person's own", 0o644)
+	box, st := sandboxCopy(t, url)
+	ws := box["files"]
+	write(t, files, "dir/upload", "uploaded 1", 0o644)
+	write(t, files, "file", "uploaded 2", 0o644)
+	write(t, files, "n.txt", "uploaded 3", 0o644)
+	_ = os.RemoveAll(filepath.Join(ws, "dir"))
+	write(t, ws, "dir", "a file now", 0o644)
+	_ = os.Remove(filepath.Join(ws, "file"))
+	write(t, ws, "file/x", "a folder now", 0o644)
+	write(t, ws, "n.txt", "from the agent", 0o644)
+	hour := time.Now().Add(time.Hour)
+	_ = os.Chtimes(filepath.Join(ws, "n.txt"), hour, hour)
+	send(t, url, box, st)
+	for name, want := range map[string]string{
+		"dir": "a file now", "dir.older/upload": "uploaded 1",
+		"file/x": "a folder now", "file.older": "uploaded 2",
+		"n.txt": "from the agent", "n.older.txt": "the person's own", "n.older-2.txt": "uploaded 3",
+	} {
+		if got := read(files, name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestARepeatedUploadKeepsOneOlderVersion(t *testing.T) {
+	files, _, url := newPlane(t)
+	write(t, files, "a", "1", 0o644)
+	box, st := sandboxCopy(t, url)
+	write(t, files, "a", "uploaded", 0o644)
+	hour := time.Now().Add(time.Hour)
+	_ = os.Chtimes(filepath.Join(files, "a"), hour, hour)
+	write(t, box["files"], "a", "from the agent", 0o644)
+	send(t, url, box, st)
+	send(t, url, box, st)
+	if read(files, "a") != "uploaded" || read(files, "a.older") != "from the agent" || exists(files, "a.older-2") {
+		t.Fatal("wrong versions")
+	}
+}

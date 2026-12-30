@@ -159,15 +159,16 @@ func TestDoesNotWaitForWhatTheAgentLeftRunning(t *testing.T) {
 }
 
 func TestGivesUpAConnectionThatStandsStill(t *testing.T) {
-	idle := transferIdle
-	transferIdle = 200 * time.Millisecond
-	t.Cleanup(func() { transferIdle = idle })
+	// As in production, one try stands still for longer than failures are tried again.
+	idle, retry := transferIdle, transferRetry
+	transferIdle, transferRetry = 600*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() { transferIdle, transferRetry = idle, retry })
 	tries := 0
 	b := newBox(t, func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tries++; tries == 1 {
 				_ = http.NewResponseController(w).Flush()
-				time.Sleep(time.Second)
+				time.Sleep(1500 * time.Millisecond)
 				return
 			}
 			h.ServeHTTP(w, r)

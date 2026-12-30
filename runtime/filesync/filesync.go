@@ -409,10 +409,27 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 			return nil, err
 		}
 	}
+	arriving := make(map[string]bool, len(in.folders)+len(in.files))
+	for _, name := range in.folders {
+		arriving[name] = true
+	}
+	for _, f := range in.files {
+		arriving[f.name] = true
+	}
+	// free finds an unused name for the older version of something.
+	free := func(name string) string {
+		for n := 1; ; n++ {
+			older := OlderName(name, n)
+			top, rel, _ := t.split(older)
+			if _, err := roots[top].Lstat(filepath.FromSlash(rel)); err != nil && !arriving[older] {
+				return older
+			}
+		}
+	}
 	written := make([]string, 0, len(in.folders)+len(in.files))
 	for _, name := range in.folders {
 		top, rel, _ := t.split(name)
-		if err := makeFolder(roots[top], filepath.FromSlash(rel)); err == nil {
+		if err := makeFolder(roots[top], filepath.FromSlash(rel), t.setAside(top, free)); err == nil {
 			written = append(written, name+"/")
 		} else if !tooLong(name, err) {
 			return nil, err
@@ -421,11 +438,14 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 	for _, f := range in.files {
 		name := f.name
 		if changed != nil && changed(name) {
-			if name, err = t.keepBoth(roots, f); err != nil {
+			if name, err = t.keepBoth(roots, f, free); err != nil {
 				return written, err
 			}
+			if name == "" {
+				continue // this version is there already
+			}
 		}
-		if err := t.place(roots, name, f.tmp); err == nil {
+		if err := t.place(roots, name, f.tmp, free); err == nil {
 			written = append(written, name)
 		} else if !tooLong(name, err) {
 			return written, err
@@ -468,14 +488,19 @@ func (t Tree) checkLimits(in *incoming, changed func(name string) bool) error {
 	}
 	for _, f := range in.files {
 		if changed != nil && changed(f.name) {
-			sizes[OlderName(f.name)] = f.size // or that of the version here
+			sizes[f.name+"\x00"] = f.size // both are kept
 		} else {
 			sizes[f.name] = f.size
 		}
 	}
 	var total int64
-	for _, n := range sizes {
+	names := 0
+	for name, n := range sizes {
 		total += n
+		names += len(name) + 8 // for a longer name of an older version
+	}
+	if names > maxNames {
+		return fmt.Errorf("%w: their names are too long", ErrTooBig)
 	}
 	if total > MaxBytes || len(sizes) > MaxEntries {
 		return fmt.Errorf("%w: a thread can keep %d MiB in %d files, and this would be %d MiB in %d",
@@ -484,18 +509,23 @@ func (t Tree) checkLimits(in *incoming, changed func(name string) bool) error {
 	return nil
 }
 
-// OlderName is where the older of two versions of a file is kept: notes.older.txt.
-func OlderName(name string) string {
+// OlderName is where the older of two versions of a file is kept: notes.older.txt, or
+// notes.older-2.txt if that name is taken.
+func OlderName(name string, n int) string {
 	ext := path.Ext(name)
 	if ext == path.Base(name) {
 		ext = "" // .env
 	}
-	return strings.TrimSuffix(name, ext) + ".older" + ext
+	mark := ".older"
+	if n > 1 {
+		mark = fmt.Sprintf(".older-%d", n)
+	}
+	return strings.TrimSuffix(name, ext) + mark + ext
 }
 
 // keepBoth returns the name for a file that also changed here, and moves this side's
-// version away if it is the older one.
-func (t Tree) keepBoth(roots map[string]*os.Root, f incomingFile) (string, error) {
+// version away if it is the older one. The name is empty if both versions are here.
+func (t Tree) keepBoth(roots map[string]*os.Root, f incomingFile, free func(string) string) (string, error) {
 	top, rel, _ := t.split(f.name)
 	rel = filepath.FromSlash(rel)
 	fi, err := roots[top].Lstat(rel)
@@ -507,16 +537,33 @@ func (t Tree) keepBoth(roots map[string]*os.Root, f incomingFile) (string, error
 		return f.name, nil
 	}
 	if fi.ModTime().After(f.mod) {
-		return OlderName(f.name), nil
+		older := free(f.name)
+		// The sandbox may have sent it before, and not got the answer.
+		for n := 1; OlderName(f.name, n) != older; n++ {
+			if _, rel, _ := t.split(OlderName(f.name, n)); sameContent(filepath.Join(t[top], filepath.FromSlash(rel)), f.tmp) {
+				return "", nil
+			}
+		}
+		return older, nil
 	}
-	err = t.place(roots, OlderName(f.name), full)
-	if tooLong(OlderName(f.name), err) {
-		err = nil
+	if err := t.setAside(top, free)(rel); err != nil && !tooLong(f.name, err) {
+		return "", err
 	}
-	return f.name, err
+	return f.name, nil
+}
+
+// setAside returns a function that moves something in a synced folder to a free name.
+func (t Tree) setAside(top string, free func(string) string) func(rel string) error {
+	return func(rel string) error {
+		_, to, _ := t.split(free(top + "/" + filepath.ToSlash(rel)))
+		return os.Rename(filepath.Join(t[top], rel), filepath.Join(t[top], filepath.FromSlash(to)))
+	}
 }
 
 func sameContent(a, b string) bool {
+	if fi, err := os.Lstat(a); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
 	x, err := os.OpenFile(a, os.O_RDONLY|noFollow, 0)
 	if err != nil {
 		return false
@@ -540,15 +587,17 @@ func sameContent(a, b string) bool {
 	}
 }
 
-// place moves a file on the same disk to its name in the tree.
-func (t Tree) place(roots map[string]*os.Root, name, from string) error {
+// place moves a file on the same disk to its name in the tree. A folder there holds
+// something that the sender didn't know of, else it would have been deleted before.
+func (t Tree) place(roots map[string]*os.Root, name, from string, free func(string) string) error {
 	top, rel, _ := t.split(name)
 	rel = filepath.FromSlash(rel)
-	if err := makeFolder(roots[top], filepath.Dir(rel)); err != nil {
+	aside := t.setAside(top, free)
+	if err := makeFolder(roots[top], filepath.Dir(rel), aside); err != nil {
 		return err
 	}
 	if fi, err := roots[top].Lstat(rel); err == nil && fi.IsDir() {
-		if err := roots[top].RemoveAll(rel); err != nil {
+		if err := aside(rel); err != nil {
 			return err
 		}
 	}
@@ -563,7 +612,7 @@ func Put(folder, rel string, data []byte) error {
 		return err
 	}
 	defer root.Close()
-	if err := makeFolder(root, filepath.Dir(rel)); err != nil {
+	if err := makeFolder(root, filepath.Dir(rel), root.Remove); err != nil {
 		return err
 	}
 	if fi, err := root.Lstat(rel); err == nil && !fi.Mode().IsRegular() {
@@ -574,8 +623,9 @@ func Put(folder, rel string, data []byte) error {
 	return root.WriteFile(rel, data, 0o644)
 }
 
-// makeFolder creates a folder one step at a time. A file or link in the way is replaced.
-func makeFolder(root *os.Root, rel string) error {
+// makeFolder creates a folder one step at a time. A link in the way is replaced,
+// and a file handed to aside.
+func makeFolder(root *os.Root, rel string, aside func(rel string) error) error {
 	if rel == "." {
 		return nil
 	}
@@ -586,7 +636,9 @@ func makeFolder(root *os.Root, rel string) error {
 		if err == nil && fi.IsDir() {
 			continue
 		}
-		if err == nil {
+		if err == nil && fi.Mode().IsRegular() {
+			err = aside(cur)
+		} else if err == nil {
 			err = root.Remove(cur)
 		} else if errors.Is(err, fs.ErrNotExist) {
 			err = nil

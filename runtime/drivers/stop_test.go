@@ -11,7 +11,40 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/spec"
 )
+
+// The turn can be stopped while its pod is still being created.
+func TestStopsAPodThatDoesntExistYet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "kubectl")
+	script := `#!/bin/sh
+cd ` + dir + `
+case "$1" in
+run) sleep 1; : > pod; until [ -e deleted ]; do sleep 0.05; done; exit 1 ;;
+delete) [ -e pod ] || { echo "NotFound" >&2; exit 1; }; : > deleted ;;
+esac
+`
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := NewGKEgVisorDriver(GKEgVisorConfig{KubectlBin: fake, HarnessImages: map[string]string{spec.HarnessClaudeAgentSDK: "x"}})
+	var a spec.AgentSpec
+	a.Runtime.Harness = spec.HarnessClaudeAgentSDK
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := d.ExecuteTurn(ctx, protocol.StartRunCommand{RunID: "r", Agent: a}, func(protocol.CanonicalEvent) {})
+	if err == nil || time.Since(start) > 8*time.Second {
+		t.Fatalf("%v after %s", err, time.Since(start))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "deleted")); err != nil {
+		t.Fatal("the pod was left running")
+	}
+}
 
 func TestStreamWorkerWhenTheTurnIsStopped(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -32,7 +65,7 @@ func TestStreamWorkerWhenTheTurnIsStopped(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 			file := filepath.Join(t.TempDir(), "stop")
-			stop := func() error {
+			stop := func(<-chan struct{}) error {
 				_ = os.WriteFile(file, nil, 0o600)
 				return tc.stopErr
 			}

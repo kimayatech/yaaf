@@ -276,11 +276,11 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	proc := exec.CommandContext(ctx, dockerBin, args...)
 	proc.Env = cliEnv
 	stop := func(args ...string) error {
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 		defer cancel()
 		return exec.CommandContext(sctx, dockerBin, args...).Run()
 	}
-	err = streamWorker(ctx, proc, containerCmd, func() error { return stop("stop", "-t", "10", name) }, 20*time.Second, onEvent)
+	err = streamWorker(ctx, proc, containerCmd, func(<-chan struct{}) error { return stop("stop", "-t", "30", name) }, 40*time.Second, onEvent)
 	if ctx.Err() != nil {
 		_ = stop("rm", "-f", name) // usually gone already
 	}
@@ -292,11 +292,13 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 
 // streamWorker runs a command that ends in a worker inside a sandbox, and passes on the
 // worker's events. When ctx ends it calls stop, which asks the sandbox to end, and lets the
-// worker's last events and files come through for up to grace. A turn that completed in
+// worker's last events and files come through for up to grace. ended is closed when the
+// command's output ends. A turn that completed in
 // that time counts as completed.
-func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunCommand, stop func() error, grace time.Duration, onEvent func(protocol.CanonicalEvent)) error {
+func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunCommand, stop func(ended <-chan struct{}) error, grace time.Duration, onEvent func(protocol.CanonicalEvent)) error {
+	ended := make(chan struct{})
 	proc.Cancel = func() error {
-		if err := stop(); err != nil {
+		if err := stop(ended); err != nil {
 			return proc.Process.Kill()
 		}
 		return nil
@@ -329,6 +331,7 @@ func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunComm
 			onEvent(ev)
 		}
 	}
+	close(ended)
 	err = proc.Wait()
 	if err == nil || (completed && ctx.Err() != nil) {
 		return nil

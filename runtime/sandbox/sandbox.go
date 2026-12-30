@@ -28,6 +28,7 @@ var (
 	transferRetry = time.Minute
 	// How long one may stand still, and how long all tries may take.
 	transferIdle  = 90 * time.Second
+	transferApply = 5 * time.Minute
 	transferLimit = 15 * time.Minute
 )
 
@@ -61,7 +62,10 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	proc := exec.CommandContext(ctx, worker[0], worker[1:]...)
 	proc.Cancel = func() error { return proc.Process.Signal(syscall.SIGTERM) }
 	proc.WaitDelay = 5 * time.Second
-	proc.Stdin, proc.Stderr = bytes.NewReader(line), stderr
+	proc.Stdin = bytes.NewReader(line)
+	// Not the file itself: what the agent leaves running would keep it open, and a warm
+	// pod's kubectl exec waits for that.
+	proc.Stderr = struct{ io.Writer }{stderr}
 	out := &events{to: stdout, hold: s.cmd.FilesURL != ""}
 	proc.Stdout = out
 	if err := proc.Start(); err != nil {
@@ -254,7 +258,11 @@ type watched struct {
 
 func (w watched) Read(p []byte) (int, error) {
 	n, err := w.Reader.Read(p)
-	w.timer.Reset(transferIdle)
+	if err != nil {
+		w.timer.Reset(transferApply) // sent: the agent plane puts the files in place now
+	} else {
+		w.timer.Reset(transferIdle)
+	}
 	return n, err
 }
 
@@ -269,10 +277,13 @@ var planeClient = &http.Client{Transport: &http.Transport{}}
 func (s *session) transfer(ctx context.Context, try func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, transferLimit)
 	defer cancel()
-	deadline := time.Now().Add(transferRetry)
+	var deadline time.Time // counts from the first failure: a try can take long to fail
 	for wait := 200 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
 		err := try(ctx)
 		var refused *refusedError
+		if deadline.IsZero() {
+			deadline = time.Now().Add(transferRetry)
+		}
 		if err == nil || errors.As(err, &refused) || !time.Now().Add(wait).Before(deadline) {
 			return err
 		}

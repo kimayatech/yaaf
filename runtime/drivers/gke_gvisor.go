@@ -212,6 +212,10 @@ func (d *GKEgVisorDriver) BuildSandboxPodSpec(cmd protocol.StartRunCommand) (map
 			{"name": "tmp", "emptyDir": map[string]any{"sizeLimit": "512Mi"}},
 		},
 	}
+	if limit := cmd.Agent.Policies.Budgets.SandboxTimeoutSec; limit > 0 {
+		// In case the agent plane is gone, or can't reach the cluster, when the turn ends.
+		podSpecObj["activeDeadlineSeconds"] = int64(limit) + 900
+	}
 	if d.Cfg.RuntimeClass != "" && !strings.EqualFold(d.Cfg.RuntimeClass, "none") {
 		podSpecObj["runtimeClassName"] = d.Cfg.RuntimeClass
 	}
@@ -527,13 +531,27 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 		"--overrides="+string(overrides),
 	)
 	proc := exec.CommandContext(ctx, d.Cfg.KubectlBin, args...)
-	// The pod's yaaf-sandbox gets SIGTERM, ends the worker and saves the files.
-	stop := func() error {
-		return d.kubectl("delete", "pod", podName, "-n", d.Cfg.Namespace, "--ignore-not-found=true", "--wait=false")
+	deletePod := func(args ...string) error {
+		return d.kubectl(append([]string{"delete", "pod", podName, "-n", d.Cfg.Namespace, "--wait=false"}, args...)...)
+	}
+	// The pod's yaaf-sandbox gets SIGTERM, ends the worker and saves the files. The pod may
+	// not exist yet: kubectl run would still create it then, and the turn would go on.
+	stop := func(ended <-chan struct{}) error {
+		for tries := 0; ; tries++ {
+			err := deletePod()
+			if err == nil || tries == 20 {
+				return err
+			}
+			select {
+			case <-ended:
+				return nil
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
 	}
 	err = streamWorker(ctx, proc, cmd, stop, stopGrace, onEvent)
 	if ctx.Err() != nil {
-		_ = d.kubectl("delete", "pod", podName, "-n", d.Cfg.Namespace, "--ignore-not-found=true", "--wait=false", "--grace-period=0", "--force")
+		_ = deletePod("--ignore-not-found=true", "--grace-period=0", "--force")
 	}
 	if err != nil {
 		return fmt.Errorf("gke-gvisor pod %s failed: %w", podName, err)
@@ -577,7 +595,7 @@ func (d *GKEgVisorDriver) executeInWarmPod(
 	args = append(args, entrypoint...)
 	proc := exec.CommandContext(ctx, d.Cfg.KubectlBin, args...)
 	// Ending kubectl exec, or deleting the pod, gives the turn's processes no signal.
-	stop := func() error {
+	stop := func(<-chan struct{}) error {
 		return d.kubectl("exec", "-n", ns, pod.Name, "--", "sh", "-c",
 			`found=1; for p in /proc/[0-9]*; do [ "$(readlink "$p/exe")" = "$0" ] && kill -TERM "${p#/proc/}" && found=0; done; exit $found`, sandboxBin)
 	}

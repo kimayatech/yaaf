@@ -227,7 +227,11 @@ func (s *S3ObjectStore) OpenObject(ctx context.Context, key string) (_ io.ReadCl
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("s3 GET %s returned %d", key, resp.StatusCode)
 	}
-	timer.Reset(time.Minute + time.Duration(max(resp.ContentLength, 0)>>20)*time.Second)
+	limit := 10 * time.Minute // when it doesn't tell the size
+	if resp.ContentLength >= 0 {
+		limit = time.Minute + time.Duration(resp.ContentLength>>20)*time.Second
+	}
+	timer.Reset(limit)
 	return cancelBody{resp.Body, cancel}, nil
 }
 
