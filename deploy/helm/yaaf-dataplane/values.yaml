@@ -60,6 +60,16 @@ sandbox:
   runtimeClassName: ""
   # Idle pods to keep ready per harness (0: start a pod for each turn).
   warmPoolSize: 0
+  # Give each thread a volume of its own for /workspace, so that large files and
+  # installed packages are still there in its next turn. Set a size, such as 20Gi,
+  # to turn it on. The warm pool is then off, because a pod gets its volume when
+  # it starts.
+  threadVolumes:
+    size: ""
+    # Empty means the cluster's default storage class.
+    storageClassName: ""
+    # Delete the volume of a thread that had no turn for this many days.
+    keepDays: 30
   # Limit sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
   # Needs a network plugin that enforces NetworkPolicy.
   egressNetworkPolicy: true

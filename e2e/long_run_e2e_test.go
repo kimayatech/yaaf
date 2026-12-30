@@ -303,14 +303,18 @@ func TestE2E_LongRunOnDocker(t *testing.T) {
 	l.waitsForAPerson(7 * time.Second)
 }
 
+// killSandbox kills it with SIGKILL on kind's node: nothing in the pod gets to save anything.
+func killSandbox(kubeCtx string) error {
+	return exec.Command("docker", "exec", strings.TrimPrefix(kubeCtx, "kind-")+"-control-plane", "pkill", "-KILL", "-f", "^/yaaf/bin/yaaf-sandbox").Run()
+}
+
 func TestE2E_LongRunOnKubernetes(t *testing.T) {
 	cfg, kubeCtx, ns := k8sConfig(t)
 	t.Setenv("YAAF_CHECKPOINT_INTERVAL", "2s")
 	l := newLongRunLab(t, cfg)
 	l.survivesALostSandbox(6*time.Second, func(id string) error {
-		if cluster, ok := strings.CutPrefix(kubeCtx, "kind-"); ok {
-			// SIGKILL on the node: nothing in the pod gets to save anything.
-			return exec.Command("docker", "exec", cluster+"-control-plane", "pkill", "-KILL", "-f", "^/yaaf/bin/yaaf-sandbox").Run()
+		if strings.HasPrefix(kubeCtx, "kind-") {
+			return killSandbox(kubeCtx)
 		}
 		pod := "yaaf-sbx-" + strings.ReplaceAll(id, "_", "-")
 		return k8sCmd(context.Background(), kubeCtx, "delete", "pod", pod, "-n", ns, "--grace-period=0", "--force").Run()

@@ -248,6 +248,29 @@ Settings on the agent plane:
 - `YAAF_SANDBOX_MAX_CPU` (default `8`), `YAAF_SANDBOX_MAX_MEMORY_MB` (default `16384`) and `YAAF_SANDBOX_MAX_DISK_GB` (default `50`): the most that an environment can ask for. A run that asks for more fails.
 - `YAAF_ALLOW_PRIVATE_EGRESS=1`: lets environments name hosts with private addresses, for example a server in your own network. An environment with an open network still has to name them. Set it only where you trust the workspace's admins with that network. Cloud metadata and the agent plane's own machine stay refused.
 
+### Thread volumes on Kubernetes
+
+On Kubernetes, each turn runs in a new pod. By default the thread's files are copied to the pod before the turn and back to the agent plane after it, which limits them to what can be copied each time. With thread volumes, `/workspace` is on a `PersistentVolumeClaim` of the thread's own. A large repository, a dataset or a `node_modules` folder is then still there in the next turn.
+
+Turn them on in either Helm chart:
+
+```yaml
+sandbox:
+  threadVolumes:
+    size: 20Gi
+    storageClassName: "" # the cluster's default
+    keepDays: 30
+```
+
+Without the charts, set `YAAF_THREAD_VOLUME_SIZE`, `YAAF_THREAD_VOLUME_CLASS` and `YAAF_THREAD_VOLUME_DAYS` on the agent plane. Its service account needs to create, get, list, patch and delete `persistentvolumeclaims` in the sandbox namespace.
+
+- The agent plane still gets a copy of the files, for yaaf's file tools and in case the volume is lost. Only changes are copied. `node_modules`, `.venv`, `venv` and `__pycache__` folders, and files over 256 MB, stay on the volume.
+- A sandbox environment's `diskGb` sets the size of a new volume. Volumes that exist keep their size.
+- A volume is deleted with its thread, or when the thread had no turn for `keepDays` days. The copy stays, and a later turn gets a new volume with it. A cluster you connected with `yaaf cluster` doesn't hear about deleted threads, so its volumes go after `keepDays` days.
+- yaaf looks for idle volumes at most once an hour, when it creates a new one.
+- The warm pool is off, because a pod gets its volume when it starts.
+- You pay your cloud provider for the full size of each volume, so choose `size` and `keepDays` with the number of threads in mind.
+
 ### Google harnesses
 
 `antigravity-sdk` is the default harness for Gemini, and runs Google's Antigravity SDK. The all-in-one, agent plane and sandbox images include it.

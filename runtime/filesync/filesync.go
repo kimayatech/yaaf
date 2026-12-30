@@ -13,7 +13,6 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,6 +30,10 @@ var (
 	Headroom   int64 = 512 << 20
 	MaxEntries       = 500_000
 )
+
+// LeaveOut, if set, names what isn't synced: it is only on this side, and the other one keeps
+// what it has of it.
+var LeaveOut func(name string, fi fs.FileInfo) bool
 
 // Names are kept in memory while an archive is unpacked, so they have limits of their own.
 const (
@@ -103,6 +106,15 @@ func (t Tree) walk(fn func(name, full string, fi fs.FileInfo) error, skipped fun
 				}
 				return nil
 			}
+			if LeaveOut != nil && LeaveOut(name, fi) {
+				if skipped != nil {
+					skipped(name)
+				}
+				if fi.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if fi.IsDir() {
 				name += "/"
 			}
@@ -127,8 +139,55 @@ func (t Tree) State() (State, error) {
 
 // Changed reports whether Pack would send anything.
 func (t Tree) Changed(since State) (bool, error) {
-	now, err := t.State()
-	return err == nil && !maps.Equal(now, since), err
+	seen, changed := 0, false
+	skipped := map[string]bool{}
+	err := t.walk(func(name, _ string, fi fs.FileInfo) error {
+		if was, ok := since[name]; ok && was == stampOf(fi) {
+			seen++
+		} else {
+			changed = true
+		}
+		return nil
+	}, func(name string) { skipped[name] = true })
+	if err != nil || changed || seen == len(since) {
+		return changed, err
+	}
+	// The others were deleted, or are there and not sent.
+	for name := range since {
+		if !within(name, skipped) {
+			top, rel, err := t.split(name)
+			if err != nil {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(t[top], filepath.FromSlash(rel))); err != nil {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// within reports whether a name, or a folder that it is in, is in the set.
+func within(name string, set map[string]bool) bool {
+	for p := path.Clean(name); p != "."; p = path.Dir(p) {
+		if set[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// Stamp is the state of one name now. It is empty for what isn't there.
+func (t Tree) Stamp(name string) Stamp {
+	top, rel, err := t.split(name)
+	if err != nil {
+		return Stamp{}
+	}
+	fi, err := os.Lstat(filepath.Join(t[top], filepath.FromSlash(rel)))
+	if err != nil || fi.IsDir() != strings.HasSuffix(name, "/") {
+		return Stamp{}
+	}
+	return stampOf(fi)
 }
 
 // Pack writes an archive of what changed since the given state, or of everything if that
@@ -185,11 +244,7 @@ func (t Tree) Pack(w io.Writer, since State) (now State, err error) {
 			continue
 		}
 		// Something is still there that isn't sent. The other side keeps what it has.
-		left := false
-		for p := path.Clean(name); p != "." && !left; p = path.Dir(p) {
-			left = skipped[p]
-		}
-		if left {
+		if within(name, skipped) {
 			now[name] = was
 		} else {
 			deleted = append(deleted, name)

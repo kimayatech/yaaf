@@ -78,4 +78,4 @@ Connections go through an HTTP proxy, which is set in `HTTP_PROXY` and `HTTPS_PR
 
 ## Size
 
-`resources` takes `cpu`, `memoryMb` and `diskGb`. Leave one out to get the driver's default. `diskGb` applies on Kubernetes. It covers everything the sandbox writes: the workspace, installed packages and temporary files. The default is 10 GB. The operator of the agent plane sets the [largest size](../../docs/self-hosting.md#sandbox-environments) that an environment can ask for.
+`resources` takes `cpu`, `memoryMb` and `diskGb`. Leave one out to get the driver's default. `diskGb` applies on Kubernetes. It covers everything the sandbox writes: the workspace, installed packages and temporary files. The default is 10 GB. A cluster can also give each thread [a volume of its own](../../docs/self-hosting.md#thread-volumes-on-kubernetes), and `diskGb` is then the size of that. The operator of the agent plane sets the [largest size](../../docs/self-hosting.md#sandbox-environments) that an environment can ask for.

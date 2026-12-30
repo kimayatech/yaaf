@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -48,7 +49,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	out := &events{to: stdout, hold: cmd.StartRun.FilesURL != ""}
-	s := &session{cmd: *cmd.StartRun, out: out}
+	s := &session{cmd: *cmd.StartRun, out: out, volume: os.Getenv(protocol.ThreadVolumeVar)}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -147,7 +148,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "yaaf-sandbox: save the thread's files: %v\n", err)
 			s.emit(protocol.EventPolicyWarning, map[string]any{
 				"toolName": "workspace", "action": "warn",
-				"reason": "The files that the agent changed in this turn could not be saved: " + err.Error(),
+				"reason": s.unsaved("The files that the agent changed in this turn could not be saved: ") + err.Error(),
 			})
 		}
 	}
@@ -244,7 +245,7 @@ func (s *session) checkpoints(ctx context.Context, every time.Duration, stderr i
 				told = true
 				s.emit(protocol.EventPolicyWarning, map[string]any{
 					"toolName": "workspace", "action": "warn",
-					"reason": "The agent's files could not be saved while it works, so its latest changes are lost if its sandbox is: " + err.Error(),
+					"reason": s.unsaved("The agent's files could not be saved while it works, so its latest changes are lost if its sandbox is: ") + err.Error(),
 				})
 			}
 		}
@@ -270,6 +271,8 @@ type session struct {
 	cmd  protocol.StartRunCommand
 	out  *events
 	sent filesync.State // what the agent plane has
+	// volume is a folder on the thread's volume, beside its files. Empty without one.
+	volume string
 }
 
 func (s *session) emit(typ string, payload map[string]any) {
@@ -291,6 +294,9 @@ func (s *session) tree() filesync.Tree {
 }
 
 func (s *session) fetchFiles(ctx context.Context) error {
+	if s.volume != "" {
+		return s.updateVolume(ctx)
+	}
 	err := s.transfer(ctx, func(ctx context.Context) error {
 		resp, err := s.request(ctx, http.MethodGet, nil)
 		if err != nil {
@@ -312,6 +318,7 @@ func (s *session) fetchFiles(ctx context.Context) error {
 
 func (s *session) saveFiles(ctx context.Context) error {
 	var now filesync.State
+	id := "" // stays empty if nothing changed
 	err := s.transfer(ctx, func(ctx context.Context) error {
 		if changed, err := s.tree().Changed(s.sent); err != nil || !changed {
 			now = s.sent
@@ -326,6 +333,9 @@ func (s *session) saveFiles(ctx context.Context) error {
 			pw.CloseWithError(err) // cuts the request short, so that nothing is applied
 		}()
 		resp, err := s.request(ctx, http.MethodPost, pr)
+		if err == nil {
+			id = resp.Header.Get(filesync.HeaderID)
+		}
 		pr.CloseWithError(errors.New("the agent plane stopped reading"))
 		<-packed
 		if err != nil {
@@ -334,7 +344,11 @@ func (s *session) saveFiles(ctx context.Context) error {
 		return resp.Body.Close()
 	})
 	if err == nil {
+		sent := !maps.Equal(s.sent, now) || id != ""
 		s.sent = now
+		if s.volume != "" && sent {
+			s.agree(id)
+		}
 	}
 	return err
 }
@@ -348,7 +362,7 @@ func (s *session) request(ctx context.Context, method string, body io.Reader) (*
 	return s.requestTo(ctx, method, s.cmd.FilesURL, s.cmd.SessionToken, body)
 }
 
-func (s *session) requestTo(ctx context.Context, method, url, token string, body io.Reader) (*http.Response, error) {
+func (s *session) requestTo(ctx context.Context, method, url, token string, body io.Reader, header ...string) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(transferIdle, cancel)
 	if body != nil {
@@ -359,6 +373,9 @@ func (s *session) requestTo(ctx context.Context, method, url, token string, body
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
 	resp, err := planeClient.Do(req)
 	if err != nil {
 		return nil, err
