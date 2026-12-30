@@ -109,7 +109,7 @@ func TestFilesOnAnyInstance(t *testing.T) {
 	}
 
 	// During a turn on A, B passes requests to it.
-	run := a.srv.launchRun(tr.ID, sp, "hello", "")
+	run := a.srv.launchRun(tr.ID, sp, "", "hello", "")
 	onA.nextStart(t)
 	big := strings.Repeat("0123456789abcdef", maxAttachmentBytes/16)
 	b.upload(tr.ID, "during.bin", big)

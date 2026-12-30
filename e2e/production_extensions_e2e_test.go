@@ -516,6 +516,9 @@ func TestE2E_SemanticVectorMemoryAndMultiAgentDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.PromoteAgent(specialist.ID, "prod", 1); err != nil {
+		t.Fatal(err)
+	}
 	coordinator, err := st.CreateAgent(spec.AgentSpec{
 		Metadata:     spec.AgentMetadata{ID: "agt_triage_coord", Name: "triage-coord"},
 		Instructions: spec.InstructionsSpec{System: "Coordinate specialists."},

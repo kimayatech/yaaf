@@ -14,18 +14,60 @@ import (
 
 const maxDelegationDepth = 3
 
-// delegateSpec is the version of an agent that a delegated call runs. When the calling run
-// is on its agent's prod version, that is the target's prod version, so saving a new
-// version of the target doesn't change what prod users get. Without one it is the latest.
-func (s *Server) delegateSpec(req mcpproxy.DelegationRequest, target store.AgentRecord) spec.AgentSpec {
-	run, ok := s.getRun(req.ParentRunID)
+type runEnvironmentKey struct{}
+
+// withEnvironment marks ctx as that of a run of the version deployed to env, "" for none.
+func withEnvironment(ctx context.Context, env string) context.Context {
+	return context.WithValue(ctx, runEnvironmentKey{}, env)
+}
+
+func environmentOf(ctx context.Context) string {
+	env, _ := ctx.Value(runEnvironmentKey{}).(string)
+	return env
+}
+
+// delegateSpec is the version of an agent that a delegated call runs, and the environment
+// that run is in.
+//
+// A prod run gets the target's prod version and nothing else: a target that was never
+// published is an error, because its latest version is a draft that no customer should
+// get. A run that can't be found counts as prod, since it might be. Other runs get the
+// target's latest version, or its prod version while they are on their own agent's.
+func (s *Server) delegateSpec(req mcpproxy.DelegationRequest, target store.AgentRecord) (spec.AgentSpec, string, error) {
+	run, known := s.getRun(req.ParentRunID)
+	prod, published := target.SpecFor("prod")
+	if !known || run.Environment == "prod" {
+		if !published {
+			return spec.AgentSpec{}, "", fmt.Errorf("target agent %q has no version in prod, so agents in prod can't call it. Promote a version of it to prod first", req.TargetAgentID)
+		}
+		return prod, "prod", nil
+	}
 	parent, found := s.Store.GetAgent(req.ParentAgentID)
-	if ok && found && run.Version > 0 && run.Version == parent.Environments["prod"] {
-		if sp, ok := target.SpecFor("prod"); ok {
-			return sp
+	if published && found && run.Version > 0 && run.Version == parent.Environments["prod"] {
+		return prod, run.Environment, nil
+	}
+	return target.ActiveSpec(), run.Environment, nil
+}
+
+// prodWarnings says which of the agents that sp may call are archived or have no prod version.
+// In prod, calls to those fail.
+func (s *Server) prodWarnings(sp spec.AgentSpec) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range sp.Tools.BuiltIn.DelegateAgents {
+		id = strings.TrimSpace(id)
+		rec, ok := s.Store.GetAgent(id)
+		if !ok || seen[id] || agentTenant(rec) != runTenant(sp) {
+			continue
+		}
+		seen[id] = true
+		if rec.Archived {
+			out = append(out, fmt.Sprintf("%s (%s) is archived, so this agent can't call it. Restore it, or remove it from this agent.", rec.ActiveSpec().Metadata.Name, rec.ID))
+		} else if _, published := rec.SpecFor("prod"); !published {
+			out = append(out, fmt.Sprintf("%s (%s) has no version in prod, so this agent can't call it there. Promote a version of it to prod too.", rec.ActiveSpec().Metadata.Name, rec.ID))
 		}
 	}
-	return target.ActiveSpec()
+	return out
 }
 
 // DelegateToAgent implements mcpproxy.DelegationBroker so an authorized agent
@@ -64,6 +106,11 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 		return mcpproxy.DelegationResult{}, fmt.Errorf("target agent %q is archived", req.TargetAgentID)
 	}
 
+	childSpec, childEnv, err := s.delegateSpec(req, targetRec)
+	if err != nil {
+		return mcpproxy.DelegationResult{}, err
+	}
+
 	childThread, err := s.Store.CreateInternalThread(targetRec.ID, req.EndUserID)
 	if err != nil {
 		return mcpproxy.DelegationResult{}, fmt.Errorf("create delegated thread: %w", err)
@@ -79,7 +126,7 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 	childCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
-	childRun := s.launchRunCtx(withParentRun(childCtx, req.ParentRunID), childThread.ID, s.delegateSpec(req, targetRec), req.Prompt, "", false)
+	childRun := s.launchRunCtx(withEnvironment(withParentRun(childCtx, req.ParentRunID), childEnv), childThread.ID, childSpec, req.Prompt, "", false)
 
 	var finalText strings.Builder
 	for {

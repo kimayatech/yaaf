@@ -287,6 +287,9 @@ func TestEndUserListLeavesOutInternalThreads(t *testing.T) {
 	parent, helper := e.newAgent(t, "parent"), e.newAgent(t, "helper")
 	ann := e.endUserToken(t, "ann", parent, helper)
 	mine := e.newThread(t, helper, ann)
+	if _, err := e.srv.Store.PromoteAgent(helper, "prod", 1); err != nil {
+		t.Fatal(err)
+	}
 	res, err := e.srv.DelegateToAgent(context.Background(), mcpproxy.DelegationRequest{
 		ParentThreadID: e.newThread(t, parent, e.endUserToken(t, "bob", parent)), ParentAgentID: parent, TargetAgentID: helper,
 		EndUserID: "ann", TenantID: defaultTenant, Prompt: "private instructions",

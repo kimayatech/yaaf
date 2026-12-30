@@ -265,24 +265,39 @@ func TestProdDelegatesToProd(t *testing.T) {
 	pat := e.signIn("pat@acme.test")
 	parent := pat.must(201, "POST", "/v1/agents", demoAgent("parent"), "")["id"].(string)
 	target := pat.must(201, "POST", "/v1/agents", demoAgent("target"), "")["id"].(string)
-	version := func(parentVersion int) int {
+	version := func(parentVersion int, env string) int {
 		t.Helper()
-		e.srv.putRun(&RunRecord{ID: "run_parent", AgentID: parent, Version: parentVersion, Status: "running"})
+		e.srv.putRun(&RunRecord{ID: "run_parent", AgentID: parent, Version: parentVersion, Environment: env, Status: "running"})
 		rec, _ := e.srv.Store.GetAgent(target)
-		return e.srv.delegateSpec(mcpproxy.DelegationRequest{ParentRunID: "run_parent", ParentAgentID: parent, TargetAgentID: target}, rec).Metadata.Version
+		sp, childEnv, err := e.srv.delegateSpec(mcpproxy.DelegationRequest{ParentRunID: "run_parent", ParentAgentID: parent, TargetAgentID: target}, rec)
+		if err == nil && childEnv != env {
+			t.Errorf("a run in %q delegated to one in %q", env, childEnv)
+		}
+		return sp.Metadata.Version // 0 when refused
 	}
 	pat.must(200, "POST", "/v1/agents/"+parent+"/promote", map[string]any{"environment": "prod", "version": 1}, "")
 	pat.must(200, "PUT", "/v1/agents/"+parent, demoAgent("parent"), "")
 	pat.must(200, "PUT", "/v1/agents/"+target, demoAgent("target"), "")
-	if got := version(1); got != 2 {
-		t.Errorf("target not in prod: version %d", got)
+	if got := version(1, "prod"); got != 0 {
+		t.Errorf("prod run, target not in prod: version %d", got)
+	}
+	if got := version(1, ""); got != 2 { // someone trying the published version in Studio
+		t.Errorf("test run, target not in prod: version %d", got)
 	}
 	pat.must(200, "POST", "/v1/agents/"+target+"/promote", map[string]any{"environment": "prod", "version": 1}, "")
-	if got := version(1); got != 1 {
+	if got := version(1, "prod"); got != 1 {
 		t.Errorf("prod run: version %d", got)
 	}
-	if got := version(2); got != 2 {
+	if got := version(1, ""); got != 1 {
+		t.Errorf("run of the version in prod: version %d", got)
+	}
+	if got := version(2, "dev"); got != 2 {
 		t.Errorf("dev run: version %d", got)
+	}
+	// Prod moved on while the run was going. It is still a customer's.
+	pat.must(200, "POST", "/v1/agents/"+parent+"/promote", map[string]any{"environment": "prod", "version": 2}, "")
+	if got := version(1, "prod"); got != 1 {
+		t.Errorf("prod run of an older version: version %d", got)
 	}
 }
 

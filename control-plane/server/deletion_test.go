@@ -228,7 +228,7 @@ func (st storage) customer(t *testing.T, name string) customer {
 			t.Fatal(err)
 		}
 		rec, _ := s.Store.GetAgent(agent)
-		run := s.launchRun(tr.ID, rec.ActiveSpec(), "a question from "+name, "")
+		run := s.launchRun(tr.ID, rec.ActiveSpec(), "", "a question from "+name, "")
 		st.turn.nextStart(t)
 		st.turn.finish <- struct{}{}
 		e.waitStatus(run.ID, "completed")
@@ -305,7 +305,7 @@ func TestDeleteOrganization(t *testing.T) {
 
 			// A turn that is under way stops.
 			rec, _ := e.srv.Store.GetAgent(gone.agent)
-			e.srv.launchRun(gone.thread, rec.ActiveSpec(), "still working", "")
+			e.srv.launchRun(gone.thread, rec.ActiveSpec(), "", "still working", "")
 			st.turn.nextStart(t)
 
 			// A schedule that another instance made a moment ago.
@@ -501,7 +501,7 @@ func TestDeletedAgentLeavesNothing(t *testing.T) {
 	withOpenSignup(t, e)
 	c := st.customer(t, "acmecorp")
 	rec, _ := e.srv.Store.GetAgent(c.agent)
-	run := e.srv.launchRun(c.thread, rec.ActiveSpec(), "still working", "")
+	run := e.srv.launchRun(c.thread, rec.ActiveSpec(), "", "still working", "")
 	st.turn.nextStart(t)
 	c.admin.must(200, "DELETE", "/v1/agents/"+c.agent, nil, c.tenant[1])
 	c.admin.must(404, "GET", "/v1/agents/"+c.agent, nil, c.tenant[1])

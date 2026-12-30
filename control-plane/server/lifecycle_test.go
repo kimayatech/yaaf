@@ -76,9 +76,9 @@ func TestDrainFailsTurnsThatTakeTooLong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	running := e.srv.launchRun(tr.ID, sp, "hello", "")
+	running := e.srv.launchRun(tr.ID, sp, "", "hello", "")
 	d.nextStart(t)
-	queued := e.srv.launchRun(tr.ID, sp, "and then", "") // waits for the thread
+	queued := e.srv.launchRun(tr.ID, sp, "", "and then", "") // waits for the thread
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()

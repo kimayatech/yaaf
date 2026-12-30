@@ -285,7 +285,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                 <div className="text-[13px] font-medium text-fg">Multi-agent delegation</div>
                 <div className="text-xs text-fg-muted">
                   Agents in this workspace that this one can call with the built-in{" "}
-                  <span className="font-mono">delegate_to_agent</span> MCP tool.
+                  <span className="font-mono">delegate_to_agent</span> MCP tool. In prod it can call only the ones that are in prod too.
                 </div>
               </div>
               {selectedDelegates.length > 0 && <Badge tone="accent">{selectedDelegates.length} enabled</Badge>}
@@ -315,6 +315,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                     >
                       <span>{label}</span>
                       <span className="font-mono text-[10px] opacity-70">{a.id}</span>
+                      {active && !a.environments?.prod && <span className="text-[10px] text-warning">not in prod</span>}
                     </button>
                   );
                 })}

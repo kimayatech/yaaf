@@ -295,7 +295,7 @@ func (s *Server) runningEvals(tenant string) int {
 // state is written, so nothing writes ev concurrently.
 func (s *Server) runEval(ctx context.Context, ev enterprise.Eval, specs []spec.AgentSpec) {
 	type job struct{ target, kase int }
-	evalID, agentID, tenant, cases := ev.ID, ev.AgentID, ev.TenantID, ev.Cases
+	evalID, agentID, tenant, targets, cases := ev.ID, ev.AgentID, ev.TenantID, ev.Targets, ev.Cases
 	var mu sync.Mutex // guards ev and lastSave while workers run
 	lastSave := time.Now()
 	defer func() {
@@ -333,7 +333,7 @@ func (s *Server) runEval(ctx context.Context, ev enterprise.Eval, specs []spec.A
 		go func() {
 			defer wg.Done()
 			for j := range jobs {
-				s.runEvalJob(evalID, agentID, j.target, j.kase, specs[j.target], cases[j.kase], record)
+				s.runEvalJob(evalID, agentID, j.target, j.kase, targets[j.target].Environment, specs[j.target], cases[j.kase], record)
 			}
 		}()
 	}
@@ -394,7 +394,7 @@ func (s *Server) runEval(ctx context.Context, ev enterprise.Eval, specs []spec.A
 // runEvalJob runs one case and records its result. A panic while running or
 // recording becomes an error result for that case instead of crashing the
 // process.
-func (s *Server) runEvalJob(evalID, agentID string, target, kase int, sp spec.AgentSpec, c enterprise.EvalCase, record func(enterprise.EvalResult)) {
+func (s *Server) runEvalJob(evalID, agentID string, target, kase int, env string, sp spec.AgentSpec, c enterprise.EvalCase, record func(enterprise.EvalResult)) {
 	recorded := false
 	defer func() {
 		if r := recover(); r != nil {
@@ -404,7 +404,7 @@ func (s *Server) runEvalJob(evalID, agentID string, target, kase int, sp spec.Ag
 			}
 		}
 	}()
-	res := s.runEvalCase(evalID, agentID, target, kase, sp, c)
+	res := s.runEvalCase(evalID, agentID, target, kase, env, sp, c)
 	res.Target, res.Case = target, kase
 	recorded = true
 	record(res)
@@ -422,14 +422,14 @@ func safeSummarize(ev enterprise.Eval, specs []spec.AgentSpec) (out []enterprise
 }
 
 // runEvalCase runs one case on a fresh thread and grades the answer.
-func (s *Server) runEvalCase(evalID, agentID string, target, kase int, sp spec.AgentSpec, c enterprise.EvalCase) enterprise.EvalResult {
+func (s *Server) runEvalCase(evalID, agentID string, target, kase int, env string, sp spec.AgentSpec, c enterprise.EvalCase) enterprise.EvalResult {
 	// Each case gets its own end-user identity, so memory written by one case
 	// can't change another's answer.
 	tr, err := s.Store.CreateInternalThread(agentID, fmt.Sprintf("eval:%s:%d:%d", evalID, target, kase))
 	if err != nil {
 		return enterprise.EvalResult{Status: "error", Failures: []string{err.Error()}}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), evalRunTimeout)
+	ctx, cancel := context.WithTimeout(withEnvironment(context.Background(), env), evalRunTimeout)
 	defer cancel()
 	run := s.launchRunCtx(ctx, tr.ID, sp, c.Input, "", true)
 	var rec RunRecord

@@ -156,10 +156,11 @@ type publishAgentInput struct {
 }
 
 type publishResult struct {
-	AgentID         string `json:"agentId"`
-	ProdVersion     int    `json:"prodVersion"`
-	PreviousVersion int    `json:"previousVersion,omitempty" jsonschema:"what prod ran before; publish it again to go back. Absent when the version was already in prod"`
-	URL             string `json:"url"`
+	AgentID         string   `json:"agentId"`
+	ProdVersion     int      `json:"prodVersion"`
+	PreviousVersion int      `json:"previousVersion,omitempty" jsonschema:"what prod ran before; publish it again to go back. Absent when the version was already in prod"`
+	URL             string   `json:"url"`
+	Warnings        []string `json:"warnings,omitempty" jsonschema:"other agents that this one can't call in prod, and why"`
 }
 
 func (s *Server) addMCPBuildTools(srv *mcp.Server) {
@@ -519,13 +520,16 @@ func (s *Server) mcpPublishAgent(ctx context.Context, c mcpCaller, in publishAge
 	}
 	// A repeated call must not record another deployment or lose the version to go back to.
 	if in.Version > 0 && in.Version == before.Environments["prod"] {
-		return publishResult{AgentID: before.ID, ProdVersion: in.Version, URL: s.studioURL(agentPage(before.ID, "deploy"))}, nil
+		return publishResult{AgentID: before.ID, ProdVersion: in.Version, URL: s.studioURL(agentPage(before.ID, "deploy")), Warnings: s.prodWarnings(before.Versions[in.Version])}, nil
 	}
-	var rec store.AgentRecord
+	var rec struct {
+		store.AgentRecord
+		Warnings []string `json:"warnings"`
+	}
 	if err := s.callAPI(ctx, c, http.MethodPost, "/v1/agents/"+before.ID+"/promote", map[string]any{
 		"environment": "prod", "version": in.Version, "note": in.Note,
 	}, &rec); err != nil {
 		return publishResult{}, err
 	}
-	return publishResult{AgentID: rec.ID, ProdVersion: rec.Environments["prod"], PreviousVersion: before.Environments["prod"], URL: s.studioURL(agentPage(rec.ID, "deploy"))}, nil
+	return publishResult{AgentID: rec.ID, ProdVersion: rec.Environments["prod"], PreviousVersion: before.Environments["prod"], URL: s.studioURL(agentPage(rec.ID, "deploy")), Warnings: rec.Warnings}, nil
 }
