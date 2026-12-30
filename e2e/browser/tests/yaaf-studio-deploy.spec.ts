@@ -60,3 +60,23 @@ test("typing prod also confirms a production promotion", async ({ page, request 
     await deleteAgent(request, agent.id);
   }
 });
+
+test("a prod schedule says when nothing is in prod to run", async ({ page, request }) => {
+  const agent = await createAgent(request, uniqueName("e2e-schedule"));
+  try {
+    await page.goto(`/agents/${agent.id}/deploy`);
+    await page.getByTestId("new-schedule-btn").click();
+    await expect(page.getByTestId("new-schedule-dialog")).toContainText("This agent isn't in prod yet");
+    await page.getByTestId("schedule-prompt-input").fill("Summarize the day.");
+    await page.getByTestId("save-schedule-btn").click();
+    const section = page.getByTestId("schedules-section");
+    await expect(section).toContainText("Nothing in prod to run");
+    const promoted = await request.post(`/v1/agents/${agent.id}/promote`, { data: { environment: "prod", version: 1 } });
+    expect(promoted.ok()).toBeTruthy();
+    await page.reload();
+    await expect(section.locator("[data-testid^='schedule-row-']")).toHaveCount(1);
+    await expect(section).not.toContainText("Nothing in prod to run");
+  } finally {
+    await deleteAgent(request, agent.id);
+  }
+});

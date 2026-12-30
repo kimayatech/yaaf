@@ -251,3 +251,47 @@ func TestPromoteWarnsAboutUnpublishedHelpers(t *testing.T) {
 		}
 	}
 }
+
+// A schedule set to prod waits for a version in prod. It doesn't run a draft until then.
+func TestSchedulesRunOnlyTheirEnvironment(t *testing.T) {
+	e, d := heldEnv(t)
+	close(d.finish)
+	agent := e.tenantAgent("agt_1", defaultTenant).Metadata.ID
+	job := func(env string) error {
+		return e.srv.executeBackgroundJob(context.Background(), &jobs.Job{AgentID: agent, Prompt: "hi", Environment: env})
+	}
+	for env, why := range map[string]string{"prod": "no version in prod", "production": "unknown environment"} { // older schedules can hold any name
+		if err := job(env); err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("%s: %v, want a refusal", env, err)
+		}
+	}
+	d.noStart(t, "nothing is in prod")
+	for _, env := range []string{"dev", ""} {
+		if err := job(env); err != nil {
+			t.Errorf("environment %q: %v", env, err)
+		}
+		d.nextStart(t)
+	}
+	if _, err := e.srv.Store.PromoteAgent(agent, "prod", 1); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := e.srv.Store.GetAgent(agent)
+	if _, err := e.srv.Store.UpdateAgent(agent, rec.ActiveSpec(), 0); err != nil {
+		t.Fatal(err)
+	}
+	version := 0
+	d.during = func(_ context.Context, cmd protocol.StartRunCommand) { version = cmd.Agent.Metadata.Version }
+	if err := job("prod"); err != nil {
+		t.Errorf("once in prod: %v", err)
+	}
+	if d.nextStart(t); version != 1 {
+		t.Errorf("prod schedule ran version %d, want 1", version)
+	}
+
+	for env, want := range map[string]int{"prod": http.StatusCreated, "": http.StatusCreated, "production": http.StatusBadRequest} {
+		resp, out := e.do(http.MethodPost, "/v1/schedules", "", map[string]any{"agentId": agent, "cronExpr": "@daily", "prompt": "hi", "environment": env})
+		if resp.StatusCode != want {
+			t.Errorf("schedule for %q: %d %v, want %d", env, resp.StatusCode, out, want)
+		}
+	}
+}

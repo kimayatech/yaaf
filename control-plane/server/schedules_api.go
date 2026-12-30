@@ -11,6 +11,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/store"
 )
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +80,10 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 		rec, exists := s.Store.GetAgent(req.AgentID)
 		if !exists || agentTenant(rec) != tenant {
 			writeErr(w, http.StatusNotFound, "agent not found")
+			return
+		}
+		if req.Environment != "" && !store.ValidEnvironment(req.Environment) {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown environment %q (expected one of %s)", req.Environment, strings.Join(store.Environments, ", ")))
 			return
 		}
 		if req.WebhookURL != "" {
@@ -217,10 +222,14 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	}
 	agentSpec := rec.ActiveSpec()
 	if job.Environment != "" {
-		if sp, exists := rec.SpecFor(job.Environment); exists {
-			agentSpec = sp
-			ctx = withEnvironment(ctx, job.Environment)
+		if !store.ValidEnvironment(job.Environment) { // from before schedules were checked
+			return fmt.Errorf("unknown environment %q. Delete this schedule and create it again for %s", job.Environment, strings.Join(store.Environments, " or "))
 		}
+		// Never another version instead: in prod that would be a draft.
+		if agentSpec, ok = rec.SpecFor(job.Environment); !ok {
+			return fmt.Errorf("agent %q has no version in %s. Promote one to %s first", job.AgentID, job.Environment, job.Environment)
+		}
+		ctx = withEnvironment(ctx, job.Environment)
 	}
 	// Jobs share a few workers: one that would only wait for a turn must not hold one.
 	if s.life.isDraining() || s.turnsBusy(ctx, agentSpec) {

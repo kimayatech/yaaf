@@ -157,14 +157,14 @@ export const DeployTab: React.FC = () => {
           />
         </section>
 
-        <SchedulesAndJobsSection agentId={agent.id} />
+        <SchedulesAndJobsSection agentId={agent.id} inProd={!!agent.environments?.prod} />
       </div>
       <PromoteDialog state={promote} onClose={() => setPromote(null)} />
     </div>
   );
 };
 
-const SchedulesAndJobsSection: React.FC<{ agentId: string }> = ({ agentId }) => {
+const SchedulesAndJobsSection: React.FC<{ agentId: string; inProd: boolean }> = ({ agentId, inProd }) => {
   const schedules = useSchedules(agentId);
   const jobsQuery = useJobs();
   const createSchedule = useCreateSchedule();
@@ -241,6 +241,11 @@ const SchedulesAndJobsSection: React.FC<{ agentId: string }> = ({ agentId }) => 
                     <Badge tone="neutral" className="font-mono">{sc.cronExpr}</Badge>
                     {sc.environment && <EnvBadge env={sc.environment} />}
                     {!sc.enabled && <Badge>Paused</Badge>}
+                    {sc.environment === "prod" && !inProd && (
+                      <Badge tone="warning" title="Its runs fail until a version of this agent is in prod." data-testid={`schedule-blocked-${sc.id}`}>
+                        Nothing in prod to run
+                      </Badge>
+                    )}
                   </div>
                   <p className="mt-0.5 truncate text-xs text-fg-secondary">{sc.prompt}</p>
                   <p className="mt-0.5 text-[11px] text-fg-muted">
@@ -343,7 +348,11 @@ const SchedulesAndJobsSection: React.FC<{ agentId: string }> = ({ agentId }) => 
               <Field label="Cron expression" htmlFor="sched-cron" hint="e.g. */15 * * * *, @hourly, @daily, @every 5m">
                 <Input id="sched-cron" data-testid="schedule-cron-input" className="font-mono" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
               </Field>
-              <Field label="Environment" htmlFor="sched-env">
+              <Field
+                label="Environment"
+                htmlFor="sched-env"
+                hint={env === "prod" && !inProd ? "This agent isn't in prod yet. Runs fail until a version is promoted." : undefined}
+              >
                 <Select id="sched-env" value={env} onChange={(e) => setEnv(e.target.value)}>
                   <option value="prod">prod</option>
                   <option value="dev">dev</option>
