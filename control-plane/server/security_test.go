@@ -139,7 +139,6 @@ func TestWorkspaceSettingsAreOperatorOnly(t *testing.T) {
 		{http.MethodPut, "/v1/workspaces/default", map[string]any{"name": "pwned"}},
 		{http.MethodDelete, "/v1/workspaces/default", nil},
 		{http.MethodPost, "/v1/vault/rotate", nil},
-		{http.MethodPost, "/v1/oauth/providers", map[string]any{"name": "gh", "authUrl": "https://a", "tokenUrl": "https://t"}},
 	} {
 		resp, _ := e.do(c.method, c.path, "acme-admin", c.body)
 		if resp.StatusCode != http.StatusForbidden {

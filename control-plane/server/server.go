@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -407,6 +408,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/oauth/templates", s.handleOAuthTemplates)
 	s.mux.HandleFunc("/v1/oauth/start", s.handleOAuthStart)
 	s.mux.HandleFunc("/v1/oauth/callback", s.handleOAuthCallback)
+	s.mux.HandleFunc("/v1/oauth/workspaces/{workspace}/callback", s.handleOAuthCallback)
 	s.mux.HandleFunc("/v1/vault/rotate", s.handleVaultRotate)
 	s.mux.HandleFunc("/v1/mcp-servers", s.handleMCPServers)
 	s.mux.HandleFunc("/v1/mcp-servers/", s.handleMCPServerByID)
@@ -1907,28 +1909,51 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, "unknown run route")
 }
 
+// oauthProviderView is an OAuth app as the API lists it.
+type oauthProviderView struct {
+	vault.ProviderConfig
+	// Shared is set on an app of the home workspace that this workspace may use.
+	Shared bool `json:"shared,omitempty"`
+}
+
+// handleOAuthProviders serves GET and POST /v1/oauth/providers, the OAuth apps of the
+// selected workspace.
 func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		if _, ok := s.authorize(w, r, enterprise.RoleViewer); !ok {
+		p, ok := s.authorize(w, r, enterprise.RoleViewer)
+		if !ok {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"providers": s.Vault.ListProviders()})
+		ws := s.ownTenant(p)
+		list, err := s.Vault.ListProvidersFor(ws)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "listing OAuth providers: "+err.Error())
+			return
+		}
+		out := make([]oauthProviderView, 0, len(list))
+		for _, cfg := range list {
+			out = append(out, oauthProviderView{ProviderConfig: cfg, Shared: ws != defaultTenant && cfg.Workspace == ""})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"providers": out, "callbackUrl": s.Vault.CallbackURL(ws)})
 	case http.MethodPost:
-		p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
+		p, ok := s.authorize(w, r, enterprise.RoleAdmin)
 		if !ok {
 			return
 		}
 		var cfg vault.ProviderConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&cfg); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if cfg.Name == "" || cfg.AuthURL == "" || cfg.TokenURL == "" {
-			writeErr(w, http.StatusBadRequest, "name, authUrl, and tokenUrl are required")
+		cfg.Name = strings.TrimSpace(cfg.Name)
+		if err := s.Vault.RegisterProviderFor(s.ownTenant(p), cfg); errors.Is(err, vault.ErrInvalidProvider) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.Vault.RegisterProvider(cfg)
 		s.Governance.RecordAudit(p, "oauth_provider.registered", cfg.Name, nil)
 		writeJSON(w, http.StatusCreated, map[string]any{"status": "registered", "name": cfg.Name})
 	default:
@@ -1938,23 +1963,66 @@ func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
-	redirectURL, err := s.Vault.BuildAuthorizeRedirect(state)
+	redirectURL, confirm, err := s.Vault.BuildAuthorizeRedirect(state)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	if confirm == "" {
+		http.Redirect(w, r, redirectURL, http.StatusFound)
+		return
+	}
+	// Any workspace can choose this address, so don't send people there from this
+	// server's domain without saying where they are going.
+	name := confirm
+	if ws, ok := s.Governance.WorkspaceByID(confirm); ok && ws.Name != "" {
+		name = ws.Name
+	}
+	host := redirectURL
+	if u, err := url.Parse(redirectURL); err == nil {
+		host = u.Host
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><title>Connect your account</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+  <h2>Sign in at %s?</h2>
+  <p><strong>%s</strong> is asking you to connect an account there. Continue only if you know them and recognize the address.</p>
+  <p><a id="oauth-continue" href="%s" style="display: inline-block; padding: 10px 18px; background: #4F46E5; color: white; border-radius: 6px; text-decoration: none;">Continue to %s</a></p>
+</body>
+</html>`, html.EscapeString(host), html.EscapeString(name), html.EscapeString(redirectURL), html.EscapeString(host))
 }
 
+// handleOAuthCallback serves /v1/oauth/callback for shared OAuth apps and
+// /v1/oauth/workspaces/{workspace}/callback for a workspace's own.
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
-	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), state, code)
+	if refused := r.URL.Query().Get("error"); refused != "" && code == "" {
+		// Usually the user said no. The sign-in stays open, so its link works again.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><title>Not connected</title></head>
+<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+  <h2>Your account wasn't connected</h2>
+  <p>The provider answered <code>%s</code>. To try again, close this window and choose Connect in the chat.</p>
+</body>
+</html>`, html.EscapeString(refused))
+		return
+	}
+	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), r.PathValue("workspace"), state, code)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	_, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+	// Unlike %q, json.Marshal escapes <, so a provider's name can't end the script.
+	jsProvider, _ := json.Marshal(provider)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = fmt.Fprintf(w, `<!doctype html>
 <html>
@@ -1964,12 +2032,12 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
   <p>Account linked for <code>%s</code>. You can return to the chat—your agent has resumed automatically.</p>
   <script>
     if (window.opener) {
-      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: %q }, '*');
+      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: %s }, '*');
       setTimeout(() => window.close(), 300);
     }
   </script>
 </body>
-</html>`, html.EscapeString(provider), html.EscapeString(provider), html.EscapeString(endUserID), provider)
+</html>`, html.EscapeString(provider), html.EscapeString(provider), html.EscapeString(endUserID), jsProvider)
 }
 
 func (s *Server) handleUserConnections(w http.ResponseWriter, r *http.Request) {

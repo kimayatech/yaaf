@@ -73,13 +73,18 @@ test("a turn that only calls a tool leaves no empty reply card without run detai
     format: "iife",
     jsx: "automatic",
   });
-  const events = [
-    { type: "run.started", payload: { prompt: "Save it", harness: "demo", model: "demo" } },
+  const run = (types: { type: string; payload: object }[]) =>
+    types.map((e, i) => ({ id: `e${i}`, seq: i + 1, runId: "r", threadId: "t", harness: "demo", model: "demo", timestamp: "2026-01-01T00:00:00Z", ...e }))
+      .map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+  const started = { type: "run.started", payload: { prompt: "Save it", harness: "demo", model: "demo" } };
+  const completed = { type: "run.completed", payload: {} };
+  let stream = run([
+    started,
+    { type: "message.delta", payload: { delta: "\n" } },
     { type: "tool.call.started", payload: { callId: "c1", toolName: "memory__store", args: {} } },
     { type: "tool.call.result", payload: { callId: "c1", toolName: "memory__store", output: "ok" } },
-    { type: "run.completed", payload: {} },
-  ].map((e, i) => ({ id: `e${i}`, seq: i + 1, runId: "r", threadId: "t", harness: "demo", model: "demo", timestamp: "2026-01-01T00:00:00Z", ...e }));
-  const stream = events.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+    completed,
+  ]);
   await page.route("http://yaaf.test/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
@@ -94,4 +99,11 @@ test("a turn that only calls a tool leaves no empty reply card without run detai
   await page.evaluate("show(false)");
   await expect(page.getByTestId("assistant-message")).toHaveCount(0);
   await expect(page.getByTestId("tool-card")).toContainText("done");
+
+  // A turn with nothing to show at all still says that it ended.
+  stream = run([started, completed]);
+  await page.reload();
+  await page.addScriptTag({ content: outputFiles[0].text });
+  await page.evaluate("show(false)");
+  await expect(page.getByTestId("assistant-message")).toHaveText("No reply");
 });

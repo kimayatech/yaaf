@@ -58,7 +58,10 @@ function statusLabel(status: TurnStatus, details: boolean): string {
 
 /** Without details, a finished turn that only called tools has nothing to put in a card. */
 function hasAssistantCard(turn: ChatTurn, details: boolean): boolean {
-  return details || turn.status !== "completed" || Boolean(turn.assistantText || turn.error) || turn.artifacts.length > 0;
+  if (details || turn.status !== "completed") return true;
+  if (turn.assistantText.trim() || turn.error || turn.artifacts.length > 0) return true;
+  // Nothing above the card either: keep it, so the turn doesn't end in silence.
+  return turn.tools.length + turn.approvals.length + turn.authRequests.length + turn.policyNotices.length === 0;
 }
 
 function emptyAssistantPlaceholder(status: TurnStatus): string {
@@ -69,6 +72,8 @@ function emptyAssistantPlaceholder(status: TurnStatus): string {
       return "Paused until you approve or reject the tool call above.";
     case "running":
       return "Working...";
+    case "completed":
+      return "No reply";
     default:
       return "";
   }
@@ -341,7 +346,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                       <div>Error: {turn.error}</div>
                       {turn.errorHint ? <div className="yaaf-turn-error-hint">{turn.errorHint}</div> : null}
                     </div>
-                  ) : turn.assistantText ? (
+                  ) : turn.assistantText.trim() ? (
                     <MarkdownRenderer text={turn.assistantText} />
                   ) : (
                     // Without details the status above already says it's working.

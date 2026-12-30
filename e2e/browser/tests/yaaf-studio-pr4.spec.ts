@@ -84,7 +84,18 @@ test("OAuth starter templates, floating widget embed snippet, vault key rotation
   await page.getByTestId("oauth-template-github").click();
   await expect(page.locator("#oauth-auth-url")).toHaveValue("https://github.com/login/oauth/authorize");
   await expect(page.locator("#oauth-token-url")).toHaveValue("https://github.com/login/oauth/access_token");
-  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("oauth-callback-url")).toContainText("/v1/oauth/callback");
+  await expect(page.locator("#oauth-basic")).not.toBeChecked();
+
+  // Notion takes the client secret in a header. Register it, then remove it.
+  await page.getByTestId("oauth-template-notion").click();
+  await expect(page.locator("#oauth-basic")).toBeChecked();
+  await page.locator("#oauth-cid").fill("notion-client");
+  await page.locator("#oauth-secret").fill("notion-secret");
+  await page.getByRole("button", { name: "Register", exact: true }).click();
+  await expect(page.getByTestId("oauth-providers")).toContainText("client notion-client");
+  await page.getByRole("button", { name: "Delete notion" }).click();
+  await expect(page.getByTestId("oauth-providers")).not.toContainText("client notion-client");
 
   // 2. Developers -> Embed shows the floating widget <script> snippet and /yaaf-widget.js is served.
   await page.goto("/developers?tab=embed");
