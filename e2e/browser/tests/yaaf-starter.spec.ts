@@ -109,8 +109,16 @@ test("the starter's setup leaves alone what it didn't make, and picks up after a
     expect(fs.existsSync(path.join(dir, ".env"))).toBe(false);
     await request.delete(`/v1/mcp-servers/${made.id}`);
 
-    // An agent id left from another yaaf: setup makes a new agent.
-    fs.writeFileSync(path.join(dir, ".env"), "YAAF_AGENT_ID=agt_from_elsewhere\n");
+    // A .env from another yaaf doesn't make this workspace's secret setup's own.
+    await request.post("/v1/secrets", { data: { name: "orders-tools", value: "theirs" } });
+    fs.writeFileSync(path.join(dir, ".env"), "SETUP_YAAF_URL=http://another.example\nORDERS_TOOLS_SECRET=from-elsewhere\n");
+    const kept2 = await setup().catch((err: { stderr: string }) => err);
+    expect((kept2 as { stderr: string }).stderr).toContain("already has a secret named `orders-tools`");
+    await request.delete("/v1/secrets/orders-tools");
+
+    // An agent id left from another yaaf: setup makes a new agent. Settings in .env are read.
+    fs.writeFileSync(path.join(dir, ".env"), `YAAF_AGENT_ID=agt_from_elsewhere\nYAAF_URL=${baseURL}\n`);
+    delete (env as Record<string, string | undefined>).YAAF_URL;
     const { stdout } = await setup();
     expect(stdout).toContain("Start the app with `npm start`");
     agentId = /YAAF_AGENT_ID=(\S+)/.exec(fs.readFileSync(path.join(dir, ".env"), "utf8"))![1];
@@ -128,6 +136,7 @@ test("the starter's setup leaves alone what it didn't make, and picks up after a
     await request.delete(`/v1/mcp-servers/${(await list())[0].id}`);
     await request.delete("/v1/secrets/orders-tools");
     fs.rmSync(path.join(dir, ".env"));
+    env.YAAF_URL = baseURL!;
     agentId = "";
     const halfway = await promisify(execFile)(process.execPath, ["setup.mjs"], { cwd: dir, env: { ...env, YAAF_HARNESS: "no-such-harness-x", YAAF_MODEL: "" } }).catch((err: { stderr: string }) => err);
     expect((halfway as { stderr: string }).stderr).toContain("/v1/agents");
