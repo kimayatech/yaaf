@@ -136,19 +136,35 @@ export const NewAgentPage: React.FC = () => {
     setHarness(h);
     setModel(ws.data.defaultModel || HARNESS_DEFAULT_MODEL[h]);
   }, [ws.data]);
-  // Without a key for the starting harness the first message would fail, so start
-  // on the demo harness, which needs none. A choice made by hand stays.
+  // Without a key for the starting harness the first message would fail. So start on a
+  // harness that has a key, or on the demo harness, which needs none. A choice made by
+  // hand stays.
   const [startedOnDemo, setStartedOnDemo] = useState(false);
+  const autoPicked = useRef(false);
   const startingReady = harnessOpts.loaded ? harnessOpts.ready(harness) : undefined;
   useEffect(() => {
-    // On a cluster of their own the keys are set there, and the notice below says so.
-    if (harnessTouched.current || harnessOpts.remote || harness === "demo" || startingReady !== false) return;
-    if (!harnessOpts.harnesses.includes("demo")) return;
-    setHarness("demo");
-    setModel(harnessOpts.defaultModel("demo") || "demo");
-    setStartedOnDemo(true);
+    if (harnessTouched.current || !harnessOpts.loaded) return;
+    if (harnessOpts.remote) {
+      // On a cluster of their own the keys are set there, and the notice below says so:
+      // go back to the workspace's harness if another was picked for the built-in cluster.
+      if (!autoPicked.current) return;
+      autoPicked.current = false;
+      const h = (ws.data?.defaultHarness as HarnessName) || "claude-agent-sdk";
+      setHarness(h);
+      setModel(ws.data?.defaultModel || HARNESS_DEFAULT_MODEL[h]);
+      setStartedOnDemo(false);
+      return;
+    }
+    if (harness === "demo" || startingReady !== false) return;
+    const withKey = harnessOpts.harnesses.find((h) => !harnessOpts.entry(h)?.keyless && harnessOpts.ready(h));
+    const next = withKey ?? (harnessOpts.harnesses.includes("demo") ? "demo" : undefined);
+    if (!next) return;
+    autoPicked.current = true;
+    setHarness(next as HarnessName);
+    setModel(harnessOpts.defaultModel(next) || next);
+    setStartedOnDemo(next === "demo");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startingReady, harness, harnessOpts.remote]);
+  }, [harnessOpts.loaded, startingReady, harness, harnessOpts.remote]);
   // A server connected in another tab shows up when this one is looked at again.
   useEffect(() => {
     const refresh = () => void mcpCatalog.refetch();

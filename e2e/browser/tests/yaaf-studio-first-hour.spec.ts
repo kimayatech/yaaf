@@ -78,6 +78,50 @@ test("a harness picked by hand is kept when no key is saved", async ({ page }) =
   await expect(page.getByTestId("provider-setup-notice")).toBeVisible();
 });
 
+test("with a key for another provider only, the wizard starts on that provider's harness", async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === "/v1/models",
+    async (route) => {
+      const upstream = await route.fetch();
+      const body = (await upstream.json()) as { harnesses: Array<{ harness: string; ready: boolean; keyless?: boolean }> };
+      for (const h of body.harnesses) {
+        if (!h.keyless) h.ready = h.harness === "openai-agents-sdk";
+      }
+      await route.fulfill({ status: 200, json: body });
+    },
+  );
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator("#new-agent-harness")).toHaveValue("openai-agents-sdk");
+  await expect(page.locator("#new-agent-harness option:checked")).not.toContainText("no API key");
+  await expect(page.getByTestId("new-agent-demo-note")).toHaveCount(0);
+  await expect(page.getByTestId("provider-setup-notice")).toHaveCount(0);
+});
+
+test("the demo start is undone when the agent moves to a cluster with its own keys", async ({ page }) => {
+  await withoutModelKeys(page);
+  const now = new Date().toISOString();
+  const cluster = (id: string, name: string, extra: object) => ({
+    id, name, region: "x", driver: "local-process", mode: "byoc", harnesses: [], status: "online", connectedAt: now, lastSeenAt: now, ...extra,
+  });
+  await page.route((url) => url.pathname === "/v1/fleet/clusters", (route) =>
+    route.fulfill({
+      json: { clusters: [cluster("local", "Embedded Local Agent Plane", { mode: "embedded" }), cluster("east", "East", { providers: ["anthropic"] })] },
+    }),
+  );
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator("#new-agent-harness")).toHaveValue("demo");
+  await expect(page.getByTestId("new-agent-demo-note")).toBeVisible();
+  await page.getByTestId("new-agent-cluster").selectOption("east");
+  await expect(page.locator("#new-agent-harness")).toHaveValue("claude-agent-sdk");
+  await expect(page.getByTestId("new-agent-demo-note")).toHaveCount(0);
+  await expect(page.getByTestId("provider-setup-notice")).toHaveCount(0);
+  // Back on the built-in cluster, which has no key, it is the demo harness again.
+  await page.getByTestId("new-agent-cluster").selectOption("local");
+  await expect(page.locator("#new-agent-harness")).toHaveValue("demo");
+});
+
 test("with a key saved the wizard keeps the workspace's harness", async ({ page }) => {
   // Every provider ready, whatever the shared server has, and checked only once the list is in.
   await page.route(
@@ -226,6 +270,7 @@ test("the checklist goes on to a tool, prod and the embed", async ({ page, reque
       run({ endUserId: "studio-user", environment: "dev" }),
       run({ endUserId: "slack:U123", environment: "prod" }),
       run({ endUserId: "teams:29:abc", environment: "prod" }),
+      run({ endUserId: "scheduler:sch_1", environment: "dev" }),
     ];
     await page.reload();
     await done("reply");

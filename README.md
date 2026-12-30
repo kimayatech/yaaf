@@ -81,9 +81,9 @@ CGO_ENABLED=0 go run -buildvcs=false ./e2e/cmd/e2e-server -addr 127.0.0.1:8080 -
 
 ### First run: model keys and the demo harness
 
-Studio's Home page walks you through setup: connect a model, create an agent, get a first reply, embed it. Add a provider key under **Integrations → Model providers** (stored encrypted in the vault), or set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` on `yaaf-controlplane`. `GET /v1/models` lists each harness with its suggested models and whether it is ready to run.
+Studio's Home page walks you through setup: connect a model, create an agent, get a first reply, give it a tool, promote it to prod, embed it. Add a provider key under **Integrations → Model providers** (stored encrypted in the vault), or set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` on `yaaf-controlplane`. `GET /v1/models` lists each harness with its suggested models and whether it is ready to run.
 
-No key yet? Pick the **Demo** harness (`"harness": "demo"`, `"model": "demo"`). It replies with scripted text and needs no model, so you can try threads, traces and the embedded chat first, then switch harness later without losing the thread.
+No key yet? New agents in Studio start on the **Demo** harness (`"harness": "demo"`, `"model": "demo"`). It replies with scripted text and needs no model, so you can try threads, traces and the embedded chat first, then switch harness later without losing the thread.
 
 New agents start on `dev` only. Which version a turn runs depends on who sends it:
 

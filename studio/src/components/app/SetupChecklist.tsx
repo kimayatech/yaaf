@@ -21,8 +21,8 @@ interface Step {
   action?: React.ReactNode;
 }
 
-/** End users that yaaf names itself: Studio and AI app tests, evals, Slack and Teams. */
-const NOT_AN_APP_USER = /^(studio-user(:|$)|eval:|slack:|teams:)/;
+/** End users that yaaf names itself: Studio and AI app tests, evals, Slack, Teams and schedules. */
+const NOT_AN_APP_USER = /^(studio-user(:|$)|eval:|slack:|teams:|scheduler:)/;
 
 /** The name every install starts with. */
 const STARTING_NAME = "Default workspace";
