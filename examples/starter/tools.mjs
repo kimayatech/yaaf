@@ -32,7 +32,7 @@ const TOOLS = [
   },
 ];
 
-function fromYaaf(req, secret) {
+export function fromYaaf(req, secret) {
   const sent = Buffer.from(req.headers.authorization ?? "");
   const want = Buffer.from(`Bearer ${secret}`);
   return sent.length === want.length && timingSafeEqual(sent, want);

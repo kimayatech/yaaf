@@ -259,8 +259,10 @@ export const NewAgentPage: React.FC = () => {
   // Once it has a valid name every step is optional, so any step (Review included) can be opened.
   const reachable = nameValid ? STEPS.length - 1 : Math.min(Math.max(...visited, step), 1);
   const goTo = (i: number) => {
-    // The form to add a server lives on one step. Opening another step closes it.
-    if (!serverBusy) setAddingServer(false);
+    // The form to add a server lives on one step. A server that is typed in or being added
+    // keeps the wizard there, where the note says why. Otherwise opening another step closes it.
+    if (serverTyped || serverBusy) return;
+    setAddingServer(false);
     setStep(i);
     setVisited((v) => (v.includes(i) ? v : [...v, i]));
   };

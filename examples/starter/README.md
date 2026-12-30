@@ -35,7 +35,7 @@ Then switch to Grace at the top of the page. She has her own orders and her own 
 
 ### Settings
 
-`npm run setup` and `npm start` read these from the environment. Setup writes the agent's id and the tool server's secret to `.env`, which both read.
+`npm run setup` and `npm start` read these from the environment. Setup writes the ids of what it made and the tool server's secret to `.env`, which both read. It updates only those, and stops if the workspace already has a tool server or secret with the same name.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Then switch to Grace at the top of the page. She has her own orders and her own 
 
 ### With yaaf Cloud
 
-yaaf Cloud calls your tool server from the internet, so the app needs a public https address. Deploy it, or open a tunnel to port 3003 while you try it. Then run setup with that address:
+yaaf Cloud calls your tool server from the internet, so the app needs a public https address. Deploy it, or open a tunnel to port 3003 while you try it. The sign-in here is a picker with no password, so anyone who finds that address can use the assistant on your model key. Take it down when you are done. Then run setup with that address:
 
 ```bash
 YAAF_URL=https://app.yaaf.ai YAAF_API_KEY=... TOOLS_URL=https://your-app.example.com/mcp npm run setup

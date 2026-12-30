@@ -13,10 +13,10 @@ import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createYaafServer } from "@yaaf-ai/client/server";
 import { USERS, listOrders } from "./orders.mjs";
-import { handleTools } from "./tools.mjs";
+import { fromYaaf, handleTools } from "./tools.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-// `npm run setup` writes the agent's id and the tool server's secret here.
+// `npm run setup` writes the ids of what it made and the tool server's secret here.
 if (existsSync(join(here, ".env"))) process.loadEnvFile(join(here, ".env"));
 
 const PORT = Number(process.env.PORT ?? 3003);
@@ -51,6 +51,7 @@ function json(res, status, body, headers = {}) {
 
 async function readJson(req) {
   let raw = "";
+  req.setEncoding("utf8"); // so a character split between two chunks stays whole
   for await (const chunk of req) {
     raw += chunk;
     if (raw.length > 1_000_000) throw new Error("too large");
@@ -88,7 +89,15 @@ createServer(async (req, res) => {
     // yaaf calls this one, with the secret. It has no cookie and no Origin.
     if (pathname === "/mcp") {
       if (req.method !== "POST") return res.writeHead(405).end();
-      const { status, body } = handleTools(req, await readJson(req), TOOLS_SECRET);
+      // Refuse other callers before reading what they sent.
+      if (!fromYaaf(req, TOOLS_SECRET)) return json(res, 401, { error: "unauthorized" });
+      let message;
+      try {
+        message = await readJson(req);
+      } catch {
+        return json(res, 400, { error: "bad request" });
+      }
+      const { status, body } = handleTools(req, message, TOOLS_SECRET);
       return json(res, status, body);
     }
 

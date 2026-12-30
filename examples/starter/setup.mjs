@@ -27,8 +27,27 @@ async function api(method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+  if (!res.ok) throw Object.assign(new Error(`${method} ${path}: ${res.status} ${text}`), { status: res.status });
   return text ? JSON.parse(text) : undefined;
+}
+
+function stop(message) {
+  console.error(message);
+  process.exit(1);
+}
+
+// What an earlier run made is in .env, by id. Anything else with the same name is someone
+// else's, and this script leaves it alone.
+const { servers } = await api("GET", "/v1/mcp-servers");
+const mine = servers.find((s) => s.id === process.env.ORDERS_SERVER_ID);
+if (!mine) {
+  if (servers.some((s) => s.name === "orders")) {
+    stop("This workspace already has a tool server named `orders` that this script didn't make. Rename or remove it in Studio under Integrations, then run this again.");
+  }
+  const { secrets } = await api("GET", "/v1/secrets");
+  if (secrets.some((s) => s.name === "orders-tools")) {
+    stop("This workspace already has a secret named `orders-tools` that this script didn't make. Remove it in Studio under Integrations, then run this again.");
+  }
 }
 
 // 1. A secret that only yaaf and this app know. yaaf sends it with every tool call.
@@ -45,9 +64,7 @@ const server = {
   accessMode: "opt-in",
   enabled: true,
 };
-const { servers } = await api("GET", "/v1/mcp-servers");
-const existing = servers.find((s) => s.name === server.name);
-const toolServer = existing ? await api("PUT", `/v1/mcp-servers/${existing.id}`, server) : await api("POST", "/v1/mcp-servers", server);
+const toolServer = mine ? await api("PUT", `/v1/mcp-servers/${mine.id}`, server) : await api("POST", "/v1/mcp-servers", server);
 
 // 3. A harness that has a model key. The demo harness answers with scripted text and calls no tools.
 const { harnesses } = await api("GET", "/v1/models");
@@ -61,12 +78,15 @@ const spec = agentSpec({ harness: ready.harness, model: process.env.YAAF_MODEL ?
 // 4. The agent. A new version goes to dev; prod changes only when you promote it.
 let agentId = process.env.YAAF_AGENT_ID;
 if (agentId) {
-  await api("PUT", `/v1/agents/${agentId}`, spec);
-} else {
-  agentId = (await api("POST", "/v1/agents", spec)).id;
+  // An id from another yaaf, or from one that was reset, is not here: make a new agent.
+  await api("PUT", `/v1/agents/${agentId}`, spec).catch((err) => {
+    if (err.status !== 404) throw err;
+    agentId = undefined;
+  });
 }
+if (!agentId) agentId = (await api("POST", "/v1/agents", spec)).id;
 await api("POST", `/v1/mcp-servers/${toolServer.id}/grant`, { agentId });
 
-writeFileSync(envFile, `YAAF_AGENT_ID=${agentId}\nORDERS_TOOLS_SECRET=${secret}\n`, { mode: 0o600 });
+writeFileSync(envFile, `YAAF_AGENT_ID=${agentId}\nORDERS_SERVER_ID=${toolServer.id}\nORDERS_TOOLS_SECRET=${secret}\n`, { mode: 0o600 });
 console.log(`Agent ${agentId} runs on ${ready.harness} (${spec.runtime.model}) and calls ${TOOLS_URL}.`);
 console.log("Wrote .env. Start the app with `npm start`.");

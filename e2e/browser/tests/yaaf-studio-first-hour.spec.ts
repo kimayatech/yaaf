@@ -475,6 +475,12 @@ test("the add-a-server form does not save by accident", async ({ page }) => {
   // A server that is typed in but not added holds the agent back, and says why.
   await expect(page.getByTestId("new-agent-mcp-pending")).toBeVisible();
   await expect(page.getByTestId("create-agent-quick")).toBeDisabled();
+  // Neither the step list nor Back leaves the step, which would close the form and drop the server.
+  await page.getByTestId("wizard-step-review").click();
+  await expect(page.getByTestId("new-agent-mcp-pending")).toBeVisible();
+  await page.getByTestId("wizard-back").click();
+  await expect(page.getByTestId("new-agent-mcp-url")).toHaveValue("https://api.example.com/mcp");
+  await expect(page.getByTestId("create-agent-quick")).toBeDisabled();
 
   // Enter on Cancel cancels: only the two fields add the server.
   await page.getByTestId("new-agent-add-mcp-form").getByRole("button", { name: "Cancel" }).press("Enter");

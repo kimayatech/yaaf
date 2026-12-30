@@ -33,7 +33,7 @@ A local yaaf without sign-in needs no API key, and it can reach a tool server on
 
 Sign in at [app.yaaf.ai](https://app.yaaf.ai), save a model key under **Integrations → Model providers**, and create an API key under **Developers** with the `admin` role.
 
-yaaf Cloud calls your tool server from the internet, so the app needs a public https address. Deploy it, or open a tunnel to port 3003 while you try it. Set these before the commands below:
+yaaf Cloud calls your tool server from the internet, so the app needs a public https address. Deploy it, or open a tunnel to port 3003 while you try it. The starter's sign-in is a picker with no password, so anyone who finds that address can use the assistant on your model key. Take it down when you are done. Set these before the commands below:
 
 ```bash
 export YAAF_URL=https://app.yaaf.ai
@@ -55,7 +55,7 @@ npm run setup
 npm start
 ```
 
-`npm run setup` stores a secret, adds the tool server and creates the agent, all through yaaf's API. It writes the agent's id and the secret to `.env`. `npm start` runs the shop on http://127.0.0.1:3003.
+`npm run setup` stores a secret, adds the tool server and creates the agent, all through yaaf's API. It writes the ids of what it made and the secret to `.env`, and a later run updates only those. `npm start` runs the shop on http://127.0.0.1:3003.
 
 Open it and ask "What did I order?". Then ask for a refund of the standing desk. The assistant asks first, and the order changes when you press **Refund it**. Switch to Grace at the top of the page: she has her own orders and her own conversation.
 

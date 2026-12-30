@@ -16,6 +16,16 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/**
+ * A copy of the starter, so that the setup script's .env never lands in the repository's
+ * folder. It stays inside the repository, where Node finds the SDK.
+ */
+export function copyStarter(): string {
+  const dir = fs.mkdtempSync(path.join(import.meta.dirname, "../.starter-"));
+  fs.cpSync(starterDir, dir, { recursive: true, filter: (src) => !src.endsWith(".env") });
+  return dir;
+}
+
 export interface Starter {
   url: string;
   agentId: string;
@@ -26,10 +36,7 @@ export interface Starter {
 
 /** Runs the starter as its README says, `npm run setup` then `npm start`, against the test server. */
 export async function startStarter(baseURL: string, request: APIRequestContext, model: Record<string, string>): Promise<Starter> {
-  // A copy, so that the setup script's .env never lands in the repository's folder. It stays
-  // inside the repository, where Node finds the SDK.
-  const dir = fs.mkdtempSync(path.join(import.meta.dirname, "../.starter-"));
-  fs.cpSync(starterDir, dir, { recursive: true, filter: (src) => !src.endsWith(".env") });
+  const dir = copyStarter();
   const port = await freePort();
   const env = { ...process.env, YAAF_URL: baseURL, PORT: String(port), ...model };
   let proc: ChildProcess | undefined;

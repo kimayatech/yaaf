@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { startStarter } from "./starter";
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import { copyStarter, startStarter } from "./starter";
 
 /** Calls the starter's tool server the way yaaf does, or the way someone else might try to. */
 async function callTool(url: string, headers: Record<string, string>, name: string, args: Record<string, unknown>) {
@@ -34,6 +38,9 @@ test("the starter app: the agent reads and changes only the signed-in customer's
     const asGrace = { Authorization: `Bearer ${secret}`, "X-Yaaf-End-User-Id": "grace" };
     expect((await callTool(url, asGrace, "get_order", { id: "A-1001" })).text).toContain("There is no order A-1001");
     expect((await callTool(url, { Authorization: `Bearer ${secret}` }, "list_orders", {})).text).toContain("for no user");
+    // Someone without the secret gets the same answer whatever they send.
+    const junk = await fetch(`${url}/mcp`, { method: "POST", body: "{not json" });
+    expect(junk.status).toBe(401);
     // Another site can't get a session with the customer's cookie.
     const foreign = await fetch(`${url}/api/yaaf-session`, { method: "POST", headers: { Origin: "https://evil.example", Cookie: "user=ada" } });
     expect(foreign.status).toBe(403);
@@ -81,5 +88,39 @@ test("the starter app: the agent reads and changes only the signed-in customer's
     await expect(replies.last()).toContainText("There is no order A-1001");
   } finally {
     await starter.stop();
+  }
+});
+
+test("the starter's setup leaves alone what it didn't make, and gets over an agent id from elsewhere", async ({ request, baseURL }) => {
+  const dir = copyStarter();
+  const env = { ...process.env, YAAF_URL: baseURL!, YAAF_HARNESS: "claude-agent-sdk" };
+  const setup = () => promisify(execFile)(process.execPath, ["setup.mjs"], { cwd: dir, env });
+  const theirs = { name: "orders", url: "https://orders.example.com/mcp", transport: "streamable-http", auth: { type: "none" }, accessMode: "opt-in", enabled: true };
+  const made = (await (await request.post("/v1/mcp-servers", { data: theirs })).json()) as { id: string };
+  let agentId = "";
+  try {
+    // Someone else's server with the same name: setup stops before it changes anything.
+    const refused = await setup().catch((err: { stderr: string }) => err);
+    expect((refused as { stderr: string }).stderr).toContain("already has a tool server named `orders`");
+    const kept = (await (await request.get("/v1/mcp-servers")).json()) as { servers: { id: string; url: string }[] };
+    expect(kept.servers.find((s) => s.id === made.id)?.url).toBe(theirs.url);
+    const secrets = (await (await request.get("/v1/secrets")).json()) as { secrets: { name: string }[] };
+    expect(secrets.secrets.map((s) => s.name)).not.toContain("orders-tools");
+    expect(fs.existsSync(path.join(dir, ".env"))).toBe(false);
+    await request.delete(`/v1/mcp-servers/${made.id}`);
+
+    // An agent id left from another yaaf: setup makes a new agent.
+    fs.writeFileSync(path.join(dir, ".env"), "YAAF_AGENT_ID=agt_from_elsewhere\n");
+    const { stdout } = await setup();
+    expect(stdout).toContain("Start the app with `npm start`");
+    agentId = /YAAF_AGENT_ID=(\S+)/.exec(fs.readFileSync(path.join(dir, ".env"), "utf8"))![1];
+    expect(agentId).not.toBe("agt_from_elsewhere");
+    expect((await request.get(`/v1/agents/${agentId}`)).ok()).toBe(true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (agentId) await request.delete(`/v1/agents/${agentId}`);
+    const { servers } = (await (await request.get("/v1/mcp-servers")).json()) as { servers: { id: string; name: string }[] };
+    for (const s of servers.filter((x) => x.name === "orders")) await request.delete(`/v1/mcp-servers/${s.id}`);
+    await request.delete("/v1/secrets/orders-tools");
   }
 });
