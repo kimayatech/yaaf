@@ -38,15 +38,15 @@ func TestSandboxEnvironmentValidate(t *testing.T) {
 		t.Fatalf("%v %+v", err, good)
 	}
 	for want, change := range map[string]func(e *SandboxEnvironment){
-		"name is required":  func(e *SandboxEnvironment) { e.Name = " " },
-		"image":             func(e *SandboxEnvironment) { e.Image = "--privileged" },
-		"cpu":               func(e *SandboxEnvironment) { e.Resources.CPU = -1 },
-		"memoryMb":          func(e *SandboxEnvironment) { e.Resources.MemoryMB = 10 },
-		"access":            func(e *SandboxEnvironment) { e.Network.Access = "all" },
-		"allowedHosts":      func(e *SandboxEnvironment) { e.Network.AllowedHosts = []string{"https://example.com/x"} },
-		"allowedHosts: \"*": func(e *SandboxEnvironment) { e.Network.AllowedHosts = []string{"*"} },
-		"npm":               func(e *SandboxEnvironment) { e.Packages.NPM = []string{"--registry=http://evil"} },
-		"pip":               func(e *SandboxEnvironment) { e.Packages.Pip = []string{"-r /etc/passwd"} },
+		"name is required":   func(e *SandboxEnvironment) { e.Name = " " },
+		"image":              func(e *SandboxEnvironment) { e.Image = "--privileged" },
+		"cpu":                func(e *SandboxEnvironment) { e.Resources.CPU = -1 },
+		"memoryMb":           func(e *SandboxEnvironment) { e.Resources.MemoryMB = 10 },
+		"access":             func(e *SandboxEnvironment) { e.Network.Access = "all" },
+		"is not a host name": func(e *SandboxEnvironment) { e.Network.AllowedHosts = []string{"https://example.com/x"} },
+		"allowedHosts: \"*":  func(e *SandboxEnvironment) { e.Network.AllowedHosts = []string{"*"} },
+		"npm":                func(e *SandboxEnvironment) { e.Packages.NPM = []string{"--registry=http://evil"} },
+		"pip":                func(e *SandboxEnvironment) { e.Packages.Pip = []string{"-r /etc/passwd"} },
 	} {
 		e := good
 		change(&e)

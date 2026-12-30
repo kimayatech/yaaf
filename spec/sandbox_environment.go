@@ -90,7 +90,7 @@ var hostName = regexp.MustCompile(`^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])
 // for 80 and 443.
 func splitHostPattern(pattern string) (host string, port int, err error) {
 	host = strings.ToLower(strings.TrimSpace(pattern))
-	if h, p, serr := net.SplitHostPort(host); serr == nil {
+	if h, p, serr := net.SplitHostPort(host); serr == nil && !strings.Contains(host, "/") {
 		host = h
 		if port, err = strconv.Atoi(p); err != nil || port < 1 || port > 65535 {
 			return "", 0, fmt.Errorf("%q has no valid port", pattern)
