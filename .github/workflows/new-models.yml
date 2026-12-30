@@ -81,8 +81,9 @@ jobs:
           gh auth setup-git
           title="Update the $NAME to $TO"
           export title
-          number=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
-          if [ -z "$number" ] && [ "$(gh pr list --head "$BRANCH" --base main --state closed --limit 100 --json title,mergedAt --jq 'any(.[]; .title == env.title and .mergedAt == null)')" = true ]; then
+          # A fork can have a branch with this name too, and --head doesn't tell them apart.
+          number=$(gh pr list --head "$BRANCH" --base main --state open --limit 100 --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not))[0].number // empty')
+          if [ -z "$number" ] && [ "$(gh pr list --head "$BRANCH" --base main --state closed --limit 100 --json title,mergedAt,isCrossRepository --jq 'any(.[]; (.isCrossRepository | not) and .title == env.title and .mergedAt == null)')" = true ]; then
             echo "Someone closed the pull request for $PACKAGE $TO, so it stays closed."
             exit 0
           fi
@@ -125,7 +126,8 @@ jobs:
             gh pr create --head "$BRANCH" --base main --title "$title" --body-file "$RUNNER_TEMP/body.md"
           fi
           for workflow in ci.yml live-tests.yml; do
-            runs=$(gh run list --workflow "$workflow" --commit "$sha" --json databaseId --jq length)
+            # The pull request has a CI run of its own, which GitHub holds for approval.
+            runs=$(gh run list --workflow "$workflow" --event workflow_dispatch --commit "$sha" --json databaseId --jq length)
             [ "$runs" != 0 ] || gh workflow run "$workflow" --ref "$BRANCH"
           done
 
