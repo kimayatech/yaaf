@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,7 +27,7 @@ func TestWorkspaceAdminsManageTheirOAuthApps(t *testing.T) {
 	if s := toJSON(got); !strings.Contains(s, "alices-app") || strings.Contains(s, "alices-secret") {
 		t.Errorf("alice's apps: %s", s)
 	}
-	if cb, _ := got["callbackUrl"].(string); !strings.HasSuffix(cb, "/v1/oauth/callback/"+alice.home) {
+	if cb, _ := got["callbackUrl"].(string); !strings.HasSuffix(cb, "/v1/oauth/workspaces/"+alice.home+"/callback") {
 		t.Errorf("callback URL: %q", cb)
 	}
 
@@ -101,8 +102,8 @@ func TestOAuthAppsOnSeveralInstances(t *testing.T) {
 	user := mcpproxy.ScopedEndUser("ws_a", "u")
 	var rotated func()
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if rotated != nil {
-			rotated()
+		if f := rotated; f != nil {
+			go func() { time.Sleep(300 * time.Millisecond); f() }() // saved a moment later
 		}
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprint(w, `{"error":"invalid_grant"}`)
@@ -132,5 +133,50 @@ func TestOAuthAppsOnSeveralInstances(t *testing.T) {
 	}
 	if n := len(b.ListConnections(user)); n != 0 {
 		t.Errorf("the other instance still lists %d connections", n)
+	}
+
+	// An app that can't be read isn't one that was removed: the connection stays.
+	put(a, "good", time.Hour)
+	if _, err := db.Exec("ALTER TABLE workspace_secrets RENAME TO hidden"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := freshVault(db).GetAccessToken(t.Context(), user, "crm"); err == nil {
+		t.Error("an unreadable app wasn't reported")
+	}
+	if _, err := db.Exec("ALTER TABLE hidden RENAME TO workspace_secrets"); err != nil {
+		t.Fatal(err)
+	}
+	if tok, ok, err := a.GetAccessToken(t.Context(), user, "crm"); tok != "good" || !ok || err != nil {
+		t.Errorf("after the app couldn't be read: %q %v %v", tok, ok, err)
+	}
+}
+
+// freshVault is a vault on db that has read nothing yet.
+func freshVault(db *sql.DB) *vault.Vault {
+	v := vault.New("test-secret", "https://yaaf.test")
+	_ = v.AttachPostgres(db) // fails on the hidden table, after attaching
+	return v
+}
+
+func TestOAuthStartNamesAnUnknownDestination(t *testing.T) {
+	e := signupEnv(t, enterprise.SSOConfig{})
+	alice := e.signIn("alice@a.test")
+	alice.must(200, "PUT", "/v1/workspaces/"+alice.home, map[string]any{"name": "Alice <b>& co"}, "")
+	alice.must(201, "POST", "/v1/oauth/providers", map[string]any{"name": "crm", "clientId": "c", "authUrl": "https://crm.example.com/login", "tokenUrl": "https://crm.example.com/t"}, "")
+	connect, _, err := e.srv.Vault.BeginConnectAuth(t.Context(), "run", mcpproxy.ScopedEndUser(alice.home, "u"), "crm", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(connect)
+	resp, err := http.Get(e.ts.URL + u.RequestURI())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	page, _ := io.ReadAll(resp.Body)
+	for _, want := range []string{"Alice &lt;b&gt;&amp; co", "Sign in at crm.example.com?", `href="https://crm.example.com/login?`} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("no %q in %s", want, page)
+		}
 	}
 }

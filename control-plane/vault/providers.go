@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -75,13 +74,27 @@ func (v *Vault) SetAllowPrivateEndpoints(allow bool) {
 }
 
 // CallbackURL is the redirect URI of a workspace's own OAuth apps. Each workspace has
-// its own, so a provider only sends the codes of an app to that app's workspace.
+// its own, so a provider only sends the codes of an app to that app's workspace. None may
+// be below another: GitHub accepts any path under the registered one.
 func (v *Vault) CallbackURL(workspace string) string {
-	u := v.PublicBaseURL() + "/v1/oauth/callback"
 	if ws := providerWorkspace(workspace); ws != "" {
-		u += "/" + url.PathEscape(ws)
+		return v.PublicBaseURL() + "/v1/oauth/workspaces/" + url.PathEscape(ws) + "/callback"
 	}
-	return u
+	return v.PublicBaseURL() + "/v1/oauth/callback"
+}
+
+// knownAuthURL reports whether raw is the sign-in page of a provider in the templates.
+func knownAuthURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	for _, t := range StarterOAuthTemplates() {
+		if k, err := url.Parse(t.AuthURL); err == nil && u.Scheme == k.Scheme && u.Host == k.Host && u.Path == k.Path {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisterProvider saves an OAuth app that every workspace may use.
@@ -178,7 +191,7 @@ func (v *Vault) ListProvidersFor(workspace string) ([]ProviderConfig, error) {
 			seen[name] = true
 			cfg, ok, err := v.storedProvider(context.Background(), owner, name)
 			if err != nil {
-				log.Printf("vault: %v", err)
+				return nil, err
 			}
 			if !ok {
 				continue
@@ -208,7 +221,9 @@ func (v *Vault) provider(ctx context.Context, scopedUser, name string) (Provider
 
 func (v *Vault) storedProvider(ctx context.Context, workspace, name string) (ProviderConfig, bool, error) {
 	var cfg ProviderConfig
-	raw, ok, err := v.GetWorkspaceSecret(ctx, providerPrefix(workspace)+name)
+	// Strict: an app that can't be read must not look like one that was removed, which ends
+	// its connections.
+	raw, ok, err := v.GetWorkspaceSecretStrict(ctx, providerPrefix(workspace)+name)
 	if err == nil && ok {
 		err = json.Unmarshal([]byte(raw), &cfg)
 	}

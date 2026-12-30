@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -24,17 +25,18 @@ type tokenServer struct {
 	*httptest.Server
 	form      url.Values
 	basicUser string
-	reply     string // instead of a token, with status 400
+	reply     string // instead of a token
+	status    int    // of reply
 }
 
 func newTokenServer(t *testing.T) *tokenServer {
-	ts := &tokenServer{}
+	ts := &tokenServer{status: http.StatusBadRequest}
 	ts.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		ts.form = r.PostForm
 		ts.basicUser, _, _ = r.BasicAuth()
 		if ts.reply != "" {
-			http.Error(w, ts.reply, http.StatusBadRequest)
+			http.Error(w, ts.reply, ts.status)
 			return
 		}
 		client := r.PostForm.Get("client_id") + ts.basicUser
@@ -64,7 +66,7 @@ func begin(t *testing.T, v *Vault, user string) (string, url.Values) {
 	}
 	u, _ := url.Parse(connect)
 	state := u.Query().Get("state")
-	to, err := v.BuildAuthorizeRedirect(state)
+	to, _, err := v.BuildAuthorizeRedirect(state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +103,7 @@ func TestWorkspacesUseTheirOwnOAuthApps(t *testing.T) {
 	register(t, v, "default", ts.app("shared"))
 
 	for _, c := range []struct{ ws, user, client, callback string }{
-		{"ws_a", aliceInA, "app-a", "https://yaaf.test/v1/oauth/callback/ws_a"},
+		{"ws_a", aliceInA, "app-a", "https://yaaf.test/v1/oauth/workspaces/ws_a/callback"},
 		{"", aliceInB, "shared", "https://yaaf.test/v1/oauth/callback"},
 		{"", "alice", "shared", "https://yaaf.test/v1/oauth/callback"},
 	} {
@@ -199,12 +201,20 @@ func TestEndedGrantAsksToConnectAgain(t *testing.T) {
 	if len(v.ListConnections("alice")) != 1 {
 		t.Error("a failed refresh ended the connection")
 	}
-	ts.reply = `{"error":"invalid_grant"}`
-	if tok, ok, err := v.GetAccessToken(context.Background(), "alice", "github"); tok != "" || ok || err != nil {
-		t.Errorf("revoked grant: %q %v %v, want not connected", tok, ok, err)
-	}
-	if len(v.ListConnections("alice")) != 0 {
-		t.Error("the revoked connection is still there")
+	for _, c := range []struct {
+		status int
+		reply  string
+	}{{400, "invalid_grant"}, {200, "bad_refresh_token"}, {200, "invalid_refresh_token"}} {
+		if err := v.StoreToken("alice", "github", expired); err != nil {
+			t.Fatal(err)
+		}
+		ts.status, ts.reply = c.status, `{"ok":false,"error":"`+c.reply+`"}`
+		if tok, ok, err := v.GetAccessToken(context.Background(), "alice", "github"); tok != "" || ok || err != nil {
+			t.Errorf("%s: %q %v %v, want not connected", c.reply, tok, ok, err)
+		}
+		if len(v.ListConnections("alice")) != 0 {
+			t.Errorf("%s: the connection is still there", c.reply)
+		}
 	}
 }
 
@@ -273,5 +283,96 @@ func TestOAuthAppsSurviveARestart(t *testing.T) {
 	}
 	if list, _ := open().ListProvidersFor("ws_a"); len(list) != 1 || list[0].Name != "shared" {
 		t.Errorf("after deleting ws_a: %+v", list)
+	}
+}
+
+// Calls that find the same expired token refresh it once, even though the provider accepts
+// each refresh token only once.
+func TestParallelCallsRefreshOnce(t *testing.T) {
+	var mu sync.Mutex
+	current, refreshes := "r0", 0
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		defer mu.Unlock()
+		if r.PostForm.Get("refresh_token") != current {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		refreshes++
+		current = fmt.Sprintf("r%d", refreshes)
+		fmt.Fprintf(w, `{"access_token":"new","refresh_token":%q,"expires_in":3600}`, current)
+	}))
+	defer idp.Close()
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL})
+	for round := 1; round <= 50; round++ {
+		if err := v.StoreToken("alice", "github", TokenRecord{AccessToken: "old", RefreshToken: current, ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if tok, ok, err := v.GetAccessToken(context.Background(), "alice", "github"); tok != "new" || !ok || err != nil {
+					t.Errorf("round %d: %q %v %v", round, tok, ok, err)
+				}
+			}()
+		}
+		wg.Wait()
+		if refreshes != round {
+			t.Fatalf("round %d: %d refreshes", round, refreshes)
+		}
+	}
+	// Someone who asks to connect although the user just did isn't left waiting.
+	_, done, err := v.BeginConnectAuth(context.Background(), "run", "alice", "github", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("still waiting for a connection that exists")
+	}
+}
+
+func TestOldTokensAreTiedToTheAppOnRefresh(t *testing.T) {
+	ts := newTokenServer(t)
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ts.app("shared"))
+	if err := v.StoreToken("alice", "github", TokenRecord{AccessToken: "old", RefreshToken: "r", ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := token(t, v, "alice"); got != "token-of-shared" {
+		t.Fatalf("refresh: %q", got)
+	}
+	ts.form = nil
+	moved := ts.app("shared")
+	moved.TokenURL += "/elsewhere"
+	register(t, v, "", moved)
+	if got := token(t, v, "alice"); got != "" || ts.form != nil {
+		t.Errorf("after the token URL changed: %q, sent %v", got, ts.form)
+	}
+}
+
+// Workspaces choose where people are sent, so only providers yaaf knows need no question.
+func TestUnknownSignInPagesAreConfirmed(t *testing.T) {
+	v := New("k", "https://yaaf.test")
+	for _, c := range []struct{ ws, user, auth, confirm string }{
+		{"ws_a", aliceInA, "https://phish.example.com/login", "ws_a"},
+		{"ws_a", aliceInA, "https://github.com/login/oauth/authorize?prompt=select_account", ""},
+		{"ws_a", aliceInA, "https://github.com/some/page", "ws_a"},
+		{"", "alice", "https://idp.internal/login", ""},
+	} {
+		register(t, v, c.ws, ProviderConfig{Name: "github", AuthURL: c.auth, TokenURL: "https://t.example.com"})
+		connect, _, err := v.BeginConnectAuth(context.Background(), "run", c.user, "github", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(connect)
+		if to, confirm, err := v.BuildAuthorizeRedirect(u.Query().Get("state")); err != nil || confirm != c.confirm || !strings.HasPrefix(to, c.auth) {
+			t.Errorf("%s: %s, confirm %q, %v", c.auth, to, confirm, err)
+		}
 	}
 }

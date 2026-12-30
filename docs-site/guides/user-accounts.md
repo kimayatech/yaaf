@@ -23,13 +23,13 @@ A workspace admin sets this up once for each provider, on yaaf Cloud or on a ser
 
 Templates for GitHub, Google, Slack, Linear, Notion, Jira and Microsoft 365 fill in the URLs and some starting scopes. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
 
-The app belongs to your workspace. Other workspaces can't see or use it, and your users see your app's name when they sign in with the provider. If you replace the app with another one, users connect again the next time an agent needs their account.
+The app belongs to your workspace. Other workspaces can't see or use it, and your users see your app's name when they sign in with the provider. If the provider isn't one of the templates, yaaf first shows them your workspace's name and the address they're going to. If you replace the app with another one, users connect again the next time an agent needs their account.
 
 ### On a server you host
 
 The control plane has to know its public address to build the redirect URL. Set `YAAF_PUBLIC_URL`, for example `https://agents.example.com`.
 
-Apps registered in the home workspace are shared: every workspace can use them, and one with an app of the same name uses its own instead. Shared apps have the redirect URL `https://<your yaaf address>/v1/oauth/callback`. Other workspaces' redirect URLs end in the workspace's ID, and their apps need public `https` addresses.
+Apps registered in the home workspace are shared: every workspace can use them, and one with an app of the same name uses its own instead. Shared apps have the redirect URL `https://<your yaaf address>/v1/oauth/callback`. Apps of other workspaces have `https://<your yaaf address>/v1/oauth/workspaces/<workspace id>/callback`, and their URLs must be public `https` addresses.
 
 ## Use it in an agent
 

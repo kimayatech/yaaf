@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -407,7 +408,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/oauth/templates", s.handleOAuthTemplates)
 	s.mux.HandleFunc("/v1/oauth/start", s.handleOAuthStart)
 	s.mux.HandleFunc("/v1/oauth/callback", s.handleOAuthCallback)
-	s.mux.HandleFunc("/v1/oauth/callback/{workspace}", s.handleOAuthCallback)
+	s.mux.HandleFunc("/v1/oauth/workspaces/{workspace}/callback", s.handleOAuthCallback)
 	s.mux.HandleFunc("/v1/vault/rotate", s.handleVaultRotate)
 	s.mux.HandleFunc("/v1/mcp-servers", s.handleMCPServers)
 	s.mux.HandleFunc("/v1/mcp-servers/", s.handleMCPServerByID)
@@ -1962,16 +1963,41 @@ func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
-	redirectURL, err := s.Vault.BuildAuthorizeRedirect(state)
+	redirectURL, confirm, err := s.Vault.BuildAuthorizeRedirect(state)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	if confirm == "" {
+		http.Redirect(w, r, redirectURL, http.StatusFound)
+		return
+	}
+	// Any workspace can choose this address, so don't send people there from this
+	// server's domain without saying where they are going.
+	name := confirm
+	if ws, ok := s.Governance.WorkspaceByID(confirm); ok && ws.Name != "" {
+		name = ws.Name
+	}
+	host := redirectURL
+	if u, err := url.Parse(redirectURL); err == nil {
+		host = u.Host
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><title>Connect your account</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+  <h2>Sign in at %s?</h2>
+  <p><strong>%s</strong> is asking you to connect an account there. Continue only if you know them and recognize the address.</p>
+  <p><a id="oauth-continue" href="%s" style="display: inline-block; padding: 10px 18px; background: #4F46E5; color: white; border-radius: 6px; text-decoration: none;">Continue to %s</a></p>
+</body>
+</html>`, html.EscapeString(host), html.EscapeString(name), html.EscapeString(redirectURL), html.EscapeString(host))
 }
 
 // handleOAuthCallback serves /v1/oauth/callback for shared OAuth apps and
-// /v1/oauth/callback/{workspace} for a workspace's own.
+// /v1/oauth/workspaces/{workspace}/callback for a workspace's own.
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")

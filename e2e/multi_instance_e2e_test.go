@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -377,12 +378,20 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	frank := call("/v1/threads", map[string]any{"agentId": theirs, "endUserId": "frank"}, http.StatusCreated)["id"].(string)
 	frankEvents := b.openSSE(ctx, frank, 0)
 	run = send(a, frank, "check github")
-	signIn, err := http.Get(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
+	page, err := http.Get(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
+	asked, _ := io.ReadAll(page.Body)
+	page.Body.Close()
+	_, link, _ := strings.Cut(string(asked), `id="oauth-continue" href="`)
+	link, _, _ = strings.Cut(link, `"`)
+	signIn, err := http.Get(html.UnescapeString(link))
+	if err != nil {
+		t.Fatalf("%v, from the page %s", err, asked)
+	}
 	signIn.Body.Close()
-	if signIn.StatusCode != http.StatusOK || signIn.Request.URL.Path != "/v1/oauth/callback/acme" {
+	if signIn.StatusCode != http.StatusOK || signIn.Request.URL.Path != "/v1/oauth/workspaces/acme/callback" {
 		t.Fatalf("connecting through acme's app ended at %s: %d", signIn.Request.URL.Path, signIn.StatusCode)
 	}
 	if got := finalTextOf(waitForRunCompletion(t, frankEvents, run, nil)); !strings.Contains(got, "yaaf-dev/yaaf") {
