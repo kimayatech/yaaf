@@ -71,6 +71,7 @@ type longRun struct {
 
 	saving sync.Mutex // held while the record is written or removed
 	over   bool       // it was removed
+	behind bool       // it lacks the last change, because writing failed
 
 	mu      sync.Mutex
 	rec     longRunRecord
@@ -79,7 +80,8 @@ type longRun struct {
 	account string                                                  // whose user it is for
 	send    func(ctx context.Context, m protocol.UserMessage) error // nil until the run started
 	said    []protocol.UserMessage                                  // those the agent plane has
-	size    int                                                     // of said, as JSON
+	size    int                                                     // of the messages, as JSON
+	sent    map[string]bool                                         // messages that count in size already
 	taken   map[string]bool                                         // messages the agent plane has
 	waits   map[string][]chan struct{}                              // by message id
 }
@@ -89,7 +91,7 @@ type longThread struct {
 }
 
 func newLongRun(rec longRunRecord) *longRun {
-	lr := &longRun{rec: rec, started: make(chan struct{}), taken: map[string]bool{}, waits: map[string][]chan struct{}{}}
+	lr := &longRun{rec: rec, started: make(chan struct{}), taken: map[string]bool{}, sent: map[string]bool{}, waits: map[string][]chan struct{}{}}
 	lr.begin = sync.OnceFunc(func() { close(lr.started) })
 	return lr
 }
@@ -110,7 +112,19 @@ func (s *Server) saveLongRun(lr *longRun) error {
 	if lr.over {
 		return nil
 	}
-	return p.SaveState(stateLongRun, lr.rec.RunID, b)
+	err = p.SaveState(stateLongRun, lr.rec.RunID, b)
+	lr.behind = err != nil
+	return err
+}
+
+// saveBehind writes the record again if that failed.
+func (s *Server) saveBehind(lr *longRun) {
+	lr.saving.Lock()
+	behind := lr.behind
+	lr.saving.Unlock()
+	if behind && s.ownsRun(lr.rec.RunID) {
+		_ = s.saveLongRun(lr)
+	}
 }
 
 // forgetLongRun removes what was kept of a run that ended.
@@ -372,6 +386,7 @@ func (s *Server) watchBudget(ctx context.Context, lr *longRun, tenant, account s
 			return
 		case <-t.C:
 		}
+		s.saveBehind(lr)
 		var all, ofAccount float64
 		s.longRuns.Range(func(_, v any) bool {
 			other := v.(*longRun)
@@ -466,8 +481,8 @@ func (s *Server) pendingRuns(clusterID string) ([]fleet.PendingRun, error) {
 
 /* ---- Messages to a run in progress ---- */
 
-func messageSize(text string) int {
-	b, _ := json.Marshal(text)
+func messageSize(id, text string) int {
+	b, _ := json.Marshal(protocol.UserMessage{ID: id, Text: text})
 	return len(b)
 }
 
@@ -480,7 +495,9 @@ func (lr *longRun) heard(id, text string) bool {
 	}
 	lr.taken[id] = true
 	lr.said = append(lr.said, protocol.UserMessage{ID: id, Text: text})
-	lr.size += messageSize(text)
+	if !lr.sent[id] {
+		lr.size += messageSize(id, text)
+	}
 	for _, c := range lr.waits[id] {
 		close(c)
 	}
@@ -519,9 +536,16 @@ func (s *Server) deliverMessage(ctx context.Context, m runMessage) runMessageAns
 		defer lr.mu.Unlock()
 		return runMessageAnswer{Taken: lr.taken[m.Message.ID]}
 	}
-	if lr.size+messageSize(m.Message.Text) > maxRunMessages {
-		defer lr.mu.Unlock()
-		return runMessageAnswer{Full: true}
+	if !lr.sent[m.Message.ID] {
+		size := messageSize(m.Message.ID, m.Message.Text)
+		if lr.size+size > maxRunMessages {
+			defer lr.mu.Unlock()
+			return runMessageAnswer{Full: true}
+		}
+		// Now, because others may be on their way too. It stays counted if no answer
+		// comes: it may have arrived.
+		lr.sent[m.Message.ID] = true
+		lr.size += size
 	}
 	has := make(chan struct{})
 	lr.waits[m.Message.ID] = append(lr.waits[m.Message.ID], has)

@@ -1594,7 +1594,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		case <-ctx.Done():
 		}
 	}
-	unlock, err := s.lockThread(ctx, threadID, runID, resumed)
+	// It may have had the thread on an earlier instance, which didn't get to note the rest.
+	goesOn := resumed || (lr != nil && lr.rec.Takeovers > 0 && s.hasThread(threadID, runID))
+	unlock, err := s.lockThread(ctx, threadID, runID, goesOn)
 	if err != nil {
 		endEarly()
 		return
@@ -1604,11 +1606,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	if lr != nil {
 		s.takeThread(threadID, runID)
 		lr.begin()
-		if resumed {
+		if goesOn {
 			if before, err = s.earlierEvents(ctx, threadID, runID); err != nil {
 				endEarly()
 				return
 			}
+			resumed = resumed || len(before) > 0
 		}
 	}
 
@@ -1659,7 +1662,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 
 	if lr != nil {
-		if resumed {
+		if lr.rec.Begun {
 			handoff, historyErr = lr.rec.Handoff, nil
 		} else if historyErr == nil {
 			lr.mu.Lock()
@@ -1914,7 +1917,8 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 
 	duration, idle := stopClock()
 	if len(before) > 0 {
-		duration += before[len(before)-1].Timestamp.Sub(before[0].Timestamp) // on earlier instances
+		took, waited := timesOf(before) // on earlier instances
+		duration, idle = duration+took, idle+waited
 	}
 
 	stateMu.Lock()

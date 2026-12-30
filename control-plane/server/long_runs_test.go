@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -495,5 +496,82 @@ func TestMessagesToARunAreBounded(t *testing.T) {
 	}
 	if code, out := e.say(run.ID, "m3", "short"); code != http.StatusAccepted {
 		t.Fatalf("%d %v", code, out)
+	}
+}
+
+// Messages that are on their way at the same time count too.
+func TestParallelMessagesToARunAreBounded(t *testing.T) {
+	e, d, sp := longEnv(t)
+	run := e.launch(sp)
+	d.nextStart(t)
+	lr := e.srv.longRunOf(run.ID)
+	lr.mu.Lock()
+	send := lr.send
+	lr.send = func(ctx context.Context, m protocol.UserMessage) error {
+		time.Sleep(100 * time.Millisecond)
+		return send(ctx, m)
+	}
+	lr.mu.Unlock()
+	text := strings.Repeat("<", maxRunMessage)
+	var accepted atomic.Int32
+	var all sync.WaitGroup
+	for i := range 6 {
+		all.Go(func() {
+			if e.srv.deliverMessage(t.Context(), runMessage{RunID: run.ID, Message: protocol.UserMessage{ID: string(rune('a' + i)), Text: text}}).Taken {
+				accepted.Add(1)
+			}
+		})
+	}
+	all.Wait()
+	if accepted.Load() != 1 {
+		t.Errorf("%d were taken", accepted.Load())
+	}
+}
+
+// The first instance died, or could not write, between taking the thread and noting that
+// the run had begun. The thread's next message already waits on the second one.
+func TestATakenOverRunDoesNotQueueBehindItsThread(t *testing.T) {
+	defer func(d time.Duration) { threadCheck = d }(threadCheck)
+	threadCheck = 10 * time.Millisecond
+	e, d, sp := longEnv(t)
+	p := e.srv.Governance.Persistence()
+	run := e.launch(sp)
+	d.nextStart(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	e.srv.Drain(ctx)
+	raw, _, _ := p.GetState(stateLongRun, run.ID)
+	var rec longRunRecord
+	if err := json.Unmarshal(raw, &rec); err != nil || !rec.Begun {
+		t.Fatalf("%v %s", err, raw)
+	}
+	rec.Begun = false
+	raw, _ = json.Marshal(rec)
+	_ = p.SaveState(stateLongRun, run.ID, raw)
+
+	next, nd := e.restarted(t, p)
+	later := next.srv.launchRun(run.ThreadID, sp, "", "next", "")
+	nd.noStart(t, "the thread is taken")
+	next.srv.failLostRuns(p, func(string) bool { return false })
+	nd.nextStart(t)
+	close(nd.finish)
+	next.waitStatus(run.ID, "completed")
+	next.waitStatus(later.ID, "completed")
+	if n := next.countEvents(run.ThreadID, protocol.EventRunStarted); n != 2 {
+		t.Errorf("%d starts of two runs", n)
+	}
+}
+
+func TestTimesOfARun(t *testing.T) {
+	start := time.Now()
+	at := func(m int, typ, call string) protocol.CanonicalEvent {
+		return protocol.CanonicalEvent{Type: typ, Timestamp: start.Add(time.Duration(m) * time.Minute), Payload: map[string]any{"callId": call}}
+	}
+	total, idle := timesOf([]protocol.CanonicalEvent{
+		at(0, protocol.EventRunStarted, ""), at(1, protocol.EventApprovalRequired, "a"), at(2, protocol.EventActionRequired, "b"),
+		at(5, protocol.EventApprovalResolved, "a"), at(6, protocol.EventActionResolved, "b"), at(8, protocol.EventApprovalRequired, "c"), at(9, protocol.EventMessageDelta, ""),
+	})
+	if total != 9*time.Minute || idle != 6*time.Minute {
+		t.Errorf("%s, idle %s", total, idle)
 	}
 }
