@@ -28,42 +28,97 @@ export interface CreateSessionOptions {
   environment?: "prod" | "dev";
 }
 
+export interface CreateRunOptions {
+  /** What the agent should do. */
+  prompt: string;
+  /** Continue this thread. Left out, the run starts a new one. */
+  threadId?: string;
+  /** Your own id for the user the run is for. Their memory and connected accounts apply. */
+  endUserId?: string;
+  /** Your own id for the customer that user belongs to. */
+  accountId?: string;
+  /** Which deployment of the agent to run. Left out, the newest version runs. */
+  environment?: "prod" | "dev";
+}
+
+/** A run as the API returns it. */
+export interface YaafRun {
+  id: string;
+  threadId: string;
+  agentId: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  finalText?: string;
+  error?: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  durationMs: number;
+  createdAt: string;
+  updatedAt: string;
+  [field: string]: unknown;
+}
+
 export interface YaafServer {
   /** Makes a session for one end user, to send to their browser. It lasts an hour. */
   createSession(options: CreateSessionOptions): Promise<YaafSession & { token: string; expiresAt: string }>;
+  /** Starts a run nobody is watching and returns at once. Read the result with getRun or a webhook. */
+  createRun(agentId: string, options: CreateRunOptions): Promise<YaafRun>;
+  /** Reads a run: its status and, once it has finished, its answer, tokens and cost. */
+  getRun(runId: string): Promise<YaafRun>;
+  /** Stops a run. The run it returns can still say "running" for a moment while it ends. */
+  cancelRun(runId: string): Promise<YaafRun>;
 }
 
 /** For your server only: it holds the API key. */
 export function createYaafServer(options: YaafServerOptions): YaafServer {
   if (typeof document !== "undefined") throw new Error("createYaafServer holds an API key: use it on your server only");
   const base = options.baseUrl.replace(/\/+$/, "");
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let res: Response;
+    try {
+      res = await (options.fetch ?? fetch)(base + path, {
+        method,
+        headers: {
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(options.apiKey ? { "X-Yaaf-API-Key": options.apiKey } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+      });
+    } catch (err) {
+      throw new YaafError({ code: "network", message: `yaaf can't be reached: ${err instanceof Error ? err.message : err}` });
+    }
+    if (!res.ok) throw await errorFrom(res);
+    return (await res.json()) as T;
+  }
   return {
     async createSession({ endUserId, accountId, agentIds, environment }) {
       if (!endUserId) throw new Error("createSession needs an endUserId");
       if (!agentIds?.length) throw new Error("createSession needs agentIds: a token without them reaches every agent");
       if (accountId === "") throw new Error("createSession got an empty accountId: leave it out for a user without an account");
       const asked = Date.now();
-      let res: Response;
-      try {
-        res = await (options.fetch ?? fetch)(`${base}/v1/auth/end-user-token`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(options.apiKey ? { "X-Yaaf-API-Key": options.apiKey } : {}),
-          },
-          body: JSON.stringify({ endUserId, ...(accountId !== undefined ? { accountId } : {}), agentIds, ...(environment ? { environment } : {}) }),
-          signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
-        });
-      } catch (err) {
-        throw new YaafError({ code: "network", message: `yaaf can't be reached: ${err instanceof Error ? err.message : err}` });
-      }
-      if (!res.ok) throw await errorFrom(res);
-      const { token, expiresIn } = (await res.json()) as { token: string; expiresIn: number };
+      const { token, expiresIn } = await call<{ token: string; expiresIn: number }>("POST", "/v1/auth/end-user-token", {
+        endUserId,
+        ...(accountId !== undefined ? { accountId } : {}),
+        agentIds,
+        ...(environment ? { environment } : {}),
+      });
       return {
         baseUrl: options.publicUrl?.replace(/\/+$/, "") ?? base,
         token,
         expiresAt: new Date(asked + expiresIn * 1000).toISOString(),
       };
+    },
+    async createRun(agentId, run) {
+      if (!agentId) throw new Error("createRun needs an agent id");
+      if (!run?.prompt?.trim()) throw new Error("createRun needs a prompt");
+      return call("POST", `/v1/agents/${encodeURIComponent(agentId)}/runs`, run);
+    },
+    async getRun(runId) {
+      return call("GET", `/v1/runs/${encodeURIComponent(runId)}`);
+    },
+    async cancelRun(runId) {
+      return call("POST", `/v1/runs/${encodeURIComponent(runId)}/cancel`);
     },
   };
 }

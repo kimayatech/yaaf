@@ -18,24 +18,26 @@ You need two pieces: an endpoint on **your server** that mints a short-lived end
 
 ```ts
 // POST /api/assistant-session, behind your own sign-in
-const yaaf = process.env.YAAF_URL; // e.g. https://agents.example.com
-const { token } = await fetch(`${yaaf}/v1/auth/end-user-token`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json", "X-Yaaf-API-Key": process.env.YAAF_API_KEY! },
-  body: JSON.stringify({ endUserId: user.id, agentIds: [AGENT_ID] }),
-}).then((r) => r.json());
+import { createYaafServer } from "@yaaf-ai/client/server";
 
-const thread = await fetch(`${yaaf}/v1/threads`, {
+const yaaf = createYaafServer({
+  baseUrl: process.env.YAAF_URL!, // e.g. https://agents.example.com
+  apiKey: process.env.YAAF_API_KEY,
+});
+const session = await yaaf.createSession({ endUserId: user.id, agentIds: [AGENT_ID] });
+
+// Start the thread as the user, so it belongs to them.
+const thread = await fetch(`${session.baseUrl}/v1/threads`, {
   method: "POST",
-  headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
   body: JSON.stringify({ agentId: AGENT_ID }),
 }).then((r) => r.json());
 
-return { baseUrl: yaaf, token, threadId: thread.id };
+return { ...session, threadId: thread.id };
 ```
 
 - The token is valid for an hour and only for the agents listed in `agentIds`.
-- End users run the version of the agent you promoted to **prod**. Mint with `"environment": "dev"` to point at the dev deployment while you build.
+- End users run the version of the agent you promoted to **prod**. Mint with `environment: "dev"` to point at the dev deployment while you build.
 - `endUserId` ties a user's threads, memory and connected accounts (OAuth) together. Use your own stable user id. If your customers are companies, also send `accountId`, which keeps each [customer account](../docs-site/guides/customer-accounts.md) apart.
 
 ### 2. Your frontend: render the chat

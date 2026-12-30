@@ -12,6 +12,7 @@ export const PAGES = [
   { source: "docs-site/guides/user-accounts.md", slug: "guides/user-accounts", description: "Let an agent act with each end user's own OAuth account." },
   { source: "docs-site/guides/evals.md", slug: "guides/evals", description: "Compare versions, harnesses and models on a test set before you promote." },
 
+  { source: "docs-site/guides/your-api.mdx", slug: "guides/your-api", description: "A tutorial: an agent that reads and changes a signed-in user's data through your own API." },
   { source: "docs-site/guides/embed.mdx", slug: "guides/embed", description: "Add an agent chat to your product with React, a script tag or your own interface." },
   { source: "docs-site/guides/customer-accounts.md", slug: "guides/customer-accounts", description: "Give each of your customers their own data, limits and usage, and delete one when they leave." },
   { source: "docs-site/guides/single-sign-on.md", slug: "guides/single-sign-on", description: "Sign your organization in with its own identity provider." },

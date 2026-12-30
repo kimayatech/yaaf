@@ -12,7 +12,8 @@
     "e2e/browser",
     "examples/embed-quickstart",
     "examples/embed-javascript",
-    "examples/embed-vue"
+    "examples/embed-vue",
+    "examples/starter"
   ],
   "scripts": {
     "build:workers": "npm --workspace=@yaaf-ai/worker-sdk run build && npm --workspace=@yaaf-ai/worker-claude run build && npm --workspace=@yaaf-ai/worker-openai run build && npm --workspace=@yaaf-ai/worker-pi run build",

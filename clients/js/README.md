@@ -31,6 +31,16 @@ If browsers reach yaaf at another address than your server does, pass it as `pub
 
 A backend in another language can call `POST /v1/auth/end-user-token` and return `{ baseUrl, token }`.
 
+The same object starts work nobody is watching, in versions after 0.2.0-alpha.4:
+
+```ts
+const run = await yaaf.createRun(AGENT_ID, { prompt: "Summarize yesterday's tickets", environment: "prod" });
+const now = await yaaf.getRun(run.id); // status, and finalText once it has finished
+await yaaf.cancelRun(run.id);
+```
+
+`createRun` returns at once. It also takes `threadId`, `endUserId` and `accountId`. See [background runs](https://github.com/kimayatech/yaaf/blob/main/docs-site/guides/background-runs.mdx).
+
 ## 2. Your page: open a conversation
 
 ```js

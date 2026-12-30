@@ -240,6 +240,19 @@ test("a message that was stopped while sending and then failed runs when it is r
   assert.equal(y.to(`/v1/runs/${value.runId}/cancel`).length, 0, "the retry is a new send");
 });
 
+test("a stop still reaches a run whose send lost its answer", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 400, body: { error: "lost" } });
+  const sending = chat.send("go");
+  assert.ok((await chat.stop()).ok);
+  assert.equal((await sending).ok, false);
+  const [failed] = state().outgoing;
+  // yaaf had started it all the same.
+  y.send("run.started", { prompt: "go", messageId: failed.id }, "run_9");
+  await until(() => y.to("/v1/runs/run_9/cancel").length === 1);
+});
+
 test("a late stop is tried again, and shows its error if it can't be done", async (t) => {
   const y = await fakeYaaf(t);
   const { chat, state } = open(t, y, { threadId: "thr_1" });
@@ -393,6 +406,24 @@ test("the server entry makes a session with the API key", async (t) => {
   await assert.rejects(server.createSession({ endUserId: "ann", agentIds: [] }));
   y.replies.push({ match: "POST /v1/auth/end-user-token", status: 403, body: { error: "no" } });
   await assert.rejects(server.createSession({ endUserId: "ann", agentIds: ["a"] }), { status: 403, message: "no" });
+});
+
+test("the server entry starts, reads and stops a run", async (t) => {
+  const y = await fakeYaaf(t);
+  const server = createYaafServer({ baseUrl: y.url, apiKey: "key" });
+  y.replies.push({ match: "POST /v1/agents/agt_1/runs", status: 202, body: { id: "run_9", status: "running" } });
+  const run = await server.createRun("agt_1", { prompt: "Summarize", environment: "prod", endUserId: "ann" });
+  assert.equal(run.id, "run_9");
+  const [started] = y.to("/v1/agents/agt_1/runs");
+  assert.deepEqual(started.body, { prompt: "Summarize", environment: "prod", endUserId: "ann" });
+  assert.equal(started.headers["x-yaaf-api-key"], "key");
+  y.replies.push({ match: "GET /v1/runs/run_9", status: 200, body: { id: "run_9", status: "completed", finalText: "Done" } });
+  assert.equal((await server.getRun("run_9")).finalText, "Done");
+  y.replies.push({ match: "POST /v1/runs/run_9/cancel", status: 202, body: { id: "run_9", status: "running" } });
+  assert.equal((await server.cancelRun("run_9")).status, "running");
+  await assert.rejects(server.createRun("agt_1", { prompt: " " }));
+  y.replies.push({ match: "GET /v1/runs/nope", status: 404, body: { error: "run not found" } });
+  await assert.rejects(server.getRun("nope"), { status: 404 });
 });
 
 test("a bad answer from getSession is reported, and the next one is used", async (t) => {

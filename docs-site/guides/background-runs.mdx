@@ -19,10 +19,11 @@ curl -X POST "$YAAF_URL/v1/agents/$AGENT_ID/runs" \
 <TabItem label="TypeScript">
 
 ```ts
-import { YaafClient } from "@yaaf-ai/react";
+import { createYaafServer } from "@yaaf-ai/client/server";
 
-const yaaf = new YaafClient(process.env.YAAF_URL, process.env.YAAF_API_KEY);
-const run = await yaaf.createRun("agt_...", "Summarize yesterday's tickets", {
+const yaaf = createYaafServer({ baseUrl: process.env.YAAF_URL!, apiKey: process.env.YAAF_API_KEY });
+const run = await yaaf.createRun("agt_...", {
+  prompt: "Summarize yesterday's tickets",
   environment: "prod",
 });
 ```
@@ -40,12 +41,12 @@ run = client.create_run("agt_...", "Summarize yesterday's tickets", environment=
 </TabItem>
 </Tabs>
 
-The call returns at once with a run id. Send a `threadId` to continue an earlier conversation, or an `endUserId` to act for a user.
+The TypeScript methods need a version of `@yaaf-ai/client` after 0.2.0-alpha.4. The call returns at once with a run id. Send a `threadId` to continue an earlier conversation, or an `endUserId` to act for a user.
 
 ## Get the result
 
 - Subscribe a webhook to `run.completed`, `run.failed` and `run.cancelled` (a run that someone stopped). We recommend this one. yaaf signs each delivery and retries failures. [Events and webhooks](../../docs/events.md#webhooks) shows how to check the signature.
-- Poll `GET /v1/runs/{runId}` until `status` is `completed`, `failed` or `cancelled`. In Python, `client.wait_for_run(run["id"])` does this for you.
+- Poll `GET /v1/runs/{runId}` until `status` is `completed`, `failed` or `cancelled`. `yaaf.getRun(run.id)` reads it in TypeScript, and in Python `client.wait_for_run(run["id"])` waits for you.
 - Stream `GET /v1/threads/{threadId}/stream`, which sends each event as it happens.
 
 To create the webhook:

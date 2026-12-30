@@ -1,0 +1,13 @@
+{
+  "name": "@yaaf-ai/example-starter",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "setup": "node setup.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@yaaf-ai/client": "0.2.0-alpha.4"
+  }
+}

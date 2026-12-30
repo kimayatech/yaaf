@@ -193,6 +193,8 @@ export class Chat {
   async retry(messageId: string): Promise<Result<{ runId: string }>> {
     const m = this.snapshot.outgoing.find((o) => o.id === messageId);
     if (m?.status !== "failed") return fail(new YaafError({ code: "unknown", message: "No failed message has this id" }));
+    // Sending it again is a new decision: an earlier stop() no longer applies.
+    this.stopOnArrival.delete(messageId);
     this.patchOutgoing(messageId, { status: "sending", error: undefined });
     this.set({ error: null });
     return this.deliver(messageId);
@@ -201,6 +203,7 @@ export class Chat {
   /** Forgets a failed message. */
   discard(messageId: string): void {
     this.retryOptions.delete(messageId);
+    this.stopOnArrival.delete(messageId);
     this.set({ outgoing: this.snapshot.outgoing.filter((o) => o.id !== messageId || o.status !== "failed") });
   }
 
@@ -430,12 +433,12 @@ export class Chat {
       const error = toYaafError(err);
       // The answer got lost, but the agent has started.
       const turn = this.snapshot.turns.find((t) => t.messageId === id);
-      // A send that failed is no longer one to stop: a retry is a new decision.
-      const stopIt = this.stopOnArrival.delete(id);
       if (turn) {
-        if (stopIt) this.stopLate(turn.runId);
+        if (this.stopOnArrival.delete(id)) this.stopLate(turn.runId);
         return { ok: true, value: { runId: turn.runId } };
       }
+      // The stop stays asked for: the run may have started and show up on the stream.
+      // retry() and discard() withdraw it.
       this.patchOutgoing(id, { status: "failed", error: error.toJSON() });
       this.set({ error: error.toJSON() });
       return fail(error);
@@ -547,6 +550,8 @@ export class Chat {
       const messageId = ev.type === "run.started" ? ev.payload?.messageId : undefined;
       if (typeof messageId === "string") {
         arrived.add(messageId);
+        // Its send lost every answer, but yaaf did start it, after stop() was called.
+        if (this.stopOnArrival.delete(messageId)) this.stopLate(ev.runId);
         if (this.mine.has(messageId)) this.mine.add(ev.runId);
       }
       if (ev.type === "artifact.created") files = true;
