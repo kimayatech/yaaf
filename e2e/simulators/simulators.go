@@ -217,6 +217,36 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 	}
 }
 
+// stepsPattern is a prompt for work of several shell commands: do steps: a ;; b ;; c ;; end
+// "write x" is a call of the file tool instead.
+var stepsPattern = regexp.MustCompile(`do steps: (.+?) ;; end`)
+
+// wordPattern is a message that the agent must have seen to answer rightly.
+var wordPattern = regexp.MustCompile(`the word is ([A-Za-z0-9]+)`)
+
+// planSteps does the next command, by how many the conversation holds the results of. A
+// harness that lost its session starts again from the first.
+func planSteps(allText string, done int) (plannedAction, bool) {
+	m := stepsPattern.FindStringSubmatch(allText)
+	if m == nil {
+		return plannedAction{}, false
+	}
+	steps := strings.Split(m[1], " ;; ")
+	if done < len(steps) {
+		if name, ok := strings.CutPrefix(steps[done], "write "); ok {
+			return plannedAction{ToolName: "mcp__yaaf__workspace_write_file", ToolArgs: map[string]any{"path": name, "content": name}}, true
+		}
+		return plannedAction{ToolName: "Bash", ToolArgs: map[string]any{"command": steps[done], "description": "Do a step", "timeout": 600000}}, true
+	}
+	text := fmt.Sprintf("Did %d steps.", len(steps))
+	for _, w := range wordPattern.FindAllStringSubmatch(allText, -1) {
+		if !strings.Contains(text, " "+w[1]) {
+			text += " " + w[1]
+		}
+	}
+	return plannedAction{FinalText: text}, true
+}
+
 // --- 1. Anthropic Messages API Simulator ---
 
 // anthropicMessages counts the messages that handleAnthropicMessages has sent.
@@ -257,6 +287,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 
 	var lastUser string
 	var toolResults []string
+	stepsDone := 0
 	// The Claude Agent SDK sends the whole conversation, with the tool results of
 	// earlier turns, and adds reminders of its own to the user's messages. Only
 	// what came after the user's last words is part of this turn.
@@ -287,6 +318,12 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 						}
 					}
 				case "tool_result":
+					if bm["is_error"] != true {
+						stepsDone++
+					}
+					if raw, _ := json.Marshal(bm["content"]); len(raw) > 0 {
+						allText.Write(raw) // what a hook added
+					}
 					if contentStr, ok := bm["content"].(string); ok {
 						toolResults = append(toolResults, contentStr)
 					} else if contentArr, ok := bm["content"].([]any); ok {
@@ -304,6 +341,9 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 
 	plan := planTurn("claude-harness", allText.String(), lastUser, toolResults)
+	if steps, ok := planSteps(allText.String(), stepsDone); ok {
+		plan = steps
+	}
 	// It also puts its own prefix before the names of tools.
 	for _, tool := range req.Tools {
 		if plan.ToolName != "" && strings.HasSuffix(tool.Name, "__"+plan.ToolName) {

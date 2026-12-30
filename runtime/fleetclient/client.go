@@ -64,9 +64,10 @@ type Client struct {
 	httpClient *http.Client
 	streamHTTP *http.Client
 
-	mu   sync.Mutex
-	runs map[string]time.Time          // runs received, by when, to run each only once
-	live map[string]context.CancelFunc // runs under way -> ends them
+	mu    sync.Mutex
+	turns sync.WaitGroup                // that are running
+	runs  map[string]time.Time          // runs received, by when, to run each only once
+	live  map[string]context.CancelFunc // runs under way -> ends them
 }
 
 func New(cfg Config) (*Client, error) {
@@ -129,8 +130,20 @@ func New(cfg Config) (*Client, error) {
 	return c, nil
 }
 
+// Close waits until the turns that Run started have ended, or ctx has. Cancel Run's context
+// first: that stops them, and their sandboxes save the threads' files here.
 func (c *Client) Close(ctx context.Context) error {
-	return c.dp.Close(ctx)
+	ended := make(chan struct{})
+	go func() {
+		c.turns.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		log.Print("closing before all turns have ended: files that they changed can be lost")
+	}
+	return c.dp.Close(context.WithoutCancel(ctx))
 }
 
 // Run connects outbound to the Control Plane Fleet stream and executes dispatched turns
@@ -190,7 +203,7 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 					c.mu.Lock()
 					c.live[cmd.RunID] = cancel
 					c.mu.Unlock()
-					go c.executeDispatchedRun(runCtx, cancel, cmd)
+					c.turns.Go(func() { c.executeDispatchedRun(runCtx, cancel, cmd) })
 				}
 			}
 			if eventName == "cancel_run" {

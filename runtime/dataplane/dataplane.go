@@ -109,6 +109,8 @@ type AgentPlane struct {
 	mcpProxy      *mcpproxy.Proxy
 	llmProxy      *llmproxy.Proxy
 	driver        drivers.RuntimeDriver
+	longMu        sync.Mutex
+	longRuns      map[string]turn // long-running runs in progress, by id
 	providerEnv   map[string]string
 	modelResolver ModelProviderResolver
 	// allowPrivateOverrides: see Config.AllowPrivateProviderOverrides.
@@ -478,6 +480,47 @@ func (ap *AgentPlane) RunTurn(
 		return err
 	}
 
+	t := turn{runID: runID, threadID: threadID, endUserID: endUserID, agent: agent, prompt: prompt, handoff: handoff, onEvent: onEvent, wsDir: wsDir, nativeStatePath: nativeStatePath}
+	if agent.Runtime.LongRunning {
+		return ap.runLong(ctx, t)
+	}
+	runCtx, sec := ctx, agent.Policies.Budgets.SandboxTimeoutSec
+	if sec > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(sec)*time.Second)
+		defer cancel()
+	}
+	_, err = ap.runSandbox(runCtx, t)
+	if err != nil && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		// Otherwise the run fails with "signal: killed", which names no limit.
+		err = fmt.Errorf("the run reached its time limit of %d seconds; raise policies.budgets.sandboxTimeoutSec to give it longer", sec)
+	}
+	return err
+}
+
+// turn is what a sandbox works on.
+type turn struct {
+	runID, threadID, endUserID string
+	agent                      spec.AgentSpec
+	prompt                     string
+	handoff                    *protocol.HandoffContext
+	onEvent                    func(protocol.CanonicalEvent)
+	wsDir, nativeStatePath     string
+	long                       *longRun // nil for a normal turn
+}
+
+// ended says how the worker of a sandbox ended.
+type ended int
+
+const (
+	endedEarly     ended = iota // it stopped without saying anything
+	endedCompleted              // run.completed was sent
+	endedFailed                 // the worker reported that the run failed
+)
+
+// runSandbox works on a turn in one sandbox, with credentials that end with it.
+func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
+	runID, threadID, endUserID, agent, onEvent := t.runID, t.threadID, t.endUserID, t.agent, t.onEvent
 	var files *filesync.Plane
 	var filesHandler http.Handler // nil, not a nil *Plane
 	filesURL := ""
@@ -487,16 +530,22 @@ func (ap *AgentPlane) RunTurn(
 		filesHandler = files
 		filesURL = strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.FilesPath
 	}
-	sessionToken := ap.mcpProxy.RegisterSession(&mcpproxy.SessionContext{
+	session := &mcpproxy.SessionContext{
 		RunID:        runID,
 		ThreadID:     threadID,
 		EndUserID:    endUserID,
 		AccountID:    accountOf(ctx),
 		Agent:        agent,
-		WorkspaceDir: wsDir,
+		WorkspaceDir: t.wsDir,
 		Emit:         onEvent,
 		Files:        filesHandler,
-	})
+	}
+	messagesURL := ""
+	if t.long != nil {
+		session.Messages, session.Waiting = t.long, t.long.wait
+		messagesURL = strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.MessagesPath
+	}
+	sessionToken := ap.mcpProxy.RegisterSession(session)
 	defer ap.mcpProxy.UnregisterSession(sessionToken)
 
 	// Resolve upstream LLM targets (Vault-backed workspace Model Providers -> static host ProviderEnv -> defaults)
@@ -508,6 +557,9 @@ func (ap *AgentPlane) RunTurn(
 		Token:     sessionToken,
 		RunID:     runID,
 		Providers: sessionTargets(agent.Runtime.Harness, targets),
+	}
+	if t.long != nil {
+		llmSession.Working = t.long.busy
 	}
 	ap.llmProxy.RegisterSession(llmSession)
 	defer ap.llmProxy.UnregisterSession(sessionToken)
@@ -549,7 +601,7 @@ func (ap *AgentPlane) RunTurn(
 	if ap.driver.Name() == "local-process" {
 		home, err := ap.wsMgr.HarnessHomeDir(threadID, agent.Runtime.Harness)
 		if err != nil {
-			return err
+			return endedEarly, err
 		}
 		env["HOME"] = home
 		env["USERPROFILE"] = home
@@ -560,7 +612,9 @@ func (ap *AgentPlane) RunTurn(
 
 	// Because ANTHROPIC_BASE_URL now always points at our localhost LLM proxy, tell worker-claude
 	// whether the *real* upstream target is local (simulator -> messages SDK) or remote (live -> Claude Agent SDK).
-	if env["YAAF_CLAUDE_MODE"] == "" {
+	if t.long != nil {
+		env["YAAF_CLAUDE_MODE"] = "agent-sdk" // the other mode can't go on after a restart
+	} else if env["YAAF_CLAUDE_MODE"] == "" {
 		if isLocalURL(targets["anthropic"].BaseURL) {
 			env["YAAF_CLAUDE_MODE"] = "messages"
 		} else {
@@ -607,37 +661,38 @@ func (ap *AgentPlane) RunTurn(
 		ThreadID:          threadID,
 		EndUserID:         endUserID,
 		Agent:             sandboxAgent,
-		Prompt:            prompt,
-		Handoff:           handoff,
-		NativeStatePath:   nativeStatePath,
-		WorkspaceDir:      wsDir,
+		Prompt:            t.prompt,
+		Handoff:           t.handoff,
+		NativeStatePath:   t.nativeStatePath,
+		WorkspaceDir:      t.wsDir,
 		MCPProxyURL:       ap.mcpProxy.URL(),
 		SessionToken:      sessionToken,
 		RequiredApprovals: agent.Policies.Approvals.RequireApprovalFor,
 		ProviderEnv:       env,
 		FilesURL:          filesURL,
+		MessagesURL:       messagesURL,
 	}
-
-	runCtx := ctx
-	if agent.Policies.Budgets.SandboxTimeoutSec > 0 {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, time.Duration(agent.Policies.Budgets.SandboxTimeoutSec)*time.Second)
-		defer cancel()
+	if t.long != nil {
+		startCmd.CheckpointSec = int(checkpointEvery() / time.Second)
 	}
 
 	var completedEvent *protocol.CanonicalEvent
-	err = ap.driver.ExecuteTurn(runCtx, startCmd, func(ev protocol.CanonicalEvent) {
+	how := endedEarly
+	err := ap.driver.ExecuteTurn(ctx, startCmd, func(ev protocol.CanonicalEvent) {
+		if t.long != nil {
+			t.long.heard()
+		}
 		if ev.Type == protocol.EventRunCompleted {
 			cp := ev
 			completedEvent = &cp
 			return
 		}
+		if ev.Type == protocol.EventRunFailed {
+			how = endedFailed
+		}
 		onEvent(ev)
 	})
-	if err != nil && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		// Otherwise the run fails with "signal: killed", which names no limit.
-		err = fmt.Errorf("the run reached its time limit of %d seconds; raise policies.budgets.sandboxTimeoutSec to give it longer", agent.Policies.Budgets.SandboxTimeoutSec)
-	}
+	ap.mcpProxy.UnregisterSession(sessionToken) // the worker is gone
 	if files != nil {
 		files.Close()
 		if completedEvent != nil && !files.Fetched() {
@@ -646,9 +701,20 @@ func (ap *AgentPlane) RunTurn(
 	}
 	// Snapshot workspace & native session state BEFORE emitting run.completed
 	// so durability is guaranteed when clients observe completion.
-	snapPath, snapErr := ap.wsMgr.Snapshot(threadID)
+	snapshot := ap.wsMgr.Snapshot
+	if t.long != nil {
+		if completedEvent != nil {
+			t.long.forget() // so that the snapshot doesn't have it either
+		}
+		snapshot = t.long.snapshot
+	}
+	snapPath, snapErr := snapshot(threadID)
 	if snapErr != nil {
 		log.Printf("run %s: saving the thread's files: %v", runID, snapErr)
+		onEvent(t.event(protocol.EventPolicyWarning, map[string]any{
+			"toolName": "workspace", "action": "warn",
+			"reason": "The thread's files could not be copied to the shared store, so its next turn may start with older ones. The agent plane's log has the details.",
+		}))
 	}
 	if completedEvent != nil {
 		if completedEvent.Payload == nil {
@@ -658,8 +724,9 @@ func (ap *AgentPlane) RunTurn(
 			completedEvent.Payload["snapshotPath"] = snapPath
 		}
 		onEvent(*completedEvent)
+		how = endedCompleted
 	}
-	return err
+	return how, err
 }
 
 // antigravityMode decides how the antigravity-sdk worker runs: Google's SDK

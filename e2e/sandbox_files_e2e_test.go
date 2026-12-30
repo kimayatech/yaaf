@@ -141,9 +141,10 @@ func TestE2E_DockerDriverKeepsFilesAndSession(t *testing.T) {
 	})
 }
 
-// Enable with YAAF_K8S_E2E=1. YAAF_KUBECTL_CONTEXT names the cluster, which has the image
+// k8sConfig is for tests on a real cluster. Enable with YAAF_K8S_E2E=1. YAAF_KUBECTL_CONTEXT names the cluster, which has the image
 // YAAF_SANDBOX_IMAGE_CLAUDE and reaches this machine at YAAF_PROXY_ADVERTISE_HOST.
-func TestE2E_KubernetesKeepsFilesAndSession(t *testing.T) {
+func k8sConfig(t *testing.T) (cfg dataplane.Config, kubeCtx, ns string) {
+	t.Helper()
 	if os.Getenv("YAAF_K8S_E2E") != "1" {
 		t.Skip("set YAAF_K8S_E2E=1 with a running Kubernetes cluster to run this test")
 	}
@@ -153,28 +154,33 @@ func TestE2E_KubernetesKeepsFilesAndSession(t *testing.T) {
 		}
 		return def
 	}
-	kubeCtx, ns := env("YAAF_KUBECTL_CONTEXT", "yaaf-k8s"), env("YAAF_SANDBOX_NAMESPACE", "yaaf-sandboxes")
+	kubeCtx, ns = env("YAAF_KUBECTL_CONTEXT", "yaaf-k8s"), env("YAAF_SANDBOX_NAMESPACE", "yaaf-sandboxes")
 	if k8sCmd(context.Background(), kubeCtx, "get", "namespace", ns).Run() != nil {
 		if out, err := k8sCmd(context.Background(), kubeCtx, "create", "namespace", ns).CombinedOutput(); err != nil {
 			t.Fatalf("create namespace: %v\n%s", err, out)
 		}
 	}
+	return dataplane.Config{
+		DriverMode:      "gke-gvisor",
+		ProxyListenHost: "0.0.0.0",
+		GKEConfig: drivers.GKEgVisorConfig{
+			Namespace:       ns,
+			RuntimeClass:    env("YAAF_SANDBOX_RUNTIME_CLASS", "none"),
+			ImagePullPolicy: "IfNotPresent",
+			AdvertiseHost:   env("YAAF_PROXY_ADVERTISE_HOST", "host.minikube.internal"),
+			KubectlContext:  kubeCtx,
+			CPURequest:      "50m",
+			MemoryRequest:   "128Mi",
+			HarnessImages:   map[string]string{spec.HarnessClaudeAgentSDK: env("YAAF_SANDBOX_IMAGE_CLAUDE", "yaaf-worker-claude:e2e")},
+		},
+	}, kubeCtx, ns
+}
+
+func TestE2E_KubernetesKeepsFilesAndSession(t *testing.T) {
+	cfg, kubeCtx, ns := k8sConfig(t)
 	config := func(warm int) dataplane.Config {
-		return dataplane.Config{
-			DriverMode:      "gke-gvisor",
-			ProxyListenHost: "0.0.0.0",
-			GKEConfig: drivers.GKEgVisorConfig{
-				Namespace:       ns,
-				RuntimeClass:    env("YAAF_SANDBOX_RUNTIME_CLASS", "none"),
-				ImagePullPolicy: "IfNotPresent",
-				AdvertiseHost:   env("YAAF_PROXY_ADVERTISE_HOST", "host.minikube.internal"),
-				KubectlContext:  kubeCtx,
-				CPURequest:      "50m",
-				MemoryRequest:   "128Mi",
-				WarmPoolSize:    warm,
-				HarnessImages:   map[string]string{spec.HarnessClaudeAgentSDK: env("YAAF_SANDBOX_IMAGE_CLAUDE", "yaaf-worker-claude:e2e")},
-			},
-		}
+		cfg.GKEConfig.WarmPoolSize = warm
+		return cfg
 	}
 	t.Run("new pods", func(t *testing.T) {
 		keepsThread(t, config(0), nil, func() {

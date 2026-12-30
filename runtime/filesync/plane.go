@@ -141,7 +141,7 @@ func (p *Plane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.state.Unlock()
 		return
 	}
-	err := p.apply(http.MaxBytesReader(w, io.NopCloser(extending{t: t, r: r.Body}), MaxBytes+1<<30))
+	err := p.apply(http.MaxBytesReader(w, io.NopCloser(extending{t: t, r: r.Body}), MaxBytes+Headroom+1<<30))
 	_ = t.extend() // applying it can take longer than the limit for standing still
 	if err != nil {
 		log.Printf("files: saving what changed in a sandbox: %v", err)

@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,7 +36,8 @@ var (
 // Run starts the worker and returns its exit code.
 func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The command is one line, without a limit on its length.
-	line, err := bufio.NewReaderSize(stdin, 64<<10).ReadBytes('\n')
+	in := bufio.NewReaderSize(stdin, 64<<10)
+	line, err := in.ReadBytes('\n')
 	if err != nil && (!errors.Is(err, io.EOF) || len(line) == 0) {
 		fmt.Fprintf(stderr, "yaaf-sandbox: read the start_run command: %v\n", err)
 		return 1
@@ -45,14 +47,32 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "yaaf-sandbox: expected a start_run command (%v)\n", err)
 		return 1
 	}
-	s := &session{cmd: *cmd.StartRun, out: json.NewEncoder(stdout)}
+	out := &events{to: stdout, hold: cmd.StartRun.FilesURL != ""}
+	s := &session{cmd: *cmd.StartRun, out: out}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	long := s.cmd.Agent.Runtime.LongRunning
+	if long {
+		// The input ends when the agent plane is gone. The run goes on in another sandbox.
+		go func() {
+			_, _ = io.Copy(io.Discard, in)
+			stop()
+		}()
+	}
+	if long {
+		alive, end := context.WithCancel(context.Background())
+		defer end()
+		go out.keepAlive(alive)
+	}
 	if s.cmd.FilesURL != "" {
 		if err := s.fetchFiles(ctx); err != nil {
 			if ctx.Err() != nil {
 				return 1 // stopped before it began
+			}
+			if long {
+				fmt.Fprintf(stderr, "yaaf-sandbox: load the thread's files: %v\n", err)
+				return 1 // the agent plane tries again in another sandbox
 			}
 			s.emit(protocol.EventRunFailed, map[string]any{"error": "could not load the thread's files into the sandbox: " + err.Error()})
 			return 1
@@ -62,18 +82,33 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	proc := exec.CommandContext(ctx, worker[0], worker[1:]...)
 	proc.Cancel = func() error { return proc.Process.Signal(syscall.SIGTERM) }
 	proc.WaitDelay = 5 * time.Second
-	proc.Stdin = bytes.NewReader(line)
+	if long {
+		in, err := proc.StdinPipe() // stays open as long as this process lives
+		if err != nil {
+			fmt.Fprintf(stderr, "yaaf-sandbox: %v\n", err)
+			return 1
+		}
+		go func() { _, _ = in.Write(line) }()
+	} else {
+		proc.Stdin = bytes.NewReader(line)
+	}
 	// Not the file itself: what the agent leaves running would keep it open, and a warm
 	// pod's kubectl exec waits for that.
 	proc.Stderr = struct{ io.Writer }{stderr}
-	out := &events{to: stdout, hold: s.cmd.FilesURL != ""}
 	proc.Stdout = out
 	if err := proc.Start(); err != nil {
 		s.emit(protocol.EventRunFailed, map[string]any{"error": "could not start the worker: " + err.Error()})
 		return 1
 	}
+	background, endBackground := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	if s.cmd.FilesURL != "" && s.cmd.CheckpointSec > 0 {
+		running.Go(func() { s.checkpoints(background, time.Duration(s.cmd.CheckpointSec)*time.Second, stderr) })
+	}
 	// A program that the agent left running can hold on to the output. WaitDelay ends that.
 	werr := proc.Wait()
+	endBackground()
+	running.Wait()
 	if errors.Is(werr, exec.ErrWaitDelay) {
 		werr = nil
 	}
@@ -89,7 +124,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if out.completed != nil {
-		_, _ = stdout.Write(out.completed)
+		out.send(out.completed)
 	}
 	var exit *exec.ExitError
 	switch {
@@ -104,7 +139,12 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // events passes the worker's lines on. It holds back the one that ends the run, until the
 // files are safe.
+//
+// It also numbers the lines. When kubectl loses its connection it can print the pod's whole
+// log, and the agent plane must not take that for new events.
 type events struct {
+	mu        sync.Mutex
+	n         int
 	to        io.Writer
 	hold      bool
 	part      []byte
@@ -112,6 +152,8 @@ type events struct {
 }
 
 func (e *events) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	n := len(p)
 	for {
 		i := bytes.IndexByte(p, '\n')
@@ -123,8 +165,60 @@ func (e *events) Write(p []byte) (int, error) {
 		e.part, p = nil, p[i+1:]
 		if e.hold && isCompleted(line) {
 			e.completed = line
-		} else if _, err := e.to.Write(line); err != nil {
+		} else if err := e.put(line); err != nil {
 			return n, err
+		}
+	}
+}
+
+func (e *events) send(line []byte) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_ = e.put(line)
+}
+
+func (e *events) put(line []byte) error {
+	if bytes.HasPrefix(line, []byte(`{"`)) {
+		e.n++
+		line = append(fmt.Appendf(nil, `{"line":%d,`, e.n), line[1:]...)
+	}
+	_, err := e.to.Write(line)
+	return err
+}
+
+// keepAlive sends an empty line now and then. It tells the agent plane that this sandbox
+// lives, and what is between them can cut a connection that is silent for long.
+func (e *events) keepAlive(ctx context.Context) {
+	t := time.NewTicker(protocol.KeepAlive)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			e.send([]byte("\n"))
+		}
+	}
+}
+
+// checkpoints saves the files while the worker runs, for the case that this sandbox is lost.
+func (s *session) checkpoints(ctx context.Context, every time.Duration, stderr io.Writer) {
+	told := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		if err := s.saveFiles(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(stderr, "yaaf-sandbox: save the thread's files meanwhile: %v\n", err)
+			if !told {
+				told = true
+				s.emit(protocol.EventPolicyWarning, map[string]any{
+					"toolName": "workspace", "action": "warn",
+					"reason": "The agent's files could not be saved while it works, so its latest changes are lost if its sandbox is: " + err.Error(),
+				})
+			}
 		}
 	}
 }
@@ -146,16 +240,17 @@ func isCompleted(line []byte) bool {
 
 type session struct {
 	cmd  protocol.StartRunCommand
-	out  *json.Encoder
+	out  *events
 	sent filesync.State // what the agent plane has
 }
 
 func (s *session) emit(typ string, payload map[string]any) {
-	_ = s.out.Encode(protocol.CanonicalEvent{
+	line, _ := json.Marshal(protocol.CanonicalEvent{
 		RunID: s.cmd.RunID, ThreadID: s.cmd.ThreadID, AgentID: s.cmd.Agent.Metadata.ID,
 		Harness: s.cmd.Agent.Runtime.Harness, Model: s.cmd.Agent.Runtime.Model,
 		Type: typ, Timestamp: time.Now().UTC(), Payload: payload,
 	})
+	s.out.send(append(line, '\n'))
 }
 
 // tree is where the thread's files are in this sandbox.

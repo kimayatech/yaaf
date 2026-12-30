@@ -142,12 +142,12 @@
           "properties": {
             "maxTurnsPerRun": {
               "default": 15,
-              "description": "Maximum model turns in one run.",
+              "description": "Maximum model turns in one run. With `runtime.longRunning` the default is 1000, and 15 counts as not set.",
               "type": "integer"
             },
             "sandboxTimeoutSec": {
               "default": 120,
-              "description": "Wall-clock limit for one run's sandbox, in seconds.",
+              "description": "Time limit for one run's sandbox, in seconds. With `runtime.longRunning` the default is 28800 (8 hours), 120 counts as not set, and time spent waiting for a person or the app doesn't count.",
               "type": "integer"
             }
           },
@@ -270,6 +270,11 @@
           },
           "description": "Per-harness native options, keyed by harness name. Only `antigravity-sdk` reads them today (Vertex AI settings).",
           "type": "object"
+        },
+        "longRunning": {
+          "default": false,
+          "description": "For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. `claude-agent-sdk` only, on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "type": "boolean"
         },
         "model": {
           "description": "Model id for the harness's provider, e.g. `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`. `GET /v1/models` lists suggestions.",
