@@ -106,4 +106,11 @@ test("a turn that only calls a tool leaves no empty reply card without run detai
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.evaluate("show(false)");
   await expect(page.getByTestId("assistant-message")).toHaveText("No reply");
+
+  // A file is a reply.
+  stream = run([started, { type: "artifact.created", payload: { name: "report.pdf" } }, completed]);
+  await page.reload();
+  await page.addScriptTag({ content: outputFiles[0].text });
+  await page.evaluate("show(false)");
+  await expect(page.getByTestId("assistant-message")).toHaveText("report.pdf");
 });
