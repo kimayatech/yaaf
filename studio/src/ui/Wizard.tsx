@@ -3,6 +3,7 @@ import { Dialog as D } from "radix-ui";
 import { ArrowLeft, Check, Lock, X } from "lucide-react";
 import { Button } from "./Button";
 import { cn } from "./cn";
+import { Collapse } from "./motion";
 
 export interface WizardStep {
   id: string;
@@ -85,6 +86,9 @@ export const Wizard: React.FC<WizardProps> = ({
     if (dirty) setConfirmClose(true);
     else onClose();
   };
+  // Which way the step on screen slides in; none for the step the wizard opens on.
+  const [slide, setSlide] = useState<{ step: number; className?: string }>({ step });
+  if (slide.step !== step) setSlide({ step, className: step > slide.step ? "animate-step-next" : "animate-step-back" });
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   // Each step starts at the top, with focus on its first field.
@@ -125,7 +129,8 @@ export const Wizard: React.FC<WizardProps> = ({
         requestClose();
       }}
       onPointerDownOutside={(e) => e.preventDefault()}
-      className="fixed inset-0 z-[var(--yaaf-z-modal)] flex flex-col bg-canvas animate-fade-in focus:outline-none"
+      className="fixed inset-0 z-[var(--yaaf-z-modal)] flex flex-col bg-canvas focus:outline-none"
+      data-wizard
       data-testid={props["data-testid"]}
     >
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-surface px-4">
@@ -146,7 +151,7 @@ export const Wizard: React.FC<WizardProps> = ({
         </span>
       </header>
 
-      {confirmClose && (
+      <Collapse open={confirmClose}>
         <div className="flex items-center gap-3 border-b border-warning/40 bg-warning-subtle px-4 py-2 text-[13px] text-fg" role="alert">
           <span>Discard this setup? What you entered will be lost.</span>
           <div className="ml-auto flex gap-2">
@@ -158,7 +163,7 @@ export const Wizard: React.FC<WizardProps> = ({
             </Button>
           </div>
         </div>
-      )}
+      </Collapse>
 
       <div className="flex min-h-0 flex-1">
         <nav aria-label="Steps" className="hidden w-64 shrink-0 border-r border-line bg-surface px-3 py-6 md:block">
@@ -184,13 +189,13 @@ export const Wizard: React.FC<WizardProps> = ({
                   >
                     <span
                       className={cn(
-                        "mt-px flex size-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold",
+                        "mt-px flex size-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold transition-colors",
                         active && "border-accent bg-accent text-on-accent",
                         done && "border-accent text-accent-text",
                         !active && !done && "border-line text-fg-muted",
                       )}
                     >
-                      {done ? <Check className="size-3" /> : i + 1}
+                      {done ? <Check className="size-3 animate-pop-in" /> : i + 1}
                     </span>
                     <span className="flex min-w-0 flex-col">
                       <span className={cn("text-[13px] font-medium", active || done ? "text-fg" : "text-fg-secondary")}>{s.title}</span>
@@ -213,13 +218,17 @@ export const Wizard: React.FC<WizardProps> = ({
               }}
               id="wizard-form"
             >
-              <div className="flex flex-col gap-1">
+              <div key={`heading-${step}`} className={cn("flex flex-col gap-1", slide.className)}>
                 <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold tracking-tight text-fg focus:outline-none">
                   {heading ?? current?.title}
                 </h1>
                 {description && <p className="text-[13px] text-fg-secondary">{description}</p>}
               </div>
-              <div data-wizard-body className="flex flex-col gap-5 text-[13px] text-fg-secondary">
+              <div
+                key={step}
+                data-wizard-body
+                className={cn("flex flex-col gap-5 text-[13px] text-fg-secondary", slide.className)}
+              >
                 {allowed ? (
                   children
                 ) : (

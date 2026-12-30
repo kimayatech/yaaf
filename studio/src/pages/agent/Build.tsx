@@ -175,7 +175,7 @@ const JsonEditor: React.FC<{
         onChange={handle}
       />
       {errors.length > 0 && (
-        <div role="alert" data-testid="spec-json-errors" className="flex flex-col gap-1 rounded-sm border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger">
+        <div role="alert" data-testid="spec-json-errors" className="animate-reveal flex flex-col gap-1 rounded-sm border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger">
           <span className="flex items-center gap-1.5 font-medium">
             <AlertCircle className="size-3.5" />
             {switchBlocked ? "Fix these problems before switching views. Your text is kept." : "The draft keeps the last valid spec until these are fixed."}

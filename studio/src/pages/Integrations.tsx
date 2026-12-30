@@ -13,7 +13,6 @@ import type {
 } from "@yaaf-ai/react";
 import {
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Cpu,
   KeyRound,
@@ -61,6 +60,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Collapse,
   Dialog,
   DialogContent,
   EmptyState,
@@ -79,6 +79,7 @@ import {
   TabsTrigger,
   Wizard,
   useToast,
+  cn,
 } from "../ui";
 import { relativeTime } from "../lib/format";
 import { RoleGate, SectionTitle } from "../components/app/common";
@@ -442,73 +443,74 @@ const MCPCatalogTab: React.FC<{
                   Last connection error: {s.lastError}
                 </div>
               )}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span>
-                    Access:{" "}
-                    <strong className="font-medium text-fg">
-                      {s.accessMode === "all"
-                        ? "All agents"
-                        : s.allowedAgentIds && s.allowedAgentIds.length > 0
-                          ? `Opt-in · ${s.allowedAgentIds.length} agent${s.allowedAgentIds.length === 1 ? "" : "s"}`
-                          : "Opt-in · No agents"}
-                    </strong>
-                  </span>
-                  {usedBy.length > 0 && (
-                    <span className="flex items-center gap-1.5">
-                      Used by:
-                      {usedBy.map((a) => (
-                        <Link key={a.id} to="/agents/$agentId/build" params={{ agentId: a.id }} className="text-accent-text hover:underline">
-                          {a.name}
-                        </Link>
-                      ))}
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span>
+                      Access:{" "}
+                      <strong className="font-medium text-fg">
+                        {s.accessMode === "all"
+                          ? "All agents"
+                          : s.allowedAgentIds && s.allowedAgentIds.length > 0
+                            ? `Opt-in · ${s.allowedAgentIds.length} agent${s.allowedAgentIds.length === 1 ? "" : "s"}`
+                            : "Opt-in · No agents"}
+                      </strong>
                     </span>
-                  )}
-                  {s.lastCheckedAt && <span>Checked {relativeTime(s.lastCheckedAt)}</span>}
+                    {usedBy.length > 0 && (
+                      <span className="flex items-center gap-1.5">
+                        Used by:
+                        {usedBy.map((a) => (
+                          <Link key={a.id} to="/agents/$agentId/build" params={{ agentId: a.id }} className="text-accent-text hover:underline">
+                            {a.name}
+                          </Link>
+                        ))}
+                      </span>
+                    )}
+                    {s.lastCheckedAt && <span>Checked {relativeTime(s.lastCheckedAt)}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleExpand(s.id)}
+                    className="inline-flex cursor-pointer items-center gap-1 font-medium text-fg-secondary hover:text-fg"
+                    data-testid={`toggle-tools-${s.name}`}
+                  >
+                    <ChevronRight className={cn("size-3.5 transition-transform", isOpen && "rotate-90")} />
+                    <Wrench className="size-3.5" />
+                    {tools.length} discovered tool{tools.length === 1 ? "" : "s"}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => toggleExpand(s.id)}
-                  className="inline-flex cursor-pointer items-center gap-1 font-medium text-fg-secondary hover:text-fg"
-                  data-testid={`toggle-tools-${s.name}`}
-                >
-                  {isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                  <Wrench className="size-3.5" />
-                  {tools.length} discovered tool{tools.length === 1 ? "" : "s"}
-                </button>
+                <Collapse open={isOpen}>
+                  <div className="mt-3 rounded-sm border border-line bg-canvas" data-testid={`discovered-tools-${s.name}`}>
+                    {tools.length === 0 ? (
+                      <div className="px-3 py-4 text-center text-xs text-fg-muted">
+                        No tools listed yet. Click <strong>Discover tools</strong> to ask the server for them.
+                      </div>
+                    ) : (
+                      <ul className="divide-y divide-line-subtle">
+                        {tools.map((t) => (
+                          <li key={t.name} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span className="font-mono font-medium text-fg">
+                                {s.name}:{t.name}
+                              </span>
+                              {t.description && <span className="text-fg-muted">{t.description}</span>}
+                            </div>
+                            {isAdmin && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => onQuickRule(`${s.name}:${t.name}`, "approve")}
+                              >
+                                Govern
+                              </Button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </Collapse>
               </div>
-
-              {isOpen && (
-                <div className="rounded-sm border border-line bg-canvas" data-testid={`discovered-tools-${s.name}`}>
-                  {tools.length === 0 ? (
-                    <div className="px-3 py-4 text-center text-xs text-fg-muted">
-                      No tools listed yet. Click <strong>Discover tools</strong> to ask the server for them.
-                    </div>
-                  ) : (
-                    <ul className="divide-y divide-line-subtle">
-                      {tools.map((t) => (
-                        <li key={t.name} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="font-mono font-medium text-fg">
-                              {s.name}:{t.name}
-                            </span>
-                            {t.description && <span className="text-fg-muted">{t.description}</span>}
-                          </div>
-                          {isAdmin && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => onQuickRule(`${s.name}:${t.name}`, "approve")}
-                            >
-                              Govern
-                            </Button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
             </CardBody>
           </Card>
         );
@@ -704,7 +706,7 @@ const ToolGovernanceTab: React.FC<{
           </div>
           {simResult && (
             <div
-              className="flex flex-wrap items-center gap-3 rounded-sm border border-line bg-subtle px-3 py-2.5 text-[13px]"
+              className="animate-reveal flex flex-wrap items-center gap-3 rounded-sm border border-line bg-subtle px-3 py-2.5 text-[13px]"
               data-testid="sim-result"
             >
               <PolicyActionBadge action={simResult.decision.action} />
@@ -1214,7 +1216,7 @@ const MCPServerWizard: React.FC<{
             ))}
           </fieldset>
           {authType === "end-user-oauth" && (
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="animate-reveal grid gap-4 md:grid-cols-2">
               <Field label="OAuth provider" htmlFor="cat-mcp-provider">
                 <Input id="cat-mcp-provider" value={provider} onChange={(e) => setProvider(e.target.value)} placeholder="github" />
               </Field>
@@ -1224,7 +1226,7 @@ const MCPServerWizard: React.FC<{
             </div>
           )}
           {authType === "workspace-secret" && (
-            <Field label="Vault secret reference" htmlFor="cat-mcp-secret" hint="yaaf's MCP proxy adds it to each call. It never enters the sandbox.">
+            <Field className="animate-reveal" label="Vault secret reference" htmlFor="cat-mcp-secret" hint="yaaf's MCP proxy adds it to each call. It never enters the sandbox.">
               <Input id="cat-mcp-secret" className="font-mono" value={secretRef} onChange={(e) => setSecretRef(e.target.value)} placeholder="linear-api-key" list="vault-secret-options" />
               <datalist id="vault-secret-options">
                 {secretNames.map((n) => (
@@ -1239,7 +1241,7 @@ const MCPServerWizard: React.FC<{
         <>
           {testing && <div className="rounded-sm border border-line bg-surface p-3 text-xs text-fg-muted">Connecting to {url}…</div>}
           {!testResult && !testing && (
-            <div className="rounded-sm border border-dashed border-line p-4 text-xs text-fg-muted">
+            <div className="animate-reveal rounded-sm border border-dashed border-line p-4 text-xs text-fg-muted">
               Not tested yet.{" "}
               <Button variant="link" size="sm" onClick={runTest} disabled={!urlValid}>
                 Run the test
@@ -1249,7 +1251,7 @@ const MCPServerWizard: React.FC<{
           {testResult && (
             <div
               data-testid="mcp-test-result"
-              className={`rounded-sm border p-3 text-xs ${
+              className={`animate-reveal rounded-sm border p-3 text-xs ${
                 testResult.ok ? "border-success/30 bg-success-subtle text-fg" : "border-danger/30 bg-danger-subtle text-danger"
               }`}
             >
@@ -1294,7 +1296,7 @@ const MCPServerWizard: React.FC<{
               </Select>
             </Field>
             {accessMode === "opt-in" && (
-              <div className="flex flex-col gap-1.5">
+              <div className="animate-reveal flex flex-col gap-1.5">
                 <span className="text-xs text-fg-muted">
                   Opted-in agents ({allowedAgentIds.length} selected):
                 </span>
@@ -1824,7 +1826,7 @@ const ModelProviderDialog: React.FC<{ provider: ModelProviderConfig | null; onCl
             {testResult && (
               <div
                 data-testid="mp-test-result"
-                className={`rounded-sm border p-3 text-xs ${
+                className={`animate-reveal rounded-sm border p-3 text-xs ${
                   testResult.ok ? "border-success/30 bg-success-subtle text-fg" : "border-danger/30 bg-danger-subtle text-danger"
                 }`}
               >

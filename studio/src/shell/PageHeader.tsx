@@ -72,5 +72,5 @@ export const PageBody: React.FC<{ children: React.ReactNode; className?: string;
 
 /** Full-height page wrapper used by every route under the shell. */
 export const Page: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className }) => (
-  <div className={cn("flex h-full min-h-0 flex-col", className)}>{children}</div>
+  <div className={cn("flex h-full min-h-0 flex-col animate-fade-in", className)}>{children}</div>
 );

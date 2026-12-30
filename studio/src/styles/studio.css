@@ -65,6 +65,19 @@
 
   --animate-fade-in: yaaf-fade-in var(--yaaf-duration-base) var(--yaaf-ease);
   --animate-pop-in: yaaf-pop-in var(--yaaf-duration-base) var(--yaaf-ease);
+  /* Leaving is quicker than arriving: the person has already moved on. */
+  --animate-fade-out: yaaf-fade-out var(--yaaf-duration-fast) var(--yaaf-ease) forwards;
+  --animate-pop-out: yaaf-pop-out var(--yaaf-duration-fast) var(--yaaf-ease) forwards;
+  --animate-sheet-in: yaaf-sheet-in 240ms var(--yaaf-ease);
+  --animate-sheet-out: yaaf-sheet-out var(--yaaf-duration-base) var(--yaaf-ease) forwards;
+  --animate-toast-out: yaaf-toast-out var(--yaaf-duration-base) var(--yaaf-ease) forwards;
+  --animate-expand: yaaf-expand var(--yaaf-duration-base) var(--yaaf-ease);
+  --animate-collapse: yaaf-collapse var(--yaaf-duration-base) var(--yaaf-ease) forwards;
+  /* Fields, results and notices that appear inside a page. */
+  --animate-reveal: yaaf-reveal var(--yaaf-duration-base) var(--yaaf-ease);
+  /* Wizard steps come from the side they are on. */
+  --animate-step-next: yaaf-step-next 220ms var(--yaaf-ease);
+  --animate-step-back: yaaf-step-back 220ms var(--yaaf-ease);
 }
 
 @keyframes yaaf-fade-in {
@@ -75,6 +88,122 @@
 @keyframes yaaf-pop-in {
   from { opacity: 0; transform: translateY(4px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes yaaf-fade-out {
+  to { opacity: 0; }
+}
+
+@keyframes yaaf-pop-out {
+  to { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+
+@keyframes yaaf-sheet-in {
+  from { transform: translateX(100%); }
+}
+
+@keyframes yaaf-sheet-out {
+  to { transform: translateX(100%); }
+}
+
+/* Starts from wherever a swipe left the toast. */
+@keyframes yaaf-toast-out {
+  from { opacity: 1; transform: translateX(var(--radix-toast-swipe-end-x, 0)); }
+  to { opacity: 0; transform: translateX(100%); }
+}
+
+/* Clipped only while moving, so focus rings are not cut off once open. */
+@keyframes yaaf-expand {
+  from { height: 0; opacity: 0; overflow: hidden; }
+  to { height: var(--radix-collapsible-content-height); opacity: 1; overflow: hidden; }
+}
+
+@keyframes yaaf-collapse {
+  from { height: var(--radix-collapsible-content-height); opacity: 1; overflow: hidden; }
+  to { height: 0; opacity: 0; overflow: hidden; }
+}
+
+@keyframes yaaf-reveal {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+
+@keyframes yaaf-step-next {
+  from { opacity: 0; transform: translateX(16px); }
+}
+
+@keyframes yaaf-step-back {
+  from { opacity: 0; transform: translateX(-16px); }
+}
+
+/* ---------------------------------------------------------------------------
+ * Moving between pages. Each page fades in by itself (Page in PageHeader.tsx),
+ * and full-page wizards rise over the shell. Only a wizard on its way out uses
+ * a view transition (started in router.tsx), because by then it is unmounted.
+ *
+ * The page is never part of one: the browser ignores clicks and typing on
+ * whatever a view transition captures until the transition ends.
+ * ------------------------------------------------------------------------- */
+
+html {
+  view-transition-name: none;
+}
+
+::view-transition {
+  pointer-events: none;
+}
+
+[data-wizard] {
+  view-transition-name: wizard;
+  animation: yaaf-wizard-in 260ms var(--yaaf-ease);
+}
+
+::view-transition-old(wizard):only-child {
+  animation: yaaf-wizard-out 200ms var(--yaaf-ease) forwards;
+}
+
+/* Solid early on: two pages of text showing through each other are unreadable. */
+@keyframes yaaf-wizard-in {
+  from { opacity: 0; transform: translateY(32px); }
+  35% { opacity: 1; }
+}
+
+@keyframes yaaf-wizard-out {
+  50% { opacity: 1; }
+  to { opacity: 0; transform: translateY(32px); }
+}
+
+/* Native disclosures ("Details", "Full JSON diff"), where the browser can animate them. */
+@supports selector(::details-content) and (interpolate-size: allow-keywords) {
+  details {
+    interpolate-size: allow-keywords;
+  }
+
+  details::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      block-size var(--yaaf-duration-base) var(--yaaf-ease),
+      opacity var(--yaaf-duration-base) var(--yaaf-ease),
+      content-visibility var(--yaaf-duration-base) allow-discrete;
+  }
+
+  details[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+}
+
+/* Reduced motion: everything lands at once. Only spinners keep turning, since a still one looks stuck.
+ * View transitions are not started at all (see router.tsx). */
+@media (prefers-reduced-motion: reduce) {
+  *:not(.animate-spin),
+  *::before,
+  *::after,
+  details::details-content {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 html,

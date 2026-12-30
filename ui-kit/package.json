@@ -1,6 +1,6 @@
 {
   "name": "@yaaf-ai/react",
-  "version": "0.2.0-alpha.2",
+  "version": "0.2.0-alpha.3",
   "description": "React chat components and a typed client for yaaf, the open source, model-agnostic agent platform.",
   "license": "Apache-2.0",
   "repository": {
@@ -43,7 +43,7 @@
     "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs');fs.mkdirSync('dist/styles',{recursive:true});for(const f of ['yaaf.css','tokens.css','components.css'])fs.copyFileSync('src/styles/'+f,'dist/styles/'+f);\" && node scripts/build-widget.mjs"
   },
   "dependencies": {
-    "@yaaf-ai/client": "0.2.0-alpha.2"
+    "@yaaf-ai/client": "0.2.0-alpha.3"
   },
   "peerDependencies": {
     "react": "^18.2.0 || ^19.0.0",

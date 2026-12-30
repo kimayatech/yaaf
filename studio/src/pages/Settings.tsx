@@ -513,7 +513,7 @@ const VaultKeyRotationCard: React.FC = () => {
           </Button>
         </div>
         {result && (
-          <div className="rounded-sm border border-line-subtle bg-subtle px-3 py-2 text-xs text-fg-secondary" data-testid="vault-rotate-result">
+          <div className="animate-reveal rounded-sm border border-line-subtle bg-subtle px-3 py-2 text-xs text-fg-secondary" data-testid="vault-rotate-result">
             Rotated to <span className="font-mono font-medium text-fg">{result.keyVersion}</span>: {result.secretsRotated} secret(s), {result.tokensRotated} token(s).
             {result.note ? ` ${result.note}.` : ""}
           </div>

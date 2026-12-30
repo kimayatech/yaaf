@@ -116,7 +116,7 @@ const FirstMessage: React.FC = () => {
         <p className="max-w-xs text-xs text-fg-muted">A new thread is created when you send the first message.</p>
       </div>
       {failed && (
-        <div role="alert" data-testid="thread-start-error" className="mx-3 mb-2 flex flex-col gap-2 rounded-sm border border-danger/30 bg-danger-subtle px-3 py-2 text-[13px] text-danger">
+        <div role="alert" data-testid="thread-start-error" className="animate-reveal mx-3 mb-2 flex flex-col gap-2 rounded-sm border border-danger/30 bg-danger-subtle px-3 py-2 text-[13px] text-danger">
           <span className="flex items-center gap-2">
             <AlertTriangle className="size-4 shrink-0" aria-hidden />
             <span className="flex-1">

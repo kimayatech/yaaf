@@ -264,7 +264,7 @@ const ScimCard: React.FC<{ orgId: string; sso: OrgSSOConfig }> = ({ orgId, sso }
       />
       <CardBody className="flex flex-col gap-4">
         {create.data && (
-          <div className="flex flex-col gap-3 rounded-sm border border-line-subtle bg-subtle p-3" data-testid="sso-scim-token">
+          <div className="animate-reveal flex flex-col gap-3 rounded-sm border border-line-subtle bg-subtle p-3" data-testid="sso-scim-token">
             <p className="text-xs text-fg-secondary">Copy the token now. It isn't shown again.</p>
             <Copyable label="Base URL" value={create.data.baseUrl} />
             <Copyable label="Bearer token" value={create.data.token} />

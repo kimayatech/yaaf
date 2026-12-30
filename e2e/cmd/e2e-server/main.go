@@ -60,20 +60,34 @@ func main() {
 	})
 	br := broker.New()
 
+	providerEnv := map[string]string{
+		"ANTHROPIC_BASE_URL":  sims.AnthropicBaseURL(),
+		"ANTHROPIC_API_KEY":   "sim-anthropic-key",
+		"OPENAI_BASE_URL":     sims.OpenAIBaseURL(),
+		"OPENAI_API_KEY":      "sim-openai-key",
+		"PI_BASE_URL":         sims.PiBaseURL(),
+		"PI_API_KEY":          "sim-pi-key",
+		"GOOGLE_ADK_BASE_URL": sims.GoogleADKBaseURL(),
+		"GEMINI_API_KEY":      "sim-gemini-key",
+	}
+	model := "claude-sonnet-4-6"
+	// The live browser spec uses real models. The rest stays simulated.
+	live := os.Getenv("YAAF_LIVE_TESTS") == "1"
+	if live {
+		model = "claude-haiku-5-5"
+		providerEnv = map[string]string{"YAAF_CLAUDE_MODE": "agent-sdk", "YAAF_AGY_MODE": "sdk"}
+		for _, name := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"} {
+			if providerEnv[name] = os.Getenv(name); providerEnv[name] == "" {
+				log.Fatalf("the live browser spec needs %s", name)
+			}
+		}
+	}
+
 	dp, err := dataplane.New(dataplane.Config{
-		DataDir:    dataDir,
-		RepoRoot:   absRepo,
-		DriverMode: "process",
-		ProviderEnv: map[string]string{
-			"ANTHROPIC_BASE_URL":  sims.AnthropicBaseURL(),
-			"ANTHROPIC_API_KEY":   "sim-anthropic-key",
-			"OPENAI_BASE_URL":     sims.OpenAIBaseURL(),
-			"OPENAI_API_KEY":      "sim-openai-key",
-			"PI_BASE_URL":         sims.PiBaseURL(),
-			"PI_API_KEY":          "sim-pi-key",
-			"GOOGLE_ADK_BASE_URL": sims.GoogleADKBaseURL(),
-			"GEMINI_API_KEY":      "sim-gemini-key",
-		},
+		DataDir:        dataDir,
+		RepoRoot:       absRepo,
+		DriverMode:     "process",
+		ProviderEnv:    providerEnv,
 		MemoryStore:    st,
 		AuthBroker:     v,
 		ApprovalBroker: br,
@@ -95,7 +109,7 @@ func main() {
 		},
 		Runtime: spec.RuntimeSpec{
 			Harness: spec.HarnessClaudeAgentSDK,
-			Model:   "claude-sonnet-4-6",
+			Model:   model,
 		},
 		Tools: spec.ToolsSpec{
 			MCPServers: []spec.MCPServerSpec{
@@ -158,6 +172,9 @@ func main() {
 		"pi":        sims.PiBaseURL(),
 		"google":    sims.GoogleADKBaseURL(),
 	} {
+		if live {
+			break
+		}
 		b := base
 		_, _ = cp.Governance.UpdateModelProvider(prov, func(c *enterprise.ModelProviderConfig) {
 			c.BaseURL = b
