@@ -72,7 +72,28 @@ type DispatchRunCommand struct {
 	// Cancel tells the agent plane to end a run it was sent before. It goes out as the
 	// stream event cancel_run, which an agent plane from before it ignores.
 	Cancel bool `json:"cancel,omitempty"`
+	// Message is something the user says to a long-running run that was sent before. It
+	// goes out as run_message.
+	Message *protocol.UserMessage `json:"message,omitempty"`
+	// Resume says that another server instance sent this long-running run before, so the
+	// cluster may have it already.
+	Resume bool `json:"resume,omitempty"`
+	// Earlier is what the user sent the run so far, in case the cluster lost it. Said
+	// returns that at any time.
+	Earlier []protocol.UserMessage        `json:"earlier,omitempty"`
+	Said    func() []protocol.UserMessage `json:"-"`
+	// Plane is the agent plane that has the run, if it was sent before. Held is called when
+	// one gets it.
+	Plane string             `json:"-"`
+	Held  func(plane string) `json:"-"`
+
+	toPlane string             // only this agent plane may get the command
+	sending func(plane string) // called before it is sent
 }
+
+// ErrRunMoved is the cause of a run's context that ends because another server instance
+// goes on with the run. The cluster must keep it.
+var ErrRunMoved = errors.New("another server instance goes on with the run")
 
 type remoteCluster struct {
 	info    ClusterInfo
@@ -127,6 +148,10 @@ type Manager struct {
 	vertexSynced time.Time
 	vertexBusy   map[string]bool // deployments this instance is working on
 	kubeBusy     int             // same, on Kubernetes
+
+	// RunPending, when set, reports whether a cluster has a long-running run that no server
+	// instance looks after at the moment, because one just stopped.
+	RunPending func(runID, clusterID string) bool
 
 	state          StateStore    // see shared.go
 	peers          *broker.Peers // nil when this is the only instance
@@ -880,6 +905,10 @@ func (m *Manager) runForCaller(w http.ResponseWriter, r *http.Request, runID str
 		http.Error(w, "can't look up the run right now; try again", http.StatusServiceUnavailable)
 		return runInfo{}, false
 	}
+	if !found && m.runPending(runID, id) {
+		http.Error(w, "the server is restarting; try again", http.StatusServiceUnavailable)
+		return runInfo{}, false
+	}
 	if !found || (id != anyCluster && info.ClusterID != id) {
 		http.Error(w, "this cluster has no such run in progress", http.StatusGone)
 		return runInfo{}, false
@@ -992,6 +1021,7 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		return fmt.Errorf("byoc cluster %q is not connected", clusterID)
 	case info.Draining:
 		return fmt.Errorf("cluster %q is draining and not accepting new runs", clusterID)
+	case info.Mode == "byoc" && cmd.Resume: // it connects again after a restart, as we do
 	case info.Mode != "byoc", info.Status != "online" && (peers == nil || info.Status != "offline"):
 		return fmt.Errorf("byoc cluster %q is not connected (status=%s)", clusterID, info.Status)
 	}
@@ -1036,20 +1066,55 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		m.mu.Unlock()
 	}()
 
-	if err := m.deliver(ctx, clusterID, cmd); err != nil {
+	var lost chan error // nil for normal runs
+	if cmd.Agent.Runtime.LongRunning {
+		lost = make(chan error, 1)
+		ar.setHolder(cmd.Plane)
+		cmd.sending = func(plane string) {
+			ar.setHolder(plane)
+			if cmd.Held != nil {
+				cmd.Held(plane)
+			}
+		}
+		if !cmd.Resume {
+			if err := m.deliver(ctx, clusterID, cmd); err != nil {
+				return err
+			}
+		}
+		var follow sync.WaitGroup
+		follow.Go(func() { lost <- m.followRun(runCtx, clusterID, ar, cmd) })
+		defer follow.Wait()
+		defer end()
+	} else if err := m.deliver(ctx, clusterID, cmd); err != nil {
 		return err
 	}
 
 	select {
 	case err := <-ar.doneCh:
 		return err
+	case err := <-lost:
+		if ctx.Err() == nil {
+			return err
+		}
+		return ctx.Err()
 	case <-ctx.Done():
+		if errors.Is(context.Cause(ctx), ErrRunMoved) {
+			ar.handing.Lock()
+			ar.moved = true
+			ar.handing.Unlock()
+			select {
+			case err := <-ar.doneCh: // it ended just now
+				return err
+			default:
+				return ctx.Err()
+			}
+		}
 		// The run was stopped or given up. The agent plane would notice with the next
 		// event it reports, which a long tool call can delay, so tell it now.
 		go func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := m.deliver(cctx, clusterID, DispatchRunCommand{RunID: cmd.RunID, AccountID: cmd.AccountID, Cancel: true}); err != nil {
+			if err := m.deliver(cctx, clusterID, DispatchRunCommand{RunID: cmd.RunID, AccountID: cmd.AccountID, Cancel: true, toPlane: ar.holder()}); err != nil {
 				log.Printf("fleet: telling cluster %s to end run %s: %v", clusterID, cmd.RunID, err)
 			}
 		}()
@@ -1166,7 +1231,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		http.Error(w, "the cluster store is unavailable; try again", http.StatusServiceUnavailable)
 		return
 	}
-	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", cmds: make(chan streamCommand), gone: make(chan struct{})}
+	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
 	rc := &remoteCluster{info: info, stream: stream, changed: time.Now()}
 	m.mu.Lock()
 	m.clusters[clusterID] = rc
@@ -1177,7 +1242,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		if peers == nil || unannounce != nil {
 			return
 		}
-		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts})
+		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Plane: stream.plane})
 		var err error
 		if unannounce, err = peers.Announce(r.Context(), streamList, clusterID+"|"+stream.id, string(b)); err != nil {
 			unannounce = nil // tried again on the next heartbeat
@@ -1256,6 +1321,8 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 			event := "dispatch_run"
 			if c.cmd.Cancel {
 				event = "cancel_run"
+			} else if c.cmd.Message != nil {
+				event = "run_message"
 			}
 			_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(b))
 			flusher.Flush()
@@ -1280,7 +1347,7 @@ func (m *Manager) HandleRunEvent(w http.ResponseWriter, r *http.Request, runID s
 		return
 	}
 	call := runCall{RunID: runID, EventID: r.Header.Get("X-Yaaf-Event-Id"), Event: &ev}
-	if _, ok := m.callRun(w, r, run.Instance, call); !ok {
+	if _, ok := m.callRun(w, r, run, call); !ok {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -1299,7 +1366,7 @@ func (m *Manager) HandleRunDone(w http.ResponseWriter, r *http.Request, runID st
 		writeDecodeError(w, err)
 		return
 	}
-	if _, ok := m.callRun(w, r, run.Instance, runCall{RunID: runID, Done: &body}); !ok {
+	if _, ok := m.callRun(w, r, run, runCall{RunID: runID, Done: &body}); !ok {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -1446,7 +1513,7 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 		if !ok {
 			return
 		}
-		out, ok := m.callRun(w, r, run.Instance, runCall{RunID: req.RunID, Approval: &req})
+		out, ok := m.callRun(w, r, run, runCall{RunID: req.RunID, Approval: &req})
 		if !ok {
 			return
 		}

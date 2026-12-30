@@ -674,6 +674,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 	}
 	if t.long != nil {
 		startCmd.CheckpointSec = int(checkpointEvery() / time.Second)
+		startCmd.Restarted = t.long.sandboxes() > 1
 	}
 
 	var completedEvent *protocol.CanonicalEvent

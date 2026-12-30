@@ -206,6 +206,17 @@ class YaafClient:
         """
         return self.request("POST", f"/v1/runs/{_q(run_id)}/cancel")
 
+    def send_run_message(self, run_id: str, content: str, message_id: str = "") -> Dict[str, Any]:
+        """Tell an agent something while it works.
+
+        Only runs of agents with ``runtime.longRunning`` take messages. Send a message again
+        with the same ``message_id`` when you got no answer: the agent gets it once.
+        """
+        body = {"content": content}
+        if message_id:
+            body["messageId"] = message_id
+        return self.request("POST", f"/v1/runs/{_q(run_id)}/messages", body)
+
     def resolve_approval(self, run_id: str, call_id: str, approved: bool, reason: str = "") -> Dict[str, Any]:
         return self.request("POST", f"/v1/runs/{_q(run_id)}/approvals/{_q(call_id)}", {"approved": approved, "reason": reason})
 

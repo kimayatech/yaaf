@@ -189,7 +189,8 @@ func (l *longRunLab) getsMessages() {
 	if err != nil || !strings.Contains(final, "FIRST SECOND") {
 		t.Fatalf("%q, %v\n%s", final, err, l.dump())
 	}
-	if n := l.count(protocol.EventUserMessage); n != 2 {
+	// The repeated one is confirmed again, and the agent got it once.
+	if n := l.count(protocol.EventUserMessage); n != 3 || strings.Count(final, "FIRST") != 1 {
 		t.Errorf("%d message events", n)
 	}
 	if err := l.dp.SendMessage(id, "m3", "too late"); !errors.Is(err, dataplane.ErrNoSuchRun) {

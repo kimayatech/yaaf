@@ -103,6 +103,8 @@ export interface StartRunCommand {
   providerEnv?: Record<string, string>;
   /** Where a long-running run gets the messages its user sends meanwhile. */
   messagesUrl?: string;
+  /** The run lost its last sandbox. */
+  restarted?: boolean;
 }
 
 export interface WorkerCommand {

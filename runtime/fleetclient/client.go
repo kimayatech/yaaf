@@ -18,6 +18,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
@@ -54,11 +55,17 @@ type dispatchRunPayload struct {
 	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
 	// Cancel is set on the cancel_run event, which ends the run with this id.
 	Cancel bool `json:"cancel,omitempty"`
+	// Message is set on the run_message event: something the user says to a run under way.
+	Message *protocol.UserMessage `json:"message,omitempty"`
+	// Resume says that the run was begun before, and Earlier what its user sent it since.
+	Resume  bool                   `json:"resume,omitempty"`
+	Earlier []protocol.UserMessage `json:"earlier,omitempty"`
 }
 
 // Client runs an Apache 2.0 standalone BYOC Agent Plane that connects OUTBOUND-ONLY
 // to a remote Control Plane Fleet Manager (zero inbound ports required).
 type Client struct {
+	id         string // of this process
 	cfg        Config
 	dp         *dataplane.AgentPlane
 	httpClient *http.Client
@@ -68,6 +75,7 @@ type Client struct {
 	turns sync.WaitGroup                // that are running
 	runs  map[string]time.Time          // runs received, by when, to run each only once
 	live  map[string]context.CancelFunc // runs under way -> ends them
+	long  map[string]bool               // those of them that are long-running
 }
 
 func New(cfg Config) (*Client, error) {
@@ -106,10 +114,14 @@ func New(cfg Config) (*Client, error) {
 		transport.TLSClientConfig = tlsCfg
 	}
 
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
 	c := &Client{
+		id:         hex.EncodeToString(id),
 		cfg:        cfg,
 		runs:       map[string]time.Time{},
 		live:       map[string]context.CancelFunc{},
+		long:       map[string]bool{},
 		httpClient: &http.Client{Timeout: 30 * time.Second, Transport: transport},
 		streamHTTP: &http.Client{Timeout: 0, Transport: transport}, // long-lived SSE & HITL/OAuth waits
 	}
@@ -155,6 +167,8 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("driver", c.dp.DriverName())
 	q.Set("version", version.Version)
 	q.Set("accounts", "1") // runs may be for a customer account's user
+	q.Set("long", "1")     // long-running runs survive a restart on either side
+	q.Set("plane", c.id)
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.
 		q.Set("providers", strings.Join(ps, ","))
@@ -198,12 +212,25 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 			}
 			if eventName == "dispatch_run" {
 				var cmd dispatchRunPayload
-				if err := json.Unmarshal([]byte(data), &cmd); err == nil && !cmd.Cancel && c.firstTime(cmd.RunID) {
+				if err := json.Unmarshal([]byte(data), &cmd); err == nil && !cmd.Cancel && cmd.Message == nil && c.takes(cmd) {
 					runCtx, cancel := context.WithCancel(ctx)
 					c.mu.Lock()
 					c.live[cmd.RunID] = cancel
+					if cmd.Agent.Runtime.LongRunning {
+						c.long[cmd.RunID] = true
+					}
 					c.mu.Unlock()
-					c.turns.Go(func() { c.executeDispatchedRun(runCtx, cancel, cmd) })
+					c.turns.Go(func() { c.executeDispatchedRun(ctx, runCtx, cancel, cmd) })
+				}
+			}
+			if eventName == "run_message" {
+				var cmd dispatchRunPayload
+				if err := json.Unmarshal([]byte(data), &cmd); err == nil && cmd.Message != nil {
+					go func() { // the control plane sees the event, or tries again
+						if err := c.dp.SendMessage(cmd.RunID, cmd.Message.ID, cmd.Message.Text); err != nil {
+							log.Printf("run %s: a message from the user: %v", cmd.RunID, err)
+						}
+					}()
 				}
 			}
 			if eventName == "cancel_run" {
@@ -216,6 +243,32 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 		}
 	}
 	return sc.Err()
+}
+
+// takes reports whether a dispatched run has to be started. A long-running one is sent
+// again on every new connection, and goes on here if it isn't under way.
+func (c *Client) takes(cmd dispatchRunPayload) bool {
+	if !cmd.Agent.Runtime.LongRunning {
+		return c.firstTime(cmd.RunID)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.live[cmd.RunID] == nil
+}
+
+// patience is how long the control plane may be away until a request about a run fails.
+// Meanwhile the run's agent waits.
+func (c *Client) patience(long bool) time.Duration {
+	if long {
+		return longRetryFor
+	}
+	return retryFor
+}
+
+func (c *Client) isLong(runID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.long[runID]
 }
 
 // firstTime reports whether a run is new. The control plane sends one again when it can't
@@ -246,15 +299,31 @@ func (c *Client) endRun(runID string) {
 	}
 }
 
-func (c *Client) executeDispatchedRun(runCtx context.Context, cancel context.CancelFunc, cmd dispatchRunPayload) {
+func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel context.CancelFunc, cmd dispatchRunPayload) {
 	defer cancel()
 	defer func() {
 		c.mu.Lock()
 		delete(c.live, cmd.RunID)
+		delete(c.long, cmd.RunID)
 		c.mu.Unlock()
 	}()
+	// When this agent plane shuts down, what a long-running run did last is still reported.
+	posting, stopPosting := context.WithCancel(context.WithoutCancel(runCtx))
+	defer stopPosting()
+	defer context.AfterFunc(runCtx, func() {
+		if ctx.Err() != nil && cmd.Agent.Runtime.LongRunning {
+			time.AfterFunc(5*time.Second, stopPosting)
+			return
+		}
+		stopPosting()
+	})()
+	var unsent atomic.Bool
+	turnCtx := dataplane.WithAccount(runCtx, cmd.AccountID)
+	if cmd.Resume {
+		turnCtx = dataplane.WithEarlier(turnCtx, cmd.Earlier)
+	}
 	err := c.dp.RunTurn(
-		dataplane.WithAccount(runCtx, cmd.AccountID),
+		turnCtx,
 		cmd.RunID,
 		cmd.ThreadID,
 		cmd.EndUserID,
@@ -262,19 +331,26 @@ func (c *Client) executeDispatchedRun(runCtx context.Context, cancel context.Can
 		cmd.Prompt,
 		cmd.Handoff,
 		func(ev protocol.CanonicalEvent) {
-			if runCtx.Err() != nil {
+			if posting.Err() != nil {
+				unsent.Store(true)
 				return
 			}
-			err := c.postRun(runCtx, cmd.RunID, "events", ev)
+			err := c.postRun(posting, cmd.RunID, "events", ev)
 			var refused *statusError
 			if errors.As(err, &refused) && refused.code == http.StatusGone {
 				log.Printf("run %s: the control plane has ended it; stopping", cmd.RunID)
 				cancel()
-			} else if err != nil && runCtx.Err() == nil {
-				log.Printf("run %s: an event was lost: %v", cmd.RunID, err)
+			} else if err != nil {
+				unsent.Store(true)
+				if runCtx.Err() == nil {
+					log.Printf("run %s: an event was lost: %v", cmd.RunID, err)
+				}
 			}
 		},
 	)
+	if ctx.Err() != nil && cmd.Agent.Runtime.LongRunning && (err != nil || unsent.Load()) {
+		return // the run goes on when this agent plane is back
+	}
 	donePayload := map[string]any{}
 	if err != nil {
 		donePayload["error"] = err.Error()
@@ -289,7 +365,7 @@ func (c *Client) postRun(ctx context.Context, runID, what string, payload any) e
 	id := make([]byte, 12)
 	_, _ = rand.Read(id)
 	header := http.Header{"X-Yaaf-Event-Id": {hex.EncodeToString(id)}}
-	return c.retry(ctx, func() error {
+	return c.retryWithin(ctx, c.patience(c.isLong(runID)), func() error {
 		return c.post(ctx, fmt.Sprintf("/v1/fleet/runs/%s/%s", runID, what), header, payload, nil)
 	})
 }
@@ -318,7 +394,14 @@ func temporary(err error) bool {
 	return refused.code == http.StatusBadGateway || refused.code == http.StatusServiceUnavailable || refused.code == http.StatusGatewayTimeout
 }
 
+// longRetryFor is retryFor for long-running runs.
+var longRetryFor = 24 * time.Hour
+
 func (c *Client) retry(ctx context.Context, try func() error) error {
+	return c.retryWithin(ctx, retryFor, try)
+}
+
+func (c *Client) retryWithin(ctx context.Context, patience time.Duration, try func() error) error {
 	wait := 200 * time.Millisecond
 	failing := time.Now()
 	for {
@@ -327,11 +410,11 @@ func (c *Client) retry(ctx context.Context, try func() error) error {
 		if err == nil || ctx.Err() != nil || !temporary(err) {
 			return err
 		}
-		if time.Since(started) > retryFor {
+		if time.Since(started) > patience {
 			// It waited for a person when the connection broke: start counting now.
 			failing, wait = time.Now(), 200*time.Millisecond
 		}
-		if time.Since(failing) > retryFor {
+		if time.Since(failing) > patience {
 			return err
 		}
 		select {
@@ -510,6 +593,7 @@ func (c *Client) send(ctx context.Context, hc *http.Client, path string, header 
 		req.Header[k] = v
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Yaaf-Plane", c.id)
 	if c.cfg.ClusterToken != "" {
 		req.Header.Set("X-Yaaf-Cluster-Token", c.cfg.ClusterToken)
 	}

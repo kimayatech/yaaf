@@ -86,7 +86,9 @@ type StartRunCommand struct {
 	// thread's files, and sends back what changed. yaaf-sandbox does that, not the worker.
 	FilesURL string `json:"filesUrl,omitempty"`
 	// CheckpointSec, if set, is how often a long-running run's files are saved meanwhile.
-	CheckpointSec int `json:"checkpointSec,omitempty"`
+	// Restarted says that the run lost its last sandbox.
+	Restarted     bool `json:"restarted,omitempty"`
+	CheckpointSec int  `json:"checkpointSec,omitempty"`
 	// MessagesURL is where a long-running run gets the messages that the user sends it.
 	MessagesURL string `json:"messagesUrl,omitempty"`
 }

@@ -159,7 +159,7 @@ Several control-plane instances can serve the same install, so one can stop, fai
 
 A turn runs on the instance that started it. Everything else works through any instance: approvals, sign-ins, live events, a thread's files, Slack and Teams messages, and the calls of agents on [Vertex AI](vertex-ai.md) or on [clusters that joined with a token](#the-agent-plane-chart). Settings changed on one instance reach the others within a few seconds.
 
-**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process. With the `docker` and Kubernetes drivers, make it 60 seconds longer: the sandboxes then have time to save their threads' files. The Helm chart does.
+**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. [Long-running runs](#runtime-drivers) are handed over instead. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process. With the `docker` and Kubernetes drivers, make it 60 seconds longer: the sandboxes then have time to save their threads' files. The Helm chart does.
 
 **When an instance dies,** another one records its turns as failed after `YAAF_INSTANCE_TIMEOUT_SECONDS` (60) without a sign of life. An install without Postgres does this when it starts again.
 
@@ -213,7 +213,16 @@ On Kubernetes, each pod copies them from the agent plane when it starts, through
 - `YAAF_MAX_WORKING_TIME` (default `8h`): the most any run may work, whatever its agent says. The clock stands still while a tool call waits for a person or the app and the agent makes no model calls. A run ends 7 days after it started in any case.
 - `YAAF_CHECKPOINT_INTERVAL` (default `1m`): on Kubernetes, how often a pod sends its changed files to the agent plane while the agent works. What the agent did after the last time is lost with the pod. On `process` and `docker` the files are on the agent plane's disk already.
 
-With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there every 2 minutes. Long-running runs don't use the warm pool. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
+With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there, at half that rate: every 2 minutes by default. Long-running runs don't use the warm pool. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
+
+A long-running run also goes on when the control plane stops, is upgraded or crashes. With Postgres and Redis another instance takes it over: at once if its instance shut down, and after `YAAF_INSTANCE_TIMEOUT_SECONDS` if it died. Otherwise the run goes on when the server starts again.
+
+- **On a connected cluster** the agent keeps working meanwhile and reports what it did once it can. The agent plane tries for up to 24 hours. If the agent plane itself is restarted, the run goes on when it is back, so give it a persistent volume or a shared store. A run fails when its cluster has been away for 15 minutes.
+- **On the built-in cluster** the agent works inside the server's own agent plane, so it goes on in a new sandbox. If the machine and its disk are gone, it starts from the last copy in the shared store.
+
+The connected cluster needs an agent plane of this version. Long-running runs on older ones fail with a message that says so.
+
+`POST /v1/runs/{runId}/messages` sends the agent a message while it works, and `POST /v1/runs/{runId}/cancel` stops it. A long-running run is checked against the workspace's and the customer's budget every minute, and ends when the budget is used up. On an install where customers sign up themselves, their agents can only be long-running on clusters they connected.
 
 The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` and `kubernetes`, where they bind 8091 (LLM) and 8092 (MCP) so the sandbox `NetworkPolicy` can admit only those. Set `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT` to pin other ports with any driver, and keep the `NetworkPolicy` in step.
 

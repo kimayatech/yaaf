@@ -110,7 +110,11 @@ func (s *Server) beginRun(ctx context.Context, runID, tenant, agentID string) (r
 		stop()
 		unwatch()
 		cancel(nil)
-		s.forgetStop(runID)
+		if errors.Is(context.Cause(ctx), errRunMoved) {
+			s.stops.Delete(runID) // the instance that has the run now needs the request
+		} else {
+			s.forgetStop(runID)
+		}
 		l.mu.Lock()
 		l.live--
 		delete(l.unlisted, runID)
@@ -124,6 +128,18 @@ func (s *Server) claimOutcome(runID string) bool {
 	p := s.runPersistence()
 	if p == nil {
 		return true
+	}
+	if s.longRunOf(runID) != nil {
+		if !s.ownsRun(runID) {
+			s.runsMu.Lock()
+			delete(s.runs, runID)
+			s.runsMu.Unlock()
+			return false
+		}
+		if err := p.DeleteState(stateLongRun, runID); err != nil {
+			log.Printf("runs: ending %s: %v", runID, err)
+		}
+		_ = p.DeleteState(stateRunStop, runID)
 	}
 	ok, err := p.TakeState(stateActiveRun, runID)
 	if err != nil {
@@ -154,6 +170,7 @@ func (s *Server) Drain(ctx context.Context) {
 	l.mu.Unlock()
 	// New turns on connected clusters come from the other instances: let the clusters go to them.
 	s.Fleet.CloseStreams()
+	s.moveLongRuns()
 	if n := l.liveRuns(); n > 0 {
 		log.Printf("shutting down: waiting for %d running turn(s)", n)
 	}
@@ -215,12 +232,13 @@ func (s *Server) RecoverRuns(ctx context.Context, shared bool) {
 		}
 	}
 	if !shared {
-		s.failLostRuns(p, func(string) bool { return true })
 		s.failForgottenRuns(p, 0)
+		s.failLostRuns(p, func(string) bool { return true })
 		return
 	}
 	report()
 	s.failForgottenRuns(p, 24*time.Hour)
+	s.failLostRuns(p, func(string) bool { return false }) // those that were given up
 	go func() {
 		// Judge silence by our own clock: instances' clocks may differ.
 		type sighting struct {
@@ -278,7 +296,8 @@ func (s *Server) RecoverRuns(ctx context.Context, shared bool) {
 	}()
 }
 
-// failLostRuns fails the registered turns of dead instances. It reports whether it could.
+// failLostRuns fails the registered turns of dead instances, or goes on with them if they
+// are long-running. A run that its instance gave up has none. It reports whether it could look.
 func (s *Server) failLostRuns(p enterprise.Persistence, dead func(instance string) bool) bool {
 	active, err := p.ListState(stateActiveRun)
 	if err != nil {
@@ -287,9 +306,13 @@ func (s *Server) failLostRuns(p enterprise.Persistence, dead func(instance strin
 	}
 	for runID, b := range active {
 		var a activeRun
-		if json.Unmarshal(b, &a) != nil || a.Instance == s.life.instance || !dead(a.Instance) || !s.claimOutcome(runID) {
+		if json.Unmarshal(b, &a) != nil || a.Instance == s.life.instance || (a.Instance != "" && !dead(a.Instance)) {
 			continue
 		}
+		if s.takeOver(p, runID, b) || !s.claimOutcome(runID) {
+			continue
+		}
+		_ = p.DeleteState(stateLongRun, runID)
 		if strings.HasPrefix(runID, "evl_") {
 			s.failLostEval(runID)
 			continue

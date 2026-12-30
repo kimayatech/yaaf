@@ -83,7 +83,7 @@ var fieldDocs = map[string]fieldDoc{
 	"policies.approvals":                    {Desc: "Human-in-the-loop approvals."},
 	"policies.approvals.requireApprovalFor": {Desc: "Tool patterns that pause for approval. Prefer `toolRules` with action `approve`."},
 	"policies.budgets":                      {Desc: "Limits per run."},
-	"policies.budgets.maxTurnsPerRun":       {Desc: "Maximum model turns in one run. With `runtime.longRunning` the default is 1000, and 15 counts as not set.", Default: 15},
+	"policies.budgets.maxTurnsPerRun":       {Desc: "Maximum model turns in one run. With `runtime.longRunning` the limit is for each sandbox, the default is 1000, and 15 counts as not set. Without it, 1000 together with a `sandboxTimeoutSec` of 28800 counts as not set.", Default: 15},
 	"policies.budgets.sandboxTimeoutSec":    {Desc: "Time limit for one run's sandbox, in seconds. With `runtime.longRunning` the default is 28800 (8 hours), 120 counts as not set, and time spent waiting for a person or the app doesn't count.", Default: 120},
 	"policies.toolRules":                    {Desc: "Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift."},
 	"policies.toolRules.id":                 {Desc: "Rule id."},

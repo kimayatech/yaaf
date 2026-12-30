@@ -142,7 +142,7 @@
           "properties": {
             "maxTurnsPerRun": {
               "default": 15,
-              "description": "Maximum model turns in one run. With `runtime.longRunning` the default is 1000, and 15 counts as not set.",
+              "description": "Maximum model turns in one run. With `runtime.longRunning` the limit is for each sandbox, the default is 1000, and 15 counts as not set. Without it, 1000 together with a `sandboxTimeoutSec` of 28800 counts as not set.",
               "type": "integer"
             },
             "sandboxTimeoutSec": {

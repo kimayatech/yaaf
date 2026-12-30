@@ -1,0 +1,159 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kimayatech/yaaf/protocol"
+)
+
+func longCommand(run string) DispatchRunCommand {
+	cmd := testCommand(run)
+	cmd.Agent.Runtime.LongRunning = true
+	return cmd
+}
+
+func quickly(t *testing.T) {
+	a, b, c := lostCluster, lostPlane, followEvery
+	t.Cleanup(func() { lostCluster, lostPlane, followEvery = a, b, c })
+	lostPlane, followEvery = 300*time.Millisecond, 50*time.Millisecond
+}
+
+func noRun(t *testing.T, runs <-chan DispatchRunCommand, why string) {
+	t.Helper()
+	select {
+	case cmd, ok := <-runs:
+		if ok {
+			t.Fatalf("%s: %+v", why, cmd)
+		}
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestALongRunFollowsItsAgentPlane(t *testing.T) {
+	quickly(t)
+	f := newFleets(t, 2)
+	a, b := f[0], f[1]
+	id, token := a.join(t, "long")
+	first, leave := context.WithCancel(t.Context())
+	defer leave()
+	one := a.connectUntil(first, t, id, token, "&long=1&plane=one")
+
+	run := "run_" + randHex(6)
+	cmd := longCommand(run)
+	cmd.Said = func() []protocol.UserMessage { return []protocol.UserMessage{{ID: "m1", Text: "x"}} }
+	var held []string
+	cmd.Held = func(plane string) { held = append(held, plane) }
+	events := make(chan string, 10)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- b.DispatchRun(t.Context(), id, cmd, func(ev protocol.CanonicalEvent) { events <- ev.Type })
+	}()
+	if got := nextRun(t, one); got.Resume || got.Earlier != nil {
+		t.Errorf("%+v", got)
+	}
+
+	// Another agent plane of the cluster doesn't get it while the first is there.
+	two := b.connectWith(t, id, token, "&long=1&plane=two")
+	noRun(t, two, "both have the run")
+	if err := b.SendMessage(t.Context(), id, run, protocol.UserMessage{ID: "m1", Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := nextRun(t, one); got.Message == nil || got.Message.ID != "m1" {
+		t.Errorf("%+v", got)
+	}
+	event := func(plane string) int {
+		code, _, err := a.post(t, t.Context(), "/events/"+run, token, map[string]any{"type": plane}, "X-Yaaf-Event-Id", randHex(4), "X-Yaaf-Plane", plane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	if code := event("one"); code != http.StatusAccepted {
+		t.Errorf("event: %d", code)
+	}
+	if code := event("two"); code != http.StatusGone {
+		t.Errorf("event of the wrong one: %d", code)
+	}
+
+	// Its connection breaks for a moment: it gets the run again, and ignores that.
+	leave()
+	one = b.connectWith(t, id, token, "&long=1&plane=one")
+	if got := nextRun(t, one); got.RunID != run || !got.Resume {
+		t.Errorf("%+v", got)
+	}
+	b.CloseStreams()
+	two = a.connectWith(t, id, token, "&long=1&plane=two")
+	if got := nextRun(t, two); !got.Resume || len(got.Earlier) != 1 {
+		t.Errorf("%+v", got)
+	}
+	if code := event("one"); code != http.StatusGone {
+		t.Errorf("event of the one that lost the run: %d", code)
+	}
+	if code := event("two"); code != http.StatusAccepted {
+		t.Errorf("event: %d", code)
+	}
+	if code, _, _ := a.post(t, t.Context(), "/done/"+run, token, map[string]any{}, "X-Yaaf-Plane", "two"); code != http.StatusOK {
+		t.Errorf("done: %d", code)
+	}
+	if err := <-ended; err != nil || strings.Join(held, " ") != "one one two" {
+		t.Errorf("%v, held by %v", err, held)
+	}
+}
+
+func TestALongRunIsGivenToAnotherInstance(t *testing.T) {
+	quickly(t)
+	lostCluster = 400 * time.Millisecond
+	f := newFleets(t, 2)
+	a, b := f[0], f[1]
+	pending := func(runID, clusterID string) bool { return true }
+	a.RunPending, b.RunPending = pending, pending
+	id, token := a.join(t, "moving")
+	runs := b.connectWith(t, id, token, "&long=1&plane=one")
+	run := "run_" + randHex(6)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- a.DispatchRun(ctx, id, longCommand(run), func(protocol.CanonicalEvent) {}) }()
+	nextRun(t, runs)
+	asked := make(chan int, 1)
+	go func() {
+		code, _, _ := b.post(t, t.Context(), "/broker/approval/request", token, map[string]any{"runId": run, "callId": "c", "toolName": "t"})
+		asked <- code
+	}()
+	for a.approvals.asked.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel(ErrRunMoved)
+	if err := <-ended; !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	if code := <-asked; code != http.StatusServiceUnavailable {
+		t.Errorf("the approval's request must be repeated, not answered: %d", code)
+	}
+	if code, _, _ := b.post(t, t.Context(), "/events/"+run, token, map[string]any{"type": "x"}); code != http.StatusServiceUnavailable {
+		t.Errorf("event meanwhile: %d", code)
+	}
+	noRun(t, runs, "the cluster was told to stop")
+
+	// The next instance doesn't need the cluster to be there.
+	b.CloseStreams()
+	cmd := longCommand(run)
+	cmd.Resume, cmd.Plane = true, "one"
+	if err := a.DispatchRun(t.Context(), id, cmd, nil); err == nil || !strings.Contains(err.Error(), "has not been connected") {
+		t.Error(err)
+	}
+}
+
+func TestOldAgentPlaneGetsNoLongRuns(t *testing.T) {
+	f := newFleets(t, 1)
+	id, token := f[0].join(t, "old-long")
+	old := f[0].connect(t, id, token)
+	if err := f[0].DispatchRun(t.Context(), id, longCommand("run_x"), nil); err == nil || !strings.Contains(err.Error(), "upgrade it") {
+		t.Error(err)
+	}
+	noRun(t, old, "it got the run")
+}

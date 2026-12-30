@@ -90,6 +90,11 @@ func (s *Server) watchOwner(ctx context.Context, cancel context.CancelCauseFunc,
 				cancel(errRunStopped)
 				return
 			}
+			if s.longRunOf(runID) != nil && !s.ownsRun(runID) {
+				log.Printf("run %s: another instance has taken it over", runID)
+				cancel(errRunMoved)
+				return
+			}
 			if s.agentDeleted(agentID) || s.Governance.TenantClosed(tenant) || s.runUserGone(runID) {
 				cancel(errOwnerDeleted)
 				return
