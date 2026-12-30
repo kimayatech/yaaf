@@ -495,7 +495,7 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 			}
 		}
 		if best.id == "" && tooOld && cmd.Agent.Runtime.LongRunning {
-			return fmt.Errorf("cluster %q runs a yaaf version from before long-running agents; upgrade it", clusterID)
+			return errOldPlane(clusterID)
 		}
 		if best.id == "" && tooOld {
 			return fmt.Errorf("cluster %q runs a yaaf version from before customer accounts; upgrade it to run agents for an account's users", clusterID)
@@ -532,6 +532,10 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 	}
 }
 
+func errOldPlane(clusterID string) error {
+	return fmt.Errorf("cluster %q runs a yaaf version from before long-running agents; upgrade it", clusterID)
+}
+
 // canRun reports whether an agent plane is new enough for a command.
 func canRun(s streamInfo, cmd DispatchRunCommand) bool {
 	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long)
@@ -564,13 +568,18 @@ func (m *Manager) followRun(ctx context.Context, clusterID string, ar *activeRem
 	}
 	cmd.Resume = true
 	clusterSeen, planeSeen := time.Now(), time.Now()
+	tooOld := false
 	t := time.NewTicker(followEvery)
 	defer t.Stop()
 	for {
 		holder := ar.holder()
 		var to announcedStream
 		for _, s := range m.connections(ctx, clusterID) {
-			clusterSeen = time.Now()
+			if !canRun(s.streamInfo, cmd) {
+				tooOld = true
+				continue
+			}
+			clusterSeen, tooOld = time.Now(), false
 			if s.Plane == holder {
 				planeSeen = time.Now()
 				to = s
@@ -594,6 +603,9 @@ func (m *Manager) followRun(ctx context.Context, clusterID string, ar *activeRem
 			}
 		}
 		if away := time.Since(clusterSeen); away > lostCluster {
+			if tooOld {
+				return errOldPlane(clusterID)
+			}
 			return fmt.Errorf("cluster %q has not been connected for %s", clusterID, away.Round(time.Minute))
 		}
 		select {
@@ -771,6 +783,9 @@ type runCall struct {
 
 type runDone struct {
 	Error string `json:"error,omitempty"`
+	// FinalText is there when the end is reported again: this instance may not have
+	// heard the run.completed event.
+	FinalText string `json:"finalText,omitempty"`
 }
 
 type approvalCall struct {
@@ -876,6 +891,9 @@ func (m *Manager) applyRunCall(ctx context.Context, ar *activeRemoteRun, call ru
 		}
 	case call.Done != nil:
 		var err error
+		if call.Done.FinalText != "" && ar.onEvent != nil {
+			ar.onEvent(protocol.CanonicalEvent{Type: protocol.EventRunCompleted, Timestamp: time.Now().UTC(), Payload: map[string]any{"finalText": call.Done.FinalText}})
+		}
 		if call.Done.Error != "" {
 			err = errors.New(call.Done.Error)
 		}

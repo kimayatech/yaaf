@@ -156,7 +156,7 @@ type Manager struct {
 	RunPending func(runID, clusterID string) bool
 	// PendingRuns, when set, lists a cluster's long-running runs in progress, also those
 	// that no server instance looks after.
-	PendingRuns func(clusterID string) []PendingRun
+	PendingRuns func(clusterID string) ([]PendingRun, error)
 
 	state          StateStore    // see shared.go
 	peers          *broker.Peers // nil when this is the only instance
@@ -824,6 +824,9 @@ func (m *Manager) clusterIdentityErr(r *http.Request) (string, bool, error) {
 	secret := m.clusterSecret
 	m.mu.RUnlock()
 	if tok != "" {
+		if secret != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(secret)) == 1 {
+			return anyCluster, true, nil
+		}
 		gotHash := sha256.Sum256([]byte(tok))
 		id, ok := m.matchCachedToken(gotHash)
 		if claimed := r.Header.Get("X-Yaaf-Cluster"); !ok && claimed != "" {
@@ -843,9 +846,6 @@ func (m *Manager) clusterIdentityErr(r *http.Request) (string, bool, error) {
 			if ok && subtle.ConstantTimeCompare(gotHash[:], want[:]) == 1 {
 				return id, true, nil
 			}
-		}
-		if secret != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(secret)) == 1 {
-			return anyCluster, true, nil
 		}
 		if secret != "" {
 			return "", false, nil
@@ -921,9 +921,11 @@ func (m *Manager) identifyCaller(w http.ResponseWriter, r *http.Request) (string
 // refuseCaller answers a cluster that asks for someone it has no run for. serves looks for
 // one among the runs that no instance looks after right now, which are still going on there.
 func (m *Manager) refuseCaller(w http.ResponseWriter, id string, serves func([]runInfo) bool, why string) {
-	if id != anyCluster && m.PendingRuns != nil && serves(m.PendingRuns(id)) {
-		http.Error(w, "the server is restarting; try again", http.StatusServiceUnavailable)
-		return
+	if id != anyCluster && m.PendingRuns != nil {
+		if runs, err := m.PendingRuns(id); err != nil || serves(runs) {
+			http.Error(w, "the server is restarting; try again", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	http.Error(w, why, http.StatusForbidden)
 }
@@ -1049,11 +1051,26 @@ func servesEndUser(id, scopedUser string, runs []runInfo) bool {
 	return id == anyCluster && !someoneElse
 }
 
+func pause(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
 // DispatchRun sends a run to a connected remote BYOC cluster and blocks until it finishes,
 // streaming every CanonicalEvent through onEvent.
 func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd DispatchRunCommand, onEvent func(protocol.CanonicalEvent)) error {
 	m.syncClusters(true)
 	info, ok := m.knownCluster(clusterID)
+	// The cluster is working on a run that goes on. Not finding it can mean that the
+	// database or Redis is away for a moment.
+	giveUp := time.Now().Add(lostCluster)
+	for cmd.Resume && !ok && ctx.Err() == nil && time.Now().Before(giveUp) {
+		pause(ctx, followEvery)
+		m.syncClusters(true)
+		info, ok = m.knownCluster(clusterID)
+	}
 	_, peers := m.shared()
 	switch {
 	case !ok:
@@ -1091,6 +1108,10 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		b, _ := json.Marshal(ar.runInfo)
 		// Without it, the other instances would turn the agent plane away.
 		release, err := peers.Announce(ctx, runList, cmd.RunID, string(b))
+		for cmd.Resume && err != nil && ctx.Err() == nil && time.Now().Before(giveUp) {
+			pause(ctx, followEvery)
+			release, err = peers.Announce(ctx, runList, cmd.RunID, string(b))
+		}
 		if err != nil {
 			return fmt.Errorf("announce the run to the other server instances: %w", err)
 		}
@@ -1189,7 +1210,11 @@ func upgradeTo(c ClusterInfo) string {
 // HandleClusterStream serves GET /v1/fleet/clusters/{clusterId}/stream.
 // A remote BYOC yaaf-dataplane dials OUT to this endpoint (zero inbound ports needed in customer VPC).
 func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, clusterID string) {
-	if !m.authorizeClusterForID(r, clusterID) {
+	if ok, err := m.checkClusterForID(r, clusterID); err != nil {
+		log.Printf("fleet: %v", err)
+		http.Error(w, "the cluster token store is unavailable; try again", http.StatusServiceUnavailable)
+		return
+	} else if !ok {
 		http.Error(w, "invalid cluster token", http.StatusUnauthorized)
 		return
 	}

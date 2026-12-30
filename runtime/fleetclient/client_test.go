@@ -75,6 +75,23 @@ func TestSomeAnswersAreFinal(t *testing.T) {
 	}
 }
 
+// An answer after a long outage is not the end of the patience.
+func TestRefusalsAreTimedApart(t *testing.T) {
+	start := time.Now()
+	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		switch past := time.Since(start); {
+		case past < 700*time.Millisecond:
+			http.Error(w, "away", http.StatusServiceUnavailable)
+		case past < 1200*time.Millisecond:
+			http.Error(w, "not yet", http.StatusUnauthorized)
+		}
+	})
+	refusedRetryFor = 600 * time.Millisecond
+	if err := c.postRun(t.Context(), "run_long", "done", nil); err != nil {
+		t.Error(err)
+	}
+}
+
 // The instance that learned of the run's end is gone, and the next one asks for the run.
 func TestAnEndedRunIsReportedAgain(t *testing.T) {
 	got := make(chan string, 1)

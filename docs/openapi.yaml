@@ -287,6 +287,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { description: "The run takes no messages. Send it to the thread instead. Code `run_ended`: the run is over or about to end. Code `not_long_running`: its agent isn't long-running", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { description: "All messages to this run would be longer than 1 MB together. Send this one to the thread once the run has ended", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: "The run can't be reached right now, for example because the server restarts. Send the message again with the same `messageId`", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/runs/{runId}/approvals/{callId}:
     parameters:

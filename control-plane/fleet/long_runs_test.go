@@ -259,8 +259,8 @@ func TestARunGoesOnOnADrainingCluster(t *testing.T) {
 func TestMemoryOfARunBetweenInstances(t *testing.T) {
 	f := newFleets(t, 1)[0]
 	id, token := f.join(t, "between")
-	f.PendingRuns = func(cluster string) []PendingRun {
-		return []PendingRun{{ClusterID: cluster, EndUserID: "alice", ThreadID: "thr_1", AgentID: "agt_1"}}
+	f.PendingRuns = func(cluster string) ([]PendingRun, error) {
+		return []PendingRun{{ClusterID: cluster, EndUserID: "alice", ThreadID: "thr_1", AgentID: "agt_1"}}, nil
 	}
 	for user, want := range map[string]int{"alice": http.StatusServiceUnavailable, "bob": http.StatusForbidden} {
 		for path, body := range map[string]any{
@@ -271,5 +271,70 @@ func TestMemoryOfARunBetweenInstances(t *testing.T) {
 				t.Errorf("%s for %s: %d", path, user, code)
 			}
 		}
+	}
+}
+
+// The agent plane was rolled back while the control plane was away.
+func TestARunDoesNotWaitForeverForAnOldAgentPlane(t *testing.T) {
+	quickly(t)
+	lostCluster = 300 * time.Millisecond
+	f := newFleets(t, 1)[0]
+	id, token := f.join(t, "rolled-back")
+	f.connectWith(t, id, token, "")
+	cmd := longCommand("run_" + randHex(6))
+	cmd.Resume, cmd.Plane = true, "one"
+	if err := f.DispatchRun(t.Context(), id, cmd, nil); err == nil || !strings.Contains(err.Error(), "upgrade it") {
+		t.Error(err)
+	}
+}
+
+// awayState can't list anything for a while.
+type awayState struct {
+	StateStore
+	away atomic.Bool
+}
+
+func (s *awayState) ListState(kind string) (map[string][]byte, error) {
+	if s.away.Load() {
+		return nil, errors.New("the database is away")
+	}
+	return s.StateStore.ListState(kind)
+}
+
+func TestARunGoesOnWhenTheDatabaseIsBack(t *testing.T) {
+	quickly(t)
+	f := newFleets(t, 2)
+	id, token := f[0].join(t, "away")
+	runs := f[0].connectWith(t, id, token, "&long=1&plane=one")
+	next := f[1]
+	st := &awayState{StateStore: next.state}
+	st.away.Store(true)
+	next.AttachState(st)
+	cmd := longCommand("run_" + randHex(6))
+	cmd.Resume, cmd.Plane = true, "one"
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- next.DispatchRun(ctx, id, cmd, nil) }()
+	noRun(t, runs, "the cluster isn't known yet")
+	st.away.Store(false)
+	if got := nextRun(t, runs); got.RunID != cmd.RunID {
+		t.Errorf("%+v", got)
+	}
+	cancel()
+	<-ended
+}
+
+func TestTheSharedSecretNeedsNoTokenStore(t *testing.T) {
+	st := newMemTokenStore()
+	m := NewManager("", nil, nil, nil)
+	if err := m.AttachTokenStore(st); err != nil {
+		t.Fatal(err)
+	}
+	m.SetClusterSecret("shared")
+	st.fail(true, false)
+	r := tokenRequest("shared")
+	r.Header.Set("X-Yaaf-Cluster", "east")
+	if id, ok, err := m.clusterIdentityErr(r); id != anyCluster || !ok || err != nil {
+		t.Errorf("%q %v %v", id, ok, err)
 	}
 }

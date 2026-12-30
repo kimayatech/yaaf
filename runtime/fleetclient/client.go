@@ -293,10 +293,14 @@ func (c *Client) isLong(runID string) bool {
 	return c.long[runID]
 }
 
-func (c *Client) anyLong() bool {
+// sharedPatience is patience for requests that don't say which run they are for.
+func (c *Client) sharedPatience() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.long) > 0
+	if len(c.long) > 0 {
+		return max(retryFor, sharedRetryFor)
+	}
+	return retryFor
 }
 
 // firstTime reports whether a run is new. The control plane sends one again when it can't
@@ -346,7 +350,7 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 		stopPosting()
 	})()
 	var unsent atomic.Bool
-	var failure atomic.Value // what the worker said when it failed
+	var failure, final atomic.Value // what the worker said when it failed, or completed
 	turnCtx := dataplane.WithAccount(runCtx, cmd.AccountID)
 	if cmd.Resume {
 		turnCtx = dataplane.WithEarlier(turnCtx, cmd.Earlier)
@@ -362,6 +366,9 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 		func(ev protocol.CanonicalEvent) {
 			if msg, _ := ev.Payload["error"].(string); ev.Type == protocol.EventRunFailed && msg != "" {
 				failure.CompareAndSwap(nil, msg)
+			}
+			if text, _ := ev.Payload["finalText"].(string); ev.Type == protocol.EventRunCompleted {
+				final.Store(text)
 			}
 			if posting.Err() != nil {
 				unsent.Store(true)
@@ -395,6 +402,9 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 		log.Printf("run %s: reporting its end: %v", cmd.RunID, err)
 	}
 	if err == nil && cmd.Agent.Runtime.LongRunning {
+		if text, ok := final.Load().(string); ok {
+			donePayload["finalText"] = text // its event went to the same instance
+		}
 		c.mu.Lock()
 		c.ended[cmd.RunID] = endedRun{donePayload, time.Now()}
 		c.mu.Unlock()
@@ -443,6 +453,9 @@ func temporary(err error) bool {
 var (
 	// longRetryFor is retryFor for long-running runs.
 	longRetryFor = 24 * time.Hour
+	// sharedRetryFor is retryFor for memory and tokens while a long-running run is under
+	// way. It is short because the request may be another run's.
+	sharedRetryFor = 5 * time.Minute
 	// refusedRetryFor is how long they repeat a request that was answered with an error
 	// that may pass, such as a token that the server can't check just now.
 	refusedRetryFor = 15 * time.Minute
@@ -483,13 +496,18 @@ func (c *Client) retry(ctx context.Context, long bool, try func() error) error {
 func (c *Client) retryWithin(ctx context.Context, patience time.Duration, again func(error) bool, try func() error) error {
 	wait := 200 * time.Millisecond
 	failing := time.Now()
+	var refused time.Time // since when it is answered, but refused
 	for {
 		started := time.Now()
 		err := try()
 		if err == nil || ctx.Err() != nil || !again(err) {
 			return err
 		}
-		if !temporary(err) && time.Since(failing) > refusedRetryFor {
+		if temporary(err) {
+			refused = time.Time{}
+		} else if refused.IsZero() {
+			refused = time.Now()
+		} else if time.Since(refused) > refusedRetryFor {
 			return err
 		}
 		if time.Since(started) > patience {
@@ -646,7 +664,7 @@ func (c *Client) askControlPlane(ctx context.Context, runID, callID, toolName st
 
 // postJSON is for requests that can be repeated without harm.
 func (c *Client) postJSON(ctx context.Context, path string, payload any, out any) error {
-	return c.retry(ctx, c.anyLong(), func() error { return c.post(ctx, path, nil, payload, out) })
+	return c.retryWithin(ctx, c.sharedPatience(), temporary, func() error { return c.post(ctx, path, nil, payload, out) })
 }
 
 func (c *Client) post(ctx context.Context, path string, header http.Header, payload any, out any) error {

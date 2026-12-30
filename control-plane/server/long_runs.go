@@ -36,6 +36,9 @@ const (
 
 	// maxRunMessage is how long a message to a running agent may be, in bytes.
 	maxRunMessage = 100_000
+	// maxRunMessages is how long all messages to one run may be together, as JSON. An
+	// agent plane that goes on with the run gets them in one command.
+	maxRunMessages = 1 << 20
 )
 
 // messageWait is how long a request waits until the agent plane has the message.
@@ -76,6 +79,7 @@ type longRun struct {
 	account string                                                  // whose user it is for
 	send    func(ctx context.Context, m protocol.UserMessage) error // nil until the run started
 	said    []protocol.UserMessage                                  // those the agent plane has
+	size    int                                                     // of said, as JSON
 	taken   map[string]bool                                         // messages the agent plane has
 	waits   map[string][]chan struct{}                              // by message id
 }
@@ -135,29 +139,58 @@ func (s *Server) sweepLongRuns() {
 	if p == nil {
 		return
 	}
-	kept, err := p.ListState(stateLongRun)
+	// An outcome is recorded after these are removed. So those of an ended run are left over.
+	for _, kind := range []string{stateActiveRun, stateLongRun} {
+		kept, err := p.ListState(kind)
+		if err != nil {
+			log.Printf("runs: looking for leftover records: %v", err)
+			return
+		}
+		for id := range kept {
+			if s.longRunOf(id) != nil || strings.HasPrefix(id, "evl_") {
+				continue
+			}
+			if _, ok, err := p.GetState(enterprise.StateRun, id); err != nil {
+				continue
+			} else if !ok {
+				if _, active, err := p.GetState(stateActiveRun, id); err != nil || active {
+					continue // it may be starting
+				}
+			}
+			if ended, err := runEnded(p, id); err != nil || !ended {
+				continue
+			}
+			if err := p.DeleteState(kind, id); err != nil {
+				log.Printf("run %s: removing its leftover record: %v", id, err)
+			}
+		}
+	}
+	threads, err := p.ListState(stateLongThread)
 	if err != nil {
-		log.Printf("runs: looking for leftover records: %v", err)
 		return
 	}
-	for id := range kept {
-		if _, active, err := p.GetState(stateActiveRun, id); err != nil || active || s.longRunOf(id) != nil {
-			continue
-		}
-		raw, ok, err := p.GetState(enterprise.StateRun, id)
-		var run RunRecord
-		if err != nil || (ok && json.Unmarshal(raw, &run) == nil && run.Status == "running") {
-			continue
-		}
-		if err := p.DeleteState(stateLongRun, id); err != nil {
-			log.Printf("run %s: removing its leftover record: %v", id, err)
+	for id := range threads {
+		if by, ok := longThreadOf(p, id); ok && s.longRunOf(by) == nil && !s.threadTaken(id, "") {
+			_ = p.DeleteState(stateLongThread, id)
 		}
 	}
 }
 
 // lockThread waits until the thread is free, also of a long-running run that is on its way
-// from one instance to another. That one's agent may still be working.
-func (s *Server) lockThread(ctx context.Context, threadID, runID string) (unlock func(), err error) {
+// from one instance to another. That one's agent may still be working. The runs on this
+// instance get the thread in the order in which they asked, but the one that is on its way
+// goes first: the others wait for it.
+func (s *Server) lockThread(ctx context.Context, threadID, runID string, goesOn bool) (unlock func(), err error) {
+	if !goesOn {
+		v, _ := s.threadQueues.LoadOrStore(threadID, make(chan struct{}, 1))
+		queue := v.(chan struct{})
+		select {
+		case queue <- struct{}{}:
+			defer func() { <-queue }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	for {
 		unlock, err := s.Broker.LockThread(ctx, threadID)
 		if err != nil || !s.threadTaken(threadID, runID) {
@@ -184,8 +217,21 @@ func (s *Server) threadTaken(threadID, runID string) bool {
 	if !ok || by == runID {
 		return false
 	}
-	_, active, err := p.GetState(stateActiveRun, by)
-	return err != nil || active
+	if _, active, err := p.GetState(stateActiveRun, by); err == nil && !active {
+		return false
+	}
+	ended, err := runEnded(p, by) // its registration may be left over
+	return err != nil || !ended
+}
+
+// runEnded reports whether a run's outcome is recorded, or the run deleted.
+func runEnded(p enterprise.Persistence, runID string) (bool, error) {
+	raw, ok, err := p.GetState(enterprise.StateRun, runID)
+	var run RunRecord
+	if err != nil || !ok || json.Unmarshal(raw, &run) != nil {
+		return err == nil, err
+	}
+	return run.Status != "running", nil
 }
 
 func (s *Server) longRunOf(runID string) *longRun {
@@ -201,7 +247,7 @@ func (s *Server) setPlane(lr *longRun, plane string) {
 	same := lr.rec.Plane == plane
 	lr.rec.Plane = plane
 	lr.mu.Unlock()
-	if same || s.longRunOf(lr.rec.RunID) == nil {
+	if same || s.longRunOf(lr.rec.RunID) == nil || !s.ownsRun(lr.rec.RunID) {
 		return
 	}
 	if err := s.saveLongRun(lr); err != nil {
@@ -388,19 +434,23 @@ func closeOpenRequests(before []protocol.CanonicalEvent, emit func(protocol.Cano
 // looks after right now. One will, so the cluster must not give the run up.
 func (s *Server) runPending(runID, clusterID string) bool {
 	run, ok := s.getRun(runID)
+	if p := s.runPersistence(); !ok && p != nil {
+		_, _, err := p.GetState(enterprise.StateRun, runID)
+		return err != nil // we can't tell, so the cluster has to ask again
+	}
 	return ok && run.LongRunning && run.Status == "running" && (clusterID == "*" || run.ClusterID == clusterID)
 }
 
 // pendingRuns lists a cluster's long-running runs in progress.
-func (s *Server) pendingRuns(clusterID string) []fleet.PendingRun {
+func (s *Server) pendingRuns(clusterID string) ([]fleet.PendingRun, error) {
 	p := s.runPersistence()
 	if p == nil {
-		return nil
+		return nil, nil
 	}
 	all, err := p.ListState(stateLongRun)
 	if err != nil {
 		log.Printf("runs: listing long-running ones: %v", err)
-		return nil
+		return nil, err
 	}
 	var out []fleet.PendingRun
 	for id := range all {
@@ -411,10 +461,15 @@ func (s *Server) pendingRuns(clusterID string) []fleet.PendingRun {
 			})
 		}
 	}
-	return out
+	return out, nil
 }
 
 /* ---- Messages to a run in progress ---- */
+
+func messageSize(text string) int {
+	b, _ := json.Marshal(text)
+	return len(b)
+}
 
 // heard notes that the agent plane has a message. It returns false if it was known.
 func (lr *longRun) heard(id, text string) bool {
@@ -425,6 +480,7 @@ func (lr *longRun) heard(id, text string) bool {
 	}
 	lr.taken[id] = true
 	lr.said = append(lr.said, protocol.UserMessage{ID: id, Text: text})
+	lr.size += messageSize(text)
 	for _, c := range lr.waits[id] {
 		close(c)
 	}
@@ -447,6 +503,7 @@ type runMessage struct {
 type runMessageAnswer struct {
 	Taken  bool `json:"taken,omitempty"`
 	Ending bool `json:"ending,omitempty"` // no more messages: send it as the thread's next
+	Full   bool `json:"full,omitempty"`   // the run has had too much text already
 }
 
 // deliverMessage gives a run on this instance a message and waits until its agent plane
@@ -461,6 +518,10 @@ func (s *Server) deliverMessage(ctx context.Context, m runMessage) runMessageAns
 	if lr.taken[m.Message.ID] || send == nil || m.Check {
 		defer lr.mu.Unlock()
 		return runMessageAnswer{Taken: lr.taken[m.Message.ID]}
+	}
+	if lr.size+messageSize(m.Message.Text) > maxRunMessages {
+		defer lr.mu.Unlock()
+		return runMessageAnswer{Full: true}
 	}
 	has := make(chan struct{})
 	lr.waits[m.Message.ID] = append(lr.waits[m.Message.ID], has)
@@ -576,6 +637,8 @@ func (s *Server) handleRunMessage(w http.ResponseWriter, r *http.Request, runID 
 	switch now, _ := s.getRun(runID); {
 	case ans.Taken:
 		accepted()
+	case ans.Full:
+		writeErr(w, http.StatusRequestEntityTooLarge, "the messages to this run would be longer than 1 MB together; send this one to the thread once the run has ended")
 	case ans.Ending || now.Status != "running":
 		ended()
 	default:

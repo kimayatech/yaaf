@@ -417,3 +417,83 @@ func TestALongRunStartedWhileShuttingDown(t *testing.T) {
 	close(nd.finish)
 	next.waitStatus(run.ID, "completed")
 }
+
+// The database is away while the run ends. The thread is free again afterwards.
+func TestAThreadIsFreeAfterAnOutage(t *testing.T) {
+	defer func(d time.Duration) { threadCheck = d }(threadCheck)
+	threadCheck = 10 * time.Millisecond
+	e, d, sp := longEnv(t)
+	p := e.srv.Governance.Persistence()
+	run := e.launch(sp)
+	d.nextStart(t)
+	registered, _, _ := p.GetState(stateActiveRun, run.ID)
+	close(d.finish)
+	e.waitStatus(run.ID, "completed")
+	// What an outage leaves behind.
+	leave := func() {
+		_ = p.SaveState(stateActiveRun, run.ID, registered)
+		_ = p.SaveState(stateLongRun, run.ID, []byte("{}"))
+		e.srv.takeThread(run.ThreadID, run.ID)
+	}
+	leave()
+	next := e.srv.launchRun(run.ThreadID, sp, "", "next", "")
+	e.waitStatus(next.ID, "completed")
+	leave()
+	e.srv.sweepLongRuns()
+	for _, kind := range []string{stateActiveRun, stateLongRun, stateLongThread} {
+		if left, _ := p.ListState(kind); len(left) != 0 {
+			t.Errorf("%s kept: %v", kind, left)
+		}
+	}
+}
+
+func TestWaitingMessagesKeepTheirOrder(t *testing.T) {
+	defer func(d time.Duration) { threadCheck = d }(threadCheck)
+	threadCheck = 20 * time.Millisecond
+	e, d, sp := longEnv(t)
+	p := e.srv.Governance.Persistence()
+	run := e.launch(sp)
+	d.nextStart(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	e.srv.Drain(ctx)
+
+	next, nd := e.restarted(t, p)
+	order := make(chan string, 10)
+	nd.during = func(_ context.Context, cmd protocol.StartRunCommand) { order <- cmd.RunID }
+	close(nd.finish)
+	sp.Runtime.LongRunning = false
+	want := []string{run.ID}
+	for range 4 {
+		want = append(want, next.srv.launchRun(run.ThreadID, sp, "", "next", "").ID)
+		time.Sleep(10 * time.Millisecond)
+	}
+	next.srv.failLostRuns(p, func(string) bool { return false })
+	for i, id := range want {
+		select {
+		case got := <-order:
+			if got != id {
+				t.Fatalf("number %d is %s, want %s", i, got, id)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("number %d never started", i)
+		}
+	}
+}
+
+// All messages to a run have to fit in one command to the agent plane.
+func TestMessagesToARunAreBounded(t *testing.T) {
+	e, d, sp := longEnv(t)
+	run := e.launch(sp)
+	d.nextStart(t)
+	text := strings.Repeat("<", maxRunMessage) // six bytes each in JSON
+	if code, out := e.say(run.ID, "m1", text); code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, out)
+	}
+	if code, out := e.say(run.ID, "m2", text); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("%d %v", code, out)
+	}
+	if code, out := e.say(run.ID, "m3", "short"); code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, out)
+	}
+}

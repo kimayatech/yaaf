@@ -155,6 +155,7 @@ type Server struct {
 	Environment string
 
 	longRuns      sync.Map // run id -> *longRun, for those on this instance
+	threadQueues  sync.Map // thread id -> chan struct{}, held by the next run of the thread here
 	childMu       sync.Mutex
 	children      map[string]map[string]bool // run id -> the runs that work for it
 	stops         sync.Map                   // run id -> true, while someone has asked to stop it
@@ -1501,6 +1502,9 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	return rec
 }
 
+// askFor is how long a run that goes on tries to read what it needs.
+var askFor = 15 * time.Minute
+
 // startRun executes a run in the background. lr is set for a long-running one.
 func (s *Server) startRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, lr *longRun) {
 	free := s.reserveTurn(ctx, agentSpec)
@@ -1590,7 +1594,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		case <-ctx.Done():
 		}
 	}
-	unlock, err := s.lockThread(ctx, threadID, runID)
+	unlock, err := s.lockThread(ctx, threadID, runID, resumed)
 	if err != nil {
 		endEarly()
 		return
@@ -1696,7 +1700,28 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		began = before[0].Timestamp
 	}
 	// The work itself began before: what is asked of a new run doesn't apply any more.
-	underway := len(before) > 1
+	underway := slices.ContainsFunc(before, func(ev protocol.CanonicalEvent) bool {
+		return ev.Type != protocol.EventRunStarted && ev.Type != protocol.EventHandoffApplied
+	})
+	// ask reads something that the run needs. One that is under way doesn't end because the
+	// database is away for a moment.
+	ask := func(read func() error, answers ...error) error {
+		since := time.Now()
+		for {
+			err := read()
+			if err == nil || !underway || time.Since(since) > askFor || ctx.Err() != nil ||
+				slices.ContainsFunc(answers, func(a error) bool { return errors.Is(err, a) }) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	userError := func() error {
+		return ask(func() error { return s.userError(runTenantID, tr.User()) }, errUserDeleted, errAccountBudget)
+	}
 
 	// Remote (BYOC) planes deliver events on HTTP handler goroutines, which
 	// can outlive DispatchRun; guard the run's accumulated state.
@@ -1767,7 +1792,8 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 
 	targetCluster := effectiveSpec.Runtime.ClusterID
 	if targetCluster != "" && targetCluster != "local" {
-		if _, visible := s.Fleet.GetClusterForTenant(runTenantID, targetCluster); !visible {
+		// One that is under way there passed this, and is waited for when it is dispatched.
+		if _, visible := s.Fleet.GetClusterForTenant(runTenantID, targetCluster); !visible && !underway {
 			err = fmt.Errorf("cluster %q not found", targetCluster)
 		}
 	} else {
@@ -1790,7 +1816,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 	}
 	if err == nil {
-		err = s.userError(runTenantID, tr.User())
+		err = userError()
 	}
 	// Read before the run waits or works: its workspace may be deleted meanwhile.
 	runOrgID, _ := s.tenantLimits(runTenantID)
@@ -1809,7 +1835,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 				}
 			}
 			if err == nil {
-				err = s.userError(runTenantID, tr.User())
+				err = userError()
 			}
 		}
 	}
@@ -1826,7 +1852,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 	if err == nil {
 		var closeFiles func()
-		if closeFiles, err = s.openThreadFiles(ctx, threadID); err == nil {
+		if err = ask(func() (err error) { closeFiles, err = s.openThreadFiles(ctx, threadID); return err }); err == nil {
 			defer closeFiles()
 		}
 	}
@@ -1842,6 +1868,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			lr.cost = func() float64 {
 				stateMu.Lock()
 				defer stateMu.Unlock()
+				if finished {
+					return 0 // it is recorded, or another instance counts it
+				}
 				return tally.cost(agentSpec.Runtime.Model)
 			}
 			lr.send = func(ctx context.Context, m protocol.UserMessage) error {
@@ -1884,6 +1913,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 
 	duration, idle := stopClock()
+	if len(before) > 0 {
+		duration += before[len(before)-1].Timestamp.Sub(before[0].Timestamp) // on earlier instances
+	}
 
 	stateMu.Lock()
 	defer stateMu.Unlock()
