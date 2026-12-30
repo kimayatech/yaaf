@@ -25,6 +25,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/persist"
 	"github.com/kimayatech/yaaf/control-plane/server"
 	"github.com/kimayatech/yaaf/control-plane/store"
@@ -238,6 +239,12 @@ func main() {
 		srv.MinScheduleInterval = d
 	}
 	srv.Environment = strings.TrimSpace(os.Getenv("YAAF_ENVIRONMENT"))
+	if src := strings.TrimSpace(os.Getenv("YAAF_MODEL_CATALOG")); src != "" {
+		if err := models.CheckSource(src); err != nil {
+			log.Fatalf("YAAF_MODEL_CATALOG: %v", err)
+		}
+		models.Follow(context.Background(), src, time.Hour)
+	}
 	if exp := server.NewOTelExporterFromEnv(); exp != nil {
 		srv.OTel = exp
 		log.Printf("otel: exporting run traces to %s", exp.Endpoint())

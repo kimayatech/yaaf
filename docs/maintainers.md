@@ -38,6 +38,22 @@ The release also publishes the agent plane chart to `oci://ghcr.io/kimayatech/ch
 
 After the first release, make all eight packages public (`charts/yaaf-dataplane`, `yaaf-controlplane`, `yaaf-dataplane`, and `yaaf-worker-claude`, `-openai`, `-pi`, `-python` and `-antigravity`) in **GitHub → Packages → Package settings**: packages created by Actions start private, so `docker pull` fails for everyone else until then.
 
+## New models
+
+`.github/workflows/new-models.yml` runs six times a day and on demand. It does two things:
+
+- When npm or PyPI has a newer Claude Agent SDK, OpenAI Agents SDK, Pi or Antigravity SDK, it opens a pull request that updates it, and runs CI and the live tests on that branch. A newer release updates the same pull request. If you push a fix to the branch, the workflow leaves it alone.
+- When Anthropic, OpenAI or Google serves a new model without a price in `control-plane/models/catalog.json`, it opens an issue that lists it.
+
+It never merges or releases anything. It needs **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**, and the three keys of the live tests. The live tests run the new SDK, which nobody has reviewed yet, with those keys, so keep their spend limits low.
+
+When a lab releases a model:
+
+1. Test it. Start **Live model tests** from the Actions tab with the model's id, or run `gh workflow run live-tests.yml -f claude_model=<id>` (or `openai_model`, `gemini_model`). If the model needs the new SDK, add `--ref sdk-update/claude`.
+2. Merge the SDK's pull request, if there is one and the tests pass.
+3. Add the model's list price to `prices` in `catalog.json`, and its id to `models` if yaaf should suggest it. Deployments that set `YAAF_MODEL_CATALOG` to that file on `main` have it within the hour.
+4. If the SDK changed, [release](#releases). Until then, people who host yaaf themselves can [update the SDK themselves](self-hosting.md#new-models).
+
 ## Live model tests
 
 `.github/workflows/live-tests.yml` runs nightly and on demand. It calls the real Anthropic, OpenAI and Gemini APIs through yaaf's LLM proxy, which catches SDK changes the simulators cannot. It needs the repository secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY` (keys with a low spend limit). A job fails if a key is missing or a test does not run.

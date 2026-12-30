@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch: # new-models.yml starts it on the branches it pushes
 
 permissions:
   contents: read

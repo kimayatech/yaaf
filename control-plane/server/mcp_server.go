@@ -25,8 +25,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/dataplane"
 	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -530,20 +532,18 @@ func (s *Server) mcpHarness(ctx context.Context, c mcpCaller, id string) (Harnes
 	return models.Harnesses[i], nil
 }
 
-// checkModel refuses a model that belongs to another harness. Others may be new models
-// that the catalog doesn't list yet.
+// checkModel refuses a model that belongs to a harness of another provider. Others may be
+// new models that the catalog doesn't list yet.
 func checkModel(harness, model string) error {
-	other := ""
-	for _, c := range modelCatalog {
-		if slices.Contains(c.models, model) {
-			if c.harness == harness {
-				return nil
-			}
-			other = c.harness
-		}
+	catalog := models.Current().Models
+	if slices.Contains(catalog[harness], model) {
+		return nil
 	}
-	if other != "" {
-		return fmt.Errorf("%q is a model of the harness %q, not %q; list_models shows which go together", model, other, harness)
+	own, _ := dataplane.ProviderForHarness(harness)
+	for _, c := range harnessLabels {
+		if p, _ := dataplane.ProviderForHarness(c.harness); p.Provider != own.Provider && slices.Contains(catalog[c.harness], model) {
+			return fmt.Errorf("%q is a model of the harness %q, not %q; list_models shows which go together", model, c.harness, harness)
+		}
 	}
 	return nil
 }

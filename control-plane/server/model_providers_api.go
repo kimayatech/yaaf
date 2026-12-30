@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/runtime/dataplane"
 )
 
@@ -228,7 +228,7 @@ func (s *Server) handleModelProviderByID(w http.ResponseWriter, r *http.Request)
 		// be a loopback address without AllowPrivateProbes.
 		builtIn := enterprise.DefaultModelProviderBaseURL(provider)
 		isBuiltIn := s.isOperator(p) && builtIn != "" && strings.TrimRight(baseURL, "/") == strings.TrimRight(builtIn, "/")
-		models, latencyMs, probeErr := probeModelProvider(r.Context(), s.probeClient(isBuiltIn), provider, baseURL, apiKey)
+		served, latencyMs, probeErr := probeModelProvider(r.Context(), s.probeClient(isBuiltIn), provider, baseURL, apiKey)
 		now := time.Now().UTC()
 		errMsg := ""
 		status := "healthy"
@@ -254,7 +254,7 @@ func (s *Server) handleModelProviderByID(w http.ResponseWriter, r *http.Request)
 			"ok":        probeErr == nil,
 			"error":     errMsg,
 			"latencyMs": latencyMs,
-			"models":    models,
+			"models":    served,
 			"provider":  enrichProviderSourceForTenant(tenant, updated),
 		})
 		return
@@ -351,84 +351,14 @@ func probeModelProvider(ctx context.Context, client *http.Client, provider, base
 	if err != nil {
 		return nil, 0, fmt.Errorf("baseUrl: %w", err)
 	}
-	base := strings.TrimRight(u.String(), "/")
-
-	probeURL := base + "/models"
-	if provider == "anthropic" {
-		if strings.HasSuffix(base, "/v1") {
-			probeURL = base + "/models"
-		} else {
-			probeURL = base + "/v1/models"
-		}
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Accept", "application/json")
-	switch provider {
-	case "anthropic":
-		if apiKey != "" {
-			req.Header.Set("x-api-key", apiKey)
-		}
-		req.Header.Set("anthropic-version", "2023-06-01")
-	case "google":
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-			req.Header.Set("x-goog-api-key", apiKey)
-		}
-	default:
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
-	}
-
-	resp, err := client.Do(req)
+	served, err := models.List(ctx, client, provider, u.String(), apiKey)
 	lat := time.Since(started).Milliseconds()
 	if err != nil {
 		return nil, lat, err
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, lat, fmt.Errorf("authentication failed (HTTP %d): check your API key", resp.StatusCode)
+	ids := []string{}
+	for _, m := range served[:min(len(served), 25)] {
+		ids = append(ids, m.ID)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Not echoing the body keeps this from reading arbitrary URLs.
-		return nil, lat, fmt.Errorf("provider answered HTTP %d", resp.StatusCode)
-	}
-
-	var parsed struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Models []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"models"`
-	}
-	var models []string
-	if json.Unmarshal(raw, &parsed) == nil {
-		for _, d := range parsed.Data {
-			if d.ID != "" {
-				models = append(models, d.ID)
-			}
-		}
-		for _, m := range parsed.Models {
-			if m.ID != "" {
-				models = append(models, m.ID)
-			} else if m.Name != "" {
-				models = append(models, m.Name)
-			}
-		}
-	}
-	if len(models) > 25 {
-		models = models[:25]
-	}
-	if models == nil {
-		models = []string{}
-	}
-	return models, lat, nil
+	return ids, lat, nil
 }

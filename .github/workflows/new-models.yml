@@ -1,0 +1,165 @@
+name: New models
+
+# Keeps yaaf ready for new models, a few times a day:
+# - opens a pull request when a model maker releases a newer SDK, and runs CI
+#   and the live tests on it
+# - opens an issue when a provider serves a model catalog.json has no price for
+# Nothing is merged or released without a person. See docs/maintainers.md.
+on:
+  schedule:
+    - cron: "41 1,5,9,13,17,21 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: new-models
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Look for newer SDKs
+    if: github.repository == 'kimayatech/yaaf'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      behind: ${{ steps.check.outputs.behind }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+      - id: check
+        run: |
+          set -euo pipefail
+          behind=$(node scripts/harness-sdks.mjs check)
+          echo "$behind"
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+
+  update:
+    name: Update ${{ matrix.sdk.name }}
+    needs: check
+    if: needs.check.outputs.behind != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # This job can write to the repository, so it runs no code from the new
+    # packages. CI and the live tests do, without these permissions.
+    permissions:
+      contents: write # push the branch
+      pull-requests: write
+      actions: write # start CI and the live tests, which a bot's push doesn't
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: ${{ fromJSON(needs.check.outputs.behind) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ID: ${{ matrix.sdk.id }}
+      NAME: ${{ matrix.sdk.name }}
+      PACKAGE: ${{ matrix.sdk.package }}
+      FROM: ${{ matrix.sdk.from }}
+      TO: ${{ matrix.sdk.to }}
+      BRANCH: sdk-update/${{ matrix.sdk.id }}
+      BOT: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Update the version
+        run: node scripts/harness-sdks.mjs update "$ID" "$TO"
+      - name: Push it and open a pull request
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          number=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          old=""
+          if git fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null; then
+            old=$(git rev-parse "origin/$BRANCH")
+            base=$(git merge-base HEAD "$old")
+            if [ -n "$number" ] && git log --format=%ae "$base..$old" | grep -qvxF "$BOT"; then
+              echo "::notice::Someone else has committed to $BRANCH, so it stays as it is."
+              exit 0
+            fi
+            if [ "$base" != "$old" ] && git diff --quiet "$old" -- "workers/worker-$ID" && git diff --quiet "$base" HEAD -- package-lock.json workers; then
+              echo "$BRANCH already has $PACKAGE $TO."
+              exit 0
+            fi
+          fi
+          title="Update the $NAME to $TO"
+          git switch -q -c "$BRANCH"
+          git -c user.name="github-actions[bot]" -c user.email="$BOT" commit -q -a -m "$title"
+          git push -q --force-with-lease="refs/heads/$BRANCH:$old" origin "HEAD:refs/heads/$BRANCH"
+
+          url=https://www.npmjs.com/package/$PACKAGE
+          [ "$ID" = antigravity ] && url=https://pypi.org/project/$PACKAGE/
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          Updates [\`$PACKAGE\`]($url) from $FROM to $TO, so agents can use what the new release supports, including new models.
+
+          CI and the [live tests](https://github.com/$GH_REPO/actions/workflows/live-tests.yml?query=branch%3A$BRANCH) are running on this branch. The live tests hold whole conversations with real models. Merge when both pass. To try a new model as well, see [New models](https://github.com/$GH_REPO/blob/main/docs/maintainers.md#new-models).
+
+          If a check fails, push the fix to this branch. The workflow leaves the branch alone once someone else has committed to it.
+          EOF
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --head "$BRANCH" --base main --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh workflow run live-tests.yml --ref "$BRANCH"
+
+  prices:
+    name: Look for models without a price
+    if: github.repository == 'kimayatech/yaaf'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Ask the providers
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: go run ./control-plane/models/cmd/new-models | tee "$RUNNER_TEMP/new.txt"
+        shell: bash
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: New models without a price
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ ! -s "$RUNNER_TEMP/new.txt" ]; then
+            [ -z "$number" ] || gh issue close "$number" --comment "Every new model has a price now."
+            exit 0
+          fi
+          {
+            echo "Providers serve these models, and [\`catalog.json\`](https://github.com/$GH_REPO/blob/main/control-plane/models/catalog.json) has no price for them. Agents can use them already, but yaaf estimates their cost from similar models."
+            echo
+            sed 's/^\([^ ]*\) \(.*\)$/- `\2` (\1)/' "$RUNNER_TEMP/new.txt"
+            echo
+            echo "Add their list prices to \`prices\`, and to \`models\` if yaaf should suggest them first. See [New models](https://github.com/$GH_REPO/blob/main/docs/maintainers.md#new-models)."
+          } > "$RUNNER_TEMP/body.md"
+          if [ -z "$number" ]; then
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          elif [ "$(gh issue view "$number" --json body --jq .body)" != "$(cat "$RUNNER_TEMP/body.md")" ]; then
+            gh issue edit "$number" --body-file "$RUNNER_TEMP/body.md"
+            gh issue comment "$number" --body "The list of models has changed."
+          fi
