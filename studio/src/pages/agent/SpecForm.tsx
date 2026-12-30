@@ -123,6 +123,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                   const h = e.target.value as HarnessName;
                   d.runtime.harness = h;
                   d.runtime.model = harnessOpts.defaultModel(h);
+                  if (h !== "claude-agent-sdk") delete d.runtime.longRunning;
                   d.runtime.providerBaseUrl = "";
                 })
               }
@@ -154,6 +155,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
             onUseDemo={ro ? undefined : () => set((d) => {
               d.runtime.harness = "demo";
               d.runtime.model = "demo";
+              delete d.runtime.longRunning;
               d.runtime.providerBaseUrl = "";
             })}
           />
@@ -181,6 +183,18 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(e) => set((d) => void (d.runtime.providerBaseUrl = e.target.value))}
             />
           </Field>
+          {harness === "claude-agent-sdk" && (
+            <div className="md:col-span-2">
+              <SwitchRow
+                id="long-running"
+                label="Long-running"
+                description="For work that takes hours. A run goes on if its sandbox or the server stops, and takes messages while it works. The agent has to run on your own cluster or server."
+                checked={!!spec.runtime.longRunning}
+                disabled={ro}
+                onCheckedChange={(v) => set((d) => void (d.runtime.longRunning = v || undefined))}
+              />
+            </div>
+          )}
         </CardBody>
       </Card>
 

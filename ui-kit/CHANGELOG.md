@@ -7,6 +7,8 @@
 - `useYaafChat()` returns `stop()` and `working`.
 - `YaafClient.cancelRun(runId)`. `RunRecord.status` and `TurnStatus` can be
   `"cancelled"`, and `"run.cancelled"` is a webhook event type.
+- `YaafClient.sendRunMessage(runId, content)` tells an agent something while it works,
+  if the agent has `runtime.longRunning`. `RunRecord.longRunning` says which runs do.
 
 ## 0.2.0-alpha.4
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,8 +35,6 @@ var (
 	maxRestartWait = 30 * time.Second
 	// stateEvery is how often the time worked is saved.
 	stateEvery = 10 * time.Second
-	// snapshotEvery is how often the thread's files go to a store that others share.
-	snapshotEvery = 2 * time.Minute
 )
 
 // ErrNoSuchRun is the answer to a message for a run that isn't here or isn't long-running.
@@ -52,6 +51,27 @@ func checkpointEvery() time.Duration {
 	return time.Minute
 }
 
+type earlierKey struct{}
+
+// WithEarlier says that the run was begun before, perhaps on an agent plane whose disk is
+// gone, and what its user sent it since.
+func WithEarlier(ctx context.Context, messages []protocol.UserMessage) context.Context {
+	return context.WithValue(ctx, earlierKey{}, messages)
+}
+
+// goOn completes the state with what the control plane knows of the run.
+func (st *longState) goOn(messages []protocol.UserMessage) {
+	if st.Sandbox == 0 {
+		st.Sandbox, st.GotOn = 1, true
+	}
+	for _, m := range messages {
+		if !slices.ContainsFunc(st.Messages, func(o protocol.UserMessage) bool { return o.ID == m.ID }) {
+			m.N = len(st.Messages) + 1
+			st.Messages = append(st.Messages, m)
+		}
+	}
+}
+
 // maxWorkingTime is the operator's limit for one run.
 func maxWorkingTime() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv("YAAF_MAX_WORKING_TIME")); err == nil && d > 0 {
@@ -66,7 +86,8 @@ type longState struct {
 	Started  time.Time              `json:"started"`
 	Sandbox  int                    `json:"sandbox"` // how many it has had
 	WorkedMS int64                  `json:"workedMs"`
-	GotOn    bool                   `json:"gotOn,omitempty"` // the agent made some progress
+	GotOn    bool                   `json:"gotOn,omitempty"`  // the agent made some progress
+	Failed   string                 `json:"failed,omitempty"` // it is over, and why
 	Messages []protocol.UserMessage `json:"messages,omitempty"`
 }
 
@@ -78,6 +99,8 @@ type longRun struct {
 	onEvent func(protocol.CanonicalEvent)
 
 	snapMu sync.Mutex // one snapshot at a time, so that an older one can't come last
+
+	sendMu sync.Mutex // messages are reported in their order
 
 	mu       sync.Mutex
 	st       longState
@@ -112,6 +135,12 @@ func (l *longRun) adjust() {
 		l.since = time.Time{}
 		l.timer.Stop()
 	}
+}
+
+func (l *longRun) sandboxes() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.st.Sandbox
 }
 
 // heard notes that the worker in the sandbox sent something.
@@ -181,7 +210,17 @@ func (l *longRun) saveOrLog() {
 	}
 }
 
-// forget removes the state of a run that is over.
+// fail keeps why the run ended, in case whoever asked for it didn't learn that.
+func (l *longRun) fail(err error) error {
+	l.mu.Lock()
+	l.st.Failed = err.Error()
+	l.mu.Unlock()
+	l.saveOrLog()
+	return err
+}
+
+// forget removes the state of a run that completed. If it is asked for again, the worker
+// repeats its answer.
 func (l *longRun) forget() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -220,11 +259,22 @@ func (l *longRun) Finish(n int) []protocol.UserMessage {
 
 // send adds a message. It is kept on disk before the caller learns that it was accepted.
 func (l *longRun) send(id, text string, ev protocol.CanonicalEvent) error {
+	l.sendMu.Lock()
+	defer l.sendMu.Unlock()
+	if err := l.add(id, text); err != nil {
+		return err
+	}
+	ev.Payload = map[string]any{"messageId": id, "text": text}
+	l.onEvent(ev) // also when it was sent again: the sender didn't get the first event
+	return nil
+}
+
+func (l *longRun) add(id, text string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, m := range l.st.Messages {
 		if m.ID == id {
-			return nil // sent again
+			return nil
 		}
 	}
 	if l.closed || l.gone {
@@ -235,8 +285,6 @@ func (l *longRun) send(id, text string, ev protocol.CanonicalEvent) error {
 		l.st.Messages = l.st.Messages[:len(l.st.Messages)-1]
 		return fmt.Errorf("keep the message: %w", err)
 	}
-	ev.Payload = map[string]any{"messageId": id, "text": text}
-	l.onEvent(ev) // under the lock, so that messages keep their order
 	return nil
 }
 
@@ -250,7 +298,7 @@ func (ap *AgentPlane) supportsLongRuns() bool {
 }
 
 // SendMessage gives a long-running run that is in progress here a message from its user.
-// Sending the same id again does nothing.
+// Sending the same id again only repeats its message.user event.
 func (ap *AgentPlane) SendMessage(runID, messageID, text string) error {
 	if strings.TrimSpace(text) == "" || messageID == "" {
 		return errors.New("a message needs an id and a text")
@@ -290,6 +338,13 @@ func (ap *AgentPlane) runLong(ctx context.Context, t turn) error {
 	}
 	if l.st.RunID == "" {
 		l.st = longState{RunID: t.runID, Started: time.Now().UTC()}
+	}
+	if earlier, ok := ctx.Value(earlierKey{}).([]protocol.UserMessage); ok {
+		l.st.goOn(earlier)
+	}
+
+	if l.st.Failed != "" {
+		return errors.New(l.st.Failed)
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -358,11 +413,10 @@ func (ap *AgentPlane) runLong(ctx context.Context, t turn) error {
 		case ctx.Err() != nil:
 			return context.Cause(ctx)
 		case how == endedFailed:
-			l.forget()
 			if err == nil {
 				err = errors.New("the worker reported that the run failed")
 			}
-			return err
+			return l.fail(err)
 		}
 		if err == nil {
 			err = errors.New("the sandbox ended without an answer")
@@ -381,11 +435,11 @@ func (ap *AgentPlane) runLong(ctx context.Context, t turn) error {
 		}
 		switch {
 		case crashed >= maxSandboxLosses, lost >= maxSandboxLosses && !gotOn:
-			return fmt.Errorf("the run's sandbox stopped %d times in a row before the agent got any further: %w", lost, err)
+			return l.fail(fmt.Errorf("the run's sandbox stopped %d times in a row before the agent got any further: %w", lost, err))
 		case lost >= maxSandboxLosses && time.Since(outage) > maxOutage:
-			return fmt.Errorf("the run couldn't get a new sandbox for %s: %w", time.Since(outage).Round(time.Second), err)
+			return l.fail(fmt.Errorf("the run couldn't get a new sandbox for %s: %w", time.Since(outage).Round(time.Second), err))
 		case sandbox >= maxSandboxes:
-			return fmt.Errorf("the run lost %d sandboxes, the most it can have: %w", sandbox, err)
+			return l.fail(fmt.Errorf("the run lost %d sandboxes, the most it can have: %w", sandbox, err))
 		}
 		log.Printf("run %s: its sandbox stopped, starting another: %v", t.runID, err)
 		select {
@@ -401,11 +455,12 @@ func (ap *AgentPlane) keepLongRun(ctx context.Context, t turn) {
 	tree, _ := ap.wsMgr.SyncTree(t.threadID, t.agent.Runtime.Harness)
 	var saved filesync.State
 	last := time.Now()
+	snapshotEvery := 2 * checkpointEvery() // to a store that others share
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(stateEvery):
+		case <-time.After(min(stateEvery, snapshotEvery)):
 		}
 		t.long.saveOrLog()
 		if !ap.wsMgr.Shared() || time.Since(last) < snapshotEvery {

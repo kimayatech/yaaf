@@ -125,6 +125,8 @@ A schedule with `"environment": "prod"` runs the version in `prod`. If the agent
 
 `PATCH /v1/schedules/{scheduleId}` with `{"enabled": false}` pauses one. `GET /v1/jobs` shows the jobs that schedules started, including failed attempts.
 
+If the agent has `runtime.longRunning`, its job is `completed` as soon as the run has started, and isn't tried again. Read the result from the run or its webhook.
+
 ## Plan for approvals
 
 If a scheduled agent calls a tool that needs approval, the run waits, then fails when `sandboxTimeoutSec` runs out. Either subscribe to `approval.required` and answer in time, or give the agent only tools it may use alone. See [Tool rules and approvals](tool-rules.mdx).

@@ -162,6 +162,7 @@ sequenceDiagram
 
 - **Web:** your server mints a short-lived end-user token, and `<YaafChat>` from [`@yaaf-ai/react`](../ui-kit/README.md) or the script widget talks to the API with it. A token reaches only that user's own threads.
 - **Slack and Teams:** each workspace connects its own apps. The channel gateway maps conversations to threads and shows approvals and account connections as native cards.
+- **Long-running work:** a run of an agent with `runtime.longRunning` outlives its sandbox and the server that started it, takes messages while it works, and can last for hours.
 - **Background work:** start runs from the API, on a cron schedule, or from another agent, and get results by webhook.
 
 ## Repository layout

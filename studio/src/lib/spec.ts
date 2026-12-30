@@ -219,6 +219,7 @@ export function specFieldChanges(a: AgentSpec | undefined, b: AgentSpec | undefi
     ["Model", (s) => s.runtime.model || "—"],
     ["Provider base URL", (s) => s.runtime.providerBaseUrl || "—"],
     ["Cluster", (s) => s.runtime.clusterId || "Automatic"],
+    ["Long-running", (s) => fmtBool(s.runtime.longRunning)],
     ["Fallback", (s) => (s.runtime.fallback ? `${HARNESS_LABEL[s.runtime.fallback.harness] ?? s.runtime.fallback.harness} · ${s.runtime.fallback.model}` : "None")],
     ["Memory", (s) => fmtBool(s.tools.builtIn.memory)],
     ["Workspace files", (s) => (s.tools.builtIn.workspace.enabled ? `On (${s.tools.builtIn.workspace.persistence ?? "thread"}${s.tools.builtIn.workspace.bash ? ", shell" : ""})` : "Off")],

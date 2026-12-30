@@ -261,6 +261,34 @@ paths:
         "200": { description: The run after it ended, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
         "202": { description: The run is still stopping. Read it again or wait for run.cancelled, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/runs/{runId}/messages:
+    parameters: [{ $ref: "#/components/parameters/runId" }]
+    post:
+      operationId: sendRunMessage
+      tags: [Runs]
+      summary: Send a message to an agent that is working
+      description: >-
+        Only runs of agents with `runtime.longRunning` take messages. The agent reads the
+        message after its current tool call, or once it has answered. The message is added
+        to the thread, with a `message.user` event. A developer key can write to any run of
+        its workspace, and an end-user token to the runs of its own threads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, description: "The message, up to 100,000 bytes" }
+                messageId: { type: string, maxLength: 128, description: An id of your own. The agent gets a message with the same id once, so you can send it again when you got no answer. }
+      responses:
+        "202": { description: The run has the message, content: { application/json: { schema: { type: object, properties: { runId: { type: string }, messageId: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "The run takes no messages. Send it to the thread instead. Code `run_ended`: the run is over or about to end. Code `not_long_running`: its agent isn't long-running", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { description: "All messages to this run would be longer than 1 MB together. Send this one to the thread once the run has ended", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: "The run can't be reached right now, for example because the server restarts. Send the message again with the same `messageId`, which the answer repeats", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Error" }, { type: object, properties: { messageId: { type: string } } }] } } } }
   /v1/runs/{runId}/approvals/{callId}:
     parameters:
       - { $ref: "#/components/parameters/runId" }
@@ -1272,7 +1300,7 @@ components:
             Present when a client may want to act on the cause: `token_invalid`,
             `run_limit`, `budget_reached`, `busy` (a queue is full
             or the server restarts), `not_deployed`, `agent_archived`, `not_found`,
-            `action_answered` or `organization_limit`. New codes may be added.
+            `action_answered`, `run_ended`, `not_long_running` or `organization_limit`. New codes may be added.
         scope:
           type: string
           enum: [user, account, workspace]
@@ -1366,6 +1394,7 @@ components:
         tenantId: { type: string }
         version: { type: integer }
         environment: { type: string, enum: [dev, prod], description: The environment the run was started in. Left out when the caller named none. }
+        longRunning: { type: boolean, description: The run can take hours and accepts messages while it works }
         endUserId: { type: string }
         accountId: { type: string, description: The end user's customer account }
         harness: { type: string }

@@ -17,6 +17,7 @@ bin/
 # Runtime & local dev state
 .yaaf/
 *.sqlite
+*.rdb
 *.db
 
 # Environment & secrets

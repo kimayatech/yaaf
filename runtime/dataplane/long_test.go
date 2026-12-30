@@ -185,7 +185,7 @@ func TestLongRunKeepsItsStateOnDisk(t *testing.T) {
 		return nil
 	}
 	types, err := run(context.Background(), "r1")
-	if err != nil || len(got) != 1 || strings.Join(types, " ") != protocol.EventRunResumed+" "+protocol.EventRunCompleted {
+	if err != nil || len(got) != 1 || strings.Join(types, " ") != protocol.EventRunResumed+" "+protocol.EventUserMessage+" "+protocol.EventRunCompleted {
 		t.Errorf("%v %v %v", types, got, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

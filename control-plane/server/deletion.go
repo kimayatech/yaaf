@@ -84,10 +84,16 @@ func (s *Server) watchOwner(ctx context.Context, cancel context.CancelCauseFunc,
 			case <-look:
 			case <-t.C:
 			}
+			s.registerAgain(runID)
 			if s.stopRequested(runID) {
 				s.stops.Store(runID, true)
 				s.stopHelpers(runID)
 				cancel(errRunStopped)
+				return
+			}
+			if s.longRunOf(runID) != nil && !s.ownsRun(runID) {
+				log.Printf("run %s: another instance has taken it over", runID)
+				cancel(errRunMoved)
 				return
 			}
 			if s.agentDeleted(agentID) || s.Governance.TenantClosed(tenant) || s.runUserGone(runID) {
@@ -459,6 +465,7 @@ func (s *Server) FinishDeletions(ctx context.Context) {
 			s.finishUserDeletions(ctx)
 			s.Governance.ExpireDeleted(time.Now(), s.sweepDeleted(ctx))
 			s.dropFileCopies(ctx)
+			s.sweepLongRuns()
 			select {
 			case <-ctx.Done():
 				return

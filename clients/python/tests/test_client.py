@@ -33,6 +33,8 @@ class FakeYaaf(BaseHTTPRequestHandler):
             self._json(202, {"runId": "run_2", "threadId": "thr_1"})
         elif self.path == "/v1/runs/run_1/cancel":
             self._json(200, {"id": "run_1", "status": "cancelled", "finalText": "So far"})
+        elif self.path == "/v1/runs/run_1/messages":
+            self._json(202, {"runId": "run_1", "messageId": body["messageId"]})
         elif self.path in ("/v1/auth/end-user-token", "/v1/threads"):
             self._json(200, {"token": "t", "id": "thr_9"})
         else:
@@ -111,6 +113,11 @@ class ClientTest(unittest.TestCase):
         run = self.client.cancel_run("run_1")
         self.assertEqual((run["status"], run["finalText"]), ("cancelled", "So far"))
         self.assertEqual(FakeYaaf.calls[-1][0], "/v1/runs/run_1/cancel")
+
+    def test_send_run_message(self):
+        self.client.send_run_message("run_1", "Also check the tests", message_id="m1")
+        path, body, _ = FakeYaaf.calls[-1]
+        self.assertEqual((path, body), ("/v1/runs/run_1/messages", {"content": "Also check the tests", "messageId": "m1"}))
 
     def test_error(self):
         with self.assertRaises(YaafError) as ctx:

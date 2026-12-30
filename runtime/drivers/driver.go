@@ -70,7 +70,11 @@ func (d *ProcessDriver) ExecuteTurn(ctx context.Context, startCmd protocol.Start
 	proc := exec.CommandContext(ctx, interpreter, entry)
 	// A worker starts programs of its own (a CLI, a shell, tool servers). End them with
 	// the turn, and don't wait for one that keeps the worker's output open.
-	killWithChildren(proc)
+	var grace time.Duration
+	if startCmd.Agent.Runtime.LongRunning {
+		grace = 2 * time.Second // to write down the session, which the run goes on from
+	}
+	killWithChildren(proc, grace)
 	proc.WaitDelay = 5 * time.Second
 	proc.Dir = startCmd.WorkspaceDir
 	// Scrubbed environment: ONLY safe system vars + explicit provider endpoint config.
@@ -371,18 +375,20 @@ func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunComm
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		if silent != nil {
-			silent.Reset(maxSilence)
+			silent.Stop() // while onEvent may wait for the control plane
 		}
 		var ev struct {
 			protocol.CanonicalEvent
 			Line int `json:"line"` // from yaaf-sandbox
 		}
-		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) != nil || (ev.Line > 0 && ev.Line <= last) {
-			continue
+		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) == nil && (ev.Line == 0 || ev.Line > last) {
+			last = max(last, ev.Line)
+			completed = completed || ev.Type == protocol.EventRunCompleted
+			onEvent(ev.CanonicalEvent)
 		}
-		last = max(last, ev.Line)
-		completed = completed || ev.Type == protocol.EventRunCompleted
-		onEvent(ev.CanonicalEvent)
+		if silent != nil {
+			silent.Reset(maxSilence)
+		}
 	}
 	close(ended)
 	err = proc.Wait()

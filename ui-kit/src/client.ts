@@ -139,6 +139,8 @@ export interface AgentSpec {
     model: string;
     providerBaseUrl?: string;
     clusterId?: string;
+    /** A run can take hours, and takes messages while it works (claude-agent-sdk only). */
+    longRunning?: boolean;
     fallback?: HarnessBinding;
     harnessOverrides?: Record<string, Record<string, unknown>>;
   };
@@ -240,6 +242,8 @@ export interface RunRecord {
   model: string;
   clusterId?: string;
   prompt?: string;
+  /** The run takes messages while it works. */
+  longRunning?: boolean;
   status: "running" | "completed" | "failed" | "cancelled";
   finalText?: string;
   error?: string;
@@ -1416,6 +1420,16 @@ export class YaafClient {
    */
   async cancelRun(runId: string): Promise<RunRecord> {
     return this.json(`/v1/runs/${encodeURIComponent(runId)}/cancel`, "POST");
+  }
+
+  /**
+   * Tells an agent something while it works. Only runs with `longRunning` take messages.
+   * Send a message again with the same `messageId` when you got no answer: the agent gets it
+   * once. The error's code is "run_ended" if the run is over or about to end; send the
+   * message to the thread then.
+   */
+  async sendRunMessage(runId: string, content: string, messageId?: string): Promise<{ runId: string; messageId: string }> {
+    return this.json(`/v1/runs/${encodeURIComponent(runId)}/messages`, "POST", { content, ...(messageId ? { messageId } : {}) });
   }
 
   async resolveApproval(

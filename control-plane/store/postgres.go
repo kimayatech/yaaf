@@ -544,16 +544,16 @@ func (p *PostgresStore) GetThread(id string) (ThreadRecord, bool) {
 }
 
 // saidInThreads selects the messages of the threads in $1 from their events: each turn's
-// prompt when it starts, and its reply when it completes.
+// prompt when it starts, what its user said meanwhile, and its reply when it completes.
 const saidInThreads = `
 	SELECT thread_id, seq, role, content, harness, model FROM (
 		SELECT thread_id, seq,
-			CASE event_type WHEN 'run.started' THEN 'user' ELSE 'assistant' END AS role,
-			CASE event_type WHEN 'run.started' THEN payload_json->>'prompt' ELSE payload_json->>'finalText' END AS content,
-			CASE event_type WHEN 'run.started' THEN '' ELSE harness END AS harness,
-			CASE event_type WHEN 'run.started' THEN '' ELSE model END AS model
+			CASE event_type WHEN 'run.completed' THEN 'assistant' ELSE 'user' END AS role,
+			CASE event_type WHEN 'run.started' THEN payload_json->>'prompt' WHEN 'message.user' THEN payload_json->>'text' ELSE payload_json->>'finalText' END AS content,
+			CASE event_type WHEN 'run.completed' THEN harness ELSE '' END AS harness,
+			CASE event_type WHEN 'run.completed' THEN model ELSE '' END AS model
 		FROM canonical_events
-		WHERE thread_id = ANY($1::text[]) AND event_type IN ('run.started', 'run.completed')
+		WHERE thread_id = ANY($1::text[]) AND event_type IN ('run.started', 'run.completed', 'message.user')
 	) e WHERE content <> ''`
 
 func (p *PostgresStore) ThreadMessages(ids ...string) (map[string][]protocol.CanonicalMessage, error) {

@@ -113,7 +113,7 @@ function tokenCounts(usage: Record<string, number>): [number, number, number, nu
 async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitter): Promise<void> {
   const nativeState = loadNativeState<ClaudeNativeState>(cmd.nativeStatePath);
   const session = planSession(nativeState, cmd.handoff, sessionTranscriptExists(nativeState?.sessionId ?? ""), cmd.workspaceDir, cmd.agent.runtime.longRunning ? cmd.runId : undefined);
-  const long = cmd.agent.runtime.longRunning ? await LongRun.start(cmd, session.interrupted, nativeState?.done) : undefined;
+  const long = cmd.agent.runtime.longRunning ? await LongRun.start(cmd, session.interrupted || cmd.restarted === true, session.interrupted ? nativeState?.done : undefined) : undefined;
   if (cmd.agent.runtime.longRunning && !long) {
     // The last sandbox was lost between saving the answer and sending it.
     emitter.completed(nativeState?.done?.finalText ?? "");

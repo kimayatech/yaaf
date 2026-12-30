@@ -290,7 +290,6 @@ func main() {
 	} else {
 		log.Fatalf("YAAF_INSTANCE_TIMEOUT_SECONDS must be at least 1")
 	}
-	srv.RecoverRuns(bgCtx, pgDB != nil)
 	if pgDB != nil {
 		srv.Jobs.AttachStore(jobs.NewPostgresJobStore(pgDB))
 	} else {
@@ -305,11 +304,9 @@ func main() {
 		}
 		log.Printf("wake: Cloud Tasks wakes the server for schedules (%s)", queue)
 	}
-	srv.Jobs.Start(bgCtx, 4)
 	if err := srv.Scheduler.UsePersistence(gp); err != nil {
 		log.Fatalf("load schedules: %v", err)
 	}
-	srv.Scheduler.Start(bgCtx, 15*time.Second)
 	srv.OIDC.Pending = srv.Governance.OIDCPendingStore()
 	srv.SAML.Pending = srv.Governance.SAMLPendingStore()
 	srv.OrgOIDC.Pending, srv.OrgSAML.Pending = srv.OIDC.Pending, srv.SAML.Pending
@@ -333,6 +330,11 @@ func main() {
 	if !srv.Governance.AuthEnforced() && !isLoopbackAddr(*addr) {
 		log.Printf("WARNING: listening on %s without authentication: anyone who can reach it is an admin. Set YAAF_ENFORCE_AUTH=1 with YAAF_ADMIN_API_KEY or SSO.", *addr)
 	}
+	// Last, because these start runs.
+	srv.RecoverRuns(bgCtx, pgDB != nil)
+	srv.Jobs.Start(bgCtx, 4)
+	srv.Scheduler.Start(bgCtx, 15*time.Second)
+
 	var handler http.Handler = srv.Handler()
 	if *studioDir != "" {
 		handler = server.WithStudio(handler, *studioDir, studioConfig())

@@ -2,7 +2,10 @@
 
 package drivers
 
-import "os/exec"
+import (
+	"os/exec"
+	"time"
+)
 
 // killWithChildren is the default here: only the command itself is killed.
-func killWithChildren(*exec.Cmd) {}
+func killWithChildren(*exec.Cmd, time.Duration) {}
