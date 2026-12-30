@@ -69,12 +69,12 @@ func TestPostgresUserThreads(t *testing.T) {
 	_, err = st.CreateThread(agent.ID, "bob")
 	must(err)
 
-	got, err := st.ListUserThreads("ann", "")
+	got, err := st.ListUserThreads(store.EndUser{ID: "ann"}, "")
 	must(err)
 	if len(got) != 2 || got[0].ID != last || got[1].ID != first {
 		t.Fatalf("ann's threads: %+v, want %s and %s", got, last, first)
 	}
-	if got, err := st.ListUserThreads("ann", "agt_other"); err != nil || len(got) != 0 {
+	if got, err := st.ListUserThreads(store.EndUser{ID: "ann"}, "agt_other"); err != nil || len(got) != 0 {
 		t.Fatalf("on another agent: %v %v", got, err)
 	}
 

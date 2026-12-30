@@ -39,7 +39,7 @@ The control plane has to know its public address to build the callback URL. Set 
 
 ## Where tokens go
 
-yaaf encrypts each user's tokens and ties them to the end-user id your server supplied. The tool proxy adds the token to the outgoing request. It never enters the worker, the prompt or the trace.
+yaaf encrypts each user's tokens and ties them to the end-user id your server supplied, and to the [customer account](customer-accounts.md) if you name one. The tool proxy adds the token to the outgoing request. It never enters the worker, the prompt or the trace.
 
 Because tokens are tied to that id, use a stable one from your own user table, and mint tokens only after you've checked who is signed in.
 

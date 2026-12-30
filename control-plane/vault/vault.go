@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -573,15 +574,28 @@ func (v *Vault) PurgeTenant(tenantID string) error {
 		}
 	}
 
-	userPrefix := "tenant:" + tenantID + ":user:"
-	if err := v.purgeStates(userPrefix); err != nil {
+	return v.DeleteUsers("tenant:" + tenantID + ":")
+}
+
+// DeleteUser deletes an end user's connections. scoped is an mcpproxy.ScopedEndUser.
+func (v *Vault) DeleteUser(scoped string) error { return v.deleteUsers(scoped, false) }
+
+// DeleteUsers deletes the connections of all end users whose scoped id starts with prefix.
+func (v *Vault) DeleteUsers(prefix string) error { return v.deleteUsers(prefix, true) }
+
+func (v *Vault) deleteUsers(id string, prefix bool) error {
+	if id == "" {
+		return errors.New("name an end user")
+	}
+	match := func(user string) bool { return user == id || (prefix && strings.HasPrefix(user, id)) }
+	if err := v.purgeStates(match); err != nil {
 		return fmt.Errorf("deleting pending sign-ins: %w", err)
 	}
 	v.mu.RLock()
 	db := v.db
 	v.mu.RUnlock()
 	if db != nil {
-		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE left(end_user_id, length($1::text)) = $1::text`, userPrefix); err != nil {
+		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE end_user_id = $1::text OR ($2 AND left(end_user_id, length($1::text)) = $1::text)`, id, prefix); err != nil {
 			return fmt.Errorf("deleting connections: %w", err)
 		}
 	}
@@ -589,7 +603,7 @@ func (v *Vault) PurgeTenant(tenantID string) error {
 	defer v.mu.Unlock()
 	removed := map[string]encryptedRecord{}
 	for k, rec := range v.tokens {
-		if strings.HasPrefix(k, userPrefix) {
+		if match(k[:max(strings.LastIndex(k, "|"), 0)]) { // see tokenKey
 			removed[k] = rec
 			delete(v.tokens, k)
 		}

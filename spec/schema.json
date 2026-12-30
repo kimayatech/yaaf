@@ -388,6 +388,10 @@
                     "description": "Vault secret name, for `workspace-secret`. Names starting with `__` are reserved.",
                     "type": "string"
                   },
+                  "sendIdentity": {
+                    "description": "Name the end user, and their customer account if they have one, in the headers of each call. Needs `workspace-secret`.",
+                    "type": "boolean"
+                  },
                   "type": {
                     "default": "none",
                     "description": "`end-user-oauth` asks each end user to connect their account; `workspace-secret` uses a vault secret (catalog servers only).",

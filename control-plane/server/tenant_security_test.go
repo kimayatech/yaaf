@@ -111,7 +111,7 @@ func TestEndUserConnectionsStayInTheirWorkspace(t *testing.T) {
 	agent := mallory.must(201, "POST", "/v1/agents", body, "")["id"].(string)
 	mallory.must(202, "POST", "/v1/agents/"+agent+"/runs", map[string]any{"environment": "dev", "endUserId": "studio-user", "prompt": "hi"}, "")
 
-	scoped := mcpproxy.ScopedEndUser(mallory.home, "studio-user")
+	scoped := mcpproxy.ScopedEndUser(mallory.home, "", "studio-user")
 	broker := func(user string) (int, map[string]any) {
 		resp, out := e.do("POST", "/v1/fleet/broker/auth/token", "", map[string]any{"endUserId": user, "provider": "github"}, "X-Yaaf-Cluster-Token", tok)
 		return resp.StatusCode, out
@@ -358,7 +358,7 @@ func TestDeletedWorkspaceLeavesNothingBehind(t *testing.T) {
 		}
 	}
 	for _, tenant := range []string{"acme", "acme2"} {
-		if err := e.srv.Vault.StoreToken(mcpproxy.ScopedEndUser(tenant, "u"), "github", vault.TokenRecord{AccessToken: "x"}); err != nil {
+		if err := e.srv.Vault.StoreToken(mcpproxy.ScopedEndUser(tenant, "", "u"), "github", vault.TokenRecord{AccessToken: "x"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -392,7 +392,7 @@ func TestDeletedWorkspaceLeavesNothingBehind(t *testing.T) {
 		}
 	}
 	for tenant, want := range map[string]int{"acme": 0, "acme2": 1} {
-		if got := e.srv.Vault.ListConnections(mcpproxy.ScopedEndUser(tenant, "u")); len(got) != want {
+		if got := e.srv.Vault.ListConnections(mcpproxy.ScopedEndUser(tenant, "", "u")); len(got) != want {
 			t.Errorf("connections in %s: %d, want %d", tenant, len(got), want)
 		}
 	}

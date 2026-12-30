@@ -49,6 +49,9 @@ type LedgerPurger interface {
 // of their JSON without reading them all.
 type StateFieldDeleter interface {
 	DeleteStateWhere(kind, field, value string) error
+	// DeleteStateMatching deletes the entries that have all of fields. A field that an
+	// entry leaves out is "".
+	DeleteStateMatching(kind string, fields map[string]string) error
 }
 
 // DeleteStateWhere deletes the entries of a kind whose field has the value.
@@ -56,14 +59,30 @@ func DeleteStateWhere(p Persistence, kind, field, value string) error {
 	if d, ok := p.(StateFieldDeleter); ok {
 		return d.DeleteStateWhere(kind, field, value)
 	}
+	return DeleteStateMatching(p, kind, map[string]string{field: value})
+}
+
+// DeleteStateMatching deletes the entries of a kind that have all of fields. A field that
+// an entry leaves out is "".
+func DeleteStateMatching(p Persistence, kind string, want map[string]string) error {
+	if len(want) == 0 {
+		return errors.New("name the fields to match")
+	}
+	if d, ok := p.(StateFieldDeleter); ok {
+		return d.DeleteStateMatching(kind, want)
+	}
 	all, err := p.ListState(kind)
 	if err != nil {
 		return err
 	}
 	for id, raw := range all {
-		var fields map[string]json.RawMessage
-		var got string
-		if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields[field], &got) != nil || got != value {
+		var fields map[string]any
+		match := json.Unmarshal(raw, &fields) == nil
+		for f, v := range want {
+			got, _ := fields[f].(string)
+			match = match && got == v
+		}
+		if !match {
 			continue
 		}
 		if err := p.DeleteState(kind, id); err != nil {

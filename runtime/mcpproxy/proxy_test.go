@@ -187,3 +187,55 @@ func TestMCPClientsDoNotFollowRedirects(t *testing.T) {
 		t.Fatalf("redirect followed %d times (auth headers %q)", len(got), got)
 	}
 }
+
+// A tool server learns who a call is for only when the agent's author asked for it, and
+// only along with the secret that proves the request comes from here.
+func TestIdentityHeaders(t *testing.T) {
+	var got []http.Header
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Clone())
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}],"content":[{"type":"text","text":"ok"}]}}`)
+	}))
+	defer remote.Close()
+	p := New(nil, nil, nil)
+	p.SetSecretBroker(fakeSecrets{"crm": "s3cret"})
+	for name, c := range map[string]struct {
+		user, account, secret string
+		send                  bool
+		wantUser, wantAccount string
+	}{
+		"off":         {"u1", "globex", "crm", false, "", ""},
+		"on":          {"u1", "globex", "crm", true, "u1", "globex"},
+		"no account":  {"u1", "", "crm", true, "u1", ""},
+		"odd user id": {"a b\r\nX-Evil: 1/é", "globex", "crm", true, "a%20b%0D%0AX-Evil:%201%2F%C3%A9", "globex"},
+		"no secret":   {"u1", "globex", "missing", true, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got = nil
+			sc := sessionWithServer(remote.URL, c.secret)
+			sc.EndUserID, sc.AccountID = c.user, c.account
+			sc.Agent.Tools.MCPServers[0].Auth.SendIdentity = c.send
+			_, _ = p.listTools(t.Context(), sc)
+			_, _ = p.callTool(t.Context(), sc, "ext__echo", nil)
+			if c.secret == "crm" && len(got) != 2 {
+				t.Fatalf("%d requests, want tools/list and tools/call", len(got))
+			}
+			for _, h := range got {
+				if h.Get(EndUserHeader) != c.wantUser || h.Get(AccountHeader) != c.wantAccount || h.Get("X-Evil") != "" {
+					t.Errorf("user %q, account %q", h.Get(EndUserHeader), h.Get(AccountHeader))
+				}
+			}
+		})
+	}
+	// Without the workspace's secret anyone could send these headers, so nobody should trust them.
+	got = nil
+	sc := sessionWithServer(remote.URL, "")
+	sc.Agent.Tools.MCPServers[0].Auth = spec.MCPAuthSpec{Type: "none", SendIdentity: true}
+	_, _ = p.listTools(t.Context(), sc)
+	for _, h := range got {
+		if h.Get(EndUserHeader) != "" {
+			t.Error("sent without a secret")
+		}
+	}
+}

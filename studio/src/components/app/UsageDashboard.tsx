@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from "recharts";
 import { BarChart3, Coins, Activity, Download, RefreshCw, Zap } from "lucide-react";
 import type { UsagePoint } from "@yaaf-ai/react";
-import { useUsageSeries } from "../../api/hooks";
+import { useAccounts, useUsageSeries } from "../../api/hooks";
 import { Button, Card, CardHeader, EmptyState, Segmented, Skeleton, StatTile } from "../../ui";
 import { DATA_PALETTE, HARNESS_LABEL, OTHER_COLOR, compactNum, num, usd } from "../../lib/format";
 import { useAgentNames } from "./common";
@@ -28,7 +28,7 @@ function downloadCsv(filename: string, header: string[], rows: (string | number)
 
 type Range = "24h" | "7d" | "30d";
 type Metric = "cost" | "tokens" | "runs";
-type GroupBy = "agent" | "harness" | "model" | "cluster";
+type GroupBy = "agent" | "account" | "harness" | "model" | "cluster";
 
 const RANGE: Record<Range, { ms: number; bucket: "hour" | "day"; step: number }> = {
   "24h": { ms: 24 * 3600e3, bucket: "hour", step: 3600e3 },
@@ -41,7 +41,7 @@ const metricOf = (p: UsagePoint, m: Metric) => (m === "cost" ? p.estimatedCostUs
 const fmt = (v: number, m: Metric) => (m === "cost" ? usd(v) : m === "tokens" ? compactNum(v) : num(v));
 
 /** Usage over time, stacked by a dimension, with totals and a table view. */
-export const UsageDashboard: React.FC<{ agentId?: string }> = ({ agentId }) => {
+export const UsageDashboard: React.FC<{ agentId?: string; accountId?: string }> = ({ agentId, accountId }) => {
   const [range, setRange] = useState<Range>("7d");
   const [metric, setMetric] = useState<Metric>("cost");
   const [groupBy, setGroupBy] = useState<GroupBy>(agentId ? "harness" : "agent");
@@ -55,10 +55,15 @@ export const UsageDashboard: React.FC<{ agentId?: string }> = ({ agentId }) => {
     setRange(r);
   };
   const since = useMemo(() => new Date(Math.floor((now - cfg.ms) / cfg.step) * cfg.step).toISOString(), [cfg, now]);
-  const series = useUsageSeries({ groupBy, bucket: cfg.bucket, since, agentId });
+  const series = useUsageSeries({ groupBy, bucket: cfg.bucket, since, agentId, accountId });
+  const accounts = useAccounts({ limit: 500 });
 
   const label = (key: string) =>
-    groupBy === "agent" ? names[key] ?? key : groupBy === "harness" ? HARNESS_LABEL[key] ?? key : key || "Automatic";
+    groupBy === "agent"
+      ? names[key] ?? key
+      : groupBy === "account"
+        ? accounts.data?.items.find((a) => a.id === key)?.name || key || "No account"
+        : groupBy === "harness" ? HARNESS_LABEL[key] ?? key : key || "Automatic";
 
   const { rows, keys, totals, colors } = useMemo(() => {
     const points = series.data ?? [];
@@ -98,7 +103,7 @@ export const UsageDashboard: React.FC<{ agentId?: string }> = ({ agentId }) => {
   const exportCsv = () => {
     const points = [...(series.data ?? [])].sort((a, b) => a.bucket.localeCompare(b.bucket) || a.key.localeCompare(b.key));
     downloadCsv(
-      `yaaf-usage-${groupBy}-${range}${agentId ? `-${agentId}` : ""}.csv`,
+      `yaaf-usage-${groupBy}-${range}${agentId ? `-${agentId}` : ""}${accountId ? `-${accountId}` : ""}.csv`,
       ["bucket_start", groupBy, `${groupBy}_label`, "runs", "input_tokens", "output_tokens", "estimated_cost_usd"],
       points.map((p) => [p.bucket, p.key, label(p.key), p.runs, p.inputTokens, p.outputTokens, p.estimatedCostUsd]),
     );
@@ -122,6 +127,7 @@ export const UsageDashboard: React.FC<{ agentId?: string }> = ({ agentId }) => {
           onChange={setGroupBy}
           options={[
             ...(agentId ? [] : [{ value: "agent" as const, label: "Agent" }]),
+            ...(accountId || !accounts.data?.total ? [] : [{ value: "account" as const, label: "Account" }]),
             { value: "harness", label: "Harness" },
             { value: "model", label: "Model" },
             { value: "cluster", label: "Cluster" },

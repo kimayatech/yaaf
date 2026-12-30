@@ -25,6 +25,7 @@ type Schedule struct {
 	CronExpr    string    `json:"cronExpr"` // 5-field cron ("*/5 * * * *"), "@hourly", "@daily", or "@every 10m"
 	Prompt      string    `json:"prompt"`
 	EndUserID   string    `json:"endUserId,omitempty"`
+	AccountID   string    `json:"accountId,omitempty"` // the end user's customer account
 	Environment string    `json:"environment,omitempty"`
 	WebhookURL  string    `json:"webhookUrl,omitempty"`
 	Enabled     bool      `json:"enabled"`
@@ -443,20 +444,25 @@ func (s *Scheduler) Delete(id string) error {
 // DeleteTenant deletes a workspace's schedules, including those that other instances made
 // and this one hasn't read yet.
 func (s *Scheduler) DeleteTenant(tenantID string) error {
-	return s.deleteWhere("tenantId", tenantID, func(sc *Schedule) bool { return sc.TenantID == tenantID })
+	return s.deleteWhere(map[string]string{"tenantId": tenantID}, func(sc *Schedule) bool { return sc.TenantID == tenantID })
 }
 
 // DeleteAgent deletes an agent's schedules, like DeleteTenant.
 func (s *Scheduler) DeleteAgent(agentID string) error {
-	return s.deleteWhere("agentId", agentID, func(sc *Schedule) bool { return sc.AgentID == agentID })
+	return s.deleteWhere(map[string]string{"agentId": agentID}, func(sc *Schedule) bool { return sc.AgentID == agentID })
 }
 
-func (s *Scheduler) deleteWhere(field, value string, match func(*Schedule) bool) error {
+// DeleteUser deletes the schedules that run for an end user, like DeleteTenant.
+func (s *Scheduler) DeleteUser(u User) error {
+	return s.deleteWhere(u.fields(), func(sc *Schedule) bool { return u.has(sc.TenantID, sc.AccountID, sc.EndUserID) })
+}
+
+func (s *Scheduler) deleteWhere(fields map[string]string, match func(*Schedule) bool) error {
 	// Under the lock, so that a Tick can't save one back in between.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.persist != nil {
-		if err := enterprise.DeleteStateWhere(s.persist, StateSchedule, field, value); err != nil {
+		if err := enterprise.DeleteStateMatching(s.persist, StateSchedule, fields); err != nil {
 			return err
 		}
 	}

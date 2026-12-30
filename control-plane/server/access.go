@@ -14,7 +14,9 @@ package server
 //     gets anything outside the workspaces they are a member of. API keys work only
 //     in their own workspace.
 //   - End users authenticate with an end-user JWT minted by POST /v1/auth/end-user-token.
-//     A JWT reaches only its own threads, on the agents it was minted for.
+//     A JWT reaches only its own threads, on the agents it was minted for. A workspace
+//     can put its end users in customer accounts: the same user id in two accounts, or
+//     in one and in none, is two people.
 
 import (
 	"net/http"
@@ -152,13 +154,12 @@ type threadAccess struct {
 // with minRole reach a thread on an agent of a tenant it can see.
 func (s *Server) authorizeThread(w http.ResponseWriter, r *http.Request, threadID string, minRole enterprise.Role, allowQueryToken bool) (store.ThreadRecord, threadAccess, bool) {
 	if tok := endUserToken(r, allowQueryToken); tok != "" {
-		claims, ok := s.VerifyEndUserJWT(tok)
+		claims, ok := s.endUser(w, tok)
 		if !ok {
-			writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 			return store.ThreadRecord{}, threadAccess{}, false
 		}
 		tr, found := s.Store.GetThread(threadID)
-		if !found || tr.EndUserID != claims.Sub || !claimsAllowAgent(claims, tr.AgentID) {
+		if !found || tr.User() != claims.user() || !claimsAllowAgent(claims, tr.AgentID) {
 			writeErrCode(w, http.StatusNotFound, codeNotFound, "thread not found")
 			return store.ThreadRecord{}, threadAccess{}, false
 		}

@@ -48,6 +48,7 @@ type dispatchRunPayload struct {
 	RunID     string                   `json:"runId"`
 	ThreadID  string                   `json:"threadId"`
 	EndUserID string                   `json:"endUserId"`
+	AccountID string                   `json:"accountId,omitempty"`
 	Agent     spec.AgentSpec           `json:"agent"`
 	Prompt    string                   `json:"prompt"`
 	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
@@ -210,7 +211,7 @@ func (c *Client) executeDispatchedRun(ctx context.Context, cmd dispatchRunPayloa
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	err := c.dp.RunTurn(
-		runCtx,
+		dataplane.WithAccount(runCtx, cmd.AccountID),
 		cmd.RunID,
 		cmd.ThreadID,
 		cmd.EndUserID,

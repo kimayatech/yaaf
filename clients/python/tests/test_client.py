@@ -31,8 +31,21 @@ class FakeYaaf(BaseHTTPRequestHandler):
             self._json(202, {"id": "run_1", "status": "running"})
         elif self.path in ("/v1/threads/thr_1/messages", "/v1/threads/thr_empty/messages"):
             self._json(202, {"runId": "run_2", "threadId": "thr_1"})
+        elif self.path in ("/v1/auth/end-user-token", "/v1/threads"):
+            self._json(200, {"token": "t", "id": "thr_9"})
         else:
             self._json(404, {"error": "agent not found"})
+
+    def do_PUT(self):
+        self.do_other()
+
+    def do_DELETE(self):
+        self.do_other()
+
+    def do_other(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        FakeYaaf.calls.append((self.command + " " + self.path, json.loads(self.rfile.read(n) or b"null"), self.headers))
+        self._json(200, {"deleted": True})
 
     def do_GET(self):
         if self.path.startswith("/v1/threads/thr_empty/events"):
@@ -175,6 +188,30 @@ class ClientTest(unittest.TestCase):
     def test_end_user_token_header(self):
         c = YaafClient(self.client.base_url, token="a.b.c")
         self.assertEqual(c._headers()["Authorization"], "Bearer a.b.c")
+
+    def test_customer_accounts(self):
+        c = self.client
+        FakeYaaf.calls.clear()
+        c.mint_end_user_token("ann", agent_ids=["agt_1"], account_id="globex")
+        c.create_thread("agt_1", "ann", account_id="globex")
+        c.create_run("agt_1", "hi", end_user_id="ann", account_id="globex")
+        c.mint_end_user_token("ann", agent_ids=["agt_1"])
+        self.assertEqual([b.get("accountId") for _, b, _ in FakeYaaf.calls], ["globex"] * 3 + [None])
+        FakeYaaf.calls.clear()
+        c.update_account("globex", name="Globex", limits={"runsPerDay": 5})
+        c.delete_end_user("a/b", account_id="globex")
+        c.delete_end_user("ann")
+        c.delete_account("globex")
+        self.assertEqual([(p, b) for p, b, _ in FakeYaaf.calls], [
+            ("PUT /v1/accounts/globex", {"name": "Globex", "limits": {"runsPerDay": 5}}),
+            ("DELETE /v1/users/a%2Fb?accountId=globex", None),
+            ("DELETE /v1/users/ann", None),
+            ("DELETE /v1/accounts/globex", None),
+        ])
+        # An empty id would name another user, the one without an account.
+        for call in (lambda: c.delete_end_user("ann", account_id=""), lambda: c.mint_end_user_token("ann", account_id=""),
+                     lambda: c.create_thread("agt_1", "ann", account_id="")):
+            self.assertRaises(ValueError, call)
 
 
 class SignatureTest(unittest.TestCase):

@@ -13,6 +13,7 @@ export const DOCS = {
   clusterKeys: `${SITE}/self-hosting/#byoc-clusters`,
   connectApps: `${SITE}/self-hosting/#connect-ai-apps-mcp`,
   vertex: `${SITE}/vertex-ai/`,
+  customerAccounts: `${SITE}/guides/customer-accounts/`,
   react: `${SITE}/reference/react/`,
   python: `${SITE}/reference/python/`,
   // Example code, which only lives in the repository.

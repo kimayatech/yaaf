@@ -32,6 +32,8 @@ To share a server between agents, an admin adds it to the catalog under **Integr
 | `end-user-oauth` | The end user's own token. The first call asks them to [connect their account](user-accounts.md). |
 | `workspace-secret` | A secret from the vault. Catalog servers only. |
 
+With `workspace-secret`, `"sendIdentity": true` also tells the server [who the call is for](customer-accounts.md#tell-your-tool-servers-who-is-asking).
+
 The credential is added by yaaf's proxy after the call leaves the worker. The model and the harness never see it.
 
 ### Expose fewer tools
@@ -79,7 +81,7 @@ Your page passes the matching functions to the [JavaScript SDK](../../clients/js
 { "tools": { "builtIn": { "memory": true } } }
 ```
 
-Adds `memory_store` and `memory_search`. Memories belong to an end user and last across threads and harnesses. Search matches on wording by default. For semantic search, point `YAAF_EMBEDDING_URL`, `YAAF_EMBEDDING_API_KEY` and `YAAF_EMBEDDING_MODEL` at an OpenAI-compatible embeddings endpoint, and use Postgres with `pgvector`.
+Adds `memory_store` and `memory_search`. Memories belong to an end user (of one [customer account](customer-accounts.md), if you use them) and last across threads and harnesses. Search matches on wording by default. For semantic search, point `YAAF_EMBEDDING_URL`, `YAAF_EMBEDDING_API_KEY` and `YAAF_EMBEDDING_MODEL` at an OpenAI-compatible embeddings endpoint, and use Postgres with `pgvector`.
 
 ### Files
 

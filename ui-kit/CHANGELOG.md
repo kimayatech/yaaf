@@ -1,5 +1,15 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `YaafClient` manages customer accounts: `listAccounts()`, `getAccount()`,
+  `updateAccount()`, `deleteAccount()` and `deleteEndUser()`. New types
+  `CustomerAccount` and `AccountLimits`.
+- `accountId` on `ThreadRecord` and `RunRecord`, and as a filter for
+  `queryThreads()`, `queryRuns()` and `getUsageTimeseries()`, which can also
+  group by `account`. `Workspace` has `accountLimits`.
+- `MCPServerSpec.auth.sendIdentity`.
+
 ## 0.2.0-alpha.3
 
 - `useYaafChat`, `<YaafChat>` and the widget now run on the new package

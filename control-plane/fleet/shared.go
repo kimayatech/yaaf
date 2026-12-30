@@ -70,6 +70,7 @@ type runInfo struct {
 	ClusterID string `json:"clusterId"`
 	TenantID  string `json:"tenantId"`
 	EndUserID string `json:"endUserId"`
+	AccountID string `json:"accountId,omitempty"`
 	ThreadID  string `json:"threadId"`
 	AgentID   string `json:"agentId"`
 }

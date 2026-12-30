@@ -25,6 +25,8 @@ const session = await yaaf.createSession({ endUserId: user.id, agentIds: [AGENT_
 
 A session lasts an hour and reaches only this user's conversations with these agents. Take `user.id` from your own session, never from the request body. Your endpoint uses cookies, so also check the request's `Origin`, as [the example's server](https://github.com/kimayatech/yaaf/tree/main/examples/embed-javascript/server.mjs) does.
 
+If your customers are companies, also pass `accountId`, your id for the company this user belongs to. Users of different accounts share nothing, and each account can have its own limits. See [customer accounts](https://github.com/kimayatech/yaaf/blob/main/docs-site/guides/customer-accounts.md).
+
 If browsers reach yaaf at another address than your server does, pass it as `publicUrl`. Add `environment: "dev"` to `createSession` to run the agent's `dev` version.
 
 A backend in another language can call `POST /v1/auth/end-user-token` and return `{ baseUrl, token }`.
@@ -93,8 +95,8 @@ The SDK sends messages, files and action results again when yaaf is briefly unre
 | --- | --- |
 | `session` | `getSession` failed. The SDK keeps trying. |
 | `token_invalid` | yaaf refused a new token too |
-| `run_limit` | The user reached a run limit. Wait `retryAfter` seconds. |
-| `budget_reached` | The workspace's monthly budget is spent |
+| `run_limit` | A run limit was reached. Wait `retryAfter` seconds. `scope` says whether it is the `user`'s or their `account`'s. |
+| `budget_reached` | A monthly budget is spent. `scope` says whether it is the user's `account`'s or the `workspace`'s. |
 | `busy` | yaaf is restarting or has too many turns waiting |
 | `not_deployed`, `agent_archived` | The agent has no version in this environment, or was archived |
 | `not_found` | The conversation doesn't exist or belongs to someone else |

@@ -349,6 +349,9 @@ func runSpans(rec RunRecord, agentName string, events []protocol.CanonicalEvent)
 	if rec.EndUserID != "" && !otelRedact() {
 		attrs = append(attrs, strAttr("yaaf.end_user.id", rec.EndUserID))
 	}
+	if rec.AccountID != "" {
+		attrs = append(attrs, strAttr("yaaf.account.id", rec.AccountID))
+	}
 	if status.Code == 2 {
 		attrs = append(attrs, strAttr("error.type", "run_failed"))
 	}

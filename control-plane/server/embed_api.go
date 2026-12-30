@@ -178,15 +178,14 @@ type endUserThread struct {
 // listEndUserThreads serves GET /v1/threads?agentId=&limit=&offset= to an end-user token:
 // the user's own threads on the agents the token is for, latest first.
 func (s *Server) listEndUserThreads(w http.ResponseWriter, r *http.Request, token string) {
-	claims, ok := s.VerifyEndUserJWT(token)
+	claims, ok := s.endUser(w, token)
 	if !ok {
-		writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 		return
 	}
 	agentID := r.URL.Query().Get("agentId")
 	out := []endUserThread{}
 	visible := map[string]bool{}
-	threads, err := s.Store.ListUserThreads(claims.Sub, agentID)
+	threads, err := s.Store.ListUserThreads(claims.user(), agentID)
 	if err != nil {
 		log.Printf("threads of an end user: %v", err)
 		writeErr(w, http.StatusInternalServerError, "could not read the threads; try again")

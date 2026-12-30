@@ -65,6 +65,7 @@ type DispatchRunCommand struct {
 	RunID     string                   `json:"runId"`
 	ThreadID  string                   `json:"threadId"`
 	EndUserID string                   `json:"endUserId"`
+	AccountID string                   `json:"accountId,omitempty"`
 	Agent     spec.AgentSpec           `json:"agent"`
 	Prompt    string                   `json:"prompt"`
 	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
@@ -893,7 +894,8 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 	// A missing or malformed scope never matches, not even for the shared
 	// secret: an empty scope would otherwise search every memory.
 	// Supported forms: "user:<id>", "thread:<id>", "agent:<id>",
-	// and tenant-scoped "tenant:<tenant>:user:<id>".
+	// tenant-scoped "tenant:<tenant>:user:<id>", and for a customer account's user
+	// "tenant:<tenant>:account:<account>:user:<id>".
 	scopeTenant := "default"
 	rawScope := scope
 	if strings.HasPrefix(scope, "tenant:") {
@@ -905,15 +907,19 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 		scopeTenant = t
 		rawScope = sub
 	}
+	account := ""
+	if rest, has := strings.CutPrefix(rawScope, "account:"); has {
+		if account, rawScope, ok = strings.Cut(rest, ":"); !ok || account == "" {
+			return false
+		}
+	}
 	kind, val, found := strings.Cut(rawScope, ":")
 	if !found || val == "" || (kind != "user" && kind != "thread" && kind != "agent") {
 		return false
 	}
-	if id == anyCluster {
-		return true
-	}
+	otherAccount := false
 	for _, ar := range m.remoteRuns(r.Context()) {
-		if ar.ClusterID != id {
+		if id != anyCluster && ar.ClusterID != id {
 			continue
 		}
 		if normalizeFleetTenant(ar.TenantID) != scopeTenant {
@@ -922,7 +928,10 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 		switch kind {
 		case "user":
 			if ar.EndUserID == val {
-				return true
+				if ar.AccountID == account {
+					return true
+				}
+				otherAccount = true
 			}
 		case "thread":
 			if ar.ThreadID == val {
@@ -934,7 +943,9 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 			}
 		}
 	}
-	return false
+	// The shared secret belongs to the operator. But an agent plane from before customer
+	// accounts names an account's user without it, and that is someone else.
+	return id == anyCluster && !otherAccount
 }
 
 // callerServesEndUser reports whether the calling cluster has an active run
@@ -947,24 +958,24 @@ func (m *Manager) callerServesEndUser(r *http.Request, scopedUser string) bool {
 	if !ok {
 		return false
 	}
-	tenant, endUserID, ok := mcpproxy.SplitScopedEndUser(scopedUser)
+	tenant, account, endUserID, ok := mcpproxy.SplitScopedEndUser(scopedUser)
 	if !ok {
 		return false
 	}
-	otherTenant := false
+	someoneElse := false
 	for _, ar := range m.remoteRuns(r.Context()) {
 		if (id != anyCluster && ar.ClusterID != id) || ar.EndUserID != endUserID {
 			continue
 		}
-		if normalizeFleetTenant(ar.TenantID) == tenant {
+		if normalizeFleetTenant(ar.TenantID) == tenant && ar.AccountID == account {
 			return true
 		}
-		otherTenant = true
+		someoneElse = true
 	}
 	// The shared secret belongs to the operator, and the run may have been
-	// dispatched by an instance that has died. But a match in a different workspace means
-	// an agent plane from before scoped ids is asking about the wrong person.
-	return id == anyCluster && !otherTenant
+	// dispatched by an instance that has died. But a match in a different workspace or
+	// account means an agent plane from before those is asking about the wrong person.
+	return id == anyCluster && !someoneElse
 }
 
 // DispatchRun sends a run to a connected remote BYOC cluster and blocks until it finishes,
@@ -992,6 +1003,7 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 			ClusterID: clusterID,
 			TenantID:  runTenantID,
 			EndUserID: cmd.EndUserID,
+			AccountID: cmd.AccountID,
 			ThreadID:  cmd.ThreadID,
 			AgentID:   cmd.Agent.Metadata.ID,
 		},
@@ -1380,7 +1392,7 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 		if !ok {
 			return
 		}
-		if req.EndUserID == "" || mcpproxy.ScopedEndUser(normalizeFleetTenant(run.TenantID), run.EndUserID) != req.EndUserID {
+		if req.EndUserID == "" || mcpproxy.ScopedEndUser(normalizeFleetTenant(run.TenantID), run.AccountID, run.EndUserID) != req.EndUserID {
 			http.Error(w, "run is not active on this cluster for this end user", http.StatusForbidden)
 			return
 		}

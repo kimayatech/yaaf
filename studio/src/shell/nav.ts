@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   Bot,
+  Building2,
   Code2,
   FlaskConical,
   GitBranch,
@@ -58,6 +59,7 @@ export const NAV: NavSection[] = [
       { to: "/threads", label: "Threads", icon: MessagesSquare, key: "t", testId: "nav-threads" },
       { to: "/runs", label: "Runs & traces", icon: Activity, key: "r", testId: "nav-runs" },
       { to: "/usage", label: "Usage & cost", icon: BarChart3, key: "u", testId: "nav-usage" },
+      { to: "/accounts", label: "Customer accounts", icon: Building2, key: "k", testId: "nav-accounts" },
     ],
   },
   {
