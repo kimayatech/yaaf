@@ -374,11 +374,12 @@ func (s *clusterStream) open() bool {
 }
 
 var (
-	errNotConnected = errors.New("not connected")
+	// ErrNotConnected means that a cluster can't have got what was sent to it.
+	ErrNotConnected = errors.New("not connected")
 	errStreamFull   = errors.New("command queue full")
 )
 
-// send writes a command to the agent plane. errNotConnected means it can't have arrived.
+// send writes a command to the agent plane. ErrNotConnected means it can't have arrived.
 func (s *clusterStream) send(ctx context.Context, cmd DispatchRunCommand) error {
 	c := streamCommand{cmd: cmd, sent: make(chan error, 1)}
 	full := time.NewTimer(10 * time.Second)
@@ -386,7 +387,7 @@ func (s *clusterStream) send(ctx context.Context, cmd DispatchRunCommand) error 
 	select {
 	case s.cmds <- c:
 	case <-s.gone:
-		return errNotConnected
+		return ErrNotConnected
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-full.C:
@@ -456,7 +457,7 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 	if peers != nil {
 		deadline = deadline.Add(reconnectWait)
 	}
-	offline := fmt.Errorf("byoc cluster %q is not connected", clusterID)
+	offline := fmt.Errorf("byoc cluster %q is %w", clusterID, ErrNotConnected)
 	tried := map[string]bool{} // connections that turned out to be gone
 	for {
 		tooOld := false
@@ -478,6 +479,9 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		}
 		if peers != nil {
 			streams, err := m.announcedStreams(ctx, peers, clusterID)
+			if err != nil && local == nil && ctx.Err() != nil {
+				return fmt.Errorf("%w: %w", offline, ctx.Err())
+			}
 			if err != nil && local == nil {
 				return fmt.Errorf("find the connection of cluster %q: %w", clusterID, err)
 			}
@@ -503,7 +507,7 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		if best.id != "" && cmd.sending != nil {
 			cmd.sending(best.Plane) // first, because its events can arrive before we return
 		}
-		err := errNotConnected
+		err := ErrNotConnected
 		switch {
 		case best.id == "" || tried[best.id]:
 		case local != nil && best.id == local.id:
@@ -515,7 +519,7 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		if errors.Is(err, errStreamFull) {
 			return fmt.Errorf("byoc cluster %q command queue full", clusterID)
 		}
-		if !errors.Is(err, errNotConnected) {
+		if !errors.Is(err, ErrNotConnected) {
 			return err
 		}
 		if best.id != "" {
@@ -526,7 +530,8 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			// No try so far can have arrived.
+			return fmt.Errorf("%w: %w", offline, ctx.Err())
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -661,7 +666,7 @@ func (m *Manager) dispatchOnPeer(ctx context.Context, peers *broker.Peers, s ann
 	}
 	raw, err := peers.Call(ctx, s.Instance, callDispatch, payload)
 	if errors.Is(err, broker.ErrPeerGone) {
-		return errNotConnected // agent planes ignore a run they already have
+		return ErrNotConnected // agent planes ignore a run they already have
 	}
 	if err != nil {
 		return err
@@ -671,7 +676,7 @@ func (m *Manager) dispatchOnPeer(ctx context.Context, peers *broker.Peers, s ann
 		return err
 	}
 	if ans.NotConnected {
-		return errNotConnected
+		return ErrNotConnected
 	}
 	if ans.Error != "" {
 		return errors.New(ans.Error)
@@ -690,11 +695,11 @@ func (m *Manager) answerDispatch(ctx context.Context, payload []byte) ([]byte, e
 		stream = rc.stream
 	}
 	m.mu.RUnlock()
-	err := errNotConnected
+	err := ErrNotConnected
 	if stream != nil {
 		err = stream.send(ctx, call.Command)
 	}
-	ans := dispatchAnswer{NotConnected: errors.Is(err, errNotConnected)}
+	ans := dispatchAnswer{NotConnected: errors.Is(err, ErrNotConnected)}
 	if err != nil {
 		ans.Error = err.Error()
 	}

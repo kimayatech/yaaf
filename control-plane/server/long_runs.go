@@ -414,6 +414,29 @@ func (s *Server) watchBudget(ctx context.Context, lr *longRun, tenant, account s
 	}
 }
 
+// promptIndex returns where a thread's messages hold the prompt of a run with these events,
+// or how many there are if it isn't there. What the user said during the run comes after the
+// prompt and may be the same text.
+func promptIndex(msgs []protocol.CanonicalMessage, prompt string, events []protocol.CanonicalEvent) int {
+	said := 0
+	for _, ev := range events {
+		if ev.Type == protocol.EventUserMessage {
+			said++
+		}
+	}
+	at := len(msgs)
+	for i := len(msgs) - 1; i >= 0 && said >= 0; i-- {
+		if msgs[i].Role != "user" {
+			continue
+		}
+		if msgs[i].Content == prompt {
+			at = i
+		}
+		said--
+	}
+	return at
+}
+
 // eventPrint tells a repeated event of a worker from another one.
 func eventPrint(ev protocol.CanonicalEvent) string {
 	b, _ := json.Marshal(ev.Payload)
@@ -505,6 +528,16 @@ func (lr *longRun) heard(id, text string) bool {
 	return true
 }
 
+// takeBack stops counting a message that didn't arrive. If it did after all, heard counts it.
+func (lr *longRun) takeBack(m protocol.UserMessage) {
+	lr.mu.Lock()
+	defer lr.mu.Unlock()
+	if lr.sent[m.ID] && !lr.taken[m.ID] {
+		delete(lr.sent, m.ID)
+		lr.size -= messageSize(m.ID, m.Text)
+	}
+}
+
 func (lr *longRun) messages() []protocol.UserMessage {
 	lr.mu.Lock()
 	defer lr.mu.Unlock()
@@ -557,6 +590,9 @@ func (s *Server) deliverMessage(ctx context.Context, m runMessage) runMessageAns
 		return runMessageAnswer{Ending: true}
 	} else if err != nil {
 		log.Printf("run %s: passing on a message: %v", m.RunID, err)
+		if errors.Is(err, fleet.ErrNotConnected) || errors.Is(err, dataplane.ErrNoSuchRun) {
+			lr.takeBack(m.Message)
+		}
 		return runMessageAnswer{}
 	}
 	select {
@@ -667,6 +703,9 @@ func (s *Server) handleRunMessage(w http.ResponseWriter, r *http.Request, runID 
 		ended()
 	default:
 		w.Header().Set("Retry-After", "2")
-		writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the agent could not be reached just now; send the message again with the same messageId")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "the agent could not be reached just now; send the message again with the same messageId",
+			"code":  codeBusy, "messageId": body.MessageID,
+		})
 	}
 }

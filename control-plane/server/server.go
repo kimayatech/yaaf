@@ -1647,7 +1647,13 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	// (essential when switching models + native harnesses mid-thread!).
 	history, historyErr := s.Store.ThreadMessages(threadID)
 	var handoff *protocol.HandoffContext
-	recent, omitted := recentMessages(history[threadID])
+	earlier := history[threadID]
+	if len(before) > 0 {
+		// The run began before, but what the thread held then wasn't noted. What it has
+		// from this run's prompt on is the run itself.
+		earlier = earlier[:promptIndex(earlier, prompt, before)]
+	}
+	recent, omitted := recentMessages(earlier)
 	carried := len(recent)
 	if carried > 0 {
 		if omitted > 0 {
@@ -1733,12 +1739,18 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	// nothing follows run.completed or run.failed.
 	var stateMu sync.Mutex
 	finished := false
-	heard := false // from the worker
+	heard := false     // from the worker
+	onBuiltIn := false // set before the worker starts
 	onWorkerEvent := func(ev protocol.CanonicalEvent) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 		if finished || again[eventPrint(ev)] {
 			return
+		}
+		if ev.Type == protocol.EventRunResumed && onBuiltIn && len(before) > 0 && !heard {
+			p := map[string]any{newServer: true}
+			maps.Copy(p, ev.Payload)
+			ev.Payload = p
 		}
 		heard = true
 		// A customer's own cluster can send anything, and what it says goes into this
@@ -1842,7 +1854,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			}
 		}
 	}
-	onBuiltIn := targetCluster == "" || targetCluster == "local"
+	onBuiltIn = targetCluster == "" || targetCluster == "local"
 	ran := err == nil
 	stopClock := func() (total, idle time.Duration) { return time.Since(startedAt), 0 }
 	if ran {
@@ -1917,7 +1929,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 
 	duration, idle := stopClock()
 	if len(before) > 0 {
-		took, waited := timesOf(before) // on earlier instances
+		took, waited := timesOf(before, onBuiltIn) // on earlier instances
 		duration, idle = duration+took, idle+waited
 	}
 

@@ -1392,7 +1392,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 			_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(b))
 			flusher.Flush()
 			if err != nil {
-				c.sent <- errNotConnected
+				c.sent <- ErrNotConnected
 				return
 			}
 			c.sent <- nil

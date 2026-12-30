@@ -89,7 +89,7 @@ func (s *Server) countEarlier(rec RunRecord) string {
 	if t.in == 0 && t.out == 0 {
 		return t.reply()
 	}
-	total, idle := timesOf(events)
+	total, idle := timesOf(events, rec.ClusterID == "" || rec.ClusterID == "local")
 	took := total.Milliseconds()
 	cost := t.cost(rec.Model)
 	orgID, _ := s.tenantLimits(rec.TenantID)
@@ -102,16 +102,26 @@ func (s *Server) countEarlier(rec RunRecord) string {
 	return t.reply()
 }
 
+// newServer marks the first run.resumed event of a run on another server instance. The
+// others only mean that the same one started another sandbox.
+const newServer = "newServer"
+
 // timesOf returns how long a run went on, by its events, and how much of that it only
-// waited for a person or the app.
-func timesOf(events []protocol.CanonicalEvent) (total, idle time.Duration) {
+// waited for a person or the app. On the built-in cluster nothing happens while no server
+// has the run, so the time from its last event there until another server goes on with it is
+// idle too.
+func timesOf(events []protocol.CanonicalEvent, onBuiltIn bool) (total, idle time.Duration) {
 	if len(events) == 0 {
 		return 0, 0
 	}
 	open, since := map[string]bool{}, time.Time{}
-	for _, ev := range events {
+	for i, ev := range events {
 		id, _ := ev.Payload["callId"].(string)
 		switch ev.Type {
+		case protocol.EventRunResumed:
+			if moved, _ := ev.Payload[newServer].(bool); moved && onBuiltIn && i > 0 && since.IsZero() {
+				idle += ev.Timestamp.Sub(events[i-1].Timestamp)
+			}
 		case protocol.EventApprovalRequired, protocol.EventActionRequired:
 			if len(open) == 0 {
 				since = ev.Timestamp
