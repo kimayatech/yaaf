@@ -254,8 +254,10 @@ func (l *environmentLab) checks(custom string) {
 	})
 	t.Run("image without Node", func(t *testing.T) {
 		l := l.on(t)
-		e := spec.SandboxEnvironment{Name: "python", Image: custom, SetupScript: "echo 'x = 41' > /env/mine.py", Network: env.Network}
-		l.want("python", e, `command -v node; python3 -c "import sys; sys.path.append('/env'); import mine; print('python', sys.version_info[1], mine.x + 1)"`, "python 12 42")
+		e := spec.SandboxEnvironment{Name: "python", Image: custom, SetupScript: `d=$(python3 -m site --user-site); mkdir -p "$d"; echo 'x = 41' > "$d/mine.py"`, Network: env.Network}
+		l.want("python", e, `command -v node; python3 -c "import sys, mine; print('python', sys.version_info[1], mine.x + 1)"`, "python 12 42")
+		// What the agent installs itself comes first.
+		l.want("python1", e, `d=$(python3 -m site --user-site); mkdir -p "$d"; echo 'x = 1' > "$d/mine.py"; python3 -c "import mine; print('mine', mine.x)"`, "mine 1")
 		// The proxy works for Python as well.
 		l.want("python2", e, `python3 -c "import urllib.request as u; print(u.urlopen('http://`+l.site+`/').read())"`, "hello from the site")
 		l.want("python3", e, `python3 -c "import urllib.request as u; u.urlopen('http://169.254.169.254/')" 2>&1 | tail -1`, "HTTP Error 403")
@@ -284,7 +286,7 @@ func (l *environmentLab) checks(custom string) {
 			t.Skip("YAAF_E2E_OFFLINE is set")
 		}
 		e := spec.SandboxEnvironment{Name: "packages", Packages: spec.SandboxPackages{NPM: []string{"cowsay@1.6.0"}}, Network: spec.SandboxNetwork{PackageRegistries: true}}
-		events := l.want("npm", e, `cowsay moo && npm install --no-audit --no-fund is-odd@3.0.1 && node -e 'console.log("odd", require("is-odd")(3))'`, "< moo >", "odd true")
+		events := l.want("npm", e, `cowsay moo && npm install --no-audit --no-fund is-odd@3.0.1 && node -e 'console.log("odd", require("is-odd")(3))' && npm install --global --no-audit --no-fund semver@7.7.3 && semver 1.2.3 -i minor`, "< moo >", "odd true", "1.3.0")
 		if s := setupStatuses(events); s != "started completed" {
 			t.Errorf("setup: %q", s)
 		}
@@ -299,7 +301,7 @@ func (l *environmentLab) checks(custom string) {
 			t.Errorf("without the registry: %v, reported: %v", err, blocked)
 		}
 		p := spec.SandboxEnvironment{Name: "pip", Image: custom, Packages: spec.SandboxPackages{Pip: []string{"humanize==4.12.0"}}, Network: spec.SandboxNetwork{PackageRegistries: true}}
-		l.want("pip", p, `python3 -c "import humanize; print(humanize.intcomma(1234567))"`, "1,234,567")
+		l.want("pip", p, `python3 -c "import humanize; print(humanize.intcomma(1234567))"; pip install --quiet inflect==7.5.0 && python3 -c "import inflect, humanize; print(inflect.engine().number_to_words(42))"`, "1,234,567", "forty-two")
 	})
 	t.Run("long-running", func(t *testing.T) {
 		l := l.on(t)

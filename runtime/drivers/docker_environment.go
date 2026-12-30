@@ -49,7 +49,10 @@ while [ ! -e /tmp/.yaaf-relay ]; do
   sleep 0.05
 done
 export HTTP_PROXY="$YAAF_PROXY" HTTPS_PROXY="$YAAF_PROXY" http_proxy="$YAAF_PROXY" https_proxy="$YAAF_PROXY"
-export PATH="` + protocol.EnvironmentDir + `/bin:` + protocol.EnvironmentDir + `/.local/bin:$PATH"
+export PATH="` + protocol.AgentInstallDir + `/bin:` + protocol.EnvironmentDir + `/bin:` + protocol.EnvironmentDir + `/.local/bin:$PATH"
+for d in ` + protocol.EnvironmentDir + `/lib/python3.*/site-packages; do
+  [ -d "$d" ] && export PYTHONPATH="` + protocol.AgentInstallDir + `${d#` + protocol.EnvironmentDir + `}:$d${PYTHONPATH:+:$PYTHONPATH}"
+done
 unset YAAF_RELAY YAAF_PORTS YAAF_PROXY
 `
 

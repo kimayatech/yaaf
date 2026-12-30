@@ -72,7 +72,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			return 1
 		}
-		_ = os.Setenv("PATH", environmentDir+"/bin:"+environmentDir+"/.local/bin:"+os.Getenv("PATH"))
+		_ = os.Setenv("PATH", protocol.AgentInstallDir+"/bin:"+environmentDir+"/bin:"+environmentDir+"/.local/bin:"+os.Getenv("PATH"))
 		if env.Script != "" {
 			return s.setUp(ctx, stderr)
 		}
@@ -84,6 +84,9 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 				return 1
 			}
+		}
+		if path := pythonPath(); path != "" {
+			_ = os.Setenv("PYTHONPATH", path)
 		}
 	}
 	if s.cmd.FilesURL != "" {

@@ -35,7 +35,9 @@ func environmentEnv(cmd protocol.StartRunCommand) map[string]string {
 		"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy,
 		"NO_PROXY": none, "no_proxy": none,
 		"NODE_USE_ENV_PROXY": "1", // Node's fetch ignores the others without it
-		"PYTHONUSERBASE":     protocol.EnvironmentDir,
+		// What an agent installs for itself, because /env is read-only for it.
+		"PYTHONUSERBASE": protocol.AgentInstallDir, "npm_config_prefix": protocol.AgentInstallDir,
+		"PIP_BREAK_SYSTEM_PACKAGES": "1", // Debian's and Ubuntu's pip refuse to install without it
 		// Claude Code's own telemetry would be reported as hosts that were refused.
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 	}

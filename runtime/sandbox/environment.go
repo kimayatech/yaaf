@@ -64,6 +64,19 @@ func checkClosed(ctx context.Context) error {
 	}
 }
 
+// pythonPath has Python find what the setup installed, after what the agent installed itself.
+func pythonPath() string {
+	var paths []string
+	installed, _ := filepath.Glob(filepath.Join(environmentDir, "lib", "python3.*", "site-packages"))
+	for _, dir := range installed {
+		paths = append(paths, protocol.AgentInstallDir+strings.TrimPrefix(dir, environmentDir), dir)
+	}
+	if set := os.Getenv("PYTHONPATH"); set != "" && paths != nil {
+		paths = append(paths, set)
+	}
+	return strings.Join(paths, ":")
+}
+
 // setUp runs the setup of the environment and sends the result to the agent plane.
 func (s *session) setUp(ctx context.Context, stderr io.Writer) int {
 	env := s.cmd.Environment
