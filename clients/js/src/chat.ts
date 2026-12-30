@@ -204,15 +204,19 @@ export class Chat {
 
   /**
    * Stops the agent. What it has written so far stays in the conversation, and the turn
-   * ends as "cancelled". Resolves once yaaf has stopped every run that was under way; with
+   * ends as "cancelled". A message this instance sent that is still waiting for its turn
+   * is stopped too. Resolves once yaaf has stopped every run that was under way; with
    * nothing running it does nothing.
    */
   stop(): Promise<Result> {
     return this.attempt(async () => {
-      const live = this.snapshot.turns.filter(active);
+      const runIds = new Set(this.snapshot.turns.filter(active).map((t) => t.runId));
+      // A message sent while the agent works has a run already, which would start next.
+      const waiting = new Set(this.snapshot.outgoing.map((o) => o.id));
+      for (const [runId, messageId] of this.sent) if (waiting.has(messageId)) runIds.add(runId);
       await Promise.all(
-        live.map((t) =>
-          this.transport.json(`/v1/runs/${seg(t.runId)}/cancel`, "POST", {}).catch((err) => {
+        [...runIds].map((runId) =>
+          this.transport.json(`/v1/runs/${seg(runId)}/cancel`, "POST", {}).catch((err) => {
             // A run that is gone has nothing left to stop.
             if (toYaafError(err).status !== 404) throw err;
           }),

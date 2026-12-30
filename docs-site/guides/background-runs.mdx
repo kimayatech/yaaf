@@ -44,8 +44,8 @@ The call returns at once with a run id. Send a `threadId` to continue an earlier
 
 ## Get the result
 
-- Subscribe a webhook to `run.completed` and `run.failed`. We recommend this one. yaaf signs each delivery and retries failures. [Events and webhooks](../../docs/events.md#webhooks) shows how to check the signature.
-- Poll `GET /v1/runs/{runId}` until `status` is `completed` or `failed`. In Python, `client.wait_for_run(run["id"])` does this for you.
+- Subscribe a webhook to `run.completed`, `run.failed` and `run.cancelled` (a run that someone stopped). We recommend this one. yaaf signs each delivery and retries failures. [Events and webhooks](../../docs/events.md#webhooks) shows how to check the signature.
+- Poll `GET /v1/runs/{runId}` until `status` is `completed`, `failed` or `cancelled`. In Python, `client.wait_for_run(run["id"])` does this for you.
 - Stream `GET /v1/threads/{threadId}/stream`, which sends each event as it happens.
 
 To create the webhook:

@@ -37,6 +37,8 @@ func (d *heldDriver) Name() string { return "held" }
 func (d *heldDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRunCommand, onEvent func(protocol.CanonicalEvent)) error {
 	if d.say != "" {
 		onEvent(protocol.CanonicalEvent{Type: protocol.EventMessageDelta, Payload: map[string]any{"delta": d.say}})
+		// As a worker reports after each model call.
+		onEvent(protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(120), "outputTokens": float64(30)}})
 	}
 	d.started <- cmd.Agent.Metadata.ID
 	if d.during != nil {

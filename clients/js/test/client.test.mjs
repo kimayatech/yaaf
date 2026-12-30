@@ -198,6 +198,20 @@ test("stop ends the runs that are under way and keeps what was written", async (
   assert.equal(y.to("/v1/runs/run_7/cancel").length, 1, "a stopped run is not stopped again");
 });
 
+test("stop also ends a message that waits behind the run under way", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  const first = await startRun(y, chat, "one");
+  await until(() => state().status === "working");
+  // Accepted by the server, but its run has not started: it is still in `outgoing`.
+  const { value } = await chat.send("two");
+  assert.notEqual(value.runId, first);
+  assert.equal(state().outgoing.length, 1);
+  assert.ok((await chat.stop()).ok);
+  assert.equal(y.to(`/v1/runs/${first}/cancel`).length, 1);
+  assert.equal(y.to(`/v1/runs/${value.runId}/cancel`).length, 1, "the waiting message would have started next");
+});
+
 async function startRun(y, chat, text = "go") {
   const { value } = await chat.send(text);
   const { messageId } = y.to("/v1/threads/thr_1/messages").at(-1).body;

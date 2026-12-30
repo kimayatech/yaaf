@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -31,31 +32,33 @@ var errRunStopped = errors.New("the run was stopped")
 var stopWaitTime = 10 * time.Second
 
 // requestStop asks the instance that runs a turn to end it.
-func (s *Server) requestStop(ctx context.Context, runID string) {
+// It fails when the request could not be recorded: nothing would stop the run then.
+func (s *Server) requestStop(ctx context.Context, runID string) error {
 	p := s.runPersistence()
 	if p == nil {
 		s.stops.Store(runID, true)
 	} else {
 		at, _ := json.Marshal(map[string]any{"at": time.Now().UTC().Format(time.RFC3339Nano)})
 		if err := p.SaveState(stateRunStop, runID, at); err != nil {
-			log.Printf("run %s: recording the request to stop it: %v", runID, err)
+			return fmt.Errorf("recording the request to stop run %s: %w", runID, err)
 		}
 	}
 	s.recheckOwners()
 	peers := s.peers()
 	if p == nil || peers == nil {
-		return
+		return nil
 	}
 	raw, ok, err := p.GetState(stateActiveRun, runID)
 	var a activeRun
 	if err != nil || !ok || json.Unmarshal(raw, &a) != nil || a.Peer == "" || a.Peer == peers.ID {
-		return
+		return nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if _, err := peers.Call(cctx, a.Peer, recheckRuns, nil); err != nil {
 		log.Printf("run %s: telling its instance to stop it: %v; it will notice within %s", runID, err, ownerCheck)
 	}
+	return nil
 }
 
 func (s *Server) answerRecheck(context.Context, []byte) ([]byte, error) {
@@ -157,7 +160,12 @@ func (s *Server) handleRunCancel(w http.ResponseWriter, r *http.Request, runID s
 		writeJSON(w, http.StatusOK, rec)
 		return
 	}
-	s.requestStop(r.Context(), runID)
+	if err := s.requestStop(r.Context(), runID); err != nil {
+		log.Printf("%v", err)
+		w.Header().Set("Retry-After", "2")
+		writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the run could not be stopped just now; try again")
+		return
+	}
 	actor := enterprise.Principal{TenantID: rec.TenantID, Subject: "end-user:" + rec.EndUserID}
 	if p, ok := s.Governance.Authenticate(r); ok && endUserToken(r, false) == "" {
 		actor = p

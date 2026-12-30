@@ -50,7 +50,7 @@ nothing.
 | `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
 | `policy.blocked` | Policy stopped a tool call | `toolName`, `action`, `reason`, `source`, `pattern`, `args` |
 | `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
-| `usage.metrics` | Token counts for the run | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
+| `usage.metrics` | Token counts. A run can send several, one after each model call: add them up for the run's total | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
 | `run.completed` | The run finished | `finalText` |
 | `run.failed` | The run failed | `error` |
 | `run.cancelled` | Someone stopped the run | `finalText`: what the agent had written by then, which may be empty |

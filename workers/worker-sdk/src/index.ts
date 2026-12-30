@@ -200,6 +200,29 @@ export class WorkerEmitter {
 
   /** inputTokens counts every input token; the cache counts say how many of them the provider's prompt cache served or stored. */
   usage(inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0): void {
+    this.reportUsage([inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens], true);
+  }
+
+  /**
+   * The run's token counts so far, with the same meaning as usage(). Call it after each
+   * model call, so that a run that is stopped or runs out of time still has its tokens
+   * counted. Each call reports only what the earlier ones have not.
+   */
+  usageSoFar(inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0): void {
+    this.reportUsage([inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens], false);
+  }
+
+  private usageSent: number[] | null = null;
+
+  // The control plane adds usage.metrics events up, so each one carries an increase.
+  private reportUsage(totals: number[], final: boolean): void {
+    const sent = this.usageSent ?? [0, 0, 0, 0];
+    const more = totals.map((n, i) => Math.max(0, (Number(n) || 0) - sent[i]));
+    const nothingNew = more.every((n) => n === 0);
+    // A finished run always has one usage event, even with no tokens.
+    if (nothingNew && (!final || this.usageSent)) return;
+    this.usageSent = sent.map((n, i) => n + more[i]);
+    const [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens] = more;
     this.emit("usage.metrics", {
       inputTokens,
       outputTokens,

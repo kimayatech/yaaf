@@ -56,6 +56,10 @@ func TestStopARun(t *testing.T) {
 	if out["error"] != nil && out["error"] != "" {
 		t.Fatalf("a stopped run has an error: %v", out["error"])
 	}
+	// The model calls it had finished are counted.
+	if rec, _ := e.srv.getRun(run); rec.InputTokens != 120 || rec.OutputTokens != 30 {
+		t.Fatalf("tokens of the stopped run: %d in, %d out", rec.InputTokens, rec.OutputTokens)
+	}
 	if n := e.countEvents(thread, protocol.EventRunCancelled); n != 1 {
 		t.Fatalf("%d run.cancelled events, want 1", n)
 	}
@@ -235,5 +239,28 @@ func TestAStoppedJobIsNotTriedAgain(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the job did not end")
+	}
+}
+
+// A stop that could not be recorded would never reach the run, so the caller is told to
+// try again instead of that the run is stopping.
+func TestAStopThatCannotBeRecordedSaysSo(t *testing.T) {
+	e, d := heldEnv(t)
+	p := enterprise.NewMemoryPersistence()
+	e.persistIn(unsavedKind{p, stateRunStop})
+	agent := e.newAgent(t, "a")
+	auth := e.endUserToken(t, "u", agent)
+	run := e.send(t, e.newThread(t, agent, auth), auth)
+	d.nextStart(t)
+	resp, out := e.do(http.MethodPost, "/v1/runs/"+run+"/cancel", "", nil, "Authorization", auth)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("stop with the store down: %d %v", resp.StatusCode, out)
+	}
+	if rec, _ := e.srv.getRun(run); rec.Status != "running" {
+		t.Fatalf("run after a stop that was not recorded: %+v", rec)
+	}
+	e.persistIn(p)
+	if resp, out := e.do(http.MethodPost, "/v1/runs/"+run+"/cancel", "", nil, "Authorization", auth); resp.StatusCode != http.StatusOK || out["status"] != "cancelled" {
+		t.Fatalf("stop once the store is back: %d %v", resp.StatusCode, out)
 	}
 }
