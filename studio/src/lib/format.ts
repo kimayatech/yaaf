@@ -85,7 +85,7 @@ export const HARNESS_MODELS: Record<string, string[]> = {
   "claude-agent-sdk": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
   "openai-agents-sdk": ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna"],
   pi: ["qwen2.5-coder:32b", "llama3.3:70b", "deepseek-r1:70b"],
-  "antigravity-sdk": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-2.5-pro", "gemini-2.5-flash"],
+  "antigravity-sdk": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium"],
   "google-adk": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"],
   demo: ["demo"],
 };

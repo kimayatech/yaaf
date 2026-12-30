@@ -105,7 +105,8 @@ var (
 		"openai":    regexp.MustCompile(`^(gpt-|chatgpt-|o\d)`),
 		"google":    regexp.MustCompile(`^gemini-`),
 	}
-	notChatModel = regexp.MustCompile(`embed|moderation|whisper|tts|audio|realtime|transcribe|translate|speech|image|video|dall-e|sora|imagen|veo|lyria|instruct|search|computer-use|robotics|-live\b|rerank`)
+	// Also left out: variants for one trade or endpoint, and names that move from model to model.
+	notChatModel = regexp.MustCompile(`embed|moderation|whisper|tts|audio|realtime|transcribe|translate|speech|image|video|dall-e|sora|imagen|veo|lyria|instruct|search|computer-use|robotics|-live\b|rerank|banana|genie|^aqa$|gemini-(omni|decision)|gemini-.*-latest$|^antigravity-|-healthcare$`)
 )
 
 const maxSuggestions = 40

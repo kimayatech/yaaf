@@ -110,11 +110,17 @@ func TestListAndSuggest(t *testing.T) {
 		{"openai", "/models", `{"data":[
 			{"id":"gpt-4o-2024-08-06","created":1722814719},{"id":"gpt-4o","created":1715367049},
 			{"id":"gpt-7-sol","created":1800000000},{"id":"text-embedding-3-small","created":1705948997},
-			{"id":"gpt-image-2","created":1800000001},{"id":"gpt-realtime","created":1800000002}]}`,
+			{"id":"gpt-image-2","created":1800000001},{"id":"gpt-realtime","created":1800000002},
+			{"id":"gpt-7-sol-healthcare","created":1800000003}]}`,
 			[]string{"gpt-7-sol", "gpt-4o"}},
 		{"google", "/models", `{"data":[{"id":"models/gemini-3.8-flash"},{"id":"models/gemini-5-neon"},
-			{"id":"models/gemini-embedding-2"},{"id":"models/gemma-4"},{"id":"models/gemini-4-flash-tts"}]}`,
+			{"id":"models/gemini-embedding-2"},{"id":"models/gemma-4"},{"id":"models/gemini-4-flash-tts"},
+			{"id":"models/gemini-nano-banana-3"},{"id":"models/gemini-omni-1.2-flash"},{"id":"models/gemini-decision-2"},
+			{"id":"models/gemini-flash-latest"}]}`,
 			[]string{"gemini-5-neon", "gemini-3.8-flash"}},
+		// Pi can point at Google's list too.
+		{"pi", "/models", `{"data":[{"id":"models/aqa"},{"id":"models/genie-4"},{"id":"models/antigravity-preview-latest"},
+			{"id":"models/gemma-4-31b-it"},{"id":"models/gemini-helium"}]}`, []string{"gemma-4-31b-it", "gemini-helium"}},
 		// A gateway with names of its own keeps them.
 		{"openai", "/models", `{"data":[{"id":"team-default"}]}`, []string{"team-default"}},
 		{"pi", "/models", `{"models":[{"name":"qwen4:32b"}]}`, []string{"qwen4:32b"}},
