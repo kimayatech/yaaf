@@ -1,6 +1,6 @@
 # Changelog: @yaaf-ai/react
 
-## Unreleased
+## 0.2.0-alpha.4
 
 - **Changed default:** `<YaafChat>` and the widget no longer show the harness and
   model of each turn, harness switches, tokens, timings or the connection state.
