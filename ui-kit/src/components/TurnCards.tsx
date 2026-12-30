@@ -275,24 +275,26 @@ export const ApprovalCard: React.FC<{
               placeholder="Note for the audit log (optional)"
               disabled={submitting}
             />
-            <button
-              type="button"
-              className="yaaf-btn-approve"
-              data-testid="approve-btn"
-              disabled={submitting}
-              onClick={() => void handle(true)}
-            >
-              {submitting ? "Resuming..." : editing ? "Approve edited" : "Approve"}
-            </button>
-            <button
-              type="button"
-              className="yaaf-btn-reject"
-              data-testid="reject-btn"
-              disabled={submitting}
-              onClick={() => void handle(false)}
-            >
-              Reject
-            </button>
+            <div className="yaaf-approval-buttons">
+              <button
+                type="button"
+                className="yaaf-btn-approve"
+                data-testid="approve-btn"
+                disabled={submitting}
+                onClick={() => void handle(true)}
+              >
+                {submitting ? "Resuming..." : editing ? "Approve edited" : "Approve"}
+              </button>
+              <button
+                type="button"
+                className="yaaf-btn-reject"
+                data-testid="reject-btn"
+                disabled={submitting}
+                onClick={() => void handle(false)}
+              >
+                Reject
+              </button>
+            </div>
           </div>
         ) : (
           <div
