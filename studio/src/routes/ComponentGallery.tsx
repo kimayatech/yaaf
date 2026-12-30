@@ -213,8 +213,8 @@ export const ComponentGallery: React.FC = () => {
 
           <Section id="forms" title="Forms">
             <div className="grid max-w-2xl gap-5 sm:grid-cols-2">
-              <Field label="Agent name" htmlFor="g-name" hint="Lowercase letters, numbers and dashes.">
-                <Input id="g-name" defaultValue="ops-copilot" />
+              <Field label="Agent name" htmlFor="g-name" hint="Shown in Studio and in the chat.">
+                <Input id="g-name" defaultValue="Ops copilot" />
               </Field>
               <Field label="Harness" htmlFor="g-harness">
                 <Select id="g-harness" defaultValue="claude-agent-sdk">

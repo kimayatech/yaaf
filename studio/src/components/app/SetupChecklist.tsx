@@ -21,6 +21,9 @@ interface Step {
   action?: React.ReactNode;
 }
 
+/** End users that yaaf names itself: Studio and AI app tests, evals, Slack and Teams. */
+const NOT_AN_APP_USER = /^(studio-user(:|$)|eval:|slack:|teams:)/;
+
 /** The name every install starts with. */
 const STARTING_NAME = "Default workspace";
 
@@ -87,8 +90,11 @@ const SetupChecklistCard: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) 
     return Boolean(tools?.mcpServers?.length || tools?.appActions?.length);
   });
   const promoted = agents.data.some((a) => Boolean(a.environments?.prod));
-  // Tokens for end users always name an environment. Runs from Studio's playground don't.
-  const embedded = completed.some((r) => Boolean(r.environment) && Boolean(r.endUserId));
+  // Tokens for end users always name an environment, and runs from Studio's playground
+  // don't. Evals, tests from an AI app, Slack and Teams name one too, under users of their own.
+  const embedded = completed.some(
+    (r) => Boolean(r.environment) && Boolean(r.endUserId) && !(r as { isEval?: boolean }).isEval && !NOT_AN_APP_USER.test(r.endUserId ?? ""),
+  );
   const named = Boolean(ws.data.nameConfirmed) || ws.data.name !== STARTING_NAME;
   const clusterName = opts.cluster?.name ?? clusterId;
   // Some clusters don't report their keys; a real reply from one proves it has a key.

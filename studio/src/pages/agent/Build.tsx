@@ -40,6 +40,16 @@ export const BuildTab: React.FC = () => {
     setMode(m);
   };
 
+  // A link such as Home's "Add a tool" names a section. The form renders after the
+  // agent loads, which is later than the router looks for the element, so scroll here.
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (mode === "form" && SECTIONS.some(([section]) => section === id)) {
+      document.getElementById(id)?.scrollIntoView({ block: "start" });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <PanelGroup direction="horizontal" autoSaveId="yaaf.build" className="h-full">
       <Panel defaultSize={58} minSize={35}>

@@ -79,8 +79,23 @@ test("a harness picked by hand is kept when no key is saved", async ({ page }) =
 });
 
 test("with a key saved the wizard keeps the workspace's harness", async ({ page }) => {
+  // Every provider ready, whatever the shared server has, and checked only once the list is in.
+  await page.route(
+    (url) => url.pathname === "/v1/models",
+    async (route) => {
+      const upstream = await route.fetch();
+      const body = (await upstream.json()) as { harnesses: Array<{ ready: boolean }> };
+      for (const h of body.harnesses) h.ready = true;
+      await route.fulfill({ status: 200, json: body });
+    },
+  );
+  const models = page.waitForResponse((r) => new URL(r.url()).pathname === "/v1/models");
   await page.goto("/agents/new");
+  await models;
   await page.getByRole("button", { name: "Continue" }).click();
+  // A harness with a key shows no "(no API key)" beside its name once the list has loaded.
+  await expect(page.locator("#new-agent-harness option:checked")).not.toContainText("no API key");
+  await page.waitForTimeout(300);
   await expect(page.locator("#new-agent-harness")).not.toHaveValue("demo");
   await expect(page.getByTestId("new-agent-demo-note")).toHaveCount(0);
 });
@@ -196,16 +211,33 @@ test("the checklist goes on to a tool, prod and the embed", async ({ page, reque
     await open("tool");
     await open("promote");
     await open("embed");
-    await expect(page.getByTestId("setup-add-tool")).toHaveAttribute("href", new RegExp(`/agents/${agent.id}/build`));
+    await expect(page.getByTestId("setup-add-tool")).toHaveAttribute("href", new RegExp(`/agents/${agent.id}/build#section-tools$`));
     await expect(page.getByTestId("setup-open-deploy")).toHaveAttribute("href", `/agents/${agent.id}/deploy`);
 
     // A run from Studio's playground names no environment, so it isn't an embed.
     runs = [run({ endUserId: "someone" })];
     await page.reload();
     await open("embed");
+    // Nor are evals, tests from an AI app, Slack or Teams, which name users of their own.
+    runs = [
+      run({ endUserId: "eval:ev_1:0", environment: "dev", isEval: true }),
+      run({ endUserId: "someone", environment: "dev", isEval: true }),
+      run({ endUserId: "studio-user:alice", environment: "dev" }),
+      run({ endUserId: "studio-user", environment: "dev" }),
+      run({ endUserId: "slack:U123", environment: "prod" }),
+      run({ endUserId: "teams:29:abc", environment: "prod" }),
+    ];
+    await page.reload();
+    await done("reply");
+    await open("embed");
     runs = [run({ endUserId: "someone", environment: "dev" })];
     await page.reload();
     await done("embed");
+
+    // "Add a tool" lands on the Tools section of the Build tab.
+    await page.getByTestId("setup-add-tool").click();
+    await expect(page.locator("#section-tools")).toBeInViewport();
+    await page.goto("/");
 
     // Once a version is in prod the card has done its job and leaves Home.
     const promoted = await request.post(`/v1/agents/${agent.id}/promote`, { data: { environment: "prod", version: 1, note: "first" } });

@@ -374,7 +374,7 @@ export const NewAgentPage: React.FC = () => {
               />
             </Field>
           </div>
-          {startedOnDemo && harness === "demo" && (
+          {startedOnDemo && harness === "demo" && !harnessOpts.remote && harnessOpts.anyProviderReady === false && (
             <p className="text-xs text-fg-muted" role="status" data-testid="new-agent-demo-note">
               No model key is saved yet, so this agent starts on the demo harness, which replies with scripted text. Pick another harness
               here once you have a key, or change it later on the Build tab.
