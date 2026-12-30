@@ -338,3 +338,25 @@ func TestTheSharedSecretNeedsNoTokenStore(t *testing.T) {
 		t.Errorf("%q %v %v", id, ok, err)
 	}
 }
+
+// A caller that waits for less time than a cluster may take to come back learns that its
+// message can't have arrived.
+func TestAMessageToAClusterThatIsAwayDidNotArrive(t *testing.T) {
+	f := newFleets(t, 2)
+	a, b := f[0], f[1]
+	id, token := a.join(t, "prod")
+	conn, leave := context.WithCancel(t.Context())
+	runs := a.connectUntil(conn, t, id, token, "&long=1&plane=one")
+	cmd := longCommand("run_" + randHex(6))
+	go func() { _ = b.DispatchRun(t.Context(), id, cmd, nil) }()
+	nextRun(t, runs)
+	leave()
+	for range runs { // until it is gone
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := b.SendMessage(ctx, id, cmd.RunID, protocol.UserMessage{ID: "m1", Text: "x"})
+	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}

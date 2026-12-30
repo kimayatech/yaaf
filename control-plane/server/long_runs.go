@@ -414,6 +414,29 @@ func (s *Server) watchBudget(ctx context.Context, lr *longRun, tenant, account s
 	}
 }
 
+// promptIndex returns where a thread's messages hold the prompt of a run with these events,
+// or how many there are if it isn't there. What the user said during the run comes after the
+// prompt and may be the same text.
+func promptIndex(msgs []protocol.CanonicalMessage, prompt string, events []protocol.CanonicalEvent) int {
+	said := 0
+	for _, ev := range events {
+		if ev.Type == protocol.EventUserMessage {
+			said++
+		}
+	}
+	at := len(msgs)
+	for i := len(msgs) - 1; i >= 0 && said >= 0; i-- {
+		if msgs[i].Role != "user" {
+			continue
+		}
+		if msgs[i].Content == prompt {
+			at = i
+		}
+		said--
+	}
+	return at
+}
+
 // eventPrint tells a repeated event of a worker from another one.
 func eventPrint(ev protocol.CanonicalEvent) string {
 	b, _ := json.Marshal(ev.Payload)

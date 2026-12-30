@@ -51,7 +51,7 @@ nothing.
 | `policy.blocked` | Policy stopped a tool call | `toolName`, `action`, `reason`, `source`, `pattern`, `args` |
 | `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
 | `usage.metrics` | Token counts. A run can send several, one after each model call: add them up for the run's total | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
-| `run.resumed` | A [long-running](agent-spec.md) run goes on in a new sandbox because its last one stopped, or because the server or agent plane it ran on did. A tool call that was in progress gets no result, and the agent may make it again | `sandbox`, how many the run has had |
+| `run.resumed` | A [long-running](agent-spec.md) run goes on in a new sandbox because its last one stopped, or because the server or agent plane it ran on did. A tool call that was in progress gets no result, and the agent may make it again | `sandbox`, how many the run has had, and `newServer`, true when another server goes on with a run on the built-in cluster |
 | `message.user` | The user sent a message to a long-running run while it was working (`POST /v1/runs/{runId}/messages`) | `messageId`, `text` |
 | `run.completed` | The run finished | `finalText` |
 | `run.failed` | The run failed | `error` |

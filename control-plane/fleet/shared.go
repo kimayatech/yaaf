@@ -479,6 +479,9 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		}
 		if peers != nil {
 			streams, err := m.announcedStreams(ctx, peers, clusterID)
+			if err != nil && local == nil && ctx.Err() != nil {
+				return fmt.Errorf("%w: %w", offline, ctx.Err())
+			}
 			if err != nil && local == nil {
 				return fmt.Errorf("find the connection of cluster %q: %w", clusterID, err)
 			}
@@ -527,7 +530,8 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			// No try so far can have arrived.
+			return fmt.Errorf("%w: %w", offline, ctx.Err())
 		case <-time.After(250 * time.Millisecond):
 		}
 	}

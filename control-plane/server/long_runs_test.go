@@ -136,6 +136,11 @@ func TestALongRunGoesOnAfterARestart(t *testing.T) {
 			t.Errorf("%d %s, want %d", got, typ, n)
 		}
 	}
+	for _, ev := range next.srv.Store.ListRunEvents(run.ThreadID, run.ID) {
+		if ev.Type == protocol.EventRunResumed && ev.Payload[newServer] != true {
+			t.Errorf("%v", ev.Payload)
+		}
+	}
 	if left, _ := p.ListState(stateLongRun); len(left) != 0 {
 		t.Errorf("kept: %v", left)
 	}
@@ -594,10 +599,32 @@ func TestTimeWithoutAServerIsIdle(t *testing.T) {
 	at := func(m int, typ string) protocol.CanonicalEvent {
 		return protocol.CanonicalEvent{Type: typ, Timestamp: start.Add(time.Duration(m) * time.Minute)}
 	}
-	evs := []protocol.CanonicalEvent{at(0, protocol.EventRunStarted), at(5, protocol.EventMessageDelta), at(605, protocol.EventRunResumed), at(610, protocol.EventMessageDelta)}
+	evs := []protocol.CanonicalEvent{at(0, protocol.EventRunStarted), at(5, protocol.EventMessageDelta), at(605, protocol.EventRunResumed), at(608, protocol.EventRunResumed), at(610, protocol.EventMessageDelta)}
+	evs[2].Payload = map[string]any{newServer: true}
+	evs[3].Payload = map[string]any{"sandbox": 3} // after a crash, while it worked
 	for onBuiltIn, want := range map[bool]time.Duration{true: 600 * time.Minute, false: 0} {
 		if total, idle := timesOf(evs, onBuiltIn); total != 610*time.Minute || idle != want {
 			t.Errorf("%s, idle %s", total, idle)
+		}
+	}
+}
+
+func TestPromptIndex(t *testing.T) {
+	user := func(s string) protocol.CanonicalMessage { return protocol.CanonicalMessage{Role: "user", Content: s} }
+	reply := protocol.CanonicalMessage{Role: "assistant", Content: "ok"}
+	said := protocol.CanonicalEvent{Type: protocol.EventUserMessage}
+	for name, c := range map[string]struct {
+		msgs   []protocol.CanonicalMessage
+		events []protocol.CanonicalEvent
+		want   int
+	}{
+		"last":                {[]protocol.CanonicalMessage{user("go on"), reply, user("go on")}, nil, 2},
+		"said again":          {[]protocol.CanonicalMessage{user("go on"), reply, user("go on"), user("go on")}, []protocol.CanonicalEvent{said}, 2},
+		"said something else": {[]protocol.CanonicalMessage{user("a"), reply, user("go on"), user("b")}, []protocol.CanonicalEvent{said}, 2},
+		"not there":           {[]protocol.CanonicalMessage{user("go on"), reply, user("a")}, nil, 3},
+	} {
+		if got := promptIndex(c.msgs, "go on", c.events); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
 		}
 	}
 }
