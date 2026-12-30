@@ -34,17 +34,33 @@ import (
 	"github.com/kimayatech/yaaf/runtime/workspace"
 )
 
-// studioConfig turns on PostHog analytics in Studio when both of its settings are there.
+// studioConfig reads the sign-in page's legal links, and turns on PostHog analytics in
+// Studio when both of its settings are there.
 func studioConfig() server.StudioConfig {
+	cfg := server.StudioConfig{TermsURL: webURL("YAAF_TERMS_URL"), PrivacyURL: webURL("YAAF_PRIVACY_URL")}
 	key, host := os.Getenv("YAAF_STUDIO_POSTHOG_KEY"), os.Getenv("YAAF_STUDIO_POSTHOG_HOST")
 	if key == "" && host == "" {
-		return server.StudioConfig{}
+		return cfg
 	}
 	if key == "" || host == "" {
 		log.Printf("WARNING: Studio analytics are off: set both YAAF_STUDIO_POSTHOG_KEY and YAAF_STUDIO_POSTHOG_HOST")
-		return server.StudioConfig{}
+		return cfg
 	}
-	return server.StudioConfig{PostHog: &server.PostHogConfig{Key: key, Host: host}}
+	cfg.PostHog = &server.PostHogConfig{Key: key, Host: host}
+	return cfg
+}
+
+// webURL reads a setting that Studio uses as a link, and ignores anything but a web address.
+func webURL(name string) string {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return ""
+	}
+	if u, err := url.Parse(v); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		log.Printf("WARNING: %s is ignored: it must be a full web address, such as https://example.com/terms", name)
+		return ""
+	}
+	return v
 }
 
 func main() {

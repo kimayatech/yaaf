@@ -178,6 +178,11 @@ test("embed quickstart: CSRF/no-store guard, prod routing, header-authenticated 
     await page.getByTestId("chat-send-btn").click();
     await expect(page.getByTestId("chat-messages")).toContainText('You said: "Hello from embedded quickstart"');
     await expect(page.getByTestId("chat-messages")).toContainText("demo harness");
+    // The product's own users don't see which harness and model answered, or what it took.
+    await expect(page.getByTestId("assistant-message")).toHaveAttribute("data-state", "completed");
+    for (const id of ["turn-harness-badge", "usage-metrics-badge", "composer-hint"]) {
+      await expect(page.getByTestId(id)).toHaveCount(0);
+    }
 
     expect(streamRequests.length).toBeGreaterThan(0);
     for (const sr of streamRequests) {
