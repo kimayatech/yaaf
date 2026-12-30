@@ -77,7 +77,7 @@ func TestSetupRunsOnce(t *testing.T) {
 	}
 	ctx := WithSandboxEnvironment(context.Background(), &spec.SandboxEnvironment{ID: "e1", Name: "e", SetupScript: "true"})
 
-	// The run that started it is stopped: one that waits takes over.
+	// The run that started it is stopped: it goes on for the others.
 	first, stop := context.WithCancel(ctx)
 	var all sync.WaitGroup
 	all.Go(func() {
@@ -94,10 +94,9 @@ func TestSetupRunsOnce(t *testing.T) {
 		})
 	}
 	stop()
-	<-entered
 	close(goOn)
 	all.Wait()
-	if n := d.setups.Load(); n != 2 || len(d.cmds) != 3 {
+	if n := d.setups.Load(); n != 1 || len(d.cmds) != 3 {
 		t.Errorf("%d setups, %d sandboxes", n, len(d.cmds))
 	}
 	for _, c := range d.cmds {
@@ -107,7 +106,7 @@ func TestSetupRunsOnce(t *testing.T) {
 	}
 	// Another workspace has its own.
 	tenant = "other"
-	if _, err := run(ctx, "r5"); err != nil || d.setups.Load() != 3 {
+	if _, err := run(ctx, "r5"); err != nil || d.setups.Load() != 2 {
 		t.Errorf("another workspace: %v, %d setups", err, d.setups.Load())
 	}
 
@@ -119,7 +118,7 @@ func TestSetupRunsOnce(t *testing.T) {
 	bad := WithSandboxEnvironment(context.Background(), &spec.SandboxEnvironment{ID: "e2", Name: "bad", SetupScript: "false"})
 	for i := range 2 {
 		types, err := run(bad, "r6")
-		if err == nil || !strings.Contains(err.Error(), "no such package") || strings.Join(types, " ") != "environment.setup environment.setup" || d.setups.Load() != int32(4+i) {
+		if err == nil || !strings.Contains(err.Error(), "no such package") || strings.Join(types, " ") != "environment.setup environment.setup" || d.setups.Load() != int32(3+i) {
 			t.Errorf("%v, %v, %d setups", types, err, d.setups.Load())
 		}
 	}
@@ -146,9 +145,27 @@ func TestSetupRunsOnce(t *testing.T) {
 		t.Errorf("a failing setup ran %d times for four runs", n)
 	}
 
+	// A run with less time than the setup takes fails, but the next one has the result.
+	goOn = make(chan struct{})
+	d.setup = func(ctx context.Context, cmd protocol.StartRunCommand, _ func(string)) error {
+		<-goOn
+		return ctx.Err()
+	}
+	slow := WithSandboxEnvironment(context.Background(), &spec.SandboxEnvironment{ID: "e3", Name: "slow", SetupScript: "true"})
+	short, cancel := context.WithTimeout(slow, 50*time.Millisecond)
+	defer cancel()
+	if _, err := run(short, "s1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a run without enough time: %v", err)
+	}
+	before = d.setups.Load()
+	time.AfterFunc(50*time.Millisecond, func() { close(goOn) })
+	if types, err := run(slow, "s2"); err != nil || d.setups.Load() != before || strings.Contains(strings.Join(types, " "), "environment.setup") {
+		t.Errorf("the next run: %v, %v", types, err)
+	}
+
 	// Results that no run used for long go away.
 	entries, _ := os.ReadDir(ap.envs.dir)
-	if len(entries) != 2 {
+	if len(entries) != 3 {
 		t.Fatalf("%v", entries)
 	}
 	old := time.Now().Add(-keepSetups - time.Hour)
@@ -156,7 +173,7 @@ func TestSetupRunsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ap.envs.removeOld()
-	if left, _ := os.ReadDir(ap.envs.dir); len(left) != 1 || left[0].Name() != entries[1].Name() {
+	if left, _ := os.ReadDir(ap.envs.dir); len(left) != 2 || left[0].Name() != entries[1].Name() {
 		t.Errorf("left: %v", left)
 	}
 }
@@ -205,5 +222,32 @@ func TestArchives(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(e.dir); len(left) != 1 {
 		t.Errorf("left: %v", left)
+	}
+}
+
+func TestCloseEndsASetup(t *testing.T) {
+	d := &setupDriver{}
+	ap, _ := longPlane(t, &d.scriptedDriver)
+	ap.driver = d
+	entered, ended := make(chan struct{}), false
+	d.setup = func(ctx context.Context, _ protocol.StartRunCommand, _ func(string)) error {
+		close(entered)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		ended = true
+		return ctx.Err()
+	}
+	failed := make(chan error, 1)
+	go func() {
+		agent := spec.AgentSpec{Metadata: spec.AgentMetadata{ID: "a"}, Runtime: spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-sonnet-4-6"}}
+		ctx := WithSandboxEnvironment(context.Background(), &spec.SandboxEnvironment{ID: "e", Name: "e", SetupScript: "true"})
+		failed <- ap.RunTurn(ctx, "r", "t", "u", agent, "hi", nil, func(protocol.CanonicalEvent) {})
+	}()
+	<-entered
+	if err := ap.Close(context.Background()); err != nil || !ended {
+		t.Errorf("closed before the setup's sandbox was gone: %v", err)
+	}
+	if err := <-failed; err == nil || !strings.Contains(err.Error(), "the agent plane stopped") {
+		t.Errorf("its run: %v", err)
 	}
 }

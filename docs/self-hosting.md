@@ -240,6 +240,8 @@ The sandboxes of these agents have no network of their own. Everything goes thro
 - The agent plane pulls images from the registries that its Docker host or Kubernetes nodes can use.
 - The result of an environment's setup is kept in the agent plane's data directory, under `environments`, for 14 days after its last use. Without a persistent volume, the setup runs again after a restart.
 - These agents don't use the warm pool.
+- On Kubernetes, their pods request 10 GB of `ephemeral-storage`, or the environment's `diskGb`. Your nodes need that much free disk for each run at the same time.
+- A setup can take 30 minutes. It goes on when the run that needed it is stopped, and the next run gets the result.
 
 Settings on the agent plane:
 

@@ -1465,7 +1465,7 @@ components:
           properties:
             cpu: { type: number }
             memoryMb: { type: integer, minimum: 256 }
-            diskGb: { type: integer, description: Applies on Kubernetes }
+            diskGb: { type: integer, description: "For everything the sandbox writes. Applies on Kubernetes, where the default is 10." }
         network:
           type: object
           properties:

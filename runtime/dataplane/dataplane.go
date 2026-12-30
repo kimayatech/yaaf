@@ -376,13 +376,13 @@ func (ap *AgentPlane) WarmPoolStats(harness string) (idle int, claimed int64, re
 }
 
 func (ap *AgentPlane) Close(ctx context.Context) error {
+	ap.envs.close(ctx)
 	if gke, ok := ap.driver.(*drivers.GKEgVisorDriver); ok && gke.WarmPool != nil {
 		gke.WarmPool.Drain(ctx)
 	}
 	if d, ok := ap.driver.(interface{ Close() }); ok {
 		d.Close()
 	}
-	ap.envs.close()
 	var firstErr error
 	if ap.llmProxy != nil {
 		if err := ap.llmProxy.Close(ctx); err != nil && firstErr == nil {

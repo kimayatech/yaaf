@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -215,7 +216,7 @@ func (l *environmentLab) checks(custom string) {
 	// Two threads at the same time need the setup, and it runs once.
 	env := spec.SandboxEnvironment{
 		ID: "env_1", Name: "tools", SetupScript: "mkdir -p bin\nprintf '#!/bin/sh\\necho tool works\\n' > bin/tool\nchmod +x bin/tool\nln -s tool bin/alias\ndate +%s%N > stamp\necho \"set up with token ${ANTHROPIC_API_KEY:-none}\"",
-		Resources: spec.SandboxResources{CPU: 1, MemoryMB: 1024},
+		Resources: spec.SandboxResources{CPU: 1, MemoryMB: 1024, DiskGB: 3},
 		Network:   spec.SandboxNetwork{AllowedHosts: []string{l.site}},
 	}
 	t.Run("setup once", func(t *testing.T) {
@@ -353,6 +354,31 @@ func TestE2E_SandboxEnvironmentOnDocker(t *testing.T) {
 	}
 	l := newEnvironmentLab(t, dataplane.Config{DriverMode: "docker"})
 	l.checks("python:3.12-slim")
+	t.Run("a stopped setup leaves no files of root", func(t *testing.T) {
+		if os.Getuid() != 0 {
+			t.Skip("only root can make a folder for another user")
+		}
+		dir := t.TempDir()
+		if err := os.Chown(dir, 12345, 12345); err != nil {
+			t.Fatal(err)
+		}
+		d := &drivers.DockerDriver{}
+		defer d.Close()
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		err := d.SetupEnvironment(ctx, protocol.StartRunCommand{
+			RunID: "stopped", MCPProxyURL: l.dp.MCPProxyURL(), Agent: l.agent,
+			Environment: &protocol.SandboxSetup{Image: "python:3.12-slim", Token: "none", Dir: dir, Script: "mkdir /env/d; echo x > /env/d/f; echo made; sleep 60"},
+		}, func(line string) {
+			if line == "made" {
+				stop()
+			}
+		})
+		fi, serr := os.Stat(filepath.Join(dir, "d", "f"))
+		if !errors.Is(err, context.Canceled) || serr != nil || fi.Sys().(*syscall.Stat_t).Uid != 12345 {
+			t.Errorf("%v, %v, %+v", err, serr, fi)
+		}
+	})
 	if t.Failed() {
 		return
 	}
