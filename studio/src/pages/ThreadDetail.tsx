@@ -6,6 +6,7 @@ import { useThread, useThreadEvents } from "../api/hooks";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import { Badge, Button, Card, CardBody, CardHeader, CopyButton, EmptyState, HarnessBadge, KeyValue, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, cn } from "../ui";
 import { dateTime, shortId } from "../lib/format";
+import { AccountLink } from "../components/app/accounts";
 import { AgentLink, useAgentNames } from "../components/app/common";
 import { RunsTable } from "../components/app/tables";
 import { TraceList } from "../components/app/Trace";
@@ -121,6 +122,7 @@ export const ThreadDetailPage: React.FC = () => {
                     ],
                     ["Agent", <AgentLink id={t.agentId} names={names} />],
                     ["End user", <span className="font-mono text-xs">{t.endUserId}</span>],
+                    ...(t.accountId ? [["Account", <AccountLink id={t.accountId} />] as [string, React.ReactNode]] : []),
                     ["Channel", <Badge tone="outline">{t.channel ?? "web"}</Badge>],
                     ["Last harness", t.lastHarness ? <HarnessBadge harness={t.lastHarness} /> : "—"],
                     ["Last model", <span className="font-mono text-xs">{t.lastModel || "—"}</span>],

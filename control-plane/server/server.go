@@ -30,6 +30,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/protocol"
@@ -48,6 +49,7 @@ type RunRecord struct {
 	// Empty when the caller named none, which runs the latest version.
 	Environment  string  `json:"environment,omitempty"`
 	EndUserID    string  `json:"endUserId,omitempty"`
+	AccountID    string  `json:"accountId,omitempty"` // the end user's customer account
 	Harness      string  `json:"harness"`
 	Model        string  `json:"model"`
 	ClusterID    string  `json:"clusterId,omitempty"`
@@ -65,6 +67,10 @@ type RunRecord struct {
 	IsEval    bool      `json:"isEval,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+func (r RunRecord) user() store.EndUser {
+	return store.EndUser{AccountID: r.AccountID, ID: r.EndUserID}
 }
 
 type Server struct {
@@ -160,6 +166,7 @@ type Server struct {
 	limiter *endUserLimiter
 
 	appClients *clientCache
+	served     servedLists
 	mcp        http.Handler
 
 	// OTel, when set, receives a trace per finished run.
@@ -169,6 +176,9 @@ type Server struct {
 	webhookPoolOnce sync.Once
 	webhookPool     *webhookPool
 	webhookClients  map[bool]*http.Client
+	tracePoolOnce   sync.Once
+	traces          *webhookPool // see tracePool
+	traceTries      sync.Map     // kind:workspace id -> savedTraceExportTry; without a Persistence
 	probeClients    map[bool]*http.Client
 	channelsMu      sync.Mutex        // one RestoreChannels at a time
 	channelsApplied map[string]string // stored channel configs now in use, by state id
@@ -214,6 +224,15 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	if br != nil {
 		br.OnApprovalWait = s.clock.approval
 	}
+	if v != nil {
+		v.DeletedSince = func(scopedUser string, since time.Time) (bool, error) {
+			tenant, account, id, ok := mcpproxy.SplitScopedEndUser(scopedUser)
+			if !ok {
+				return false, nil
+			}
+			return s.userGone(tenant, store.EndUser{AccountID: account, ID: id}, since)
+		}
+	}
 	s.Governance.OnForget(s.forgetWorkspaces)
 	s.SAML = enterprise.NewSAMLProvider()
 	s.SAML.Keys = s.Governance.SAMLKeyPair
@@ -228,10 +247,17 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 			TenantID:    sc.TenantID,
 			AgentID:     sc.AgentID,
 			EndUserID:   sc.EndUserID,
+			AccountID:   sc.AccountID,
 			Prompt:      sc.Prompt,
 			Environment: sc.Environment,
 			WebhookURL:  sc.WebhookURL,
 			ScheduleID:  sc.ID,
+		}
+		// One that was stored just after its user was deleted, until it is swept away.
+		if gone, err := s.userGone(sc.TenantID, store.EndUser{AccountID: sc.AccountID, ID: sc.EndUserID}, sc.CreatedAt); err != nil {
+			return "", err
+		} else if gone {
+			return "", errUserDeleted
 		}
 		defer func() { s.stayAwake() }()
 		if sc.FireAt.IsZero() {
@@ -418,17 +444,21 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/secrets/", s.handleSecretByName)
 	s.mux.HandleFunc("/v1/webhooks", s.handleWebhooks)
 	s.mux.HandleFunc("/v1/webhooks/", s.handleWebhookByID)
+	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
+	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
 	s.mux.HandleFunc("/v1/jobs/", s.handleJobByID)
 	s.mux.HandleFunc("/v1/schedules", s.handleSchedules)
 	s.mux.HandleFunc("/v1/schedules/", s.handleScheduleByID)
 	s.mux.HandleFunc("/v1/spend", s.handleSpend)
+	s.mux.HandleFunc("/v1/accounts", s.handleAccounts)
+	s.mux.HandleFunc("/v1/accounts/", s.handleAccountByID)
 	s.mux.HandleFunc("/v1/evals", s.handleEvals)
 	s.mux.HandleFunc("/v1/evals/", s.handleEvalByID)
 	s.mux.HandleFunc("/v1/models", s.handleModels)
 	s.mux.HandleFunc("/v1/model-providers", s.handleModelProviders)
 	s.mux.HandleFunc("/v1/model-providers/", s.handleModelProviderByID)
-	s.mux.HandleFunc("/v1/users/", s.handleUserConnections)
+	s.mux.HandleFunc("/v1/users/", s.handleUser)
 	s.mux.HandleFunc("/v1/auth/end-user-token", s.handleEndUserToken)
 	s.mux.HandleFunc("/v1/memory", s.handleMemory)
 	s.mux.HandleFunc("/v1/channels/slack/config", s.handleSlackConfig)
@@ -514,7 +544,16 @@ type endUserClaims struct {
 	AgentIDs []string `json:"agentIds,omitempty"`
 	Env      string   `json:"env,omitempty"`
 	Exp      int64    `json:"exp"`
+	Iat      float64  `json:"iat"`
+	// Account is the customer account of the user, and Tenant their workspace.
+	Account string `json:"accountId,omitempty"`
+	Tenant  string `json:"tenantId,omitempty"`
 }
+
+func (c endUserClaims) user() store.EndUser { return store.EndUser{AccountID: c.Account, ID: c.Sub} }
+
+// endUserTokenLife is how long an end-user token is valid.
+const endUserTokenLife = time.Hour
 
 // environment is the deployment an end user's runs use: prod unless the token
 // was minted for dev. Tokens minted before environments existed run prod.
@@ -800,6 +839,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && parts[1] == "runs" && r.Method == http.MethodPost {
 		var body struct {
 			EndUserID   string `json:"endUserId"`
+			AccountID   string `json:"accountId,omitempty"`
 			ThreadID    string `json:"threadId,omitempty"`
 			Prompt      string `json:"prompt"`
 			Environment string `json:"environment,omitempty"` // dev | prod
@@ -815,9 +855,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		}
 		var agentRec store.AgentRecord
 		if tok := endUserToken(r, false); tok != "" {
-			claims, ok := s.VerifyEndUserJWT(tok)
+			claims, ok := s.endUser(w, tok)
 			if !ok {
-				writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 				return
 			}
 			if !claimsAllowAgent(claims, id) {
@@ -830,7 +869,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			agentRec = rec
-			body.EndUserID = claims.Sub
+			body.EndUserID, body.AccountID = claims.Sub, claims.Account
 			// End users run the environment their token was minted for.
 			if body.Environment != "" && body.Environment != claims.environment() {
 				writeErr(w, http.StatusForbidden, "this end-user token runs the "+claims.environment()+" environment")
@@ -869,18 +908,25 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		threadID := body.ThreadID
 		if threadID != "" {
 			tr, ok := s.Store.GetThread(threadID)
-			if !ok || tr.AgentID != id || (body.EndUserID != "" && tr.EndUserID != body.EndUserID) {
+			if !ok || tr.AgentID != id || (body.EndUserID != "" && tr.EndUserID != body.EndUserID) ||
+				((body.EndUserID != "" || body.AccountID != "") && tr.AccountID != body.AccountID) {
 				writeErr(w, http.StatusNotFound, "thread not found for this agent")
 				return
 			}
-			if isEndUser && !s.allowEndUserRun(w, agentTenant(agentRec), body.EndUserID) {
+			if !s.allowUserRun(w, agentTenant(agentRec), tr.User(), isEndUser) {
 				return
 			}
 		} else {
-			if isEndUser && !s.allowEndUserRun(w, agentTenant(agentRec), body.EndUserID) {
+			user := store.EndUser{AccountID: body.AccountID, ID: body.EndUserID}
+			if !isEndUser {
+				if _, ok := s.namedUser(w, agentTenant(agentRec), body.AccountID, body.EndUserID); !ok {
+					return
+				}
+			}
+			if !s.allowUserRun(w, agentTenant(agentRec), user, isEndUser) {
 				return
 			}
-			tr, err := s.Store.CreateThread(id, body.EndUserID)
+			tr, err := s.Store.CreateUserThread(id, user, false)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
@@ -1016,6 +1062,7 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AgentID   string `json:"agentId"`
 			EndUserID string `json:"endUserId"`
+			AccountID string `json:"accountId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -1023,12 +1070,11 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 		}
 		// An end-user JWT fixes the end user to its verified subject and limits the agents.
 		if tok := endUserToken(r, false); tok != "" {
-			claims, ok := s.VerifyEndUserJWT(tok)
+			claims, ok := s.endUser(w, tok)
 			if !ok {
-				writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 				return
 			}
-			body.EndUserID = claims.Sub
+			body.EndUserID, body.AccountID = claims.Sub, claims.Account
 			if !claimsAllowAgent(claims, body.AgentID) {
 				writeErr(w, http.StatusForbidden, "end-user JWT not authorized for agent "+body.AgentID)
 				return
@@ -1037,10 +1083,12 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusNotFound, "agent not found")
 				return
 			}
-		} else if _, _, ok := s.agentFor(w, r, body.AgentID, enterprise.RoleDeveloper); !ok {
+		} else if rec, _, ok := s.agentFor(w, r, body.AgentID, enterprise.RoleDeveloper); !ok {
+			return
+		} else if _, ok := s.namedUser(w, agentTenant(rec), body.AccountID, body.EndUserID); !ok {
 			return
 		}
-		tr, err := s.Store.CreateThread(body.AgentID, body.EndUserID)
+		tr, err := s.Store.CreateUserThread(body.AgentID, store.EndUser{AccountID: body.AccountID, ID: body.EndUserID}, false)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -1304,7 +1352,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 	if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
 		return
 	}
-	if access.EndUser != "" && !s.allowEndUserRun(w, agentTenant(agentRec), access.EndUser) {
+	if !s.allowUserRun(w, agentTenant(agentRec), tr.User(), access.EndUser != "") {
+		return
+	}
+	if _, ok := s.Store.GetThread(threadID); !ok { // deleted while the message came in
+		writeErr(w, http.StatusNotFound, "thread not found")
 		return
 	}
 	launched = true
@@ -1357,7 +1409,7 @@ func (s *Server) StartThreadRun(threadID, prompt string) (string, error) {
 	}
 	// Slack and Teams users are end users too: the same per-user quotas
 	// apply as on POST /runs.
-	if ok, wait := s.endUserRunAllowed(agentTenant(agentRec), tr.EndUserID); !ok {
+	if _, ok, wait := s.userRunAllowed(agentTenant(agentRec), tr.User(), true); !ok {
 		return "", fmt.Errorf("%w: retry in %ds", channels.ErrRateLimited, retryAfterSeconds(wait))
 	}
 	rec := s.launchRun(threadID, sp, "prod", prompt, "")
@@ -1378,7 +1430,7 @@ func (s *Server) launchRun(threadID string, agentSpec spec.AgentSpec, env, promp
 }
 
 // newRunRecord is the record of a turn that starts now.
-func newRunRecord(runID, threadID, endUser string, sp spec.AgentSpec, prompt string) RunRecord {
+func newRunRecord(runID, threadID string, user store.EndUser, sp spec.AgentSpec, prompt string) RunRecord {
 	cluster := sp.Runtime.ClusterID
 	if cluster == "" {
 		cluster = "local"
@@ -1390,7 +1442,8 @@ func newRunRecord(runID, threadID, endUser string, sp spec.AgentSpec, prompt str
 		AgentID:   sp.Metadata.ID,
 		TenantID:  runTenant(sp),
 		Version:   sp.Metadata.Version,
-		EndUserID: endUser,
+		EndUserID: user.ID,
+		AccountID: user.AccountID,
 		Harness:   sp.Runtime.Harness,
 		Model:     sp.Runtime.Model,
 		ClusterID: cluster,
@@ -1410,11 +1463,14 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	}
 	limitCustomerTurn(&agentSpec)
 	offerAppActions(ctx, &agentSpec)
-	endUser := ""
+	var user store.EndUser
+	recorded := prompt
 	if tr, ok := s.Store.GetThread(threadID); ok {
-		endUser = tr.EndUserID
+		user = tr.User()
+	} else {
+		recorded = "" // it fails, and nobody could find what a deleted user wrote
 	}
-	r := newRunRecord(runID, threadID, endUser, agentSpec, prompt)
+	r := newRunRecord(runID, threadID, user, agentSpec, recorded)
 	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
 	rec := &r
 	s.putRun(rec)
@@ -1547,12 +1603,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 
 	runTenantID := runTenant(agentSpec)
-	ctx = dataplane.WithTenant(ctx, runTenantID)
+	ctx = dataplane.WithAccount(dataplane.WithTenant(ctx, runTenantID), tr.AccountID)
 
 	var finalText strings.Builder
 	var completedFinal string
 	var deferredCompleted *protocol.CanonicalEvent
-	var inTokens, outTokens int64
+	var inTokens, cacheRead, cacheWrite, outTokens int64
 	var workerErr string
 	startedAt := time.Now()
 
@@ -1605,6 +1661,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			if v, ok := ev.Payload["outputTokens"].(float64); ok {
 				outTokens += int64(v)
 			}
+			if v, ok := ev.Payload["cacheReadTokens"].(float64); ok {
+				cacheRead += int64(v)
+			}
+			if v, ok := ev.Payload["cacheWriteTokens"].(float64); ok {
+				cacheWrite += int64(v)
+			}
 		}
 		if ev.Type == protocol.EventRunCompleted {
 			if t, ok := ev.Payload["finalText"].(string); ok && t != "" {
@@ -1647,6 +1709,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		// Checked here too for schedules, delegated runs and evals.
 		err = s.usageLimitError(runTenantID, targetCluster)
 	}
+	if err == nil {
+		err = s.userError(runTenantID, tr.User())
+	}
 	// Read before the run waits or works: its workspace may be deleted meanwhile.
 	runOrgID, _ := s.tenantLimits(runTenantID)
 	if err == nil {
@@ -1657,6 +1722,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			var done func()
 			if done, err = s.admitRun(ctx, runTenantID, runOrgID, targetCluster); err == nil {
 				defer done()
+				err = s.userError(runTenantID, tr.User())
 			}
 		}
 	}
@@ -1685,6 +1751,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 				RunID:     runID,
 				ThreadID:  threadID,
 				EndUserID: tr.EndUserID,
+				AccountID: tr.AccountID,
 				Agent:     effectiveSpec,
 				Prompt:    prompt,
 				Handoff:   handoff,
@@ -1708,6 +1775,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	if (err != nil || workerErr != "") && errors.Is(context.Cause(ctx), errOwnerDeleted) {
 		err, workerErr = errOwnerDeleted, ""
 	}
+	cost := enterprise.EstimateCostUSD(agentSpec.Runtime.Model, models.Tokens{
+		Input: inTokens, CacheRead: cacheRead, CacheWrite: cacheWrite, Output: outTokens,
+	})
 	if err != nil || workerErr != "" {
 		msg := workerErr
 		hintSrc := workerErr
@@ -1728,11 +1798,11 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			s.Governance.RecordUsage(enterprise.UsageRecord{
 				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
 				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
-				InputTokens: inTokens, OutputTokens: outTokens, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
-				OrgID: runOrgID,
+				InputTokens: inTokens, OutputTokens: outTokens, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				OrgID: runOrgID, AccountID: tr.AccountID,
 			})
 		}
-		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
 		s.finishRunRecord(runID, "failed", "", msg, webhookURL)
 		emit(protocol.CanonicalEvent{
 			Type:    protocol.EventRunFailed,
@@ -1760,19 +1830,21 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		usageTenant = agentSpec.Metadata.Labels["tenantId"]
 	}
 	s.Governance.RecordUsage(enterprise.UsageRecord{
-		RunID:        runID,
-		TenantID:     usageTenant,
-		AgentID:      agentSpec.Metadata.ID,
-		Harness:      agentSpec.Runtime.Harness,
-		Model:        agentSpec.Runtime.Model,
-		ClusterID:    targetCluster,
-		InputTokens:  inTokens,
-		OutputTokens: outTokens,
-		DurationMs:   duration.Milliseconds(),
-		IdleMs:       idle.Milliseconds(),
-		OrgID:        runOrgID,
+		RunID:            runID,
+		TenantID:         usageTenant,
+		AgentID:          agentSpec.Metadata.ID,
+		Harness:          agentSpec.Runtime.Harness,
+		Model:            agentSpec.Runtime.Model,
+		ClusterID:        targetCluster,
+		InputTokens:      inTokens,
+		OutputTokens:     outTokens,
+		EstimatedCostUSD: cost,
+		DurationMs:       duration.Milliseconds(),
+		IdleMs:           idle.Milliseconds(),
+		OrgID:            runOrgID,
+		AccountID:        tr.AccountID,
 	})
-	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
 	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)
 	// The reply is kept in this event, so there always is one and it always has the text.
 	completed := protocol.CanonicalEvent{Type: protocol.EventRunCompleted}
@@ -1788,12 +1860,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	emit(completed)
 }
 
-func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, model string) {
+func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, costUSD float64) {
 	s.updateRun(runID, func(rec *RunRecord) {
 		rec.InputTokens = inTok
 		rec.OutputTokens = outTok
 		rec.DurationMs = durMs
-		rec.CostUSD = enterprise.EstimateCostUSD(model, inTok, outTok)
+		rec.CostUSD = costUSD
 	})
 }
 
@@ -1834,6 +1906,9 @@ func (s *Server) finishRunRecord(runID, status, finalText, errMsg, webhookURL st
 	}
 	if ok && s.OTel != nil {
 		s.inBackground(func() { s.exportRunTrace(snapshot) })
+	}
+	if ok {
+		s.queueRunTrace(snapshot)
 	}
 	return snapshot, ok
 }
@@ -2020,7 +2095,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+	_, _, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
 	// Unlike %q, json.Marshal escapes <, so a provider's name can't end the script.
 	jsProvider, _ := json.Marshal(provider)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2040,23 +2115,42 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 </html>`, html.EscapeString(provider), html.EscapeString(provider), html.EscapeString(endUserID), jsProvider)
 }
 
-func (s *Server) handleUserConnections(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/v1/users/")
-	parts := strings.Split(strings.Trim(rest, "/"), "/")
-	if len(parts) < 2 || parts[1] != "connections" {
+// handleUser serves DELETE /v1/users/{id}, GET /v1/users/{id}/connections and
+// DELETE /v1/users/{id}/connections/{provider}. ?accountId= names the customer account of
+// a user who has one.
+func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
+	parts, valid := pathParts(r, "/v1/users/")
+	if valid && len(parts) == 1 && r.Method == http.MethodDelete {
+		p, ws, ok := s.authorizeSelected(w, r, enterprise.RoleDeveloper)
+		if !ok {
+			return
+		}
+		p.TenantID = s.settingsTenant(ws)
+		u := store.EndUser{AccountID: r.URL.Query().Get("accountId"), ID: parts[0]}
+		// An empty accountId is a mistake: without one, this is another user.
+		if u.AccountID != "" || r.URL.Query().Has("accountId") {
+			if err := enterprise.CheckAccountID(u.AccountID); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		s.serveUserDeletion(w, r, p, u)
+		return
+	}
+	if !valid || len(parts) < 2 || parts[1] != "connections" {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
 	userID := parts[0]
 	// An end user may manage only their own connections; otherwise a developer of the
 	// workspace the end user belongs to. The same id in two workspaces is two people.
-	tenant := defaultTenant
+	tenant, account := defaultTenant, r.URL.Query().Get("accountId")
 	if tok := endUserToken(r, false); tok != "" {
-		claims, ok := s.VerifyEndUserJWT(tok)
+		claims, ok := s.endUser(w, tok)
 		if !ok {
-			writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 			return
 		}
+		account = claims.Account
 		if claims.Sub != userID {
 			writeErr(w, http.StatusForbidden, "end-user JWT is for a different user")
 			return
@@ -2074,7 +2168,7 @@ func (s *Server) handleUserConnections(w http.ResponseWriter, r *http.Request) {
 			tenant = p.TenantID
 		}
 	}
-	scoped := mcpproxy.ScopedEndUser(tenant, userID)
+	scoped := mcpproxy.ScopedEndUser(tenant, account, userID)
 	if len(parts) == 2 && r.Method == http.MethodGet {
 		conns := s.Vault.ListConnections(scoped)
 		for i := range conns {
@@ -2120,6 +2214,7 @@ func (s *Server) handleEndUserToken(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		EndUserID   string   `json:"endUserId"`
+		AccountID   string   `json:"accountId,omitempty"` // the user's customer account
 		AgentIDs    []string `json:"agentIds,omitempty"`
 		Environment string   `json:"environment,omitempty"` // prod (default) | dev
 	}
@@ -2149,7 +2244,8 @@ func (s *Server) handleEndUserToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// An end user belongs to one workspace, which decides whose connections they see.
-	if _, ok := s.agentsTenant(body.AgentIDs); !ok {
+	tenant, ok := s.agentsTenant(body.AgentIDs)
+	if !ok {
 		writeErr(w, http.StatusBadRequest, "agentIds must all belong to the same workspace")
 		return
 	}
@@ -2161,13 +2257,23 @@ func (s *Server) handleEndUserToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown environment %q (expected one of %s)", env, strings.Join(store.Environments, ", ")))
 		return
 	}
-	token := s.signJWT(map[string]any{
+	if _, ok := s.namedUser(w, tenant, body.AccountID, body.EndUserID); !ok {
+		return
+	}
+	now := time.Now()
+	claims := map[string]any{
 		"sub":      body.EndUserID,
 		"agentIds": body.AgentIDs,
 		"env":      env,
-		"iat":      time.Now().Unix(),
-		"exp":      time.Now().Add(1 * time.Hour).Unix(),
-	})
+		"tenantId": tenant,
+		// With microseconds, to tell it from a token of before the user was deleted.
+		"iat": float64(now.UnixMicro()) / 1e6,
+		"exp": now.Add(endUserTokenLife).Unix(),
+	}
+	if body.AccountID != "" {
+		claims["accountId"] = body.AccountID
+	}
+	token := s.signJWT(claims)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expiresIn": 3600, "environment": env})
 }
 
@@ -2190,12 +2296,15 @@ func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
 			// Filter after search to this tenant's prefix only.
 		case strings.HasPrefix(scope, tenantPrefix):
 			// Already scoped to this tenant.
-		case strings.HasPrefix(scope, "user:"):
+		case strings.HasPrefix(scope, "user:"), strings.HasPrefix(scope, "account:"):
 			scope = tenantPrefix + scope
 		default:
 			writeErr(w, http.StatusForbidden, "memory scope does not belong to this workspace")
 			return
 		}
+	}
+	if tenantPrefix == "" && strings.HasPrefix(scope, "account:") {
+		scope = "tenant:" + defaultTenant + ":" + scope
 	}
 	entries, err := s.Store.SearchMemory(scope, query)
 	if err != nil {
@@ -2266,7 +2375,7 @@ func (s *Server) handleMeteringSummary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Governance.MeteringSummaryFor(s.tenantFilter(p)))
+	writeJSON(w, http.StatusOK, s.Governance.MeteringSummaryOf(s.tenantFilter(p), r.URL.Query().Get("accountId")))
 }
 
 func (s *Server) signJWT(claims map[string]any) string { return signHS256(s.JWTSecret, claims) }
@@ -2296,8 +2405,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // of the API: see docs/openapi.yaml.
 const (
 	codeTokenInvalid   = "token_invalid"   // expired, or not signed by this server
-	codeRunLimit       = "run_limit"       // the end user's own limit; see Retry-After
-	codeBudgetReached  = "budget_reached"  // the workspace's monthly budget
+	codeRunLimit       = "run_limit"       // the end user's or their account's limit, by "scope"; see Retry-After
+	codeBudgetReached  = "budget_reached"  // the workspace's or the account's monthly budget, by "scope"
 	codeBusy           = "busy"            // too many turns wait, or a restart; see Retry-After
 	codeNotDeployed    = "not_deployed"    // no version in this environment
 	codeAgentArchived  = "agent_archived"  // the agent takes no messages

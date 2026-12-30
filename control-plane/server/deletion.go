@@ -22,7 +22,7 @@ import (
 
 const stateAgentDeletion = "agent_deletion" // agent id -> agentData
 
-var errOwnerDeleted = errors.New("the agent or its workspace was deleted")
+var errOwnerDeleted = errors.New("the agent, its workspace or the user was deleted")
 
 // agentData names what is left of a deleted agent.
 type agentData struct {
@@ -54,8 +54,8 @@ var (
 	deletionRetry = 5 * time.Minute
 )
 
-// watchOwner cancels ctx when the agent or its workspace is deleted.
-func (s *Server) watchOwner(ctx context.Context, cancel context.CancelCauseFunc, tenant, agentID string) (stop func()) {
+// watchOwner cancels ctx when the agent, its workspace or the run's end user is deleted.
+func (s *Server) watchOwner(ctx context.Context, cancel context.CancelCauseFunc, runID, tenant, agentID string) (stop func()) {
 	look := make(chan struct{}, 1)
 	l := s.life
 	l.mu.Lock()
@@ -78,7 +78,7 @@ func (s *Server) watchOwner(ctx context.Context, cancel context.CancelCauseFunc,
 			case <-look:
 			case <-t.C:
 			}
-			if s.agentDeleted(agentID) || s.Governance.TenantClosed(tenant) {
+			if s.agentDeleted(agentID) || s.Governance.TenantClosed(tenant) || s.runUserGone(runID) {
 				cancel(errOwnerDeleted)
 				return
 			}
@@ -259,7 +259,7 @@ func (s *Server) deleteAgentData(ctx context.Context, d agentData) error {
 		return fmt.Errorf("jobs: %w", err)
 	}
 	s.recheckOwners()
-	if err := s.awaitStopped(ctx, d.AgentID); err != nil {
+	if err := s.awaitStopped(ctx, func(rec RunRecord) bool { return rec.AgentID == d.AgentID }); err != nil {
 		return err
 	}
 	threads, err := s.threadsInRuns(d.AgentID)
@@ -320,13 +320,13 @@ func (s *Server) deleteThreadFiles(ctx context.Context, threadID string) error {
 	return nil
 }
 
-// awaitStopped waits until none of the agent's turns and evals is under way, on any
-// instance.
-func (s *Server) awaitStopped(ctx context.Context, agentID string) error {
+// awaitStopped waits until none of the matching turns and evals is under way, on any
+// instance. An eval has only the ids of its agent and workspace.
+func (s *Server) awaitStopped(ctx context.Context, match func(RunRecord) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, stopWait)
 	defer cancel()
 	for pause := 50 * time.Millisecond; ; pause = min(2*pause, time.Second) {
-		n, err := s.activeRunsOf(agentID)
+		n, err := s.activeRunsOf(match)
 		if err != nil {
 			return err
 		}
@@ -335,20 +335,20 @@ func (s *Server) awaitStopped(ctx context.Context, agentID string) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%d of the agent's turns are still stopping", n)
+			return fmt.Errorf("%d turns are still stopping", n)
 		case <-time.After(pause):
 		}
 	}
 }
 
-func (s *Server) activeRunsOf(agentID string) (int, error) {
+func (s *Server) activeRunsOf(match func(RunRecord) bool) (int, error) {
 	n := 0
 	p := s.runPersistence()
 	if p == nil {
 		s.runsMu.RLock()
 		defer s.runsMu.RUnlock()
 		for _, rec := range s.runs {
-			if rec.AgentID == agentID && rec.Status == "running" {
+			if rec.Status == "running" && match(*rec) {
 				n++
 			}
 		}
@@ -367,10 +367,18 @@ func (s *Server) activeRunsOf(agentID string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		var rec struct {
-			AgentID string `json:"agentId"`
+		var rec RunRecord
+		if !ok {
+			continue
 		}
-		if ok && json.Unmarshal(raw, &rec) == nil && rec.AgentID == agentID {
+		if kind == enterprise.StateEval {
+			var ev enterprise.Eval
+			err = json.Unmarshal(raw, &ev)
+			rec = RunRecord{AgentID: ev.AgentID, TenantID: ev.TenantID, EndUserID: "eval:" + id}
+		} else {
+			err = json.Unmarshal(raw, &rec)
+		}
+		if err == nil && match(rec) {
 			n++
 		}
 	}
@@ -436,6 +444,7 @@ func (s *Server) FinishDeletions(ctx context.Context) {
 		defer t.Stop()
 		for {
 			s.finishDeletions(ctx)
+			s.finishUserDeletions(ctx)
 			s.Governance.ExpireDeleted(time.Now(), s.sweepDeleted(ctx))
 			s.dropFileCopies(ctx)
 			select {

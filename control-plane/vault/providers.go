@@ -210,7 +210,7 @@ func (v *Vault) ListProvidersFor(workspace string) ([]ProviderConfig, error) {
 // provider finds the OAuth app that connects an end user, whose id is scoped to their
 // workspace: the workspace's own, or else a shared one.
 func (v *Vault) provider(ctx context.Context, scopedUser, name string) (ProviderConfig, bool, error) {
-	workspace, _, ok := mcpproxy.SplitScopedEndUser(scopedUser)
+	workspace, _, _, ok := mcpproxy.SplitScopedEndUser(scopedUser)
 	if !ok {
 		return ProviderConfig{}, false, fmt.Errorf("invalid end user %q", scopedUser)
 	}

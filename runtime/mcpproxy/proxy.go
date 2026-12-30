@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -77,6 +78,7 @@ type DelegationRequest struct {
 	ParentAgentID  string
 	TenantID       string
 	EndUserID      string
+	AccountID      string // see SessionContext
 	TargetAgentID  string
 	Prompt         string
 }
@@ -99,10 +101,12 @@ type EventSink func(ev protocol.CanonicalEvent)
 
 // SessionContext binds an ephemeral sandbox session token to a running agent turn.
 type SessionContext struct {
-	Token        string
-	RunID        string
-	ThreadID     string
-	EndUserID    string
+	Token     string
+	RunID     string
+	ThreadID  string
+	EndUserID string
+	// AccountID is the customer of the workspace that the end user belongs to, "" for none.
+	AccountID    string
 	Agent        spec.AgentSpec
 	WorkspaceDir string
 	Emit         EventSink
@@ -723,6 +727,7 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 			ParentAgentID:  sc.Agent.Metadata.ID,
 			TenantID:       tenant,
 			EndUserID:      sc.EndUserID,
+			AccountID:      sc.AccountID,
 			TargetAgentID:  targetID,
 			Prompt:         prompt,
 		})
@@ -846,13 +851,13 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 		if p.authBroker == nil {
 			return mcpTextResult("OAuth auth broker not configured", true), nil
 		}
-		tok, ok, err := p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider)
+		tok, ok, err := p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider)
 		if err != nil {
 			return mcpTextResult("Auth lookup failed: "+err.Error(), true), nil
 		}
 		if !ok {
 			// Pause and request inline end-user Connect Auth!
-			connectURL, waitCh, err := p.authBroker.BeginConnectAuth(ctx, sc.RunID, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider, target.Auth.Scopes)
+			connectURL, waitCh, err := p.authBroker.BeginConnectAuth(ctx, sc.RunID, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider, target.Auth.Scopes)
 			if err != nil {
 				return mcpTextResult("Failed to begin OAuth connect flow: "+err.Error(), true), nil
 			}
@@ -875,7 +880,7 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 			}
 			select {
 			case <-waitCh:
-				tok, ok, err = p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider)
+				tok, ok, err = p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider)
 				if err != nil || !ok {
 					return mcpTextResult("OAuth completed but token unavailable", true), nil
 				}
@@ -927,13 +932,17 @@ func sessionTenant(sc *SessionContext) string {
 
 // ScopedEndUser names an end user across workspaces. End users of the default workspace
 // keep their plain id, which is how connections were stored before workspaces existed;
-// others become "tenant:<tenant>:user:<id>". An empty id stays empty.
-func ScopedEndUser(tenant, endUserID string) string {
+// others become "tenant:<tenant>:user:<id>". A user of a customer account is always
+// "tenant:<tenant>:account:<account>:user:<id>". An empty id stays empty.
+func ScopedEndUser(tenant, account, endUserID string) string {
 	if endUserID == "" {
 		return ""
 	}
 	if tenant == "" {
 		tenant = "default"
+	}
+	if account != "" {
+		return AccountScope(tenant, account) + "user:" + endUserID
 	}
 	// A plain id must never read as another workspace's scoped one.
 	if tenant == "default" && !strings.HasPrefix(endUserID, "tenant:") {
@@ -942,25 +951,67 @@ func ScopedEndUser(tenant, endUserID string) string {
 	return "tenant:" + tenant + ":user:" + endUserID
 }
 
+// AccountScope is what the scoped ids and memory scopes of an account's users start with.
+// Neither a tenant nor an account id has a ":".
+func AccountScope(tenant, account string) string {
+	if tenant == "" {
+		tenant = "default"
+	}
+	return "tenant:" + tenant + ":account:" + account + ":"
+}
+
 // SplitScopedEndUser undoes ScopedEndUser. ok is false for a malformed value.
-func SplitScopedEndUser(scoped string) (tenant, endUserID string, ok bool) {
+func SplitScopedEndUser(scoped string) (tenant, account, endUserID string, ok bool) {
 	rest, isScoped := strings.CutPrefix(scoped, "tenant:")
 	if !isScoped {
-		return "default", scoped, scoped != ""
+		return "default", "", scoped, scoped != ""
 	}
-	tenant, endUserID, found := strings.Cut(rest, ":user:")
-	if !found || tenant == "" || endUserID == "" || strings.Contains(tenant, ":") {
-		return "", "", false
+	tenant, rest, _ = strings.Cut(rest, ":")
+	if after, has := strings.CutPrefix(rest, "account:"); has {
+		if account, rest, _ = strings.Cut(after, ":"); account == "" {
+			return "", "", "", false
+		}
 	}
-	return tenant, endUserID, true
+	endUserID, found := strings.CutPrefix(rest, "user:")
+	if !found || tenant == "" || endUserID == "" {
+		return "", "", "", false
+	}
+	return tenant, account, endUserID, true
 }
 
 func memoryScope(sc *SessionContext) string {
-	t := sessionTenant(sc)
-	if t == "" || t == "default" {
-		return "user:" + sc.EndUserID
+	return MemoryScope(sessionTenant(sc), sc.AccountID, sc.EndUserID)
+}
+
+// MemoryScope is the scope of what agents remember about an end user.
+func MemoryScope(tenant, account, endUserID string) string {
+	switch {
+	case account != "":
+		return AccountScope(tenant, account) + "user:" + endUserID
+	case tenant == "" || tenant == "default":
+		return "user:" + endUserID
 	}
-	return "tenant:" + t + ":user:" + sc.EndUserID
+	return "tenant:" + tenant + ":user:" + endUserID
+}
+
+// Headers that tell a tool server who a call is for, when its auth has sendIdentity. The
+// values are percent-encoded. The account header is missing for a user without one.
+const (
+	EndUserHeader = "X-Yaaf-End-User-Id"
+	AccountHeader = "X-Yaaf-Account-Id"
+)
+
+// setIdentity names the end user to a tool server that asked for it. The server can
+// believe it because the request also carries the workspace's secret for that server:
+// spec.MCPAuthSpec.CheckIdentity allows sendIdentity with nothing else.
+func setIdentity(req *http.Request, sc *SessionContext, srv spec.MCPServerSpec, bearerToken string) {
+	if !srv.Auth.SendIdentity || srv.Auth.Type != "workspace-secret" || bearerToken == "" {
+		return
+	}
+	req.Header.Set(EndUserHeader, url.PathEscape(sc.EndUserID))
+	if sc.AccountID != "" {
+		req.Header.Set(AccountHeader, url.PathEscape(sc.AccountID))
+	}
 }
 
 // resolveWorkspaceSecret looks up the bearer token for a workspace-secret MCP
@@ -1009,6 +1060,7 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
+	setIdentity(req, sc, srv, bearerToken)
 	resp, err := p.clientFor(sc, srv).Do(req)
 	if err != nil {
 		return nil, err
@@ -1049,6 +1101,7 @@ func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec
 		// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
+	setIdentity(req, sc, srv, bearerToken)
 	resp, err := p.clientFor(sc, srv).Do(req)
 	if err != nil {
 		return nil, err

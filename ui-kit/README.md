@@ -36,7 +36,7 @@ return { baseUrl: yaaf, token, threadId: thread.id };
 
 - The token is valid for an hour and only for the agents listed in `agentIds`.
 - End users run the version of the agent you promoted to **prod**. Mint with `"environment": "dev"` to point at the dev deployment while you build.
-- `endUserId` ties a user's threads, memory and connected accounts (OAuth) together. Use your own stable user id.
+- `endUserId` ties a user's threads, memory and connected accounts (OAuth) together. Use your own stable user id. If your customers are companies, also send `accountId`, which keeps each [customer account](../docs-site/guides/customer-accounts.md) apart.
 
 ### 2. Your frontend: render the chat
 

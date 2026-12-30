@@ -69,6 +69,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 			CronExpr    string `json:"cronExpr"`
 			Prompt      string `json:"prompt"`
 			EndUserID   string `json:"endUserId"`
+			AccountID   string `json:"accountId"`
 			Environment string `json:"environment"`
 			WebhookURL  string `json:"webhookUrl"`
 			Enabled     *bool  `json:"enabled"`
@@ -92,6 +93,9 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if _, ok := s.namedUser(w, tenant, req.AccountID, req.EndUserID); !ok {
+			return
+		}
 		if err := s.checkScheduleLimits(tenant, req.CronExpr); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -107,6 +111,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 			CronExpr:    req.CronExpr,
 			Prompt:      req.Prompt,
 			EndUserID:   req.EndUserID,
+			AccountID:   req.AccountID,
 			Environment: req.Environment,
 			WebhookURL:  req.WebhookURL,
 			Enabled:     enabled,
@@ -235,9 +240,15 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	if s.life.isDraining() || s.turnsBusy(ctx, agentSpec) {
 		return jobs.ErrLater
 	}
+	user := store.EndUser{AccountID: job.AccountID, ID: job.EndUserID}
+	if gone, err := s.userGone(agentTenant(rec), user, job.CreatedAt); err != nil {
+		return err
+	} else if gone {
+		return errUserDeleted
+	}
 	thrID := job.ThreadID
 	if thrID == "" {
-		thr, err := s.Store.CreateInternalThread(job.AgentID, job.EndUserID)
+		thr, err := s.Store.CreateUserThread(job.AgentID, user, true)
 		if err != nil {
 			return err
 		}

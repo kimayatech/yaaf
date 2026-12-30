@@ -29,6 +29,8 @@ import {
   useToast,
 } from "../ui";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL, relativeTime } from "../lib/format";
+import { AccountLimitFields, accountLimitInputs, parseAccountLimits, type AccountLimitInputs } from "../components/app/accounts";
+import { parseLimit } from "../lib/limits";
 import { ReadOnlyNotice } from "../components/app/common";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
 import { ClusterSelect } from "../components/app/ClusterSelect";
@@ -100,6 +102,7 @@ const LimitsSettings: React.FC = () => {
   const [perMinute, setPerMinute] = useState("");
   const [perDay, setPerDay] = useState("");
   const [budget, setBudget] = useState("");
+  const [account, setAccount] = useState<AccountLimitInputs>(() => accountLimitInputs(undefined, false));
   // The server values the inputs were last synced to. A refetch (window focus,
   // another tab saving) updates only the inputs the user hasn't edited.
   const baseline = useRef<LimitInputs | null>(null);
@@ -108,23 +111,29 @@ const LimitsSettings: React.FC = () => {
     const next = limitInputs(ws.data);
     const prev = baseline.current;
     baseline.current = next;
-    const sync = (key: keyof LimitInputs) => (cur: string) => (prev === null || cur === prev[key] ? next[key] : cur);
+    const sync = (key: "perMinute" | "perDay" | "budget") => (cur: string) => (prev === null || cur === prev[key] ? next[key] : cur);
     setPerMinute(sync("perMinute"));
     setPerDay(sync("perDay"));
     setBudget(sync("budget"));
+    setAccount((cur) => {
+      const out = { ...cur };
+      for (const k of ["perMinute", "perDay", "budget"] as const) if (prev === null || cur[k] === prev.account[k]) out[k] = next.account[k];
+      return out;
+    });
   }, [ws.data]);
   if (!ws.data && ws.isError) return <ErrorState error={ws.error} what="workspace settings" onRetry={() => void ws.refetch()} retrying={ws.isFetching} />;
   if (!ws.data) return <Skeleton className="h-64" />;
   const perMinuteNum = parseLimit(perMinute, true);
   const perDayNum = parseLimit(perDay, true);
   const budgetNum = parseLimit(budget, false);
-  const invalid = perMinuteNum === null || perDayNum === null || budgetNum === null;
+  const accountLimits = parseAccountLimits(account, false);
+  const invalid = perMinuteNum === null || perDayNum === null || budgetNum === null || accountLimits === null;
   const saved = {
     perMinute: ws.data.endUserLimits?.runsPerMinute ?? 0,
     perDay: ws.data.endUserLimits?.runsPerDay ?? 0,
     budget: ws.data.monthlyBudgetUsd ?? 0,
   };
-  const dirty = perMinuteNum !== saved.perMinute || perDayNum !== saved.perDay || budgetNum !== saved.budget;
+  const dirty = perMinuteNum !== saved.perMinute || perDayNum !== saved.perDay || budgetNum !== saved.budget || JSON.stringify(accountLimits) !== JSON.stringify(parseAccountLimits(accountLimitInputs(ws.data.accountLimits, false), false));
   const spent = spend.data?.spentThisMonthUsd;
   const pct = spent !== undefined && saved.budget > 0 ? Math.min(100, (spent / saved.budget) * 100) : null;
 
@@ -134,7 +143,7 @@ const LimitsSettings: React.FC = () => {
       onSubmit={(e) => {
         e.preventDefault();
         if (invalid || !ws.data) return;
-        const submitted: LimitInputs = { perMinute, perDay, budget };
+        const submitted: LimitInputs = { perMinute, perDay, budget, account };
         update.mutate(
           {
             endUserLimits: { runsPerMinute: perMinuteNum, runsPerDay: perDayNum },
@@ -143,6 +152,7 @@ const LimitsSettings: React.FC = () => {
             // included), so a save here can't undo a retention change made
             // elsewhere since this page loaded.
             monthlyBudgetUsd: budgetNum,
+            accountLimits,
           },
           {
             onSuccess: () => {
@@ -185,6 +195,15 @@ const LimitsSettings: React.FC = () => {
                 onChange={(e) => setPerDay(e.target.value)}
               />
             </Field>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardHeader
+            title="Customer account limits"
+            description="Caps what all users of one customer account can use together. An account can have limits of its own on its page. Leave empty for no limit."
+          />
+          <CardBody>
+            <AccountLimitFields idPrefix="account-default" value={account} onChange={setAccount} />
           </CardBody>
         </Card>
         <Card>
@@ -235,6 +254,7 @@ interface LimitInputs {
   perMinute: string;
   perDay: string;
   budget: string;
+  account: AccountLimitInputs;
 }
 
 function limitInputs(ws: Workspace): LimitInputs {
@@ -242,16 +262,8 @@ function limitInputs(ws: Workspace): LimitInputs {
     perMinute: ws.endUserLimits?.runsPerMinute ? String(ws.endUserLimits.runsPerMinute) : "",
     perDay: ws.endUserLimits?.runsPerDay ? String(ws.endUserLimits.runsPerDay) : "",
     budget: ws.monthlyBudgetUsd ? String(ws.monthlyBudgetUsd) : "",
+    account: accountLimitInputs(ws.accountLimits, false),
   };
-}
-
-/** Empty means none (0). Returns null for anything that isn't a finite number >= 0 (a whole number for run limits). */
-function parseLimit(v: string, whole: boolean): number | null {
-  if (v.trim() === "") return 0;
-  const x = Number(v);
-  if (!Number.isFinite(x) || x < 0) return null;
-  if (whole && !Number.isInteger(x)) return null;
-  return x;
 }
 
 const OrganizationName: React.FC = () => {

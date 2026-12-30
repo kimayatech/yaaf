@@ -6,6 +6,7 @@ import { useRuns, useThreads, type RunFilter, type ThreadFilter } from "../../ap
 import { Badge, DataTable, EmptyState, HarnessBadge, IdText, Input, Select, type ColumnDef } from "../../ui";
 import { duration, num, relativeTime, usd, HARNESS_LABEL } from "../../lib/format";
 import { AgentLink, RunStatusBadge, useAgentNames } from "./common";
+import { AccountFilter, EndUserCell } from "./accounts";
 import { RefreshError, tableError } from "./ErrorState";
 
 const PAGE = 25;
@@ -51,7 +52,7 @@ export const ThreadsTable: React.FC<{
         header: "End user",
         accessorKey: "endUserId",
         enableSorting: false,
-        cell: ({ getValue }) => <span className="font-mono text-xs text-fg-secondary">{getValue<string>()}</span>,
+        cell: ({ row }) => <EndUserCell endUserId={row.original.endUserId} accountId={row.original.accountId} />,
       },
       {
         id: "channel",
@@ -132,6 +133,7 @@ export const ThreadsTable: React.FC<{
                 ))}
               </Select>
             )}
+            <AccountFilter value={filter.accountId} onChange={(accountId) => onFilterChange({ ...filter, accountId, offset: 0 })} />
             <Select
               aria-label="Channel"
               className="w-36"
@@ -149,7 +151,7 @@ export const ThreadsTable: React.FC<{
       empty={
         <EmptyState
           icon={<MessagesSquare />}
-          title={filter.q || filter.channel ? "No matching threads" : "No threads yet"}
+          title={filter.q || filter.channel || filter.accountId ? "No matching threads" : "No threads yet"}
           description={
             filter.q
               ? "Search matches thread IDs and end-user IDs, not message text."
@@ -265,6 +267,7 @@ export const RunsTable: React.FC<{
                 ))}
               </Select>
             )}
+            <AccountFilter value={filter.accountId} onChange={(accountId) => onFilterChange({ ...filter, accountId, offset: 0 })} />
             <Select aria-label="Status" className="w-36" value={filter.status ?? ""} onChange={(e) => onFilterChange({ ...filter, status: e.target.value || undefined, offset: 0 })}>
               <option value="">Any status</option>
               <option value="running">Running</option>

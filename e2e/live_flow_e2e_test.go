@@ -1,17 +1,21 @@
 package e2e_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kimayatech/yaaf/control-plane/models"
+	"github.com/kimayatech/yaaf/control-plane/server"
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/e2e/simulators"
 	"github.com/kimayatech/yaaf/protocol"
@@ -50,14 +54,20 @@ func requireLiveKey(t *testing.T, envVar, file string) string {
 	return key
 }
 
+// liveModel is the model a live test uses, unless the variable names another, such as one
+// that was released today.
+func liveModel(envVar, usual string) string {
+	return cmp.Or(strings.TrimSpace(os.Getenv(envVar)), usual)
+}
+
 func liveClaude(t *testing.T) liveHarness {
-	return liveHarness{harness: spec.HarnessClaudeAgentSDK, model: "claude-haiku-5-5", env: map[string]string{
+	return liveHarness{harness: spec.HarnessClaudeAgentSDK, model: liveModel("YAAF_LIVE_CLAUDE_MODEL", "claude-haiku-5-5"), env: map[string]string{
 		"ANTHROPIC_API_KEY": requireLiveKey(t, "ANTHROPIC_API_KEY", "anthropic-key"), "YAAF_CLAUDE_MODE": "agent-sdk",
 	}}
 }
 
 func liveOpenAI(t *testing.T) liveHarness {
-	return liveHarness{harness: spec.HarnessOpenAIAgents, model: "gpt-6-luna", env: map[string]string{
+	return liveHarness{harness: spec.HarnessOpenAIAgents, model: liveModel("YAAF_LIVE_OPENAI_MODEL", "gpt-6-luna"), env: map[string]string{
 		"OPENAI_API_KEY": requireLiveKey(t, "OPENAI_API_KEY", "openai.key"),
 	}}
 }
@@ -69,7 +79,7 @@ func liveGemini(t *testing.T) liveHarness {
 		return liveHarness{harness: spec.HarnessAntigravitySDK, model: "gemini-3.8-flash",
 			overrides: map[string]map[string]any{spec.HarnessAntigravitySDK: {"vertex": true, "project": project}}}
 	}
-	return liveHarness{harness: spec.HarnessAntigravitySDK, model: "gemini-4-hydrogen", env: map[string]string{
+	return liveHarness{harness: spec.HarnessAntigravitySDK, model: liveModel("YAAF_LIVE_AGY_MODEL", "gemini-4-hydrogen"), env: map[string]string{
 		"GEMINI_API_KEY": requireLiveKey(t, "GEMINI_API_KEY", "aistudio.key"), "YAAF_AGY_MODE": "sdk",
 	}}
 }
@@ -275,10 +285,41 @@ func runLiveFlow(t *testing.T, h liveHarness) {
 		t.Fatalf("%d runs were recorded, not 4", len(list.Runs))
 	}
 	for _, r := range list.Runs {
-		if r.Status != "completed" || r.InputTokens == 0 || r.OutputTokens == 0 {
+		if r.Status != "completed" || r.InputTokens == 0 || r.OutputTokens == 0 || r.CostUSD <= 0 {
 			t.Errorf("run recorded as %+v", r)
 		}
 	}
+
+	// 6. The provider's own list of models reaches the catalog.
+	if len(h.env) > 0 {
+		requireServedModels(t, e, h.harness)
+	}
+}
+
+// requireServedModels checks that GET /v1/models has models of the harness that only its
+// provider can have named.
+func requireServedModels(t *testing.T, e *testEnv, harness string) {
+	t.Helper()
+	var catalog struct{ Harnesses []server.HarnessCatalogEntry }
+	getJSON(t, e.cpSrv.URL+"/v1/models", &catalog)
+	for _, h := range catalog.Harnesses {
+		if h.Harness != harness {
+			continue
+		}
+		var served []string
+		for _, id := range h.Models {
+			if !slices.Contains(models.Current().Models[harness], id) {
+				_, listed := models.Current().PriceOf(id)
+				served = append(served, fmt.Sprintf("%s (listed price: %v)", id, listed))
+			}
+		}
+		if len(served) == 0 {
+			t.Errorf("no model of %s came from its provider: %v", harness, h.Models)
+		}
+		t.Logf("%s also serves %s", harness, strings.Join(served, ", "))
+		return
+	}
+	t.Errorf("%s is not in the catalog", harness)
 }
 
 // TestE2E_LiveAllProviders needs all three keys: one thread that moves from

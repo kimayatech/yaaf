@@ -70,7 +70,7 @@ func TestOAuthCallbackPages(t *testing.T) {
 	if err := e.srv.Vault.RegisterProvider(vault.ProviderConfig{Name: name, AuthURL: idp.URL, TokenURL: idp.URL}); err != nil {
 		t.Fatal(err)
 	}
-	connect, _, err := e.srv.Vault.BeginConnectAuth(t.Context(), "run", mcpproxy.ScopedEndUser("", "u"), name, nil)
+	connect, _, err := e.srv.Vault.BeginConnectAuth(t.Context(), "run", mcpproxy.ScopedEndUser("", "", "u"), name, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestOAuthAppsOnSeveralInstances(t *testing.T) {
 		return v
 	}
 	a, b := open(), open()
-	user := mcpproxy.ScopedEndUser("ws_a", "u")
+	user := mcpproxy.ScopedEndUser("ws_a", "", "u")
 	var rotated func()
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if f := rotated; f != nil {
@@ -174,7 +174,7 @@ func TestOAuthStartNamesAnUnknownDestination(t *testing.T) {
 	alice := e.signIn("alice@a.test")
 	alice.must(200, "PUT", "/v1/workspaces/"+alice.home, map[string]any{"name": "Alice <b>& co"}, "")
 	alice.must(201, "POST", "/v1/oauth/providers", map[string]any{"name": "crm", "clientId": "c", "authUrl": "https://crm.example.com/login", "tokenUrl": "https://crm.example.com/t"}, "")
-	connect, _, err := e.srv.Vault.BeginConnectAuth(t.Context(), "run", mcpproxy.ScopedEndUser(alice.home, "u"), "crm", nil)
+	connect, _, err := e.srv.Vault.BeginConnectAuth(t.Context(), "run", mcpproxy.ScopedEndUser(alice.home, "", "u"), "crm", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

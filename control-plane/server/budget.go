@@ -55,7 +55,7 @@ func (s *Server) budgetError(tenant string) error {
 // organization has used what it may this month on the kinds of clusters the runs are for.
 func (s *Server) allowBudget(w http.ResponseWriter, tenant string, clusters ...string) bool {
 	if err := s.budgetError(tenant); err != nil {
-		writeErrCode(w, http.StatusPaymentRequired, codeBudgetReached, err.Error())
+		writeJSON(w, http.StatusPaymentRequired, map[string]any{"error": err.Error(), "code": codeBudgetReached, "scope": scopeWorkspace})
 		return false
 	}
 	for _, cluster := range clusters {

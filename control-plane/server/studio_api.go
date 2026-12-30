@@ -549,7 +549,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Governance.RecordAudit(p, "workspace.updated", ws.ID, map[string]any{
-			"name": ws.Name, "defaultHarness": ws.DefaultHarness, "defaultModel": ws.DefaultModel, "retentionDays": ws.RetentionDays, "defaultClusterId": ws.DefaultClusterID, "endUserLimits": ws.EndUserLimits, "monthlyBudgetUsd": ws.MonthlyBudgetUSD,
+			"name": ws.Name, "defaultHarness": ws.DefaultHarness, "defaultModel": ws.DefaultModel, "retentionDays": ws.RetentionDays, "defaultClusterId": ws.DefaultClusterID, "endUserLimits": ws.EndUserLimits, "monthlyBudgetUsd": ws.MonthlyBudgetUSD, "accountLimits": ws.AccountLimits,
 		})
 		writeJSON(w, http.StatusOK, ws)
 	default:
@@ -773,12 +773,13 @@ type ThreadSummary struct {
 	LastMessage  string `json:"lastMessage,omitempty"`
 }
 
-// GET /v1/threads?agentId=&endUserId=&channel=&q=&limit=&offset=&view=full
+// GET /v1/threads?agentId=&endUserId=&accountId=&channel=&q=&limit=&offset=&view=full
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, p enterprise.Principal) {
 	q := r.URL.Query()
 	tenants := map[string]string{}
 	agentID := q.Get("agentId")
 	endUser := strings.ToLower(q.Get("endUserId"))
+	account := q.Get("accountId")
 	channel := q.Get("channel")
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	full := q.Get("view") == "full"
@@ -787,7 +788,7 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, p enterpris
 	matches := make([]ThreadSummary, 0, len(all))
 	for i := len(all) - 1; i >= 0; i-- { // newest first
 		t := all[i]
-		if agentID != "" && t.AgentID != agentID {
+		if (agentID != "" && t.AgentID != agentID) || (account != "" && t.AccountID != account) {
 			continue
 		}
 		if !s.threadVisible(p, t, tenants) {
@@ -842,7 +843,7 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, p enterpris
 	writeJSON(w, http.StatusOK, map[string]any{"threads": page, "total": total})
 }
 
-// GET /v1/runs?agentId=&threadId=&clusterId=&status=&harness=&sort=newest|oldest|cost|duration&limit=&offset=
+// GET /v1/runs?agentId=&accountId=&threadId=&clusterId=&status=&harness=&sort=newest|oldest|cost|duration&limit=&offset=
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -873,6 +874,9 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if v := q.Get("agentId"); v != "" && rec.AgentID != v {
+			continue
+		}
+		if v := q.Get("accountId"); v != "" && rec.AccountID != v {
 			continue
 		}
 		if v := q.Get("threadId"); v != "" && rec.ThreadID != v {
@@ -968,7 +972,7 @@ func csvSafe(v string) string {
 	return v
 }
 
-// GET /v1/metering/timeseries?groupBy=agent|harness|model|cluster&bucket=hour|day&since=&agentId=
+// GET /v1/metering/timeseries?groupBy=agent|harness|model|cluster|account&bucket=hour|day&since=&agentId=&accountId=
 func (s *Server) handleMeteringTimeseries(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -988,9 +992,9 @@ func (s *Server) handleMeteringTimeseries(w http.ResponseWriter, r *http.Request
 	}
 	groupBy := q.Get("groupBy")
 	switch groupBy {
-	case "", "agent", "harness", "model", "cluster":
+	case "", "agent", "harness", "model", "cluster", "account":
 	default:
-		writeErr(w, http.StatusBadRequest, "groupBy must be agent, harness, model or cluster")
+		writeErr(w, http.StatusBadRequest, "groupBy must be agent, harness, model, cluster or account")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1001,6 +1005,7 @@ func (s *Server) handleMeteringTimeseries(w http.ResponseWriter, r *http.Request
 			Bucket:  bucket,
 			Since:   queryTime(r, "since"),
 			AgentID: q.Get("agentId"),
+			Account: q.Get("accountId"),
 			Tenant:  s.tenantFilter(p),
 		}),
 	})

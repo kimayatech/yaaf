@@ -102,7 +102,7 @@ yaaf can't delete what it doesn't hold:
 - files that agents left on a cluster the customer connected with a token
 - an agent engine in the customer's Google Cloud project, if yaaf no longer has access to it. The answer names it in `leftEngines`.
 
-Deleting a single agent in Studio also deletes its threads, files, runs, evals and schedules. Its usage and audit entries stay with the workspace.
+Deleting a single agent in Studio also deletes its threads, files, runs, evals and schedules. Its usage and audit entries stay with the workspace. A workspace can also delete [one of its customers or one end user](../docs-site/guides/customer-accounts.md#delete-a-customer-or-a-user).
 
 ### Your own account page
 
@@ -285,7 +285,9 @@ OTEL_SERVICE_NAME=yaaf-controlplane                           # optional
 
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` overrides the full URL. Only the `http/json` protocol is supported; gRPC and protobuf aren't.
 
-Each trace has an `invoke_agent <agent name>` span with the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` for the thread, `gen_ai.usage.input_tokens` and `output_tokens`), plus `yaaf.run.id`, `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id`, `yaaf.end_user.id` and `yaaf.cost_usd`. It has an `execute_tool <name>` child span per tool call and an `approval <tool>` child span for each wait on a person. Trace ids derive from run ids, so a trace can be found from Studio's run id. Prompts, tool arguments and outputs are never exported; set `YAAF_OTEL_REDACT=1` to also leave out end-user ids and error text.
+This sends the traces of every workspace to one place. [Send traces to OpenTelemetry](../docs-site/guides/traces.md#what-a-trace-contains) lists the spans and attributes. Set `YAAF_OTEL_REDACT=1` to leave end-user ids, account ids and error text out of all exported traces.
+
+Workspace admins can also send their own workspace's traces to [an endpoint they choose](../docs-site/guides/traces.md), under **Developers → Trace export** in Studio. The two work independently, so a run's trace goes to both if both are set. Workspace endpoints must be public `https` addresses. `YAAF_ALLOW_PRIVATE_WEBHOOKS=1` allows private addresses and plain `http`, for webhooks as well, so leave it off if people you don't trust can be workspace admins.
 
 ## Terms and privacy links
 
@@ -309,10 +311,42 @@ Studio then reports page views, clicks and page speed, and stores a PostHog cook
 
 ## Spend controls
 
-- **Monthly budget:** `PUT /v1/workspace` with `{"monthlyBudgetUsd": 500}` stops new runs once the month's estimated model spend (UTC calendar month) reaches it. API calls get a 402 and Slack/Teams users get a message. A budget on the operator workspace applies to each tenant separately (it is not a shared pool); set one tenant's own budget with `X-Yaaf-Workspace: <tenant>`. Sending `0` removes a budget, and a tenant without its own falls back to the operator's. Failed runs count too; models yaaf has no price for count as $0, so set budgets only where list prices are known.
+- **Monthly budget:** `PUT /v1/workspace` with `{"monthlyBudgetUsd": 500}` stops new runs once the month's estimated model spend (UTC calendar month) reaches it. API calls get a 402 and Slack/Teams users get a message. A budget on the operator workspace applies to each tenant separately (it is not a shared pool); set one tenant's own budget with `X-Yaaf-Workspace: <tenant>`. Sending `0` removes a budget, and a tenant without its own falls back to the operator's. Failed runs count too. A model yaaf has no price for yet is [estimated from similar models](#new-models).
 - **Per-user limits:** `{"endUserLimits": {"runsPerMinute": 10, "runsPerDay": 200}}` caps each end user (429 with `Retry-After`).
+- **Per-account limits:** if your customers are companies, `{"accountLimits": {"runsPerDay": 1000, "monthlyBudgetUsd": 100}}` caps each [customer account](../docs-site/guides/customer-accounts.md#limits). An account can have its own limits.
 
-With `YAAF_REDIS_ADDR` set, per-user limits are enforced atomically across all control-plane replicas. Without Redis, each replica counts on its own, in memory. Spend is estimated from list prices, so use budgets as a guard rail and not for billing.
+With `YAAF_REDIS_ADDR` set, per-user and per-account limits are enforced atomically across all control-plane replicas. Without Redis, each replica counts on its own, in memory. Spend is estimated from list prices, so use budgets as a guard rail and not for billing.
+
+## New models
+
+Agents can use any model id the provider accepts, and Studio lists the models your key can use, so most new models need nothing from you. Two things can lag behind.
+
+**Prices.** yaaf has the list prices of current models, with cached tokens at their own price. It leaves out surcharges for very long prompts. Until a new model has a price, its cost is estimated from similar models. To get new prices without upgrading, have the control plane follow the catalog in yaaf's repository, which it then reads every hour:
+
+```bash
+YAAF_MODEL_CATALOG=https://raw.githubusercontent.com/kimayatech/yaaf/main/control-plane/models/catalog.json
+```
+
+This is off by default. The value can also be a file of your own, for example with the prices you negotiated. What you leave out stays built in:
+
+```json
+{
+  "prices": {
+    "claude-opus-5-6": { "input": 3.2, "cacheRead": 0.16, "cacheWrite": 4, "output": 16 }
+  }
+}
+```
+
+Prices are in US dollars per million tokens. `models` sets the suggested models of a harness, such as `"claude-agent-sdk": ["claude-opus-5-6"]`. A price applies to runs that finish after yaaf reads it, and the cost of earlier runs stays the same.
+
+**SDKs.** Now and then a model needs a newer version of its maker's SDK. In a clone of yaaf at the version you run, update the SDK and build:
+
+```bash
+node scripts/harness-sdks.mjs update claude   # or openai, pi, antigravity
+npm ci && make build
+```
+
+If you run containers, build the image from that clone instead, such as `docker build -f deploy/Dockerfile.controlplane -t yaaf-controlplane:new-sdk .` With the `docker`, `gke-gvisor` or `kubernetes` driver, build the worker image (`docker build -f deploy/Dockerfile.worker --build-arg HARNESS=claude .`) and name it in `YAAF_SANDBOX_IMAGE_CLAUDE`. On Vertex AI, update the engine too.
 
 ## Upgrading
 

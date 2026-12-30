@@ -60,6 +60,7 @@ var fieldDocs = map[string]fieldDoc{
 	"tools.mcpServers.auth.type":          {Desc: "`end-user-oauth` asks each end user to connect their account; `workspace-secret` uses a vault secret (catalog servers only).", Enum: []string{"none", "end-user-oauth", "workspace-secret"}, Default: "none"},
 	"tools.mcpServers.auth.provider":      {Desc: "OAuth provider name, for `end-user-oauth`."},
 	"tools.mcpServers.auth.scopes":        {Desc: "OAuth scopes to request."},
+	"tools.mcpServers.auth.sendIdentity":  {Desc: "Name the end user, and their customer account if they have one, in the headers of each call. Needs `workspace-secret`."},
 	"tools.mcpServers.auth.secretRef":     {Desc: "Vault secret name, for `workspace-secret`. Names starting with `__` are reserved."},
 	"tools.mcpServers.allowedTools":       {Desc: "Only these of the server's tools are exposed (patterns allowed)."},
 	"tools.mcpServers.blockedTools":       {Desc: "These of the server's tools are never exposed."},

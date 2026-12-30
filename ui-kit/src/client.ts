@@ -83,6 +83,8 @@ export interface MCPServerSpec {
     provider?: string;
     scopes?: string[];
     secretRef?: string;
+    /** Name the end user and their customer account in the headers of each call. Needs workspace-secret. */
+    sendIdentity?: boolean;
   };
   allowedTools?: string[];
   blockedTools?: string[];
@@ -212,6 +214,8 @@ export interface ThreadRecord {
   id: string;
   agentId: string;
   endUserId: string;
+  /** The customer account the end user belongs to, if any. */
+  accountId?: string;
   lastHarness?: string;
   lastModel?: string;
   messages?: CanonicalMessage[] | null;
@@ -231,6 +235,7 @@ export interface RunRecord {
   /** The environment the run was started in, if the caller named one. */
   environment?: "dev" | "prod";
   endUserId?: string;
+  accountId?: string;
   harness: string;
   model: string;
   clusterId?: string;
@@ -269,6 +274,29 @@ export interface Workspace {
   endUserLimits?: { runsPerMinute: number; runsPerDay: number };
   /** New runs stop once this month's estimated spend reaches it. Send 0 to remove. */
   monthlyBudgetUsd?: number;
+  /** For each customer account that has no limits of its own. Send 0 for no limit. */
+  accountLimits?: AccountLimits;
+}
+
+/** What the users of one customer account can use together. An absent field inherits; 0 is no limit. */
+export interface AccountLimits {
+  runsPerMinute?: number;
+  runsPerDay?: number;
+  monthlyBudgetUsd?: number;
+}
+
+/** A customer of the workspace, whose end users belong together. */
+export interface CustomerAccount {
+  /** The workspace's own id for its customer. */
+  id: string;
+  name?: string;
+  /** Its own limits; effectiveLimits has the workspace's filled in. */
+  limits?: AccountLimits;
+  effectiveLimits: AccountLimits;
+  /** Since monthStart. */
+  usage: { runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number };
+  monthStart: string;
+  createdAt: string;
 }
 
 export interface EvalCase {
@@ -339,6 +367,22 @@ export interface Webhook {
   enabled: boolean;
   createdBy?: string;
   createdAt: string;
+}
+
+/** Where a workspace sends its runs' traces. Header values can't be read back. */
+export interface TraceExport {
+  /** The full URL traces are posted to, ending in /v1/traces. */
+  endpoint: string;
+  headerNames: string[];
+  enabled: boolean;
+  /** Leaves end-user ids and error messages out of the traces. */
+  redact: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+  /** How the latest delivery went. */
+  lastAttempt?: { ok: boolean; error?: string; at: string };
+  /** When a trace was last dropped because too many were waiting for the endpoint. */
+  droppedAt?: string;
 }
 
 export interface SSOSummary {
@@ -1060,10 +1104,11 @@ export class YaafClient {
   }
 
   async getUsageTimeseries(opts: {
-    groupBy?: "agent" | "harness" | "model" | "cluster";
+    groupBy?: "agent" | "harness" | "model" | "cluster" | "account";
     bucket?: "minute" | "hour" | "day";
     since?: string;
     agentId?: string;
+    accountId?: string;
   } = {}): Promise<UsagePoint[]> {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(opts)) if (v) q.set(k, String(v));
@@ -1174,6 +1219,36 @@ export class YaafClient {
     await this.json(`/v1/agents/${encodeURIComponent(id)}`, "DELETE");
   }
 
+  // ---------------------------------------------------------------- customer accounts
+
+  /** The workspace's customer accounts with this month's usage, those that spent most first. */
+  async listAccounts(opts: { q?: string; limit?: number; offset?: number } = {}): Promise<Page<CustomerAccount>> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+    const data = await this.json<{ accounts: CustomerAccount[]; total: number }>(`/v1/accounts?${q.toString()}`);
+    return { items: data.accounts ?? [], total: data.total ?? 0 };
+  }
+
+  async getAccount(id: string): Promise<CustomerAccount> {
+    return this.json<CustomerAccount>(`/v1/accounts/${encodeURIComponent(id)}`);
+  }
+
+  /** Creates the account if there is none. `limits` replaces all of its own limits. */
+  async updateAccount(id: string, patch: { name?: string; limits?: AccountLimits }): Promise<CustomerAccount> {
+    return this.json<CustomerAccount>(`/v1/accounts/${encodeURIComponent(id)}`, "PUT", patch);
+  }
+
+  /** Deletes the account and the data of all its users. */
+  async deleteAccount(id: string): Promise<{ threads: number }> {
+    return this.json<{ threads: number }>(`/v1/accounts/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Deletes an end user's conversations, files, memories and connected accounts. */
+  async deleteEndUser(id: string, accountId?: string): Promise<{ threads: number }> {
+    const q = accountId === undefined ? "" : `?accountId=${encodeURIComponent(accountId)}`;
+    return this.json<{ threads: number }>(`/v1/users/${encodeURIComponent(id)}${q}`, "DELETE");
+  }
+
   // ---------------------------------------------------------------- threads & runs
 
   async listThreads(): Promise<ThreadRecord[]> {
@@ -1183,6 +1258,7 @@ export class YaafClient {
   async queryThreads(opts: {
     agentId?: string;
     endUserId?: string;
+    accountId?: string;
     channel?: string;
     q?: string;
     limit?: number;
@@ -1211,6 +1287,7 @@ export class YaafClient {
 
   async queryRuns(opts: {
     agentId?: string;
+    accountId?: string;
     threadId?: string;
     status?: string;
     harness?: string;
@@ -1308,6 +1385,28 @@ export class YaafClient {
 
   async testWebhook(id: string): Promise<{ delivered: boolean; status: number; error?: string }> {
     return this.json(`/v1/webhooks/${encodeURIComponent(id)}/test`, "POST");
+  }
+
+  /** Where this workspace sends its runs' traces, or null. */
+  async getTraceExport(): Promise<TraceExport | null> {
+    return (await this.json<{ traceExport: TraceExport | null }>("/v1/trace-export")).traceExport;
+  }
+
+  /**
+   * Send this workspace's traces to an OTLP/HTTP endpoint that accepts JSON. Fields
+   * that are left out keep their value; `headers` replaces all saved headers.
+   */
+  async updateTraceExport(req: { endpoint?: string; headers?: Record<string, string>; enabled?: boolean; redact?: boolean }): Promise<TraceExport> {
+    return (await this.json<{ traceExport: TraceExport }>("/v1/trace-export", "PUT", req)).traceExport;
+  }
+
+  async deleteTraceExport(): Promise<void> {
+    await this.json("/v1/trace-export", "DELETE");
+  }
+
+  /** Send a trace with one span to the saved endpoint now. */
+  async testTraceExport(): Promise<{ delivered: boolean; status: number; traceId: string; error?: string }> {
+    return this.json("/v1/trace-export/test", "POST");
   }
 
   async resolveApproval(

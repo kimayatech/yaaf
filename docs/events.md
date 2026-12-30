@@ -50,7 +50,7 @@ nothing.
 | `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
 | `policy.blocked` | Policy stopped a tool call | `toolName`, `action`, `reason`, `source`, `pattern`, `args` |
 | `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
-| `usage.metrics` | Token counts for the run | `inputTokens`, `outputTokens` |
+| `usage.metrics` | Token counts for the run | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
 | `run.completed` | The run finished | `finalText` |
 | `run.failed` | The run failed | `error` |
 
@@ -81,7 +81,7 @@ without holding a stream open. Subscribe with `POST /v1/webhooks` (see
 
 | Webhook event | Fired when | `data` |
 | --- | --- | --- |
-| `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
+| `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `accountId` (empty without a [customer account](../docs-site/guides/customer-accounts.md)), `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
 | `run.failed` | A run failed | as above, with `error` |
 | `approval.required` | A tool call waits for approval | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `args` |
 | `approval.resolved` | An approval was answered (API, Studio, Slack or Teams) or timed out | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `approved`, `reason` |

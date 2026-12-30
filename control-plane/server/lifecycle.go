@@ -99,7 +99,7 @@ func (s *Server) beginRun(ctx context.Context, runID, tenant, agentID string) (r
 	s.stayAwake()
 	ctx, cancel := context.WithCancelCause(ctx)
 	stop := context.AfterFunc(l.ctx, func() { cancel(context.Cause(l.ctx)) })
-	unwatch := s.watchOwner(ctx, cancel, tenant, agentID)
+	unwatch := s.watchOwner(ctx, cancel, runID, tenant, agentID)
 	return ctx, func() {
 		stop()
 		unwatch()

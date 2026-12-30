@@ -109,7 +109,17 @@ func (f *fleetInstance) post(t *testing.T, ctx context.Context, path, token stri
 // connect opens a cluster's stream and returns the runs that arrive on it.
 func (f *fleetInstance) connect(t *testing.T, id, token string) <-chan DispatchRunCommand {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, f.URL+"/stream/"+id+"?name="+id, nil)
+	return f.connectWith(t, id, token, "&accounts=1")
+}
+
+func (f *fleetInstance) connectWith(t *testing.T, id, token, query string) <-chan DispatchRunCommand {
+	t.Helper()
+	return f.connectUntil(context.Background(), t, id, token, query)
+}
+
+func (f *fleetInstance) connectUntil(ctx context.Context, t *testing.T, id, token, query string) <-chan DispatchRunCommand {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.URL+"/stream/"+id+"?name="+id+query, nil)
 	req.Header.Set("X-Yaaf-Cluster-Token", token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -5,6 +5,8 @@ package persist
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
@@ -79,7 +81,12 @@ func (p *Postgres) GetState(kind, id string) ([]byte, bool, error) {
 }
 
 func (p *Postgres) ListState(kind string) (map[string][]byte, error) {
-	rows, err := p.DB.Query(`SELECT id, data::text FROM control_plane_state WHERE kind = $1`, kind)
+	return p.ListStatePrefix(kind, "")
+}
+
+// ListStatePrefix lists the entries of a kind whose id starts with prefix.
+func (p *Postgres) ListStatePrefix(kind, prefix string) (map[string][]byte, error) {
+	rows, err := p.DB.Query(`SELECT id, data::text FROM control_plane_state WHERE kind = $1 AND left(id, length($2::text)) = $2::text`, kind, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -120,9 +127,9 @@ func (p *Postgres) AppendUsage(u enterprise.UsageRecord) error {
 		cluster = "local"
 	}
 	_, err := p.DB.Exec(`INSERT INTO usage_metering
-		(run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at, org_id, idle_ms)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-		u.RunID, tenant, u.AgentID, u.Harness, u.Model, cluster, u.InputTokens, u.OutputTokens, u.DurationMs, u.EstimatedCostUSD, u.Timestamp, u.OrgID, u.IdleMs)
+		(run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at, org_id, idle_ms, account_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		u.RunID, tenant, u.AgentID, u.Harness, u.Model, cluster, u.InputTokens, u.OutputTokens, u.DurationMs, u.EstimatedCostUSD, u.Timestamp, u.OrgID, u.IdleMs, u.AccountID)
 	return err
 }
 
@@ -182,6 +189,42 @@ func (p *Postgres) DeleteStateWhere(kind, field, value string) error {
 	return err
 }
 
+// DeleteStateMatching deletes the entries of a kind that have all of fields.
+func (p *Postgres) DeleteStateMatching(kind string, fields map[string]string) error {
+	query, args := `DELETE FROM control_plane_state WHERE kind = $1`, []any{kind}
+	for f, v := range fields {
+		args = append(args, f, v)
+		query += fmt.Sprintf(` AND COALESCE(data->>$%d::text, '') = $%d`, len(args)-1, len(args))
+	}
+	if len(fields) == 0 {
+		return errors.New("name the fields to match")
+	}
+	_, err := p.DB.Exec(query, args...)
+	return err
+}
+
+// AccountUsage totals what a workspace's customer accounts used since a time, across every
+// replica; account "" is all of them.
+func (p *Postgres) AccountUsage(tenant, account string, since time.Time) (map[string]enterprise.HarnessUsage, error) {
+	rows, err := p.DB.Query(`SELECT account_id, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(estimated_cost_usd)
+		FROM usage_metering WHERE tenant_id = $1 AND account_id <> '' AND ($2 = '' OR account_id = $2) AND created_at >= $3
+		GROUP BY 1`, tenant, account, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]enterprise.HarnessUsage{}
+	for rows.Next() {
+		var id string
+		var u enterprise.HarnessUsage
+		if err := rows.Scan(&id, &u.Runs, &u.InputTokens, &u.OutputTokens, &u.EstimatedCostUSD); err != nil {
+			return nil, err
+		}
+		out[id] = u
+	}
+	return out, rows.Err()
+}
+
 // LoadAudit returns the newest limit entries at or after since, oldest first.
 func (p *Postgres) LoadAudit(since time.Time, limit int) ([]enterprise.AuditEntry, error) {
 	rows, err := p.DB.Query(`SELECT id, tenant_id, actor, role, action, resource_id, details_json::text, created_at
@@ -210,7 +253,7 @@ func (p *Postgres) LoadAudit(since time.Time, limit int) ([]enterprise.AuditEntr
 
 // LoadUsage returns the newest limit records at or after since, oldest first.
 func (p *Postgres) LoadUsage(since time.Time, limit int) ([]enterprise.UsageRecord, error) {
-	rows, err := p.DB.Query(`SELECT run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at, org_id, idle_ms
+	rows, err := p.DB.Query(`SELECT run_id, tenant_id, agent_id, harness, model, cluster_id, input_tokens, output_tokens, duration_ms, estimated_cost_usd, created_at, org_id, idle_ms, account_id
 		FROM (SELECT * FROM usage_metering WHERE created_at >= $1 ORDER BY created_at DESC LIMIT $2) recent
 		ORDER BY created_at ASC`, since, limit)
 	if err != nil {
@@ -221,7 +264,7 @@ func (p *Postgres) LoadUsage(since time.Time, limit int) ([]enterprise.UsageReco
 	for rows.Next() {
 		var u enterprise.UsageRecord
 		if err := rows.Scan(&u.RunID, &u.TenantID, &u.AgentID, &u.Harness, &u.Model, &u.ClusterID,
-			&u.InputTokens, &u.OutputTokens, &u.DurationMs, &u.EstimatedCostUSD, &u.Timestamp, &u.OrgID, &u.IdleMs); err != nil {
+			&u.InputTokens, &u.OutputTokens, &u.DurationMs, &u.EstimatedCostUSD, &u.Timestamp, &u.OrgID, &u.IdleMs, &u.AccountID); err != nil {
 			return nil, err
 		}
 		u.Timestamp = u.Timestamp.UTC()

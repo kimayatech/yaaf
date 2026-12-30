@@ -117,6 +117,7 @@ type ThreadRecord struct {
 	ID          string                      `json:"id"`
 	AgentID     string                      `json:"agentId"`
 	EndUserID   string                      `json:"endUserId"`
+	AccountID   string                      `json:"accountId,omitempty"` // see EndUser
 	LastHarness string                      `json:"lastHarness,omitempty"`
 	LastModel   string                      `json:"lastModel,omitempty"`
 	Messages    []protocol.CanonicalMessage `json:"messages"`
@@ -124,6 +125,16 @@ type ThreadRecord struct {
 	UpdatedAt   time.Time                   `json:"updatedAt"`
 	// Internal marks a thread that the end user didn't start: see CreateInternalThread.
 	Internal bool `json:"internal,omitempty"`
+}
+
+// User is the person the thread belongs to.
+func (t ThreadRecord) User() EndUser { return EndUser{AccountID: t.AccountID, ID: t.EndUserID} }
+
+// EndUser is a person who talks to an agent. AccountID is the customer of the workspace
+// that they belong to, "" for none. The same ID in two accounts is two people.
+type EndUser struct {
+	AccountID string
+	ID        string
 }
 
 type persistedState struct {
@@ -396,27 +407,28 @@ func (s *Store) ListAgents() []AgentRecord {
 }
 
 func (s *Store) CreateThread(agentID, endUserID string) (ThreadRecord, error) {
-	return s.createThread(agentID, endUserID, false)
+	return s.CreateUserThread(agentID, EndUser{ID: endUserID}, false)
 }
 
 func (s *Store) CreateInternalThread(agentID, endUserID string) (ThreadRecord, error) {
-	return s.createThread(agentID, endUserID, true)
+	return s.CreateUserThread(agentID, EndUser{ID: endUserID}, true)
 }
 
-func (s *Store) createThread(agentID, endUserID string, internal bool) (ThreadRecord, error) {
+func (s *Store) CreateUserThread(agentID string, u EndUser, internal bool) (ThreadRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Agents[agentID]; !ok {
 		return ThreadRecord{}, fmt.Errorf("agent %q not found", agentID)
 	}
-	if endUserID == "" {
-		endUserID = "user_default"
+	if u.ID == "" {
+		u.ID = "user_default"
 	}
 	now := time.Now().UTC()
 	tr := ThreadRecord{
 		ID:        newID("thr"),
 		AgentID:   agentID,
-		EndUserID: endUserID,
+		EndUserID: u.ID,
+		AccountID: u.AccountID,
 		Internal:  internal,
 		Messages:  []protocol.CanonicalMessage{},
 		CreatedAt: now,
@@ -445,12 +457,37 @@ func (s *Store) ListThreads() []ThreadRecord {
 	return out
 }
 
-func (s *Store) ListUserThreads(endUserID, agentID string) ([]ThreadRecord, error) {
+func (s *Store) UserThreads(u EndUser) ([]ThreadRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []ThreadRecord
 	for _, t := range s.state.Threads {
-		if t.EndUserID == endUserID && (agentID == "" || t.AgentID == agentID) && !t.Internal {
+		if t.AccountID == u.AccountID && (u.ID == "" || t.EndUserID == u.ID) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) DeleteThreads(ids []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		delete(s.state.Threads, id)
+		delete(s.state.Events, id)
+	}
+	if len(ids) > 0 {
+		s.saveLocked()
+	}
+	return nil
+}
+
+func (s *Store) ListUserThreads(u EndUser, agentID string) ([]ThreadRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []ThreadRecord
+	for _, t := range s.state.Threads {
+		if t.User() == u && (agentID == "" || t.AgentID == agentID) && !t.Internal {
 			out = append(out, t)
 		}
 	}
@@ -678,8 +715,9 @@ func (s *Store) SearchMemory(scope, query string) ([]mcpproxy.MemoryEntry, error
 	return out, nil
 }
 
-// DeleteMemories deletes every memory whose scope starts with scopePrefix.
-func (s *Store) DeleteMemories(scopePrefix string) error {
+// DeleteMemories deletes every memory whose scope starts with scopePrefix, those last
+// written up to until if it is set.
+func (s *Store) DeleteMemories(scopePrefix string, until time.Time) error {
 	if scopePrefix == "" {
 		return errors.New("a memory scope prefix is required")
 	}
@@ -687,7 +725,23 @@ func (s *Store) DeleteMemories(scopePrefix string) error {
 	defer s.mu.Unlock()
 	n := len(s.state.Memories)
 	for k, m := range s.state.Memories {
-		if strings.HasPrefix(m.Scope, scopePrefix) {
+		if strings.HasPrefix(m.Scope, scopePrefix) && (until.IsZero() || !m.UpdatedAt.After(until)) {
+			delete(s.state.Memories, k)
+		}
+	}
+	if len(s.state.Memories) != n {
+		s.saveLocked()
+	}
+	return nil
+}
+
+// DeleteMemoryScope is DeleteMemories for exactly this scope.
+func (s *Store) DeleteMemoryScope(scope string, until time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.state.Memories)
+	for k, m := range s.state.Memories {
+		if m.Scope == scope && (until.IsZero() || !m.UpdatedAt.After(until)) {
 			delete(s.state.Memories, k)
 		}
 	}

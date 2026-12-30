@@ -30,6 +30,18 @@ func WithTenant(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, tenantCtxKey{}, strings.TrimSpace(tenantID))
 }
 
+type accountKey struct{}
+
+// WithAccount attaches the customer account that the run's end user belongs to.
+func WithAccount(ctx context.Context, accountID string) context.Context {
+	return context.WithValue(ctx, accountKey{}, accountID)
+}
+
+func accountOf(ctx context.Context) string {
+	id, _ := ctx.Value(accountKey{}).(string)
+	return id
+}
+
 // TenantFromContext returns the tenant ID attached by WithTenant, or "" if unset.
 func TenantFromContext(ctx context.Context) string {
 	if ctx == nil {
@@ -467,6 +479,7 @@ func (ap *AgentPlane) RunTurn(
 		RunID:        runID,
 		ThreadID:     threadID,
 		EndUserID:    endUserID,
+		AccountID:    accountOf(ctx),
 		Agent:        agent,
 		WorkspaceDir: wsDir,
 		Emit:         onEvent,

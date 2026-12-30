@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/spec"
@@ -234,7 +235,7 @@ func TestClaimedMessageOfDeadInstance(t *testing.T) {
 			t.Fatal(taken, err)
 		}
 		if recorded {
-			rec := newRunRecord(id, tr.ID, "u", sp, "hi")
+			rec := newRunRecord(id, tr.ID, store.EndUser{ID: "u"}, sp, "hi")
 			e.srv.putRun(&rec)
 		}
 		e.srv.life.instance = "inst_next"

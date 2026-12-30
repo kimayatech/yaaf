@@ -32,7 +32,7 @@ import (
 type storage struct {
 	env  *testEnv
 	turn *heldDriver
-	// find returns where text occurs, apart from marks of deleted workspaces.
+	// find returns where text occurs, apart from marks of what was deleted.
 	find func(text string) []string
 }
 
@@ -49,15 +49,15 @@ func fileStorage(t *testing.T) storage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dp, err := dataplane.New(dataplane.Config{DataDir: filepath.Join(dir, "plane"), RepoRoot: "../.."})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = dp.Close(context.Background()) })
 	v := vault.New("test-secret", "http://127.0.0.1")
 	if err := v.AttachFile(filepath.Join(dir, "vault.json")); err != nil {
 		t.Fatal(err)
 	}
+	dp, err := dataplane.New(dataplane.Config{DataDir: filepath.Join(dir, "plane"), RepoRoot: "../..", MemoryStore: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dp.Close(context.Background()) })
 	p, err := persist.NewFile(filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func fileStorage(t *testing.T) storage {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil // removed while this looked, so not left behind
 			}
-			if err != nil || strings.Contains(path, enterprise.StateDeletedWorkspace) || strings.Contains(path, stateAgentDeletion) {
+			if err != nil || strings.Contains(path, enterprise.StateDeletedWorkspace) || strings.Contains(path, stateAgentDeletion) || strings.Contains(path, enterprise.StateUserDeletion) {
 				return err
 			}
 			if strings.Contains(path, text) {
@@ -136,7 +136,8 @@ func testDatabase(t *testing.T) *sql.DB {
 
 func postgresStorage(t *testing.T) storage {
 	db := testDatabase(t)
-	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: store.SnapshotStore{DB: db}})
+	st := store.NewPostgresStore(db)
+	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: store.SnapshotStore{DB: db}, MemoryStore: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func postgresStorage(t *testing.T) storage {
 		t.Fatal(err)
 	}
 	p := &persist.Postgres{DB: db}
-	e, d := heldServer(t, store.NewPostgresStore(db), broker.New(), dp, v)
+	e, d := heldServer(t, st, broker.New(), dp, v)
 	e.persistIn(p)
 	e.srv.Fleet.AttachState(p)
 	e.srv.Jobs.AttachStore(jobs.NewPostgresJobStore(db))
@@ -174,7 +175,7 @@ func postgresStorage(t *testing.T) storage {
 		for _, table := range tables {
 			where := ""
 			if table == "control_plane_state" {
-				where = " AND kind NOT IN ('" + enterprise.StateDeletedWorkspace + "', '" + stateAgentDeletion + "')"
+				where = " AND kind NOT IN ('" + enterprise.StateDeletedWorkspace + "', '" + stateAgentDeletion + "', '" + enterprise.StateUserDeletion + "')"
 			}
 			var n int
 			if err := db.QueryRow(`SELECT count(*) FROM `+table+` t WHERE position($1 in t::text) > 0`+where, text).Scan(&n); err != nil {
@@ -250,8 +251,21 @@ func (st storage) customer(t *testing.T, name string) customer {
 		if err := s.Vault.StoreToken("tenant:"+ws+":user:u", "github", vault.TokenRecord{AccessToken: "x"}); err != nil {
 			t.Fatal(err)
 		}
+		c.admin.must(200, "PUT", "/v1/accounts/client-of-"+name, map[string]any{"name": "a client"}, ws)
+		if _, err := s.Store.CreateUserThread(agent, store.EndUser{AccountID: "client-of-" + name, ID: "u"}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.saveUserDeletion(userDeletion{TenantID: ws, AccountID: "client-of-" + name, UserID: "deleted-" + name}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Vault.StoreToken(mcpproxy.ScopedEndUser(ws, "client-of-"+name, "u"), "github", vault.TokenRecord{AccessToken: "x"}); err != nil {
+			t.Fatal(err)
+		}
 		c.admin.must(201, "POST", "/v1/api-keys", map[string]any{"name": "key of " + name, "role": "developer"}, ws)
 		c.admin.must(201, "POST", "/v1/webhooks", map[string]any{"url": "https://hooks.example.com/" + name}, ws)
+		c.admin.must(200, "PUT", "/v1/trace-export", map[string]any{"endpoint": "https://otel.example.com/" + name, "enabled": false}, ws)
+		s.noteTraceExport(stateTraceExportTry, ws, traceExport{}, nil, true)
+		s.noteTraceExport(stateTraceExportDrop, ws, traceExport{}, nil, true)
 		c.admin.must(201, "POST", "/v1/members", map[string]any{"email": "guest@" + name + ".test", "role": "viewer"}, ws)
 		c.admin.must(201, "POST", "/v1/fleet/clusters", map[string]any{"name": name + " cluster", "target": "docker", "mode": "guided"}, ws)
 		c.admin.must(200, "POST", "/v1/channels/slack/config", map[string]any{"signingSecret": "s", "botToken": "xoxb-" + name, "defaultAgentId": agent}, ws)
@@ -334,10 +348,13 @@ func TestDeleteOrganization(t *testing.T) {
 				}
 			}
 			for _, text := range []string{"guest@acmecorp", "notes of acmecorp", "question from acmecorp", "job of acmecorp", "acmecorp agent",
-				"memory of acmecorp", "key of acmecorp", "acmecorp cluster", "TOKEN_ACMECORP", "hooks.example.com/acmecorp", "acmecorp renamed", "login-acmecorp"} {
+				"memory of acmecorp", "key of acmecorp", "acmecorp cluster", "TOKEN_ACMECORP", "hooks.example.com/acmecorp", "acmecorp renamed", "login-acmecorp", "client-of-acmecorp"} {
 				if where := st.find(text); len(where) > 0 {
 					t.Errorf("%q is still in %v", text, where)
 				}
+			}
+			if marks, err := e.srv.Governance.SharedState().ListState(enterprise.StateUserDeletion); err != nil || len(marks) != 2 {
+				t.Errorf("marks of deleted users, of which the other organization has 2: %v %v", marks, err)
 			}
 			for _, mark := range stays.marks {
 				if n := len(st.find(mark)); n < before[mark] {
@@ -367,6 +384,9 @@ func TestDeleteOrganization(t *testing.T) {
 				t.Errorf("%d audit entries about the deletion", told)
 			}
 
+			if exports, err := e.srv.Vault.WorkspaceSecretNames("__otel:"); err != nil || len(exports) != 2 {
+				t.Errorf("trace export settings, of which the other organization has 2: %v %v", exports, err)
+			}
 			if hooks, err := e.srv.Vault.WorkspaceSecretNames(webhookSecretName("")); err != nil || len(hooks) != 2 {
 				t.Errorf("webhook secrets, of which the other organization has 2: %v %v", hooks, err)
 			}
