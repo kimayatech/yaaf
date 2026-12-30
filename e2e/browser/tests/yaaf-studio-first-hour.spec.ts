@@ -372,3 +372,139 @@ test("the checklist goes on to a tool, prod and the embed", async ({ page, reque
     await deleteAgent(request, agent.id);
   }
 });
+
+test("an agent can be created from the Basics step", async ({ page, request }) => {
+  let agentId: string | undefined;
+  try {
+    await page.goto("/agents/new");
+    // The first step has only Continue: an agent needs a name first.
+    await expect(page.getByTestId("create-agent-quick")).toHaveCount(0);
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByTestId("create-agent-quick")).toBeDisabled();
+    const name = uniqueName("Quick one");
+    await page.getByTestId("new-agent-name").fill(name);
+    await page.getByTestId("create-agent-quick").click();
+    agentId = await agentIdFromUrl(page);
+    await expect(page.getByRole("heading", { name })).toBeVisible();
+    const rec = (await (await request.get(`/v1/agents/${agentId}`)).json()) as { versions: Record<string, { metadata: { name: string } }> };
+    expect(rec.versions["1"].metadata.name).toBe(name);
+  } finally {
+    if (agentId) await deleteAgent(request, agentId);
+  }
+});
+
+test("an MCP server can be added inside the wizard and the new agent gets it", async ({ page, request }) => {
+  const servers = ((await (await request.get("/v1/mcp-servers")).json()) as { servers: { id: string; name: string; url: string }[] }).servers;
+  const simUrl = servers.find((s) => s.name === "github")!.url;
+  const serverName = uniqueName("orders").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  let agentId: string | undefined;
+  try {
+    await page.goto("/agents/new");
+    await page.getByRole("button", { name: "Continue" }).click();
+    const name = uniqueName("Orders helper");
+    await page.getByTestId("new-agent-name").fill(name);
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByTestId("new-agent-add-mcp").click();
+
+    // A server that doesn't answer is reported and not saved.
+    await page.getByTestId("new-agent-mcp-name").fill(serverName);
+    await page.getByTestId("new-agent-mcp-url").fill("http://127.0.0.1:9/mcp");
+    await page.getByTestId("new-agent-mcp-add").click();
+    await expect(page.getByTestId("new-agent-mcp-error")).toContainText("Couldn't reach the server");
+    const after = ((await (await request.get("/v1/mcp-servers")).json()) as { servers: { name: string }[] }).servers;
+    expect(after.some((s) => s.name === serverName)).toBe(false);
+
+    // Enter in the form adds the server and leaves the wizard on this step.
+    await page.getByTestId("new-agent-mcp-url").fill(simUrl);
+    await page.getByTestId("new-agent-mcp-url").press("Enter");
+    await expect(page.getByTestId(`new-agent-mcp-${serverName}`)).toBeChecked();
+    await expect(page.getByTestId("new-agent-add-mcp-form")).toHaveCount(0);
+    await expect(page.getByTestId("new-agent-mcp-section")).toBeVisible();
+
+    await page.getByTestId("create-agent-quick").click();
+    agentId = await agentIdFromUrl(page);
+    const rec = (await (await request.get(`/v1/agents/${agentId}`)).json()) as {
+      versions: Record<string, { tools: { mcpServers?: { name: string; url: string }[] } }>;
+    };
+    expect(rec.versions["1"].tools.mcpServers?.map((s) => s.name)).toContain(serverName);
+    // Opt-in for the workspace, and granted to this agent only.
+    await expect
+      .poll(async () => {
+        const list = ((await (await request.get("/v1/mcp-servers")).json()) as {
+          servers: { name: string; accessMode: string; allowedAgentIds?: string[]; discoveredTools?: unknown[] }[];
+        }).servers;
+        const s = list.find((x) => x.name === serverName);
+        return s && [s.accessMode, s.allowedAgentIds, s.discoveredTools?.length];
+      })
+      .toEqual(["opt-in", [agentId], 2]);
+  } finally {
+    if (agentId) await deleteAgent(request, agentId);
+    const list = ((await (await request.get("/v1/mcp-servers")).json()) as { servers: { id: string; name: string }[] }).servers;
+    for (const s of list.filter((x) => x.name === serverName)) await request.delete(`/v1/mcp-servers/${s.id}`);
+  }
+});
+
+test("the add-a-server form does not save by accident", async ({ page }) => {
+  const posts: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(
+    (u) => u.pathname === "/v1/mcp-servers/test",
+    async (route) => {
+      posts.push("test");
+      await held;
+      await route.fulfill({ json: { ok: true, latencyMs: 1, tools: [] } });
+    },
+  );
+  await page.route(
+    (u) => u.pathname === "/v1/mcp-servers",
+    async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      posts.push("save");
+      await route.fulfill({ status: 400, json: { error: 'an MCP server named "orders" already exists' } });
+    },
+  );
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("new-agent-name").fill("Careful");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("new-agent-add-mcp").click();
+  await page.getByTestId("new-agent-mcp-name").fill("orders");
+  await page.getByTestId("new-agent-mcp-url").fill("https://api.example.com/mcp");
+
+  // Enter on Cancel cancels: only the two fields add the server.
+  await page.getByTestId("new-agent-add-mcp-form").getByRole("button", { name: "Cancel" }).press("Enter");
+  await expect(page.getByTestId("new-agent-add-mcp-form")).toHaveCount(0);
+  expect(posts).toEqual([]);
+
+  // While the server is being tested the agent can't be created without it.
+  await page.getByTestId("new-agent-add-mcp").click();
+  await page.getByTestId("new-agent-mcp-add").click();
+  await expect.poll(() => posts).toEqual(["test"]);
+  await expect(page.getByTestId("create-agent-quick")).toBeDisabled();
+  await expect(page.getByTestId("wizard-next")).toBeDisabled();
+  release();
+
+  // A server that answered but could not be saved is not called unreachable.
+  await expect(page.getByTestId("new-agent-mcp-error")).toContainText("Couldn't save the server");
+  await expect(page.getByTestId("new-agent-mcp-error")).toContainText("already exists");
+  await expect(page.getByTestId("create-agent-quick")).toBeEnabled();
+});
+
+test("someone who is not an admin is not offered the form to add a server", async ({ page }) => {
+  await page.route(
+    (u) => u.pathname === "/v1/me",
+    async (route) => {
+      const me = (await (await route.fetch()).json()) as { principal: { role: string } };
+      me.principal.role = "developer";
+      await route.fulfill({ status: 200, json: me });
+    },
+  );
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("new-agent-name").fill("No admin");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByTestId("new-agent-mcp-section")).toBeVisible();
+  await expect(page.getByTestId("new-agent-add-mcp")).toHaveCount(0);
+  await expect(page.getByTestId("create-agent-quick")).toBeEnabled();
+});

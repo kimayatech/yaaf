@@ -135,8 +135,10 @@ func (f *fleetInstance) connectUntil(ctx context.Context, t *testing.T, id, toke
 	go func() {
 		defer close(runs)
 		for sc.Scan() {
+			// A cancel_run event is not a run. One can still arrive for a run of an earlier
+			// test, which ended it by ending its context.
 			var cmd DispatchRunCommand
-			if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok && json.Unmarshal([]byte(data), &cmd) == nil && cmd.RunID != "" {
+			if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok && json.Unmarshal([]byte(data), &cmd) == nil && cmd.RunID != "" && !cmd.Cancel {
 				runs <- cmd
 			}
 		}
