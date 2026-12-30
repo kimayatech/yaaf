@@ -64,8 +64,8 @@ function hasAssistantCard(turn: ChatTurn, details: boolean): boolean {
   return turn.tools.length + turn.approvals.length + turn.authRequests.length + turn.policyNotices.length === 0;
 }
 
-function emptyAssistantPlaceholder(status: TurnStatus): string {
-  switch (status) {
+function emptyAssistantPlaceholder(turn: ChatTurn): string {
+  switch (turn.status) {
     case "awaiting_auth":
       return "Paused until you connect your account above.";
     case "awaiting_approval":
@@ -73,7 +73,8 @@ function emptyAssistantPlaceholder(status: TurnStatus): string {
     case "running":
       return "Working...";
     case "completed":
-      return "No reply";
+      // A file is a reply too.
+      return turn.artifacts.length > 0 ? "" : "No reply";
     default:
       return "";
   }
@@ -350,8 +351,8 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                     <MarkdownRenderer text={turn.assistantText} />
                   ) : (
                     // Without details the status above already says it's working.
-                    (showRunDetails || turn.status !== "running") && (
-                      <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn.status)}</div>
+                    (showRunDetails || turn.status !== "running") && emptyAssistantPlaceholder(turn) && (
+                      <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn)}</div>
                     )
                   )}
 
