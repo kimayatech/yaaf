@@ -91,7 +91,7 @@ test("the starter app: the agent reads and changes only the signed-in customer's
   }
 });
 
-test("the starter's setup leaves alone what it didn't make, and gets over an agent id from elsewhere", async ({ request, baseURL }) => {
+test("the starter's setup leaves alone what it didn't make, and picks up after a run that stopped halfway", async ({ request, baseURL }) => {
   const dir = copyStarter();
   const env = { ...process.env, YAAF_URL: baseURL!, YAAF_HARNESS: "claude-agent-sdk" };
   const setup = () => promisify(execFile)(process.execPath, ["setup.mjs"], { cwd: dir, env });
@@ -115,6 +115,25 @@ test("the starter's setup leaves alone what it didn't make, and gets over an age
     expect(stdout).toContain("Start the app with `npm start`");
     agentId = /YAAF_AGENT_ID=(\S+)/.exec(fs.readFileSync(path.join(dir, ".env"), "utf8"))![1];
     expect(agentId).not.toBe("agt_from_elsewhere");
+    expect((await request.get(`/v1/agents/${agentId}`)).ok()).toBe(true);
+
+    // The tool server was removed in Studio: setup still knows the secret is its own.
+    const list = async () => ((await (await request.get("/v1/mcp-servers")).json()) as { servers: { id: string; name: string }[] }).servers.filter((x) => x.name === "orders");
+    await request.delete(`/v1/mcp-servers/${(await list())[0].id}`);
+    await setup();
+    expect(await list()).toHaveLength(1);
+
+    // A run that stops halfway, here on an agent yaaf refuses, doesn't lock the next one out.
+    await request.delete(`/v1/agents/${agentId}`);
+    await request.delete(`/v1/mcp-servers/${(await list())[0].id}`);
+    await request.delete("/v1/secrets/orders-tools");
+    fs.rmSync(path.join(dir, ".env"));
+    agentId = "";
+    const halfway = await promisify(execFile)(process.execPath, ["setup.mjs"], { cwd: dir, env: { ...env, YAAF_HARNESS: "no-such-harness-x", YAAF_MODEL: "" } }).catch((err: { stderr: string }) => err);
+    expect((halfway as { stderr: string }).stderr).toContain("/v1/agents");
+    expect(await list()).toHaveLength(1);
+    await setup();
+    agentId = /YAAF_AGENT_ID=(\S+)/.exec(fs.readFileSync(path.join(dir, ".env"), "utf8"))![1];
     expect((await request.get(`/v1/agents/${agentId}`)).ok()).toBe(true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
