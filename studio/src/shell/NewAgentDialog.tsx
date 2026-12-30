@@ -209,12 +209,14 @@ export const NewAgentPage: React.FC = () => {
     if (!serverNameOk || !serverUrlOk || serverBusy) return;
     setServerError("");
     const auth: MCPServerSpec["auth"] = { type: "none" };
+    let saving = false;
     try {
       const test = await testMCP.mutateAsync({ url: serverUrl.trim(), auth });
       if (!test.ok) {
-        setServerError(test.error || "The server didn't answer.");
+        setServerError(`Couldn't reach the server: ${test.error || "it didn't answer."}`);
         return;
       }
+      saving = true;
       const rec = await createMCP.mutateAsync({
         name: serverName.trim(),
         url: serverUrl.trim(),
@@ -235,7 +237,7 @@ export const NewAgentPage: React.FC = () => {
         tone: "success",
       });
     } catch (err) {
-      setServerError(friendlyMessage(err));
+      setServerError(`${saving ? "Couldn't save the server" : "Couldn't reach the server"}: ${friendlyMessage(err)}`);
     }
   };
 
@@ -261,7 +263,8 @@ export const NewAgentPage: React.FC = () => {
   const dirty = Boolean(name || description || selectedMcpIds.length || toolRules.length || template !== "blank");
 
   const finish = async () => {
-    if (!nameValid) return;
+    // A server that is still being added would be saved without this agent.
+    if (!nameValid || serverBusy) return;
     try {
       const rec = await create.mutateAsync(
         buildSpec({
@@ -312,7 +315,7 @@ export const NewAgentPage: React.FC = () => {
       completed={visited.filter((i) => i !== 1 || nameValid)}
       allowed={can("developer")}
       deniedMessage="Creating agents needs the Developer role."
-      canContinue={canContinue}
+      canContinue={canContinue && !serverBusy}
       onClose={close}
       dirty={dirty}
       finishLabel="Create agent"
@@ -323,7 +326,7 @@ export const NewAgentPage: React.FC = () => {
           <Button
             variant="secondary"
             onClick={() => void finish()}
-            disabled={!nameValid || !can("developer")}
+            disabled={!nameValid || !can("developer") || serverBusy}
             loading={create.isPending || grantMCP.isPending}
             data-testid="create-agent-quick"
           >
@@ -533,8 +536,9 @@ export const NewAgentPage: React.FC = () => {
                 className="flex flex-col gap-3 rounded-sm border border-line bg-surface p-3"
                 data-testid="new-agent-add-mcp-form"
                 onKeyDown={(e) => {
-                  // Enter adds the server instead of moving the wizard on.
-                  if (e.key === "Enter") {
+                  // Enter in a field adds the server instead of moving the wizard on. On a
+                  // button or a link it does what that button or link does.
+                  if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") {
                     e.preventDefault();
                     void addServer();
                   }
@@ -564,7 +568,7 @@ export const NewAgentPage: React.FC = () => {
                 </div>
                 {serverError && (
                   <p role="alert" className="text-xs text-danger" data-testid="new-agent-mcp-error">
-                    Couldn't reach the server: {serverError}
+                    {serverError}
                   </p>
                 )}
                 <p className="text-[11px] text-fg-muted">

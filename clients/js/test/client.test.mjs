@@ -226,6 +226,37 @@ test("stop reaches a message that is still being sent", async (t) => {
   assert.equal(y.to(`/v1/runs/${next.value.runId}/cancel`).length, 0);
 });
 
+test("a message that was stopped while sending and then failed runs when it is retried", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 400, body: { error: "no" } });
+  const sending = chat.send("go");
+  assert.ok((await chat.stop()).ok);
+  assert.equal((await sending).ok, false);
+  const [failed] = state().outgoing;
+  assert.equal(failed.status, "failed");
+  const { value } = await chat.retry(failed.id);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(y.to(`/v1/runs/${value.runId}/cancel`).length, 0, "the retry is a new send");
+});
+
+test("a late stop is tried again, and shows its error if it can't be done", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  y.replies.push({ match: "POST /v1/runs/run_1/cancel", status: 503, body: { error: "busy", code: "busy" }, headers: { "Retry-After": "0" } });
+  const sending = chat.send("go");
+  assert.ok((await chat.stop()).ok);
+  await sending;
+  await until(() => y.to("/v1/runs/run_1/cancel").length === 2);
+  assert.equal(state().error, null);
+
+  y.replies.push({ match: "POST /v1/runs/run_2/cancel", status: 403, body: { error: "not yours" } });
+  const second = chat.send("again");
+  assert.ok((await chat.stop()).ok);
+  await second;
+  await until(() => state().error?.status === 403);
+});
+
 async function startRun(y, chat, text = "go") {
   const { value } = await chat.send(text);
   const { messageId } = y.to("/v1/threads/thr_1/messages").at(-1).body;

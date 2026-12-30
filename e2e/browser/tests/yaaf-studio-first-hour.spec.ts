@@ -444,6 +444,53 @@ test("an MCP server can be added inside the wizard and the new agent gets it", a
   }
 });
 
+test("the add-a-server form does not save by accident", async ({ page }) => {
+  const posts: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(
+    (u) => u.pathname === "/v1/mcp-servers/test",
+    async (route) => {
+      posts.push("test");
+      await held;
+      await route.fulfill({ json: { ok: true, latencyMs: 1, tools: [] } });
+    },
+  );
+  await page.route(
+    (u) => u.pathname === "/v1/mcp-servers",
+    async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      posts.push("save");
+      await route.fulfill({ status: 400, json: { error: 'an MCP server named "orders" already exists' } });
+    },
+  );
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("new-agent-name").fill("Careful");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("new-agent-add-mcp").click();
+  await page.getByTestId("new-agent-mcp-name").fill("orders");
+  await page.getByTestId("new-agent-mcp-url").fill("https://api.example.com/mcp");
+
+  // Enter on Cancel cancels: only the two fields add the server.
+  await page.getByTestId("new-agent-add-mcp-form").getByRole("button", { name: "Cancel" }).press("Enter");
+  await expect(page.getByTestId("new-agent-add-mcp-form")).toHaveCount(0);
+  expect(posts).toEqual([]);
+
+  // While the server is being tested the agent can't be created without it.
+  await page.getByTestId("new-agent-add-mcp").click();
+  await page.getByTestId("new-agent-mcp-add").click();
+  await expect.poll(() => posts).toEqual(["test"]);
+  await expect(page.getByTestId("create-agent-quick")).toBeDisabled();
+  await expect(page.getByTestId("wizard-next")).toBeDisabled();
+  release();
+
+  // A server that answered but could not be saved is not called unreachable.
+  await expect(page.getByTestId("new-agent-mcp-error")).toContainText("Couldn't save the server");
+  await expect(page.getByTestId("new-agent-mcp-error")).toContainText("already exists");
+  await expect(page.getByTestId("create-agent-quick")).toBeEnabled();
+});
+
 test("someone who is not an admin is not offered the form to add a server", async ({ page }) => {
   await page.route(
     (u) => u.pathname === "/v1/me",

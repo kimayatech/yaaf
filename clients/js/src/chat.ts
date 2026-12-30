@@ -220,15 +220,23 @@ export class Chat {
       // One that is still on its way (an upload, a slow network) has no run to stop yet.
       const known = new Set(this.sent.values());
       for (const o of this.snapshot.outgoing) if (o.status === "sending" && !known.has(o.id)) this.stopOnArrival.add(o.id);
-      await Promise.all(
-        [...runIds].map((runId) =>
-          this.transport.json(`/v1/runs/${seg(runId)}/cancel`, "POST", {}).catch((err) => {
-            // A run that is gone has nothing left to stop.
-            if (toYaafError(err).status !== 404) throw err;
-          }),
-        ),
-      );
+      await Promise.all([...runIds].map((runId) => this.cancelRun(runId)));
     });
+  }
+
+  private async cancelRun(runId: string): Promise<void> {
+    try {
+      await this.persist(() => this.transport.json(`/v1/runs/${seg(runId)}/cancel`, "POST", {}));
+    } catch (err) {
+      // A run that is gone has nothing left to stop.
+      if (toYaafError(err).status !== 404) throw err;
+    }
+  }
+
+  /** Stops a run that stop() was called for before yaaf had given it an id. */
+  private stopLate(runId: string): void {
+    // stop() has answered already, so a failure here can only be shown in the state.
+    void this.cancelRun(runId).catch((err) => this.set({ error: toYaafError(err).toJSON() }));
   }
 
   /** Lets a tool call go ahead, with other arguments if given. */
@@ -411,9 +419,7 @@ export class Chat {
       );
       this.mine.add(runId);
       this.sent.set(runId, id);
-      if (this.stopOnArrival.delete(id)) {
-        void this.transport.json(`/v1/runs/${seg(runId)}/cancel`, "POST", {}).catch(() => undefined);
-      }
+      if (this.stopOnArrival.delete(id)) this.stopLate(runId);
       this.retryOptions.delete(id);
       if (names.length) void this.refreshFiles();
       // Normally run.started, which carries the message's id, has removed it already or will.
@@ -424,7 +430,12 @@ export class Chat {
       const error = toYaafError(err);
       // The answer got lost, but the agent has started.
       const turn = this.snapshot.turns.find((t) => t.messageId === id);
-      if (turn) return { ok: true, value: { runId: turn.runId } };
+      // A send that failed is no longer one to stop: a retry is a new decision.
+      const stopIt = this.stopOnArrival.delete(id);
+      if (turn) {
+        if (stopIt) this.stopLate(turn.runId);
+        return { ok: true, value: { runId: turn.runId } };
+      }
       this.patchOutgoing(id, { status: "failed", error: error.toJSON() });
       this.set({ error: error.toJSON() });
       return fail(error);
