@@ -63,6 +63,9 @@ paths:
       tags: [Workspace]
       summary: Harnesses and models this deployment can run, with provider readiness
       description: |
+        Each harness lists the suggested models first, then others its provider serves to the
+        workspace's key. Any other id the provider accepts also works.
+
         Operator workspace only: needs a key or session of a member of the
         operator workspace (viewer or above). Tenant workspace keys get 403 and
         end-user JWTs get 401.

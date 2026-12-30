@@ -34,6 +34,8 @@ class WorkerEmitter:
         self.agent = cmd.get("agent", {})
         self.runtime = self.agent.get("runtime", {})
         self.meta = self.agent.get("metadata", {})
+        # Input tokens the provider served from its prompt cache, over the whole run.
+        self.cache_read_tokens = 0
 
     def emit(self, ev_type: str, payload: Optional[Dict[str, Any]] = None) -> None:
         ev = {
@@ -73,6 +75,7 @@ class WorkerEmitter:
             {
                 "inputTokens": input_tokens,
                 "outputTokens": output_tokens,
+                **({"cacheReadTokens": self.cache_read_tokens} if self.cache_read_tokens else {}),
                 "harness": self.runtime.get("harness", "antigravity-sdk"),
                 "model": self.runtime.get("model", ""),
             },
@@ -353,6 +356,7 @@ async def run_with_antigravity_sdk(
     total_out = int(getattr(usage, "candidates_token_count", None) or 0) + int(
         getattr(usage, "thoughts_token_count", None) or 0
     )
+    emitter.cache_read_tokens += int(getattr(usage, "cached_content_token_count", None) or 0)
     if stop_reason not in ("", "UNSPECIFIED"):
         emitter.usage(total_in, total_out)
         if stop_reason == "MAX_MODEL_CALLS_EXCEEDED":
@@ -473,6 +477,7 @@ def stream_chat_completion(
     id_to_idx: Dict[str, int] = {}
     last_idx: Optional[int] = None
     in_tokens = 0
+    cached = 0
     out_tokens = 0
 
     try:
@@ -500,6 +505,7 @@ def stream_chat_completion(
             if isinstance(usage, dict):
                 in_tokens = int(usage.get("prompt_tokens", in_tokens) or 0)
                 out_tokens = int(usage.get("completion_tokens", out_tokens) or 0)
+                cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
             choices = chunk.get("choices") or []
             if not choices:
                 continue
@@ -536,6 +542,7 @@ def stream_chat_completion(
                     entry["function"]["arguments"] += fn["arguments"]
 
     ordered_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]
+    emitter.cache_read_tokens += cached
     return "".join(text_chunks), ordered_calls, in_tokens, out_tokens
 
 

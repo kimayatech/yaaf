@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/models"
 )
 
 type Role string
@@ -375,7 +377,7 @@ func (g *Governance) RecordUsage(rec UsageRecord) {
 	}
 	rec.Timestamp = rec.Timestamp.Truncate(time.Microsecond) // as Postgres stores it
 	if rec.EstimatedCostUSD == 0 {
-		rec.EstimatedCostUSD = estimateCostUSD(rec.Model, rec.InputTokens, rec.OutputTokens)
+		rec.EstimatedCostUSD = EstimateCostUSD(rec.Model, models.Tokens{Input: rec.InputTokens, Output: rec.OutputTokens})
 	}
 	g.mu.Lock()
 	if g.deletedWorkspaces[rec.TenantID].forgotten() {
@@ -599,22 +601,9 @@ func (g *Governance) UsageTimeseries(q UsageQuery) []UsagePoint {
 	return out
 }
 
-// EstimateCostUSD exposes the representative pricing table used for metering.
-func EstimateCostUSD(model string, inTok, outTok int64) float64 {
-	return estimateCostUSD(model, inTok, outTok)
-}
-
-func estimateCostUSD(model string, inTok, outTok int64) float64 {
-	// Representative per-1M token pricing table for metering dashboards.
-	inRate, outRate := 3.0, 15.0 // default frontier tier
-	m := strings.ToLower(model)
-	switch {
-	case strings.Contains(m, "haiku") || strings.Contains(m, "flash") || strings.Contains(m, "mini"):
-		inRate, outRate = 0.5, 2.0
-	case strings.Contains(m, "qwen") || strings.Contains(m, "llama") || strings.Contains(m, "deepseek"):
-		inRate, outRate = 0.3, 0.9
-	}
-	return (float64(inTok)*inRate + float64(outTok)*outRate) / 1_000_000.0
+// EstimateCostUSD is what the tokens cost at the model's list price.
+func EstimateCostUSD(model string, t models.Tokens) float64 {
+	return models.Current().CostUSD(model, t)
 }
 
 func newGovID(prefix string) string {

@@ -198,10 +198,13 @@ export class WorkerEmitter {
     this.emit("tool.call.result", { callId, toolName, output, isError });
   }
 
-  usage(inputTokens: number, outputTokens: number): void {
+  /** inputTokens counts every input token; the cache counts say how many of them the provider's prompt cache served or stored. */
+  usage(inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0): void {
     this.emit("usage.metrics", {
       inputTokens,
       outputTokens,
+      ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
       harness: this.cmd.agent.runtime.harness,
       model: this.cmd.agent.runtime.model,
     });
