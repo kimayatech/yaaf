@@ -212,6 +212,20 @@ test("stop also ends a message that waits behind the run under way", async (t) =
   assert.equal(y.to(`/v1/runs/${value.runId}/cancel`).length, 1, "the waiting message would have started next");
 });
 
+test("stop reaches a message that is still being sent", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  const sending = chat.send("go");
+  assert.equal(state().outgoing[0].status, "sending");
+  assert.ok((await chat.stop()).ok);
+  const { value } = await sending;
+  await until(() => y.to(`/v1/runs/${value.runId}/cancel`).length === 1);
+  // Only that message: the next one runs.
+  const next = await chat.send("again");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(y.to(`/v1/runs/${next.value.runId}/cancel`).length, 0);
+});
+
 async function startRun(y, chat, text = "go") {
   const { value } = await chat.send(text);
   const { messageId } = y.to("/v1/threads/thr_1/messages").at(-1).body;

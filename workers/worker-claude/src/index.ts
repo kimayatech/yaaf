@@ -185,6 +185,27 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   // Tokens of the model calls finished so far, by message id: one message can arrive in
   // several parts that repeat its usage.
   const callUsage = new Map<string, number[]>();
+  let streamingCall: string | undefined;
+  const reportResultUsage = (usage: Record<string, number> | undefined) => {
+    if (!usage) return;
+    // Anthropic's input_tokens leaves out what the prompt cache served or stored.
+    const read = usage.cache_read_input_tokens ?? 0;
+    const written = usage.cache_creation_input_tokens ?? 0;
+    emitter.usage((usage.input_tokens ?? 0) + read + written, usage.output_tokens ?? 0, read, written);
+  };
+  // Takes the newest counts of one model call (a later report may leave some out) and
+  // reports the run's total so far.
+  const noteCall = (id: string | undefined, u: Record<string, number> | undefined) => {
+    if (!id || !u) return;
+    const was = callUsage.get(id) ?? [0, 0, 0, 0];
+    const read = u.cache_read_input_tokens ?? was[2];
+    const written = u.cache_creation_input_tokens ?? was[3];
+    const input = u.input_tokens === undefined ? was[0] : u.input_tokens + read + written;
+    callUsage.set(id, [Math.max(was[0], input), Math.max(was[1], u.output_tokens ?? 0), read, written]);
+    const sum = [0, 0, 0, 0];
+    for (const one of callUsage.values()) one.forEach((n, i) => (sum[i] += n));
+    emitter.usageSoFar(sum[0], sum[1], sum[2], sum[3]);
+  };
 
   for await (const msg of stream) {
     const m = msg as Record<string, unknown>;
@@ -195,14 +216,16 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       // Reported as the run goes, so a run that is stopped still has its tokens counted.
       // The result message's totals at the end add whatever this missed.
       const message = m.message as { id?: string; usage?: Record<string, number> } | undefined;
-      if (message?.id && message.usage) {
-        const u = message.usage;
-        const read = u.cache_read_input_tokens ?? 0;
-        const written = u.cache_creation_input_tokens ?? 0;
-        callUsage.set(message.id, [(u.input_tokens ?? 0) + read + written, u.output_tokens ?? 0, read, written]);
-        const sum = [0, 0, 0, 0];
-        for (const one of callUsage.values()) one.forEach((n, i) => (sum[i] += n));
-        emitter.usageSoFar(sum[0], sum[1], sum[2], sum[3]);
+      noteCall(message?.id, message?.usage);
+    } else if (m.type === "stream_event") {
+      // The assistant message arrives before its model call ends, with the output count
+      // the call started at. message_delta carries the count the call ended with.
+      const ev = m.event as { type?: string; message?: { id?: string; usage?: Record<string, number> }; usage?: Record<string, number> } | undefined;
+      if (ev?.type === "message_start") {
+        streamingCall = ev.message?.id;
+        noteCall(streamingCall, ev.message?.usage);
+      } else if (ev?.type === "message_delta") {
+        noteCall(streamingCall, ev.usage);
       }
     }
     if (m.type === "assistant" || m.type === "user") {
@@ -225,6 +248,8 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       // An error result (bad key, quota, max turns) fails the run instead of
       // standing in as the answer.
       if (m.is_error === true) {
+        // A run that fails here (out of turns, say) still used these tokens.
+        reportResultUsage(m.usage as Record<string, number> | undefined);
         const errs = Array.isArray(m.errors) ? (m.errors as unknown[]).map(String).join("; ") : "";
         if (m.subtype === "error_max_turns") {
           const limit = cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 15;
@@ -238,13 +263,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
         finalText = m.result;
         emitter.delta(finalText);
       }
-      const usage = m.usage as Record<string, number> | undefined;
-      if (usage) {
-        // Anthropic's input_tokens leaves out what the prompt cache served or stored.
-        const read = usage.cache_read_input_tokens ?? 0;
-        const written = usage.cache_creation_input_tokens ?? 0;
-        emitter.usage((usage.input_tokens ?? 0) + read + written, usage.output_tokens ?? 0, read, written);
-      }
+      reportResultUsage(m.usage as Record<string, number> | undefined);
     }
   }
 

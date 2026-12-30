@@ -130,6 +130,8 @@ export class Chat {
   private readonly mine = new Set<string>();
   /** The message that started each run this instance sent. */
   private readonly sent = new Map<string, string>();
+  /** Messages that stop() was called for while they were still being sent. */
+  private readonly stopOnArrival = new Set<string>();
   private readonly running = new Map<string, RunningAction>();
   /** Messages go out one at a time, so they arrive in order. */
   private queue: Promise<unknown> = Promise.resolve();
@@ -205,8 +207,9 @@ export class Chat {
   /**
    * Stops the agent. What it has written so far stays in the conversation, and the turn
    * ends as "cancelled". A message this instance sent that is still waiting for its turn
-   * is stopped too. Resolves once yaaf has stopped every run that was under way; with
-   * nothing running it does nothing.
+   * is stopped too, and one that is still being sent is stopped as soon as yaaf has it.
+   * Resolves once yaaf has stopped every run that was under way; with nothing running it
+   * does nothing.
    */
   stop(): Promise<Result> {
     return this.attempt(async () => {
@@ -214,6 +217,9 @@ export class Chat {
       // A message sent while the agent works has a run already, which would start next.
       const waiting = new Set(this.snapshot.outgoing.map((o) => o.id));
       for (const [runId, messageId] of this.sent) if (waiting.has(messageId)) runIds.add(runId);
+      // One that is still on its way (an upload, a slow network) has no run to stop yet.
+      const known = new Set(this.sent.values());
+      for (const o of this.snapshot.outgoing) if (o.status === "sending" && !known.has(o.id)) this.stopOnArrival.add(o.id);
       await Promise.all(
         [...runIds].map((runId) =>
           this.transport.json(`/v1/runs/${seg(runId)}/cancel`, "POST", {}).catch((err) => {
@@ -405,6 +411,9 @@ export class Chat {
       );
       this.mine.add(runId);
       this.sent.set(runId, id);
+      if (this.stopOnArrival.delete(id)) {
+        void this.transport.json(`/v1/runs/${seg(runId)}/cancel`, "POST", {}).catch(() => undefined);
+      }
       this.retryOptions.delete(id);
       if (names.length) void this.refreshFiles();
       // Normally run.started, which carries the message's id, has removed it already or will.
