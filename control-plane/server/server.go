@@ -30,6 +30,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/protocol"
@@ -165,6 +166,7 @@ type Server struct {
 	limiter *endUserLimiter
 
 	appClients *clientCache
+	served     servedLists
 	mcp        http.Handler
 
 	// OTel, when set, receives a trace per finished run.
@@ -1601,7 +1603,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	var finalText strings.Builder
 	var completedFinal string
 	var deferredCompleted *protocol.CanonicalEvent
-	var inTokens, outTokens int64
+	var inTokens, cacheRead, cacheWrite, outTokens int64
 	var workerErr string
 	startedAt := time.Now()
 
@@ -1653,6 +1655,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			}
 			if v, ok := ev.Payload["outputTokens"].(float64); ok {
 				outTokens += int64(v)
+			}
+			if v, ok := ev.Payload["cacheReadTokens"].(float64); ok {
+				cacheRead += int64(v)
+			}
+			if v, ok := ev.Payload["cacheWriteTokens"].(float64); ok {
+				cacheWrite += int64(v)
 			}
 		}
 		if ev.Type == protocol.EventRunCompleted {
@@ -1762,6 +1770,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	if (err != nil || workerErr != "") && errors.Is(context.Cause(ctx), errOwnerDeleted) {
 		err, workerErr = errOwnerDeleted, ""
 	}
+	cost := enterprise.EstimateCostUSD(agentSpec.Runtime.Model, models.Tokens{
+		Input: inTokens, CacheRead: cacheRead, CacheWrite: cacheWrite, Output: outTokens,
+	})
 	if err != nil || workerErr != "" {
 		msg := workerErr
 		hintSrc := workerErr
@@ -1782,11 +1793,11 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			s.Governance.RecordUsage(enterprise.UsageRecord{
 				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
 				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
-				InputTokens: inTokens, OutputTokens: outTokens, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				InputTokens: inTokens, OutputTokens: outTokens, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
 				OrgID: runOrgID, AccountID: tr.AccountID,
 			})
 		}
-		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
 		s.finishRunRecord(runID, "failed", "", msg, webhookURL)
 		emit(protocol.CanonicalEvent{
 			Type:    protocol.EventRunFailed,
@@ -1814,20 +1825,21 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		usageTenant = agentSpec.Metadata.Labels["tenantId"]
 	}
 	s.Governance.RecordUsage(enterprise.UsageRecord{
-		RunID:        runID,
-		TenantID:     usageTenant,
-		AgentID:      agentSpec.Metadata.ID,
-		Harness:      agentSpec.Runtime.Harness,
-		Model:        agentSpec.Runtime.Model,
-		ClusterID:    targetCluster,
-		InputTokens:  inTokens,
-		OutputTokens: outTokens,
-		DurationMs:   duration.Milliseconds(),
-		IdleMs:       idle.Milliseconds(),
-		OrgID:        runOrgID,
-		AccountID:    tr.AccountID,
+		RunID:            runID,
+		TenantID:         usageTenant,
+		AgentID:          agentSpec.Metadata.ID,
+		Harness:          agentSpec.Runtime.Harness,
+		Model:            agentSpec.Runtime.Model,
+		ClusterID:        targetCluster,
+		InputTokens:      inTokens,
+		OutputTokens:     outTokens,
+		EstimatedCostUSD: cost,
+		DurationMs:       duration.Milliseconds(),
+		IdleMs:           idle.Milliseconds(),
+		OrgID:            runOrgID,
+		AccountID:        tr.AccountID,
 	})
-	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
 	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)
 	// The reply is kept in this event, so there always is one and it always has the text.
 	completed := protocol.CanonicalEvent{Type: protocol.EventRunCompleted}
@@ -1843,12 +1855,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	emit(completed)
 }
 
-func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, model string) {
+func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, costUSD float64) {
 	s.updateRun(runID, func(rec *RunRecord) {
 		rec.InputTokens = inTok
 		rec.OutputTokens = outTok
 		rec.DurationMs = durMs
-		rec.CostUSD = enterprise.EstimateCostUSD(model, inTok, outTok)
+		rec.CostUSD = costUSD
 	})
 }
 

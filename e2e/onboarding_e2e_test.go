@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/server"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
+	"github.com/kimayatech/yaaf/e2e/simulators"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/dataplane"
 	"github.com/kimayatech/yaaf/spec"
@@ -179,5 +181,40 @@ func TestE2E_FirstRunWithoutKeys(t *testing.T) {
 	assertHasEvent(t, evs, protocol.EventRunCompleted)
 	if final := finalTextOf(evs); !strings.Contains(final, "demo harness") || !strings.Contains(final, "Hello again") {
 		t.Fatalf("unexpected demo reply: %q", final)
+	}
+}
+
+// Models a provider serves are offered next to the suggested ones, so a new model needs no
+// new yaaf. Its name comes from the provider's own list, read with the workspace's key.
+func TestE2E_CatalogListsWhatProvidersServe(t *testing.T) {
+	list := func(env *testEnv) map[string][]string {
+		var cat struct{ Harnesses []server.HarnessCatalogEntry }
+		getJSON(t, env.cpSrv.URL+"/v1/models", &cat)
+		out := map[string][]string{}
+		for _, h := range cat.Harnesses {
+			out[h.Harness] = h.Models
+		}
+		return out
+	}
+	// The simulators serve these, and yaaf suggests neither.
+	const claude, openai = "claude-opus-4-6", "o3-mini"
+	google := simulators.Start()
+	defer google.Close()
+	got := list(setupTestEnvWith(t, map[string]string{"GOOGLE_ADK_BASE_URL": google.GoogleADKBaseURL(), "GEMINI_API_KEY": "sim-gemini-key"}))
+	if !slices.Contains(got[spec.HarnessClaudeAgentSDK], claude) || !slices.Contains(got[spec.HarnessOpenAIAgents], openai) {
+		t.Errorf("the catalog lacks models the providers serve: %v", got)
+	}
+	// Both Google harnesses use the same key.
+	for _, h := range []string{spec.HarnessAntigravitySDK, spec.HarnessGoogleADK} {
+		if !slices.Contains(got[h], "gemini-2.5-pro") {
+			t.Errorf("%s lacks a model Google serves: %v", h, got[h])
+		}
+	}
+	if first := got[spec.HarnessClaudeAgentSDK][0]; first == claude {
+		t.Errorf("suggested models come first, not %s", first)
+	}
+	// Without a key there is nobody to ask.
+	if got = list(setupKeylessEnv(t)); slices.Contains(got[spec.HarnessClaudeAgentSDK], claude) {
+		t.Errorf("models appeared without a key: %v", got)
 	}
 }

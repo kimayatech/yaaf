@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -374,11 +375,11 @@ func TestMCPRefusesWhatMakesNoSense(t *testing.T) {
 		why  string
 	}{
 		{"create_agent", map[string]any{"name": "A", "instructions": long}, "instructions has 100001 characters"},
-		{"create_agent", map[string]any{"name": "A", "instructions": "B", "harness": spec.HarnessClaudeAgentSDK, "model": modelCatalog[1].models[0]}, "is a model of the harness"},
+		{"create_agent", map[string]any{"name": "A", "instructions": "B", "harness": spec.HarnessClaudeAgentSDK, "model": models.Current().Models[spec.HarnessOpenAIAgents][0]}, "is a model of the harness"},
 		{"update_agent", map[string]any{"agentId": id, "basedOnVersion": 1}, "nothing to change"},
 		{"update_agent", map[string]any{"agentId": id, "basedOnVersion": 1, "note": "n"}, "nothing to change"},
 		{"update_agent", map[string]any{"agentId": id, "basedOnVersion": 1, "instructions": "  "}, "can't be blank"},
-		{"update_agent", map[string]any{"agentId": id, "basedOnVersion": 1, "model": modelCatalog[1].models[0]}, "is a model of the harness"},
+		{"update_agent", map[string]any{"agentId": id, "basedOnVersion": 1, "model": models.Current().Models[spec.HarnessOpenAIAgents][0]}, "is a model of the harness"},
 		{"test_agent", map[string]any{"agentId": id, "message": " "}, "message is required"},
 		{"test_agent", map[string]any{"agentId": id, "message": long}, "the most is 16384"},
 		{"list_runs", map[string]any{"agentId": "agent_nope"}, "agent not found"},

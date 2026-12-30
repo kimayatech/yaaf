@@ -219,7 +219,10 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       }
       const usage = m.usage as Record<string, number> | undefined;
       if (usage) {
-        emitter.usage(usage.input_tokens ?? 0, usage.output_tokens ?? 0);
+        // Anthropic's input_tokens leaves out what the prompt cache served or stored.
+        const read = usage.cache_read_input_tokens ?? 0;
+        const written = usage.cache_creation_input_tokens ?? 0;
+        emitter.usage((usage.input_tokens ?? 0) + read + written, usage.output_tokens ?? 0, read, written);
       }
     }
   }

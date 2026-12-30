@@ -21,6 +21,15 @@ on:
         description: Also run the live browser spec
         default: false
         type: boolean
+      claude_model:
+        description: The Claude model to test, if not the usual one
+        type: string
+      openai_model:
+        description: The OpenAI model to test, if not the usual one
+        type: string
+      gemini_model:
+        description: The Gemini model to test, if not the usual one
+        type: string
     # A missing key fails below, with a message that says what to add.
     secrets:
       ANTHROPIC_API_KEY:
@@ -41,6 +50,9 @@ jobs:
     env:
       KEYS: ${{ inputs.keys }}
       TESTS: ${{ inputs.tests }}
+      YAAF_LIVE_CLAUDE_MODEL: ${{ inputs.claude_model }}
+      YAAF_LIVE_OPENAI_MODEL: ${{ inputs.openai_model }}
+      YAAF_LIVE_AGY_MODEL: ${{ inputs.gemini_model }}
     steps:
       # Only whether a key is set leaves this step. The keys themselves are given
       # to the steps that run tests, not to npm ci or the builds.

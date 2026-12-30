@@ -62,6 +62,9 @@ paths:
       tags: [Workspace]
       summary: Harnesses and models this deployment can run, with provider readiness
       description: |
+        Each harness lists the suggested models first, then others its provider serves to the
+        workspace's key. Any other id the provider accepts also works.
+
         Operator workspace only: needs a key or session of a member of the
         operator workspace (viewer or above). Tenant workspace keys get 403 and
         end-user JWTs get 401.
@@ -1244,7 +1247,7 @@ components:
       properties:
         deleted: { type: boolean }
         id: { type: string }
-        threads: { type: integer, description: How many threads were found and deleted }
+        threads: { type: integer, description: "How many threads were deleted, also by earlier attempts that did not finish" }
     Role:
       type: string
       enum: [viewer, developer, admin, metering]

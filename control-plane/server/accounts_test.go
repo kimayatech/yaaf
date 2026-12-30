@@ -879,7 +879,19 @@ func TestUserDeletionGetsAsFarAsItCan(t *testing.T) {
 			t.Errorf("%d conversations are left, %v", len(left), err)
 		}
 		unlock()
-		e.want(t, 200, "DELETE", "/v1/accounts/globex", nil)
+		// It is finished without another request, and still says who asked for it.
+		e.srv.finishUserDeletions(t.Context())
+		e.srv.finishUserDeletions(t.Context())
+		audit, _ := e.srv.Governance.QueryAudit(enterprise.AuditQuery{})
+		var told []enterprise.AuditEntry
+		for _, a := range audit {
+			if a.Action == "account.deleted" {
+				told = append(told, a)
+			}
+		}
+		if len(told) != 1 || told[0].Actor == "" || told[0].ResourceID != "globex" || fmt.Sprint(told[0].Details["threads"]) != fmt.Sprint(userThreadBatch+20) {
+			t.Errorf("audit: %+v", told)
+		}
 		if left, _ := e.srv.Store.UserThreads(u); len(left) != 0 {
 			t.Errorf("%d conversations are left at the end", len(left))
 		}

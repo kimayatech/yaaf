@@ -98,7 +98,8 @@ async function main(): Promise<void> {
     }
 
     const usage = streamResult.state?.usage;
-    emitter.usage(usage?.inputTokens ?? 0, usage?.outputTokens ?? 0);
+    const cached = (key: string) => (usage?.inputTokensDetails ?? []).reduce((sum, d) => sum + (Number(d[key]) || 0), 0);
+    emitter.usage(usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, cached("cached_tokens"), cached("cache_write_tokens"));
 
     saveNativeState(cmd.nativeStatePath, {
       lastResponseId: streamResult.lastResponseId,
