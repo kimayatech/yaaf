@@ -679,6 +679,10 @@ export interface OAuthProviderSummary {
   authUrl: string;
   tokenUrl: string;
   scopes?: string[];
+  /** How the app signs in at `tokenUrl`: `basic` for an HTTP Basic header, otherwise in the request body. */
+  tokenAuth?: "basic";
+  /** An app of the server's home workspace that every workspace may use. */
+  shared?: boolean;
 }
 
 export interface OAuthProviderTemplate {
@@ -690,6 +694,7 @@ export interface OAuthProviderTemplate {
   defaultScopes: string[];
   docsUrl: string;
   notes?: string;
+  tokenAuth?: "basic";
 }
 
 export interface ArtifactInfo {
@@ -1407,8 +1412,13 @@ export class YaafClient {
   // ---------------------------------------------------------------- OAuth, MCP & Governance
 
   async listOAuthProviders(): Promise<OAuthProviderSummary[]> {
-    const data = await this.json<{ providers: OAuthProviderSummary[] }>("/v1/oauth/providers");
-    return data.providers ?? [];
+    return (await this.getOAuthProviders()).providers;
+  }
+
+  /** The workspace's OAuth apps, and the redirect URL to register its own ones with. */
+  async getOAuthProviders(): Promise<{ providers: OAuthProviderSummary[]; callbackUrl: string }> {
+    const data = await this.json<{ providers?: OAuthProviderSummary[]; callbackUrl?: string }>("/v1/oauth/providers");
+    return { providers: data.providers ?? [], callbackUrl: data.callbackUrl ?? "" };
   }
 
   async registerOAuthProvider(cfg: {
@@ -1418,6 +1428,7 @@ export class YaafClient {
     authUrl: string;
     tokenUrl: string;
     scopes?: string[];
+    tokenAuth?: "basic";
   }): Promise<void> {
     await this.json("/v1/oauth/providers", "POST", cfg);
   }

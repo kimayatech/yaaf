@@ -368,6 +368,27 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	theirEvents := b.openSSE(ctx, theirThread, 0)
 	run = send(a, theirThread, "write file")
 	waitForRunCompletion(t, theirEvents, run, nil)
+
+	// Their users connect accounts through the OAuth app they registered themselves.
+	call("/v1/oauth/providers", map[string]any{
+		"name": "github", "clientId": "acme-client-id", "clientSecret": "acme-client-secret",
+		"authUrl": sims.OAuthAuthURL(), "tokenUrl": sims.OAuthTokenURL(),
+	}, http.StatusCreated)
+	frank := call("/v1/threads", map[string]any{"agentId": theirs, "endUserId": "frank"}, http.StatusCreated)["id"].(string)
+	frankEvents := b.openSSE(ctx, frank, 0)
+	run = send(a, frank, "check github")
+	signIn, err := http.Get(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signIn.Body.Close()
+	if signIn.StatusCode != http.StatusOK || signIn.Request.URL.Path != "/v1/oauth/callback/acme" {
+		t.Fatalf("connecting through acme's app ended at %s: %d", signIn.Request.URL.Path, signIn.StatusCode)
+	}
+	if got := finalTextOf(waitForRunCompletion(t, frankEvents, run, nil)); !strings.Contains(got, "yaaf-dev/yaaf") {
+		t.Fatalf("acme's turn after connecting: %s", got)
+	}
+
 	run = send(a, theirThread, "check github")
 	waitFor(theirEvents, run, protocol.EventAuthRequired) // it waits for a sign-in now
 	out := call("/v1/organizations/org_acme/delete", map[string]any{"name": "org_acme"}, http.StatusOK)

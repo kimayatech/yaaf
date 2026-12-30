@@ -15,15 +15,21 @@ The next time, the call goes straight through.
 
 ## Set up a provider
 
-Register an OAuth app with the provider first. Use this as the callback URL:
+A workspace admin sets this up once for each provider, on yaaf Cloud or on a server you host.
 
-```text
-https://<your yaaf address>/v1/oauth/callback
-```
+1. In Studio, open **Integrations → OAuth providers** and choose **Register OAuth provider**. Copy the redirect URL shown there.
+2. In the provider's developer settings, create an OAuth app and add that redirect URL to it.
+3. Back in Studio, paste the app's client ID and secret and choose **Register**.
 
-Then add the app in Studio under **Integrations**. This needs the `admin` role in the control plane's home workspace, so it works when you host yaaf yourself, not on yaaf Cloud. Templates for common providers, including GitHub, Google, Slack, Linear, Notion and Jira, fill in the URLs, so you only need the client ID and secret. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
+Templates for GitHub, Google, Slack, Linear, Notion, Jira and Microsoft 365 fill in the URLs and some starting scopes. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
 
-The control plane has to know its public address to build the callback URL. Set `YAAF_PUBLIC_URL`, for example `https://agents.example.com`.
+The app belongs to your workspace. Other workspaces can't see or use it, and your users see your app's name when they sign in with the provider. If you replace the app with another one, users connect again the next time an agent needs their account.
+
+### On a server you host
+
+The control plane has to know its public address to build the redirect URL. Set `YAAF_PUBLIC_URL`, for example `https://agents.example.com`.
+
+Apps registered in the home workspace are shared: every workspace can use them, and one with an app of the same name uses its own instead. Shared apps have the redirect URL `https://<your yaaf address>/v1/oauth/callback`. Other workspaces' redirect URLs end in the workspace's ID, and their apps need public `https` addresses.
 
 ## Use it in an agent
 

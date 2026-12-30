@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -9,8 +10,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -33,7 +34,16 @@ type ProviderConfig struct {
 	AuthURL      string   `json:"authUrl"`
 	TokenURL     string   `json:"tokenUrl"`
 	Scopes       []string `json:"scopes,omitempty"`
+	// TokenAuth is how the client signs in at TokenURL: "" sends its id and secret in
+	// the body, TokenAuthBasic in an HTTP Basic header.
+	TokenAuth string `json:"tokenAuth,omitempty"`
+	// Workspace is the workspace the app belongs to; empty for one of the default
+	// workspace, which every workspace may use. Set when read from the vault.
+	Workspace string `json:"-"`
 }
+
+// TokenAuthBasic is ProviderConfig.TokenAuth for HTTP Basic authentication.
+const TokenAuthBasic = "basic"
 
 // TokenRecord is encrypted with AES-256-GCM before storage in the Vault.
 type TokenRecord struct {
@@ -42,6 +52,10 @@ type TokenRecord struct {
 	TokenType    string    `json:"tokenType,omitempty"`
 	Scopes       []string  `json:"scopes,omitempty"`
 	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
+	// ClientID and Workspace name the OAuth app that issued the token. Only that app can
+	// refresh it. Tokens stored before these existed came from a shared app.
+	ClientID  string `json:"clientId,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // ConnectionSummary is the safe, non-secret metadata returned by APIs and Studio UI.
@@ -90,13 +104,14 @@ type Vault struct {
 	db            *sql.DB
 	filePath      string // encrypted single-node persistence (AttachFile)
 	publicBaseURL string
-	providers     map[string]ProviderConfig
 	tokens        map[string]encryptedRecord // key: endUserID + "|" + provider
 	secrets       map[string]encryptedSecret // key: secretRef name
 	pendingStates map[string]pendingOAuthState
 	waiters       map[string][]chan struct{} // key: endUserID + "|" + provider
-	httpClient    *http.Client
-	devKey        bool // encrypting with the built-in development key
+	httpClient    *http.Client               // token endpoints of the default workspace's OAuth apps
+	guardedClient *http.Client               // those of other workspaces' apps: public addresses only
+	allowPrivate  bool                       // see SetAllowPrivateEndpoints
+	devKey        bool                       // encrypting with the built-in development key
 }
 
 // devMasterSecret is the well-known key used when no secret is configured.
@@ -112,12 +127,12 @@ func New(masterSecret, publicBaseURL string) *Vault {
 		devKey:        devKey,
 		masterKey:     key,
 		publicBaseURL: strings.TrimRight(publicBaseURL, "/"),
-		providers:     make(map[string]ProviderConfig),
 		tokens:        make(map[string]encryptedRecord),
 		secrets:       make(map[string]encryptedSecret),
 		pendingStates: make(map[string]pendingOAuthState),
 		waiters:       make(map[string][]chan struct{}),
 		httpClient:    &http.Client{Timeout: 15 * time.Second},
+		guardedClient: newProviderClient(),
 	}
 }
 
@@ -163,34 +178,6 @@ func (v *Vault) AttachPostgres(db *sql.DB) error {
 		}
 	}
 	return v.loadSecretsFromPostgresLocked()
-}
-
-// RegisterProvider saves an OAuth provider, for every instance when Postgres is attached.
-func (v *Vault) RegisterProvider(cfg ProviderConfig) {
-	if v.database() != nil {
-		b, err := json.Marshal(cfg)
-		if err == nil {
-			err = v.StoreWorkspaceSecret(oauthProviderPrefix+cfg.Name, string(b), "OAuth provider "+cfg.Name)
-		}
-		if err == nil {
-			return
-		}
-		log.Printf("vault: OAuth provider %s is known to this instance only: %v", cfg.Name, err)
-	}
-	v.mu.Lock()
-	v.providers[cfg.Name] = cfg
-	v.mu.Unlock()
-}
-
-func (v *Vault) DeleteProvider(name string) bool {
-	stored := v.database() != nil && v.DeleteWorkspaceSecret(oauthProviderPrefix+name)
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if _, ok := v.providers[name]; !ok {
-		return stored
-	}
-	delete(v.providers, name)
-	return true
 }
 
 // TenantSecretName namespaces a user-facing secret name for a tenant.
@@ -609,35 +596,6 @@ func (v *Vault) PurgeTenant(tenantID string) error {
 	return nil
 }
 
-func (v *Vault) ListProviders() []ProviderConfig {
-	names := map[string]bool{}
-	if v.database() != nil {
-		stored, err := v.WorkspaceSecretNames(oauthProviderPrefix)
-		if err != nil {
-			log.Printf("vault: listing OAuth providers: %v", err)
-		}
-		for _, n := range stored {
-			names[strings.TrimPrefix(n, oauthProviderPrefix)] = true
-		}
-	}
-	v.mu.RLock()
-	for n := range v.providers {
-		names[n] = true
-	}
-	v.mu.RUnlock()
-	out := make([]ProviderConfig, 0, len(names))
-	for n := range names {
-		p, ok := v.provider(context.Background(), n)
-		if !ok {
-			continue
-		}
-		redacted := p
-		redacted.ClientSecret = ""
-		out = append(out, redacted)
-	}
-	return out
-}
-
 // StoreToken encrypts the token record with AES-256-GCM/KMS, persists to Postgres if attached,
 // and notifies any paused agent runs.
 func (v *Vault) StoreToken(endUserID, provider string, rec TokenRecord) error {
@@ -683,7 +641,6 @@ func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) 
 	if err != nil || !ok {
 		return "", false, err
 	}
-	prov, hasProv := v.provider(ctx, provider)
 	plain, err := v.decrypt(enc.Ciphertext)
 	if err != nil {
 		return "", false, err
@@ -693,9 +650,21 @@ func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) 
 		return "", false, err
 	}
 
+	prov, hasProv, err := v.provider(ctx, endUserID, provider)
+	if err != nil {
+		return "", false, err
+	}
+	if rec.Workspace != prov.Workspace || (hasProv && rec.ClientID != "" && rec.ClientID != prov.ClientID) {
+		// Another app issued this token, so the user has to connect to the current one.
+		return v.endConnection(ctx, endUserID, provider, enc)
+	}
+
 	// Automatic OAuth2 token refresh if expired or within 60s of expiry!
 	if !rec.ExpiresAt.IsZero() && time.Now().UTC().After(rec.ExpiresAt.Add(-60*time.Second)) && rec.RefreshToken != "" && hasProv && prov.TokenURL != "" {
 		refreshed, err := v.refreshToken(ctx, prov, rec)
+		if errors.Is(err, errGrantEnded) {
+			return v.endConnection(ctx, endUserID, provider, enc)
+		}
 		if err != nil {
 			return "", false, fmt.Errorf("oauth refresh failed for %s: %w", provider, err)
 		}
@@ -708,27 +677,57 @@ func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) 
 	return rec.AccessToken, true, nil
 }
 
+// endConnection removes a connection that no longer works, so that the user is asked to
+// connect again. If it was replaced meanwhile, by a new sign-in or by a refresh on another
+// instance, it returns the new one's token.
+func (v *Vault) endConnection(ctx context.Context, endUserID, provider string, dead encryptedRecord) (string, bool, error) {
+	k := tokenKey(endUserID, provider)
+	db := v.database()
+	if db != nil {
+		res, err := db.ExecContext(ctx, `DELETE FROM oauth_connections WHERE end_user_id=$1 AND provider=$2 AND ciphertext=$3`, endUserID, provider, dead.Ciphertext)
+		if err != nil {
+			return "", false, fmt.Errorf("removing an ended connection: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			if _, ok, err := v.connection(ctx, endUserID, provider); err != nil || !ok {
+				return "", false, err
+			}
+			return v.GetAccessToken(ctx, endUserID, provider)
+		}
+	}
+	v.mu.Lock()
+	cur, ok := v.tokens[k]
+	if ok && bytes.Equal(cur.Ciphertext, dead.Ciphertext) {
+		delete(v.tokens, k)
+		if err := v.persistFileLocked(); err != nil {
+			log.Printf("vault: persisting connection delete: %v", err)
+		}
+		ok = false
+	}
+	v.mu.Unlock()
+	if !ok {
+		return "", false, nil
+	}
+	return v.GetAccessToken(ctx, endUserID, provider)
+}
+
 func (v *Vault) refreshToken(ctx context.Context, prov ProviderConfig, cur TokenRecord) (TokenRecord, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", cur.RefreshToken)
-	form.Set("client_id", prov.ClientID)
-	form.Set("client_secret", prov.ClientSecret)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.TokenURL, strings.NewReader(form.Encode()))
+	body, status, err := v.postToken(ctx, prov, form)
 	if err != nil {
 		return TokenRecord{}, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	resp, err := v.httpClient.Do(req)
-	if err != nil {
-		return TokenRecord{}, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return TokenRecord{}, fmt.Errorf("refresh endpoint returned %d: %s", resp.StatusCode, string(body))
+	if status >= 300 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &e) == nil && e.Error == "invalid_grant" {
+			return TokenRecord{}, errGrantEnded
+		}
+		return TokenRecord{}, fmt.Errorf("refresh endpoint returned %d: %s", status, string(body))
 	}
 	var tr struct {
 		AccessToken  string `json:"access_token"`
@@ -761,8 +760,10 @@ func (v *Vault) refreshToken(ctx context.Context, prov ProviderConfig, cur Token
 // BeginConnectAuth implements mcpproxy.AuthBroker: creates a signed OAuth start URL
 // and returns a channel that closes as soon as the user finishes OAuth consent.
 func (v *Vault) BeginConnectAuth(ctx context.Context, runID, endUserID, provider string, scopes []string) (string, <-chan struct{}, error) {
-	if _, ok := v.provider(ctx, provider); !ok {
-		return "", nil, fmt.Errorf("oauth provider %q is not registered in Control Plane", provider)
+	if _, ok, err := v.provider(ctx, endUserID, provider); err != nil {
+		return "", nil, err
+	} else if !ok {
+		return "", nil, fmt.Errorf("oauth provider %q is not registered: an admin adds it in Studio under Integrations", provider)
 	}
 	state := randomHex(16)
 	if err := v.saveState(pendingOAuthState{
@@ -795,8 +796,10 @@ func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	prov, ok := v.provider(context.Background(), st.Provider)
-	base := v.PublicBaseURL()
+	prov, ok, err := v.provider(context.Background(), st.EndUserID, st.Provider)
+	if err != nil {
+		return "", err
+	}
 	if !ok {
 		return "", fmt.Errorf("unknown oauth provider %q", st.Provider)
 	}
@@ -805,11 +808,10 @@ func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
 	if len(scopes) == 0 {
 		scopes = prov.Scopes
 	}
-	redirectURI := base + "/v1/oauth/callback"
 	q := url.Values{}
 	q.Set("response_type", "code")
 	q.Set("client_id", prov.ClientID)
-	q.Set("redirect_uri", redirectURI)
+	q.Set("redirect_uri", v.CallbackURL(prov.Workspace))
 	q.Set("state", state)
 	if len(scopes) > 0 {
 		q.Set("scope", strings.Join(scopes, " "))
@@ -823,39 +825,39 @@ func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
 
 // ExchangeCallback exchanges the OAuth2 authorization code at the provider's TokenURL,
 // encrypts the resulting token into the Vault, and wakes any waiting agent runs.
-func (v *Vault) ExchangeCallback(ctx context.Context, state, code string) (provider string, endUserID string, err error) {
-	st, err := v.takeState(ctx, state)
+// workspace is the one named in the callback's path, empty for a shared app. It must be
+// the app's own: otherwise one workspace could have the codes of another's app sent to a
+// token endpoint it controls.
+func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code string) (provider string, endUserID string, err error) {
+	st, err := v.loadState(ctx, state)
 	if err != nil {
 		return "", "", err
 	}
-	prov, ok := v.provider(ctx, st.Provider)
-	base := v.PublicBaseURL()
+	prov, ok, err := v.provider(ctx, st.EndUserID, st.Provider)
+	if err != nil {
+		return "", "", err
+	}
 	if !ok {
 		return "", "", fmt.Errorf("unknown oauth provider %q", st.Provider)
+	}
+	if prov.Workspace != workspace {
+		return "", "", errors.New("this sign-in was started with a different OAuth app; start it again")
+	}
+	if st, err = v.takeState(ctx, state); err != nil {
+		return "", "", err
 	}
 
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
-	form.Set("client_id", prov.ClientID)
-	form.Set("client_secret", prov.ClientSecret)
-	form.Set("redirect_uri", base+"/v1/oauth/callback")
+	form.Set("redirect_uri", v.CallbackURL(prov.Workspace))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.TokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := v.httpClient.Do(req)
+	body, status, err := v.postToken(ctx, prov, form)
 	if err != nil {
 		return "", "", fmt.Errorf("oauth token exchange failed: %w", err)
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("oauth token endpoint returned %d: %s", resp.StatusCode, string(body))
+	if status >= 300 {
+		return "", "", fmt.Errorf("oauth token endpoint returned %d: %s", status, string(body))
 	}
 
 	var tokenResp struct {
@@ -877,6 +879,8 @@ func (v *Vault) ExchangeCallback(ctx context.Context, state, code string) (provi
 		RefreshToken: tokenResp.RefreshToken,
 		TokenType:    tokenResp.TokenType,
 		Scopes:       st.Scopes,
+		ClientID:     prov.ClientID,
+		Workspace:    prov.Workspace,
 	}
 	if tokenResp.ExpiresIn > 0 {
 		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
