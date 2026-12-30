@@ -43,6 +43,9 @@ type ClusterInfo struct {
 	Providers []string `json:"providers,omitzero"`
 	// Version is the yaaf version a connected agent plane reports. Older ones don't.
 	Version string `json:"version,omitempty"`
+	// Accounts: the connected agent plane knows customer accounts. Older ones don't, and
+	// would ask for the memory of someone else with the same user id.
+	Accounts bool `json:"accounts,omitempty"`
 	// UpgradeTo is the control plane's version, when a connected agent plane runs another
 	// one or doesn't say. It is set in listings only.
 	UpgradeTo string `json:"upgradeTo,omitempty"`
@@ -991,6 +994,8 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		return fmt.Errorf("cluster %q is draining and not accepting new runs", clusterID)
 	case info.Mode != "byoc", info.Status != "online" && (peers == nil || info.Status != "offline"):
 		return fmt.Errorf("byoc cluster %q is not connected (status=%s)", clusterID, info.Status)
+	case cmd.AccountID != "" && !info.Accounts:
+		return fmt.Errorf("cluster %q runs a yaaf version from before customer accounts; upgrade it to run agents for an account's users", clusterID)
 	}
 	runTenantID := "default"
 	if cmd.Agent.Metadata.Labels != nil && cmd.Agent.Metadata.Labels["tenantId"] != "" {
@@ -1133,6 +1138,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		Harnesses:    harnesses,
 		Providers:    providers,
 		Version:      reportedVersion(q.Get("version")),
+		Accounts:     q.Get("accounts") == "1",
 		Status:       "online",
 		Draining:     prev.Draining,
 		Namespace:    prev.Namespace,
@@ -1332,6 +1338,7 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			http.Error(w, "no active run for this memory scope on this cluster", http.StatusForbidden)
 			return
 		}
+		entry.UpdatedAt = time.Now().UTC() // by this clock, which deletions go by
 		if err := m.memoryStore.PutMemory(entry); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

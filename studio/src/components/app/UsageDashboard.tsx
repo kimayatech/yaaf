@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from "recharts";
 import { BarChart3, Coins, Activity, Download, RefreshCw, Zap } from "lucide-react";
 import type { UsagePoint } from "@yaaf-ai/react";
-import { useAccounts, useUsageSeries } from "../../api/hooks";
+import { useAccountChoices, useUsageSeries } from "../../api/hooks";
 import { Button, Card, CardHeader, EmptyState, Segmented, Skeleton, StatTile } from "../../ui";
 import { DATA_PALETTE, HARNESS_LABEL, OTHER_COLOR, compactNum, num, usd } from "../../lib/format";
 import { useAgentNames } from "./common";
@@ -56,7 +56,7 @@ export const UsageDashboard: React.FC<{ agentId?: string; accountId?: string }> 
   };
   const since = useMemo(() => new Date(Math.floor((now - cfg.ms) / cfg.step) * cfg.step).toISOString(), [cfg, now]);
   const series = useUsageSeries({ groupBy, bucket: cfg.bucket, since, agentId, accountId });
-  const accounts = useAccounts({ limit: 500 });
+  const accounts = useAccountChoices();
 
   const label = (key: string) =>
     groupBy === "agent"

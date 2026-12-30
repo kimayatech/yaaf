@@ -238,6 +238,12 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 			WebhookURL:  sc.WebhookURL,
 			ScheduleID:  sc.ID,
 		}
+		// One that was stored just after its user was deleted, until it is swept away.
+		if gone, err := s.userGone(sc.TenantID, store.EndUser{AccountID: sc.AccountID, ID: sc.EndUserID}, sc.CreatedAt); err != nil {
+			return "", err
+		} else if gone {
+			return "", errUserDeleted
+		}
 		defer func() { s.stayAwake() }()
 		if sc.FireAt.IsZero() {
 			return s.Jobs.Enqueue(job).ID, nil
@@ -885,7 +891,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		if threadID != "" {
 			tr, ok := s.Store.GetThread(threadID)
 			if !ok || tr.AgentID != id || (body.EndUserID != "" && tr.EndUserID != body.EndUserID) ||
-				((isEndUser || body.AccountID != "") && tr.AccountID != body.AccountID) {
+				((body.EndUserID != "" || body.AccountID != "") && tr.AccountID != body.AccountID) {
 				writeErr(w, http.StatusNotFound, "thread not found for this agent")
 				return
 			}
@@ -1685,6 +1691,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			var done func()
 			if done, err = s.admitRun(ctx, runTenantID, runOrgID, targetCluster); err == nil {
 				defer done()
+				err = s.userError(runTenantID, tr.User())
 			}
 		}
 	}

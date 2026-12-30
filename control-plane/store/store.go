@@ -715,8 +715,9 @@ func (s *Store) SearchMemory(scope, query string) ([]mcpproxy.MemoryEntry, error
 	return out, nil
 }
 
-// DeleteMemories deletes every memory whose scope starts with scopePrefix.
-func (s *Store) DeleteMemories(scopePrefix string) error {
+// DeleteMemories deletes every memory whose scope starts with scopePrefix, those last
+// written up to until if it is set.
+func (s *Store) DeleteMemories(scopePrefix string, until time.Time) error {
 	if scopePrefix == "" {
 		return errors.New("a memory scope prefix is required")
 	}
@@ -724,7 +725,7 @@ func (s *Store) DeleteMemories(scopePrefix string) error {
 	defer s.mu.Unlock()
 	n := len(s.state.Memories)
 	for k, m := range s.state.Memories {
-		if strings.HasPrefix(m.Scope, scopePrefix) {
+		if strings.HasPrefix(m.Scope, scopePrefix) && (until.IsZero() || !m.UpdatedAt.After(until)) {
 			delete(s.state.Memories, k)
 		}
 	}
@@ -734,13 +735,13 @@ func (s *Store) DeleteMemories(scopePrefix string) error {
 	return nil
 }
 
-// DeleteMemoryScope deletes the memories of exactly this scope.
-func (s *Store) DeleteMemoryScope(scope string) error {
+// DeleteMemoryScope is DeleteMemories for exactly this scope.
+func (s *Store) DeleteMemoryScope(scope string, until time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := len(s.state.Memories)
 	for k, m := range s.state.Memories {
-		if m.Scope == scope {
+		if m.Scope == scope && (until.IsZero() || !m.UpdatedAt.After(until)) {
 			delete(s.state.Memories, k)
 		}
 	}

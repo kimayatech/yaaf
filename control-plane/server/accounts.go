@@ -223,7 +223,10 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	start := monthStart(time.Now())
-	usage := s.Governance.AccountUsage(tenant, "", start)
+	var usage map[string]enterprise.HarnessUsage
+	if len(accounts) > 0 {
+		usage = s.Governance.AccountUsage(tenant, "", start)
+	}
 	out := []accountView{}
 	for _, a := range accounts {
 		if q == "" || strings.Contains(strings.ToLower(a.ID), q) || strings.Contains(strings.ToLower(a.Name), q) {
@@ -420,7 +423,7 @@ func (s *Server) serveUserDeletion(w http.ResponseWriter, r *http.Request, p ent
 	} else if u.AccountID != "" {
 		details["accountId"] = u.AccountID
 	}
-	threads, err := s.deleteUser(ctx, p.TenantID, u)
+	threads, err := s.deleteUser(ctx, p.TenantID, u, false)
 	if err != nil {
 		log.Printf("deletions: data of a user of %s: %v", p.TenantID, err)
 		w.Header().Set("Retry-After", "60")
@@ -435,8 +438,9 @@ func (s *Server) serveUserDeletion(w http.ResponseWriter, r *http.Request, p ent
 // deleteUser deletes what is stored for an end user, or with no ID for a whole account:
 // conversations with their files and runs, memories, connected accounts, jobs and
 // schedules. Usage stays, which names the account but not the user, and so does the audit
-// log. It can be repeated, and returns how many conversations it found.
-func (s *Server) deleteUser(ctx context.Context, tenant string, u store.EndUser) (threads int, err error) {
+// log. It can be repeated, and returns how many conversations it found. With resume it only
+// goes on with a deletion that isn't done yet.
+func (s *Server) deleteUser(ctx context.Context, tenant string, u store.EndUser, resume bool) (threads int, err error) {
 	if tenant == "" || (u.ID == "" && u.AccountID == "") {
 		return 0, errors.New("name an end user or an account")
 	}
@@ -445,16 +449,19 @@ func (s *Server) deleteUser(ctx context.Context, tenant string, u store.EndUser)
 		return 0, err
 	}
 	defer unlock()
+	if resume {
+		// It may have been finished while this waited for the lock, and the user may have
+		// new data since.
+		if now, found, err := s.userDeletion(userKey(tenant, u)); err != nil || !found || now.DoneAt != nil {
+			return 0, err
+		}
+	}
 	d := userDeletion{TenantID: tenant, AccountID: u.AccountID, UserID: u.ID}
 	if err := s.saveUserDeletion(d); err != nil {
 		return 0, err
 	}
-	who := jobs.User{TenantID: tenant, AccountID: u.AccountID, ID: u.ID}
-	if err := s.Scheduler.DeleteUser(who); err != nil {
-		return 0, fmt.Errorf("schedules: %w", err)
-	}
-	if err := s.Jobs.DeleteUser(who); err != nil {
-		return 0, fmt.Errorf("jobs: %w", err)
+	if err := s.deleteUserJobs(d, time.Time{}); err != nil {
+		return 0, err
 	}
 	s.recheckOwners()
 	if err := s.awaitStopped(ctx, func(rec RunRecord) bool { return d.covers(rec.TenantID, rec.user()) }); err != nil {
@@ -473,23 +480,8 @@ func (s *Server) deleteUser(ctx context.Context, tenant string, u store.EndUser)
 			return threads, fmt.Errorf("runs: %w", err)
 		}
 	}
-	if u.ID == "" {
-		err = s.Store.DeleteMemories(mcpproxy.AccountScope(tenant, u.AccountID))
-	} else {
-		err = s.Store.DeleteMemoryScope(mcpproxy.MemoryScope(tenant, u.AccountID, u.ID))
-	}
-	if err != nil {
-		return threads, fmt.Errorf("memories: %w", err)
-	}
-	if s.Vault != nil {
-		if u.ID == "" {
-			err = s.Vault.DeleteUsers(mcpproxy.AccountScope(tenant, u.AccountID))
-		} else {
-			err = s.Vault.DeleteUser(mcpproxy.ScopedEndUser(tenant, u.AccountID, u.ID))
-		}
-		if err != nil {
-			return threads, fmt.Errorf("connections: %w", err)
-		}
+	if err := s.deleteUserMemory(d, time.Time{}); err != nil {
+		return threads, err
 	}
 	if u.ID == "" {
 		if err := s.Governance.DeleteAccount(tenant, u.AccountID); err != nil {
@@ -499,6 +491,43 @@ func (s *Server) deleteUser(ctx context.Context, tenant string, u store.EndUser)
 	now := time.Now().UTC()
 	d.DoneAt = &now
 	return threads, s.saveUserDeletion(d)
+}
+
+// deleteUserJobs deletes the user's schedules and jobs, those from up to until if it is set.
+func (s *Server) deleteUserJobs(d userDeletion, until time.Time) error {
+	who := jobs.User{TenantID: d.TenantID, AccountID: d.AccountID, ID: d.UserID}
+	if err := s.Scheduler.DeleteUser(who, until); err != nil {
+		return fmt.Errorf("schedules: %w", err)
+	}
+	if err := s.Jobs.DeleteUser(who, until); err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	return nil
+}
+
+// deleteUserMemory deletes the user's memories and connected accounts, those from up to
+// until if it is set.
+func (s *Server) deleteUserMemory(d userDeletion, until time.Time) (err error) {
+	if d.UserID == "" {
+		err = s.Store.DeleteMemories(mcpproxy.AccountScope(d.TenantID, d.AccountID), until)
+	} else {
+		err = s.Store.DeleteMemoryScope(mcpproxy.MemoryScope(d.TenantID, d.AccountID, d.UserID), until)
+	}
+	if err != nil {
+		return fmt.Errorf("memories: %w", err)
+	}
+	if s.Vault == nil {
+		return nil
+	}
+	if d.UserID == "" {
+		err = s.Vault.DeleteUsers(mcpproxy.AccountScope(d.TenantID, d.AccountID), until)
+	} else {
+		err = s.Vault.DeleteUser(mcpproxy.ScopedEndUser(d.TenantID, d.AccountID, d.UserID), until)
+	}
+	if err != nil {
+		return fmt.Errorf("connections: %w", err)
+	}
+	return nil
 }
 
 // deleteUserThreads deletes the user's conversations, those from up to until if it is set.
@@ -547,7 +576,7 @@ func (s *Server) finishUserDeletions(ctx context.Context) {
 		log.Printf("deletions: listing those of users: %v", err)
 		return
 	}
-	for key, raw := range all {
+	for _, raw := range all {
 		var d userDeletion
 		if json.Unmarshal(raw, &d) != nil {
 			continue
@@ -558,11 +587,13 @@ func (s *Server) finishUserDeletions(ctx context.Context) {
 			var err error
 			switch {
 			case d.DoneAt == nil:
-				_, err = s.deleteUser(ctx, d.TenantID, d.user())
+				_, err = s.deleteUser(ctx, d.TenantID, d.user(), true)
 			case !d.Swept && time.Since(*d.DoneAt) > sweepAfter:
 				err = s.sweepUser(ctx, d)
 			case d.Swept && time.Since(*d.DoneAt) > endUserTokenLife+deletionRetry:
-				err = p.DeleteState(enterprise.StateUserDeletion, key)
+				err = s.ifUnchanged(ctx, d, func() error {
+					return p.DeleteState(enterprise.StateUserDeletion, userKey(d.TenantID, d.user()))
+				})
 			}
 			if err != nil {
 				log.Printf("deletions: data of a user of %s, to be tried again: %v", d.TenantID, err)
@@ -571,17 +602,34 @@ func (s *Server) finishUserDeletions(ctx context.Context) {
 	}
 }
 
-func (s *Server) sweepUser(ctx context.Context, d userDeletion) error {
+// ifUnchanged calls f, unless the user is being or was deleted once more since d.
+func (s *Server) ifUnchanged(ctx context.Context, d userDeletion, f func() error) error {
 	unlock, err := s.lockDeletion(ctx, "user:"+userKey(d.TenantID, d.user()))
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	// The user may have been deleted once more since.
-	if now, found, err := s.userDeletion(userKey(d.TenantID, d.user())); err != nil || !found || now.DoneAt == nil || !now.DoneAt.Equal(*d.DoneAt) {
+	now, found, err := s.userDeletion(userKey(d.TenantID, d.user()))
+	if err != nil || !found || now.DoneAt == nil || !now.DoneAt.Equal(*d.DoneAt) {
+		return err
+	}
+	return f()
+}
+
+// sweepUser deletes what requests that were past their checks stored too late.
+func (s *Server) sweepUser(ctx context.Context, d userDeletion) error {
+	return s.ifUnchanged(ctx, d, func() error { return s.sweepUserLocked(ctx, d) })
+}
+
+func (s *Server) sweepUserLocked(ctx context.Context, d userDeletion) error {
+	// Schedules first, which would start more.
+	if err := s.deleteUserJobs(d, *d.DoneAt); err != nil {
 		return err
 	}
 	if _, err := s.deleteUserThreads(ctx, d, *d.DoneAt); err != nil {
+		return err
+	}
+	if err := s.deleteUserMemory(d, *d.DoneAt); err != nil {
 		return err
 	}
 	late := func(rec *RunRecord) bool {

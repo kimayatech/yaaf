@@ -377,7 +377,8 @@ func (q *Queue) List(tenantID string) []Job {
 type JobDeleter interface {
 	// DeleteJobs deletes the jobs of a workspace or of an agent; one of the two is "".
 	DeleteJobs(tenantID, agentID string) error
-	DeleteUserJobs(u User) error
+	// DeleteUserJobs deletes an end user's jobs, those created up to until if it is set.
+	DeleteUserJobs(u User, until time.Time) error
 }
 
 // User is an end user of a workspace, in one of its customer accounts or in none. Without
@@ -399,12 +400,13 @@ func (u User) fields() map[string]string {
 	return f
 }
 
-// DeleteUser deletes the jobs for an end user, like Delete.
-func (q *Queue) DeleteUser(u User) error {
+// DeleteUser deletes the jobs for an end user, like Delete. If until is set, those created
+// later stay.
+func (q *Queue) DeleteUser(u User, until time.Time) error {
 	q.mu.Lock()
 	st := q.store
 	for id, j := range q.jobs {
-		if u.has(j.TenantID, j.AccountID, j.EndUserID) {
+		if u.has(j.TenantID, j.AccountID, j.EndUserID) && (until.IsZero() || !j.CreatedAt.After(until)) {
 			delete(q.jobs, id)
 			delete(q.expected, id)
 		}
@@ -417,13 +419,13 @@ func (q *Queue) DeleteUser(u User) error {
 	if !ok {
 		return errors.New("this job store can't delete jobs")
 	}
-	return d.DeleteUserJobs(u)
+	return d.DeleteUserJobs(u, until)
 }
 
-func (s *PersistenceJobStore) DeleteUserJobs(u User) error {
+func (s *PersistenceJobStore) DeleteUserJobs(u User, until time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return enterprise.DeleteStateMatching(s.persist, StateJob, u.fields())
+	return enterprise.DeleteStateCreatedUntil(s.persist, StateJob, u.fields(), until)
 }
 
 // Delete deletes the jobs of a workspace or of an agent; one of the two is "". Runs that

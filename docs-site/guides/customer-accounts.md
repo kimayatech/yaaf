@@ -57,7 +57,7 @@ With the API, `GET /v1/accounts` lists all accounts with this month's usage. `GE
 
 ## Tell your tool servers who is asking
 
-An agent that calls your own MCP server usually needs answers for one customer only. Turn on `sendIdentity` for the server, and every request to it says who the call is for:
+An agent that calls your own MCP server usually needs answers for one customer only. Turn on `sendIdentity` for the server, and every request of a run to it says who the run is for:
 
 ```json
 {
@@ -71,6 +71,8 @@ An agent that calls your own MCP server usually needs answers for one customer o
 | `X-Yaaf-Account-Id` | Their `accountId`. Missing for a user without an account. |
 
 In Studio it is a switch on the server's authentication step. It needs `workspace-secret`, because the secret in `Authorization` is how your server knows that the request comes from yaaf. Check the secret first, then use the headers to decide what to return. The model can't see or change them.
+
+**Test connection** in Studio runs for no user, so it sends the secret without these headers. Your server should still answer `initialize` and `tools/list` then.
 
 ## Delete a customer or a user
 
@@ -91,11 +93,11 @@ A 503 means that some data is left. yaaf goes on by itself, and you can send the
 These stay:
 
 - usage records, which name the account and not the user
-- the audit log, which records the deletion with the id of the user or account
+- the audit log. It records the deletion with the id of the user or account. Older entries keep the ids of the people who acted, and the tool arguments in entries about blocked calls, policy warnings and edited approvals.
 - what yaaf doesn't hold: database backups, traces and logs you export, webhook events already delivered, and files on clusters connected with a token
 
 ## If you host yaaf yourself
 
 Upgrade every control-plane replica before you send `accountId`. An older replica ignores it and treats the user as one without an account.
 
-[Connected clusters](../../docs/self-hosting.md#byoc-clusters) need the new version too. On an older one, runs of an account's users can't reach memory or connected accounts, and `sendIdentity` sends nothing.
+[Connected clusters](../../docs/self-hosting.md#byoc-clusters) need the new version too. On an older one, runs for an account's users fail with a message that says to upgrade it, and `sendIdentity` sends nothing.

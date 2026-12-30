@@ -101,9 +101,21 @@ func (g *Governance) Account(tenant, id string) (a Account, found bool, err erro
 	return a, true, json.Unmarshal(raw, &a)
 }
 
+// StatePrefixLister is an optional Persistence extension that lists the entries whose id
+// starts with prefix without reading the others.
+type StatePrefixLister interface {
+	ListStatePrefix(kind, prefix string) (map[string][]byte, error)
+}
+
 // Accounts lists a workspace's customer accounts by id.
 func (g *Governance) Accounts(tenant string) ([]Account, error) {
-	all, err := g.appStore().ListState(StateAccount)
+	var all map[string][]byte
+	var err error
+	if l, ok := g.appStore().(StatePrefixLister); ok {
+		all, err = l.ListStatePrefix(StateAccount, tenant+"/")
+	} else {
+		all, err = g.appStore().ListState(StateAccount)
+	}
 	if err != nil {
 		return nil, err
 	}

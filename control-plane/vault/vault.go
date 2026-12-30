@@ -574,20 +574,27 @@ func (v *Vault) PurgeTenant(tenantID string) error {
 		}
 	}
 
-	return v.DeleteUsers("tenant:" + tenantID + ":")
+	return v.DeleteUsers("tenant:"+tenantID+":", time.Time{})
 }
 
-// DeleteUser deletes an end user's connections. scoped is an mcpproxy.ScopedEndUser.
-func (v *Vault) DeleteUser(scoped string) error { return v.deleteUsers(scoped, false) }
+// DeleteUser deletes an end user's connections, those made up to until if it is set. scoped
+// is an mcpproxy.ScopedEndUser.
+func (v *Vault) DeleteUser(scoped string, until time.Time) error {
+	return v.deleteUsers(scoped, false, until)
+}
 
-// DeleteUsers deletes the connections of all end users whose scoped id starts with prefix.
-func (v *Vault) DeleteUsers(prefix string) error { return v.deleteUsers(prefix, true) }
+// DeleteUsers is DeleteUser for all end users whose scoped id starts with prefix.
+func (v *Vault) DeleteUsers(prefix string, until time.Time) error {
+	return v.deleteUsers(prefix, true, until)
+}
 
-func (v *Vault) deleteUsers(id string, prefix bool) error {
+func (v *Vault) deleteUsers(id string, prefix bool, until time.Time) error {
 	if id == "" {
 		return errors.New("name an end user")
 	}
-	match := func(user string) bool { return user == id || (prefix && strings.HasPrefix(user, id)) }
+	match := func(user string, at time.Time) bool {
+		return (user == id || (prefix && strings.HasPrefix(user, id))) && (until.IsZero() || !at.After(until))
+	}
 	if err := v.purgeStates(match); err != nil {
 		return fmt.Errorf("deleting pending sign-ins: %w", err)
 	}
@@ -595,7 +602,8 @@ func (v *Vault) deleteUsers(id string, prefix bool) error {
 	db := v.db
 	v.mu.RUnlock()
 	if db != nil {
-		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE end_user_id = $1::text OR ($2 AND left(end_user_id, length($1::text)) = $1::text)`, id, prefix); err != nil {
+		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE (end_user_id = $1::text OR ($2 AND left(end_user_id, length($1::text)) = $1::text))
+			AND ($3::timestamptz IS NULL OR updated_at <= $3)`, id, prefix, sql.NullTime{Time: until, Valid: !until.IsZero()}); err != nil {
 			return fmt.Errorf("deleting connections: %w", err)
 		}
 	}
@@ -603,7 +611,7 @@ func (v *Vault) deleteUsers(id string, prefix bool) error {
 	defer v.mu.Unlock()
 	removed := map[string]encryptedRecord{}
 	for k, rec := range v.tokens {
-		if match(k[:max(strings.LastIndex(k, "|"), 0)]) { // see tokenKey
+		if match(k[:max(strings.LastIndex(k, "|"), 0)], rec.ConnectedAt) { // see tokenKey
 			removed[k] = rec
 			delete(v.tokens, k)
 		}

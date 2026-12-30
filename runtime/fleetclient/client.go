@@ -137,6 +137,7 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("region", c.cfg.Region)
 	q.Set("driver", c.dp.DriverName())
 	q.Set("version", version.Version)
+	q.Set("accounts", "1") // runs may be for a customer account's user
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.
 		q.Set("providers", strings.Join(ps, ","))

@@ -360,7 +360,7 @@ func (st storage) fill(t *testing.T, agent string, u store.EndUser, name string)
 	st.turn.nextStart(t)
 	st.turn.finish <- struct{}{}
 	e.waitStatus(run.ID, "completed")
-	if err := s.Store.PutMemory(mcpproxy.MemoryEntry{ID: "mem_" + name, Scope: mcpproxy.MemoryScope(defaultTenant, u.AccountID, u.ID), Key: "k", Value: "memory of " + name}); err != nil {
+	if err := s.Store.PutMemory(mcpproxy.MemoryEntry{ID: "mem_" + name, Scope: mcpproxy.MemoryScope(defaultTenant, u.AccountID, u.ID), Key: "k", Value: "memory of " + name, UpdatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Vault.StoreToken(mcpproxy.ScopedEndUser(defaultTenant, u.AccountID, u.ID), "github", vault.TokenRecord{AccessToken: "x"}); err != nil {
@@ -537,4 +537,183 @@ func TestInterruptedUserDeletionGoesOn(t *testing.T) {
 	}
 	e.want(t, 404, "GET", "/v1/accounts/globex", nil)
 	e.accountToken(t, "globex", "ann", agent)
+}
+
+// An instance that picks up a deletion may find that another one has just finished it.
+func TestResumedDeletionLeavesNewDataAlone(t *testing.T) {
+	onBothStores(t, func(t *testing.T, st storage) {
+		e := st.env
+		agent := e.newAgent(t, "support")
+		u := store.EndUser{AccountID: "globex", ID: "ann"}
+		key := userKey(defaultTenant, u)
+		pending := userDeletion{TenantID: defaultTenant, AccountID: u.AccountID, UserID: u.ID}
+		// meanwhile resumes from the mark before, while change happens under the lock.
+		meanwhile := func(before userDeletion, change func()) {
+			t.Helper()
+			if err := e.srv.saveUserDeletion(before); err != nil {
+				t.Fatal(err)
+			}
+			unlock, err := e.srv.lockDeletion(t.Context(), "user:"+key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				e.srv.finishUserDeletions(t.Context())
+			}()
+			select {
+			case <-done:
+				t.Error("it didn't wait for the lock")
+			case <-time.After(300 * time.Millisecond):
+			}
+			change()
+			unlock()
+			<-done
+		}
+
+		var auth, thread string
+		meanwhile(pending, func() {
+			now := time.Now().UTC()
+			finished := pending
+			finished.DoneAt = &now
+			if err := e.srv.saveUserDeletion(finished); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Millisecond)
+			auth = e.accountToken(t, "globex", "ann", agent)
+			thread = e.newThread(t, agent, auth)
+		})
+		if ths := e.want(t, 200, "GET", "/v1/threads", nil, "Authorization", auth)["threads"].([]any); len(ths) != 1 || ths[0].(map[string]any)["id"] != thread {
+			t.Errorf("the new conversation is gone: %v", ths)
+		}
+
+		// Nor does it drop the mark of a deletion that has begun since.
+		longAgo := time.Now().Add(-endUserTokenLife - 2*deletionRetry).UTC()
+		old := pending
+		old.DoneAt, old.Swept = &longAgo, true
+		meanwhile(old, func() {
+			if err := e.srv.saveUserDeletion(pending); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if d, found, err := e.srv.userDeletion(key); err != nil || !found || d.DoneAt != nil {
+			t.Errorf("the newer mark: %+v %v %v", d, found, err)
+		}
+	})
+}
+
+func TestLateDataOfADeletedUserIsSwept(t *testing.T) {
+	onBothStores(t, func(t *testing.T, st storage) {
+		e := st.env
+		agent := e.newAgent(t, "support")
+		for _, u := range []store.EndUser{{ID: "ann"}, {AccountID: "globex", ID: "bob"}} {
+			d := userDeletion{TenantID: defaultTenant, UserID: u.ID}
+			if u.AccountID != "" {
+				d = userDeletion{TenantID: defaultTenant, AccountID: u.AccountID} // all of it
+			}
+			marks := st.fill(t, agent, u, u.ID)
+			connections := func() int {
+				return len(e.srv.Vault.ListConnections(mcpproxy.ScopedEndUser(defaultTenant, u.AccountID, u.ID)))
+			}
+			before := time.Now().Add(-time.Hour).UTC()
+			d.DoneAt = &before
+			if err := e.srv.sweepUserAt(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range marks {
+				if len(st.find(m)) == 0 {
+					t.Errorf("%q is newer than the deletion and gone", m)
+				}
+			}
+			if connections() != 1 {
+				t.Error("the newer connection is gone")
+			}
+
+			after := time.Now().Add(time.Second).UTC()
+			d.DoneAt, d.Swept = &after, false
+			if err := e.srv.saveUserDeletion(d); err != nil {
+				t.Fatal(err)
+			}
+			// Until it is swept away, a late schedule starts nothing.
+			for _, sc := range e.srv.Scheduler.List(defaultTenant, agent) {
+				if fired := e.srv.Scheduler.Tick(sc.NextRunAt); fired != 0 {
+					t.Errorf("a schedule of %s fired", u.ID)
+				}
+			}
+			if err := e.srv.sweepUser(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range marks {
+				if where := st.find(m); !onlyLedger(where) && !onlyLedgerTables(where) {
+					t.Errorf("%q came in late and is still in %v", m, where)
+				}
+			}
+			if connections() != 0 {
+				t.Error("the late connection stays")
+			}
+			if left := e.srv.Scheduler.List(defaultTenant, agent); len(left) != 0 {
+				t.Errorf("the late schedule stays: %+v", left)
+			}
+		}
+	})
+}
+
+func TestAccountMustMatchTheThread(t *testing.T) {
+	st := fileStorage(t)
+	e := st.env
+	agent := e.newAgent(t, "support")
+	tr, err := e.srv.Store.CreateUserThread(agent, store.EndUser{AccountID: "globex", ID: "ann"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(want int, who map[string]any) {
+		t.Helper()
+		who["threadId"], who["prompt"] = tr.ID, "hi"
+		out := e.want(t, want, "POST", "/v1/agents/"+agent+"/runs", who)
+		if want == 202 {
+			st.turn.nextStart(t)
+			st.turn.finish <- struct{}{}
+			e.waitStatus(out["id"].(string), "completed")
+		}
+	}
+	run(404, map[string]any{"endUserId": "ann"})
+	run(404, map[string]any{"endUserId": "ann", "accountId": "initech"})
+	run(404, map[string]any{"accountId": "initech"})
+	run(202, map[string]any{"endUserId": "ann", "accountId": "globex"})
+	run(202, map[string]any{"accountId": "globex"})
+	run(202, map[string]any{}) // the thread says who it is
+}
+
+// Runs that wait for a turn must not start once the others have spent the account's budget.
+func TestQueuedTurnHonoursAccountBudget(t *testing.T) {
+	e, d := heldEnv(t)
+	openSignup(t, e, enterprise.SSOConfig{})
+	p := e.signIn("a@one.test")
+	one := 1
+	if _, err := e.srv.Governance.SetOrganizationLimits(p.org(), enterprise.OrgLimits{MaxConcurrentTurns: &one}); err != nil {
+		t.Fatal(err)
+	}
+	budget := 5.0
+	if _, err := e.srv.Governance.UpdateAccount(p.home, "globex", nil, &enterprise.AccountLimits{MonthlyBudgetUSD: &budget}); err != nil {
+		t.Fatal(err)
+	}
+	sp := e.tenantAgent("agent_queue", p.home)
+	launch := func() *RunRecord {
+		tr, err := e.srv.Store.CreateUserThread(sp.Metadata.ID, store.EndUser{AccountID: "globex", ID: "ann"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.srv.launchRun(tr.ID, sp, "", "hi", "")
+	}
+	first := launch()
+	d.nextStart(t)
+	queued := launch()
+	d.noStart(t, "one turn at a time")
+	e.srv.Governance.RecordUsage(enterprise.UsageRecord{RunID: "other", TenantID: p.home, AccountID: "globex", EstimatedCostUSD: 6})
+	close(d.finish)
+	e.waitStatus(first.ID, "completed")
+	if rec := e.waitStatus(queued.ID, "failed"); rec.Error != errAccountBudget.Error() {
+		t.Errorf("queued turn: %s", rec.Error)
+	}
 }

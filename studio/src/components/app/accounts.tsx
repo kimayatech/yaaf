@@ -1,11 +1,9 @@
 import React from "react";
 import { Link } from "@tanstack/react-router";
 import type { AccountLimits } from "@yaaf-ai/react";
-import { useAccounts } from "../../api/hooks";
+import { useAccountChoices } from "../../api/hooks";
 import { parseLimit } from "../../lib/limits";
 import { Field, Input, Select } from "../../ui";
-
-const ALL_ACCOUNTS = { limit: 500 };
 
 /** The end user, with their customer account below if they have one. */
 export const EndUserCell: React.FC<{ endUserId?: string; accountId?: string }> = ({ endUserId, accountId }) => (
@@ -23,7 +21,7 @@ export const AccountLink: React.FC<{ id: string }> = ({ id }) => (
 
 /** Narrows a list to one customer account. Hidden while the workspace has none. */
 export const AccountFilter: React.FC<{ value?: string; onChange: (id: string | undefined) => void }> = ({ value, onChange }) => {
-  const accounts = useAccounts(ALL_ACCOUNTS).data?.items ?? [];
+  const accounts = useAccountChoices().data?.items ?? [];
   if (!accounts.length && !value) return null;
   return (
     <Select aria-label="Customer account" className="w-48" value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)} data-testid="account-filter">

@@ -285,7 +285,7 @@ OTEL_SERVICE_NAME=yaaf-controlplane                           # optional
 
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` overrides the full URL. Only the `http/json` protocol is supported; gRPC and protobuf aren't.
 
-Each trace has an `invoke_agent <agent name>` span with the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` for the thread, `gen_ai.usage.input_tokens` and `output_tokens`), plus `yaaf.run.id`, `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id`, `yaaf.end_user.id` and `yaaf.cost_usd`. It has an `execute_tool <name>` child span per tool call and an `approval <tool>` child span for each wait on a person. Trace ids derive from run ids, so a trace can be found from Studio's run id. Prompts, tool arguments and outputs are never exported; set `YAAF_OTEL_REDACT=1` to also leave out end-user ids and error text.
+Each trace has an `invoke_agent <agent name>` span with the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` for the thread, `gen_ai.usage.input_tokens` and `output_tokens`), plus `yaaf.run.id`, `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id`, `yaaf.end_user.id`, `yaaf.account.id` and `yaaf.cost_usd`. It has an `execute_tool <name>` child span per tool call and an `approval <tool>` child span for each wait on a person. Trace ids derive from run ids, so a trace can be found from Studio's run id. Prompts, tool arguments and outputs are never exported; set `YAAF_OTEL_REDACT=1` to also leave out end-user ids, account ids and error text.
 
 ## Studio analytics
 

@@ -81,7 +81,12 @@ func (p *Postgres) GetState(kind, id string) ([]byte, bool, error) {
 }
 
 func (p *Postgres) ListState(kind string) (map[string][]byte, error) {
-	rows, err := p.DB.Query(`SELECT id, data::text FROM control_plane_state WHERE kind = $1`, kind)
+	return p.ListStatePrefix(kind, "")
+}
+
+// ListStatePrefix lists the entries of a kind whose id starts with prefix.
+func (p *Postgres) ListStatePrefix(kind, prefix string) (map[string][]byte, error) {
+	rows, err := p.DB.Query(`SELECT id, data::text FROM control_plane_state WHERE kind = $1 AND left(id, length($2::text)) = $2::text`, kind, prefix)
 	if err != nil {
 		return nil, err
 	}

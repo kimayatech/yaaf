@@ -77,12 +77,7 @@ func DeleteStateMatching(p Persistence, kind string, want map[string]string) err
 	}
 	for id, raw := range all {
 		var fields map[string]any
-		match := json.Unmarshal(raw, &fields) == nil
-		for f, v := range want {
-			got, _ := fields[f].(string)
-			match = match && got == v
-		}
-		if !match {
+		if json.Unmarshal(raw, &fields) != nil || !hasFields(fields, want) {
 			continue
 		}
 		if err := p.DeleteState(kind, id); err != nil {
@@ -90,6 +85,43 @@ func DeleteStateMatching(p Persistence, kind string, want map[string]string) err
 		}
 	}
 	return nil
+}
+
+// DeleteStateCreatedUntil is DeleteStateMatching that keeps the entries whose "createdAt"
+// is after until, if that is set.
+func DeleteStateCreatedUntil(p Persistence, kind string, want map[string]string, until time.Time) error {
+	if until.IsZero() {
+		return DeleteStateMatching(p, kind, want)
+	}
+	if len(want) == 0 {
+		return errors.New("name the fields to match")
+	}
+	all, err := p.ListState(kind)
+	if err != nil {
+		return err
+	}
+	for id, raw := range all {
+		var fields map[string]any
+		var made struct {
+			CreatedAt time.Time `json:"createdAt"`
+		}
+		if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &made) != nil || made.CreatedAt.After(until) || !hasFields(fields, want) {
+			continue
+		}
+		if err := p.DeleteState(kind, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hasFields(fields map[string]any, want map[string]string) bool {
+	for f, v := range want {
+		if got, _ := fields[f].(string); got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // BelongsTo reports whether an entry was recorded in one of tenants or is about one of

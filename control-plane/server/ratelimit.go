@@ -41,14 +41,24 @@ func newEndUserLimiter() *endUserLimiter {
 // allow records a run for key if it fits both limits. When it doesn't, it
 // returns how long until the caller may retry.
 func (l *endUserLimiter) allow(key string, perMinute, perDay int) (bool, time.Duration) {
+	ok, wait, _ := l.take(key, perMinute, perDay)
+	return ok, wait
+}
+
+// take is allow with a way to take the run back, for one that another limit then refuses.
+func (l *endUserLimiter) take(key string, perMinute, perDay int) (ok bool, wait time.Duration, giveBack func()) {
+	giveBack = func() {}
 	if perMinute <= 0 && perDay <= 0 {
-		return true, 0
+		return true, 0, giveBack
 	}
 	now := l.now().UTC()
 	if l.counter != nil {
 		if rc := l.counter(); rc != nil {
 			if ok, wait, handled := l.allowDistributed(rc, key, now, perMinute, perDay); handled {
-				return ok, wait
+				if ok {
+					giveBack = func() { giveBackDistributed(rc, key, now, perMinute, perDay) }
+				}
+				return ok, wait, giveBack
 			}
 		}
 	}
@@ -69,17 +79,17 @@ func (l *endUserLimiter) allow(key string, perMinute, perDay int) (bool, time.Du
 	if perDay > 0 && dc.count >= perDay {
 		l.minute[key] = recent
 		midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
-		return false, midnight.Sub(now)
+		return false, midnight.Sub(now), giveBack
 	}
 	if perMinute > 0 && len(recent) >= perMinute {
 		l.minute[key] = recent
-		return false, time.Minute - now.Sub(recent[0])
+		return false, time.Minute - now.Sub(recent[0]), giveBack
 	}
 	l.minute[key] = append(recent, now)
 	dc.count++
 	l.day[key] = dc
 	l.gcLocked(now, today)
-	return true, 0
+	return true, 0, func() { l.giveBack(key) }
 }
 
 // counterKeys are the shared counters of a key's day and minute.
@@ -149,31 +159,20 @@ func (l *endUserLimiter) gcLocked(now time.Time, today string) {
 	}
 }
 
-// take is allow with a way to take the run back, for one that another limit then refuses.
-func (l *endUserLimiter) take(key string, perMinute, perDay int) (ok bool, wait time.Duration, giveBack func()) {
-	at := l.now()
-	ok, wait = l.allow(key, perMinute, perDay)
-	if !ok || (perMinute <= 0 && perDay <= 0) {
-		return ok, wait, func() {}
+func giveBackDistributed(rc distributedCounter, key string, at time.Time, perMinute, perDay int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	day, minute := counterKeys(key, at)
+	if perDay > 0 {
+		_ = rc.Decr(ctx, day)
 	}
-	return true, 0, func() { l.giveBack(key, at.UTC(), perMinute, perDay) }
+	if perMinute > 0 {
+		_ = rc.Decr(ctx, minute)
+	}
 }
 
-func (l *endUserLimiter) giveBack(key string, at time.Time, perMinute, perDay int) {
-	if l.counter != nil {
-		if rc := l.counter(); rc != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			day, minute := counterKeys(key, at)
-			if perDay > 0 {
-				_ = rc.Decr(ctx, day)
-			}
-			if perMinute > 0 {
-				_ = rc.Decr(ctx, minute)
-			}
-			return
-		}
-	}
+// giveBack takes back a run that was counted in memory.
+func (l *endUserLimiter) giveBack(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if n := len(l.minute[key]); n > 0 {

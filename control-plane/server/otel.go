@@ -291,7 +291,7 @@ func otelID(n int, parts ...string) string {
 	return hex.EncodeToString(sum[:n])
 }
 
-// otelRedact reports whether YAAF_OTEL_REDACT asks to leave end-user ids and
+// otelRedact reports whether YAAF_OTEL_REDACT asks to leave end-user ids, account ids and
 // error text out of exported spans.
 func otelRedact() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("YAAF_OTEL_REDACT")))
@@ -349,7 +349,7 @@ func runSpans(rec RunRecord, agentName string, events []protocol.CanonicalEvent)
 	if rec.EndUserID != "" && !otelRedact() {
 		attrs = append(attrs, strAttr("yaaf.end_user.id", rec.EndUserID))
 	}
-	if rec.AccountID != "" {
+	if rec.AccountID != "" && !otelRedact() {
 		attrs = append(attrs, strAttr("yaaf.account.id", rec.AccountID))
 	}
 	if status.Code == 2 {

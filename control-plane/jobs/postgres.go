@@ -172,7 +172,8 @@ func (p *PostgresJobStore) DeleteJobs(tenantID, agentID string) error {
 	return err
 }
 
-func (p *PostgresJobStore) DeleteUserJobs(u User) error {
-	_, err := p.db.Exec(`DELETE FROM background_jobs WHERE tenant_id = $1 AND account_id = $2 AND ($3 = '' OR end_user_id = $3)`, u.TenantID, u.AccountID, u.ID)
+func (p *PostgresJobStore) DeleteUserJobs(u User, until time.Time) error {
+	_, err := p.db.Exec(`DELETE FROM background_jobs WHERE tenant_id = $1 AND account_id = $2 AND ($3 = '' OR end_user_id = $3)
+		AND ($4::timestamptz IS NULL OR created_at <= $4)`, u.TenantID, u.AccountID, u.ID, sql.NullTime{Time: until, Valid: !until.IsZero()})
 	return err
 }

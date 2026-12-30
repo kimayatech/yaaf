@@ -212,6 +212,11 @@ export const useSSOConfig = () => useQuery({ queryKey: qk.sso, queryFn: () => cl
 
 export const useAccounts = (f: { q?: string; limit?: number; offset?: number } = {}) =>
   useQuery({ queryKey: qk.accounts(f), queryFn: () => client.listAccounts(f), refetchInterval: 30_000, placeholderData: keepPreviousData });
+/** Every account, to choose one from. It changes rarely, so it is read rarely. */
+export const useAccountChoices = () => {
+  const f = { limit: 500 };
+  return useQuery({ queryKey: qk.accounts(f), queryFn: () => client.listAccounts(f), staleTime: 5 * 60_000 });
+};
 export const useAccount = (id: string) => useQuery({ queryKey: qk.account(id), queryFn: () => client.getAccount(id), refetchInterval: 30_000 });
 
 // ------------------------------------------------------------------ writes

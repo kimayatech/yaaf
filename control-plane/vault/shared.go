@@ -103,12 +103,12 @@ func (v *Vault) takeState(ctx context.Context, state string) (pendingOAuthState,
 }
 
 // purgeStates ends the pending sign-ins of the end users whose scoped id matches.
-func (v *Vault) purgeStates(match func(scopedUser string) bool) error {
+func (v *Vault) purgeStates(match func(scopedUser string, startedAt time.Time) bool) error {
 	if v.database() == nil {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		for state, st := range v.pendingStates {
-			if match(st.EndUserID) {
+			if match(st.EndUserID, st.CreatedAt) {
 				delete(v.pendingStates, state)
 			}
 		}
@@ -123,7 +123,7 @@ func (v *Vault) purgeStates(match func(scopedUser string) bool) error {
 		if err != nil && !errors.Is(err, errUnknownState) {
 			return err
 		}
-		if err == nil && !match(st.EndUserID) {
+		if err == nil && !match(st.EndUserID, st.CreatedAt) {
 			continue
 		}
 		// Expired ones go too, whoever they were for.

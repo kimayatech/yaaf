@@ -63,10 +63,11 @@ func AutoMigrate(db *sql.DB) error {
 // file-backed Store (zero-dep dev/CI) and PostgresStore (production).
 type Repository interface {
 	mcpproxy.MemoryStore
-	// DeleteMemories deletes every memory whose scope starts with scopePrefix.
-	DeleteMemories(scopePrefix string) error
-	// DeleteMemoryScope deletes the memories of exactly this scope.
-	DeleteMemoryScope(scope string) error
+	// DeleteMemories deletes every memory whose scope starts with scopePrefix, those last
+	// written up to until if it is set.
+	DeleteMemories(scopePrefix string, until time.Time) error
+	// DeleteMemoryScope is DeleteMemories for exactly this scope.
+	DeleteMemoryScope(scope string, until time.Time) error
 	CreateAgent(a spec.AgentSpec) (AgentRecord, error)
 	// UpdateAgent saves a as the next version and moves dev to it. With basedOn, it fails
 	// with ErrVersionConflict unless that is still the latest version.
@@ -735,17 +736,18 @@ func (p *PostgresStore) PutMemory(entry mcpproxy.MemoryEntry) error {
 	return err
 }
 
-// DeleteMemories deletes every memory whose scope starts with scopePrefix.
-func (p *PostgresStore) DeleteMemories(scopePrefix string) error {
+func (p *PostgresStore) DeleteMemories(scopePrefix string, until time.Time) error {
 	if scopePrefix == "" {
 		return errors.New("a memory scope prefix is required")
 	}
-	_, err := p.db.Exec(`DELETE FROM memory_entries WHERE left(scope, length($1::text)) = $1::text`, scopePrefix)
+	_, err := p.db.Exec(`DELETE FROM memory_entries WHERE left(scope, length($1::text)) = $1::text
+		AND ($2::timestamptz IS NULL OR updated_at <= $2)`, scopePrefix, sql.NullTime{Time: until, Valid: !until.IsZero()})
 	return err
 }
 
-func (p *PostgresStore) DeleteMemoryScope(scope string) error {
-	_, err := p.db.Exec(`DELETE FROM memory_entries WHERE scope = $1`, scope)
+func (p *PostgresStore) DeleteMemoryScope(scope string, until time.Time) error {
+	_, err := p.db.Exec(`DELETE FROM memory_entries WHERE scope = $1 AND ($2::timestamptz IS NULL OR updated_at <= $2)`,
+		scope, sql.NullTime{Time: until, Valid: !until.IsZero()})
 	return err
 }
 
