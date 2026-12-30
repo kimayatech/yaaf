@@ -547,18 +547,24 @@ func (s *Server) handleSecretByName(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "name": name})
 }
 
-// handleOAuthProviderByName serves DELETE /v1/oauth/providers/{name}.
+// handleOAuthProviderByName serves DELETE /v1/oauth/providers/{name}, for the selected
+// workspace's own OAuth apps.
 func (s *Server) handleOAuthProviderByName(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
+	p, ok := s.authorize(w, r, enterprise.RoleAdmin)
 	if !ok {
 		return
 	}
 	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/oauth/providers/"), "/")
-	if name == "" || !s.Vault.DeleteProvider(name) {
+	deleted, err := s.Vault.DeleteProviderFor(s.ownTenant(p), name)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if name == "" || !deleted {
 		writeErr(w, http.StatusNotFound, "oauth provider not found")
 		return
 	}
