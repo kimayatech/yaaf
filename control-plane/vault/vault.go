@@ -642,7 +642,9 @@ func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec 
 		return v.DeletedSince(endUserID, since)
 	}
 	if gone, err := deleted(); err != nil {
-		return err
+		// Go on: the provider may take the old refresh token only once, so without the new
+		// one the connection would be lost. It is asked again below.
+		log.Printf("vault: was the user of a new token deleted: %v", err)
 	} else if gone {
 		return errUserDeleted
 	}
@@ -652,7 +654,7 @@ func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec 
 	// A deletion that began after the first look may have been past the connections already.
 	gone, err := deleted()
 	if err != nil {
-		log.Printf("vault: was the user of a new connection deleted: %v", err) // hardly
+		log.Printf("vault: was the user of a new connection deleted: %v", err)
 	}
 	if !gone {
 		return nil

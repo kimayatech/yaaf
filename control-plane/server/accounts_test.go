@@ -824,3 +824,64 @@ func TestMessageToADeletedThreadIsNotKept(t *testing.T) {
 		}
 	})
 }
+
+func TestUploadToADeletedThreadIsNotStored(t *testing.T) {
+	onBothStores(t, func(t *testing.T, st storage) {
+		e := st.env
+		agent := e.newAgent(t, "support")
+		u := store.EndUser{AccountID: "globex", ID: "ann"}
+		thread := e.newThread(t, agent, e.accountToken(t, "globex", "ann", agent))
+		write := func() int {
+			return e.srv.threadFiles(t.Context(), fileRequest{ThreadID: thread, Op: "write", Name: "n.txt", Data: []byte("a late secret")}).Status
+		}
+		// While the deletion is under way, and when it is done.
+		if err := e.srv.saveUserDeletion(userDeletion{TenantID: defaultTenant, AccountID: u.AccountID, UserID: u.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if got := write(); got != 404 {
+			t.Errorf("during the deletion: %d", got)
+		}
+		e.want(t, 200, "DELETE", "/v1/users/ann?accountId=globex", nil)
+		if got := write(); got != 404 {
+			t.Errorf("after the deletion: %d", got)
+		}
+		if where := st.find("a late secret"); len(where) > 0 {
+			t.Errorf("kept in %v", where)
+		}
+	})
+}
+
+// One conversation that can't be deleted yet doesn't hold up the others.
+func TestUserDeletionGetsAsFarAsItCan(t *testing.T) {
+	defer func(d time.Duration) { threadFilesWait = d }(threadFilesWait)
+	threadFilesWait = 50 * time.Millisecond
+	onBothStores(t, func(t *testing.T, st storage) {
+		e := st.env
+		agent := e.newAgent(t, "support")
+		u := store.EndUser{AccountID: "globex", ID: "ann"}
+		var busy string
+		for i := range userThreadBatch + 20 {
+			tr, err := e.srv.Store.CreateUserThread(agent, u, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 60 {
+				busy = tr.ID
+			}
+		}
+		unlock, err := e.srv.Broker.LockThread(t.Context(), busy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.want(t, 503, "DELETE", "/v1/accounts/globex", nil)
+		left, err := e.srv.Store.UserThreads(u)
+		if err != nil || len(left) != 1 || left[0].ID != busy {
+			t.Errorf("%d conversations are left, %v", len(left), err)
+		}
+		unlock()
+		e.want(t, 200, "DELETE", "/v1/accounts/globex", nil)
+		if left, _ := e.srv.Store.UserThreads(u); len(left) != 0 {
+			t.Errorf("%d conversations are left at the end", len(left))
+		}
+	})
+}

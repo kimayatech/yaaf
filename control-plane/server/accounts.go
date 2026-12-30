@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -540,27 +541,64 @@ func (s *Server) deleteUserThreads(ctx context.Context, d userDeletion, until ti
 	if err != nil {
 		return 0, fmt.Errorf("conversations: %w", err)
 	}
-	var ids []string
-	for _, t := range all {
-		tenant, exists := tenants[t.AgentID]
-		if !exists || !d.covers(tenant, t.User()) || (!until.IsZero() && t.CreatedAt.After(until)) {
+	n := 0
+	var failed error // the first one; the rest is deleted all the same
+	fail := func(err error) {
+		if failed == nil {
+			failed = err
+		}
+	}
+	// In batches, so that an attempt that runs out of time leaves less for the next one.
+	for batch := range slices.Chunk(all, userThreadBatch) {
+		var ids []string
+		for _, t := range batch {
+			tenant, exists := tenants[t.AgentID]
+			if !exists || !d.covers(tenant, t.User()) || (!until.IsZero() && t.CreatedAt.After(until)) {
+				continue
+			}
+			// This also waits for the end of a turn that is still storing its outcome.
+			tctx, cancel := context.WithTimeout(ctx, threadFilesWait)
+			err := s.deleteThreadFiles(tctx, t.ID)
+			cancel()
+			if err != nil {
+				fail(fmt.Errorf("files of thread %s: %w", t.ID, err))
+				continue
+			}
+			ids = append(ids, t.ID)
+		}
+		if s.Channels != nil {
+			if err := s.Channels.ForgetThreads(ids); err != nil {
+				fail(fmt.Errorf("channel conversations: %w", err))
+				continue
+			}
+		}
+		if err := s.Store.DeleteThreads(ids); err != nil {
+			fail(fmt.Errorf("conversations: %w", err))
 			continue
 		}
-		// This also waits for the end of a turn that is still storing its outcome.
-		if err := s.deleteThreadFiles(ctx, t.ID); err != nil {
-			return 0, fmt.Errorf("files of thread %s: %w", t.ID, err)
-		}
-		ids = append(ids, t.ID)
+		n += len(ids)
 	}
-	if s.Channels != nil {
-		if err := s.Channels.ForgetThreads(ids); err != nil {
-			return 0, fmt.Errorf("channel conversations: %w", err)
-		}
+	return n, failed
+}
+
+// userThreadBatch is how many of a user's conversations are deleted together.
+const userThreadBatch = 100
+
+// threadFilesWait is how long the deletion of a user waits for one conversation before it
+// goes on with the others. It is a variable for tests.
+var threadFilesWait = 30 * time.Second
+
+// threadGone reports whether a conversation was deleted or is being deleted with its user.
+func (s *Server) threadGone(id string) (bool, error) {
+	tr, ok := s.Store.GetThread(id)
+	if !ok {
+		return true, nil
 	}
-	if err := s.Store.DeleteThreads(ids); err != nil {
-		return 0, fmt.Errorf("conversations: %w", err)
+	rec, ok := s.Store.GetAgent(tr.AgentID)
+	if !ok {
+		return true, nil
 	}
-	return len(ids), nil
+	return s.userGone(agentTenant(rec), tr.User(), time.Now())
 }
 
 // sweepAfter is how long after a deletion requests that were past their checks may still

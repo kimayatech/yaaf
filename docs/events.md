@@ -81,7 +81,7 @@ without holding a stream open. Subscribe with `POST /v1/webhooks` (see
 
 | Webhook event | Fired when | `data` |
 | --- | --- | --- |
-| `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
+| `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `accountId` (empty without a [customer account](../docs-site/guides/customer-accounts.md)), `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
 | `run.failed` | A run failed | as above, with `error` |
 | `approval.required` | A tool call waits for approval | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `args` |
 | `approval.resolved` | An approval was answered (API, Studio, Slack or Teams) or timed out | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `approved`, `reason` |
