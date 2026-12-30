@@ -43,6 +43,7 @@ export interface AgentSpec {
     harness: "claude-agent-sdk" | "openai-agents-sdk" | "pi";
     model: string;
     providerBaseUrl?: string;
+    longRunning?: boolean;
     harnessOverrides?: Record<string, Record<string, unknown>>;
   };
   tools: {
@@ -100,6 +101,8 @@ export interface StartRunCommand {
   sessionToken: string;
   requiredApprovals?: string[];
   providerEnv?: Record<string, string>;
+  /** Where a long-running run gets the messages its user sends meanwhile. */
+  messagesUrl?: string;
 }
 
 export interface WorkerCommand {
@@ -343,5 +346,8 @@ export function loadNativeState<T>(nativeStatePath?: string): T | null {
 export function saveNativeState(nativeStatePath: string | undefined, state: unknown): void {
   if (!nativeStatePath) return;
   fs.mkdirSync(path.dirname(nativeStatePath), { recursive: true });
-  fs.writeFileSync(nativeStatePath, JSON.stringify(state, null, 2), "utf8");
+  // Never half written: the sandbox can be lost, or its files copied, at any moment.
+  const tmp = `${nativeStatePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+  fs.renameSync(tmp, nativeStatePath);
 }

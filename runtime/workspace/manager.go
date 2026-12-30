@@ -85,6 +85,12 @@ func (m *Manager) HarnessHomeDir(threadID, harness string) (string, error) {
 	return abs, nil
 }
 
+// RunStatePath is where the agent plane keeps what it knows of the thread's long-running
+// run. It is outside of what a sandbox can change, and in the thread's snapshots.
+func (m *Manager) RunStatePath(threadID string) string {
+	return filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID), "run.json")
+}
+
 // SyncTree is what a sandbox with a disk of its own gets of a thread and sends back: the
 // workspace files, and the harness's session state and HOME.
 func (m *Manager) SyncTree(threadID, harness string) (tree filesync.Tree, scratch string) {
@@ -156,6 +162,9 @@ func (m *Manager) Snapshot(threadID string) (string, error) {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if errors.Is(walkErr, os.ErrNotExist) && path != threadRoot {
+			return nil // a long-running agent works meanwhile, and removed it
 		}
 		if walkErr != nil {
 			return walkErr

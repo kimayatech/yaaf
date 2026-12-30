@@ -208,11 +208,13 @@ func (d *GKEgVisorDriver) BuildSandboxPodSpec(cmd protocol.StartRunCommand) (map
 		},
 		"containers": []map[string]any{container},
 		"volumes": []map[string]any{
-			{"name": "workspace", "emptyDir": map[string]any{"sizeLimit": "2Gi"}},
+			{"name": "workspace", "emptyDir": map[string]any{"sizeLimit": "3Gi"}},
 			{"name": "tmp", "emptyDir": map[string]any{"sizeLimit": "512Mi"}},
 		},
 	}
-	if limit := cmd.Agent.Policies.Budgets.SandboxTimeoutSec; limit > 0 {
+	if cmd.Agent.Runtime.LongRunning {
+		podSpecObj["activeDeadlineSeconds"] = int64(MaxRunTime/time.Second) + 900
+	} else if limit := cmd.Agent.Policies.Budgets.SandboxTimeoutSec; limit > 0 {
 		// In case the agent plane is gone, or can't reach the cluster, when the turn ends.
 		podSpecObj["activeDeadlineSeconds"] = int64(limit) + 900
 	}
@@ -350,6 +352,9 @@ func (d *GKEgVisorDriver) sandboxCommand(cmd protocol.StartRunCommand) protocol.
 	}
 	if cmd.FilesURL != "" {
 		cmd.FilesURL = strings.TrimSuffix(cmd.MCPProxyURL, "/mcp") + cmd.FilesURL[strings.LastIndex(cmd.FilesURL, "/"):]
+	}
+	if cmd.MessagesURL != "" {
+		cmd.MessagesURL = strings.TrimSuffix(cmd.MCPProxyURL, "/mcp") + cmd.MessagesURL[strings.LastIndex(cmd.MessagesURL, "/"):]
 	}
 	env := make(map[string]string, len(cmd.ProviderEnv)+1)
 	for k, v := range cmd.ProviderEnv {
@@ -491,7 +496,8 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 	// receives the addresses the sandbox can actually reach.
 	cmd = d.sandboxCommand(cmd)
 
-	if d.WarmPool != nil {
+	// A warm pod lives for an hour at most.
+	if d.WarmPool != nil && !cmd.Agent.Runtime.LongRunning {
 		if ep := d.Cfg.HarnessEntrypoints[cmd.Agent.Runtime.Harness]; len(ep) > 0 {
 			if pod, _, err := d.WarmPool.Claim(ctx, cmd.Agent.Runtime.Harness); err == nil {
 				emitted := false
@@ -534,12 +540,19 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 	deletePod := func(args ...string) error {
 		return d.kubectl(append([]string{"delete", "pod", podName, "-n", d.Cfg.Namespace, "--wait=false"}, args...)...)
 	}
+	if cmd.Agent.Runtime.LongRunning {
+		// The run's last pod may still be there, and has the same name.
+		if err := d.kubectl("delete", "pod", podName, "-n", d.Cfg.Namespace, "--ignore-not-found=true", "--grace-period=0", "--force", "--timeout=25s"); err != nil {
+			return fmt.Errorf("remove the run's last pod: %w", err)
+		}
+	}
 	// The pod's yaaf-sandbox gets SIGTERM, ends the worker and saves the files. The pod may
 	// not exist yet: kubectl run would still create it then, and the turn would go on.
 	stop := func(ended <-chan struct{}) error {
-		for tries := 0; ; tries++ {
-			err := deletePod()
-			if err == nil || tries == 20 {
+		giveUp := time.Now().Add(10 * time.Second)
+		for {
+			err := deletePod("--request-timeout=5s")
+			if err == nil || time.Now().After(giveUp) {
 				return err
 			}
 			select {

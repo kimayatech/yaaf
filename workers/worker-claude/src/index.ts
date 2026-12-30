@@ -13,6 +13,7 @@ import {
   type StartRunCommand,
 } from "@yaaf-ai/worker-sdk";
 import { decideToolUse, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink } from "./confine.js";
+import { LongRun } from "./longrun.js";
 import { planSession, type ClaudeNativeState } from "./session.js";
 
 /** Built-in Claude Code tools this agent may use, from its spec. */
@@ -31,13 +32,29 @@ function claudeBuiltInTools(cmd: StartRunCommand): string[] {
  * of failing the run.
  */
 function sessionTranscriptExists(sessionId: string): boolean {
-  if (!/^[A-Za-z0-9-]+$/.test(sessionId)) return false;
+  return transcripts(sessionId).length > 0;
+}
+
+function transcripts(sessionId: string): string[] {
+  if (!/^[A-Za-z0-9-]+$/.test(sessionId)) return [];
   const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || os.homedir(), ".claude");
   const projects = path.join(configDir, "projects");
   try {
-    return fs.readdirSync(projects).some((d) => fs.existsSync(path.join(projects, d, `${sessionId}.jsonl`)));
+    return fs
+      .readdirSync(projects)
+      .map((d) => path.join(projects, d, `${sessionId}.jsonl`))
+      .filter((f) => fs.existsSync(f));
   } catch {
-    return false;
+    return [];
+  }
+}
+
+/** Drops a last line that was cut off when the session's sandbox was lost. */
+function mendTranscript(sessionId: string): void {
+  for (const file of transcripts(sessionId)) {
+    const data = fs.readFileSync(file);
+    const end = data.lastIndexOf(10) + 1;
+    if (end > 0 && end < data.length) fs.truncateSync(file, end);
   }
 }
 
@@ -81,9 +98,28 @@ function reportToolBlocks(m: Record<string, unknown>, toolNames: Map<string, str
   }
 }
 
+function withoutNulls(usage: unknown): Record<string, number> {
+  return Object.fromEntries(Object.entries((usage as Record<string, unknown>) ?? {}).filter(([, v]) => typeof v === "number")) as Record<string, number>;
+}
+
+/** Input, output, and how much of the input the prompt cache served and stored. */
+function tokenCounts(usage: Record<string, number>): [number, number, number, number] {
+  // Anthropic's input_tokens leaves out what the prompt cache served or stored.
+  const read = usage.cache_read_input_tokens ?? 0;
+  const written = usage.cache_creation_input_tokens ?? 0;
+  return [(usage.input_tokens ?? 0) + read + written, usage.output_tokens ?? 0, read, written];
+}
+
 async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitter): Promise<void> {
   const nativeState = loadNativeState<ClaudeNativeState>(cmd.nativeStatePath);
-  const session = planSession(nativeState, cmd.handoff, sessionTranscriptExists(nativeState?.sessionId ?? ""), cmd.workspaceDir);
+  const session = planSession(nativeState, cmd.handoff, sessionTranscriptExists(nativeState?.sessionId ?? ""), cmd.workspaceDir, cmd.agent.runtime.longRunning ? cmd.runId : undefined);
+  const long = cmd.agent.runtime.longRunning ? await LongRun.start(cmd, session.interrupted, nativeState?.done) : undefined;
+  if (cmd.agent.runtime.longRunning && !long) {
+    // The last sandbox was lost between saving the answer and sending it.
+    emitter.completed(nativeState?.done?.finalText ?? "");
+    return;
+  }
+  if (long && session.resume) mendTranscript(session.resume);
 
   const yaafMcp: McpHttpServerConfig = {
     type: "http",
@@ -93,7 +129,8 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     },
     // A call can wait for a person's approval or for the app. The SDK gives up after 60
     // seconds by default; the run's own time limit must end the wait instead.
-    timeout: ((cmd.agent.policies?.budgets?.sandboxTimeoutSec || 3600) + 60) * 1000,
+    // A long-running run's limit doesn't count the wait, so a week is the longest there.
+    timeout: long ? 7 * 24 * 3600 * 1000 : ((cmd.agent.policies?.budgets?.sandboxTimeoutSec || 3600) + 60) * 1000,
   };
 
   const systemPrompt = buildSystemPrompt({ ...cmd, handoff: session.handoff });
@@ -120,7 +157,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     emit: emitOnce(id),
   });
   const stream = query({
-    prompt: cmd.prompt,
+    prompt: long ? long.input() : cmd.prompt,
     options: {
       model: cmd.agent.runtime.model,
       cwd: cmd.workspaceDir,
@@ -166,6 +203,8 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
             ],
           },
         ],
+        // Messages that the user sent meanwhile reach the agent after its tool calls.
+        ...(long ? { PostToolUse: [{ hooks: [long.afterTool] }], PostToolUseFailure: [{ hooks: [long.afterTool] }] } : {}),
       },
       // The agent's tool policies apply to built-in tools too, and file
       // paths are rewritten to their canonical in-workspace form.
@@ -180,6 +219,12 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
 
   let finalText = "";
   let capturedSessionId = session.resume;
+  let savedMessages = -1;
+  // A long-running run counts from the stream: it has several results, or none if its
+  // sandbox is lost.
+  let call: Record<string, number> = {};
+  const spent: [number, number, number, number] = [0, 0, 0, 0];
+  const answers: string[] = [];
   // Tool names by tool_use id, so results can be reported under the same name.
   const toolNames = new Map<string, string>();
   // Tokens of the model calls finished so far, by message id: one message can arrive in
@@ -209,15 +254,21 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
 
   for await (const msg of stream) {
     const m = msg as Record<string, unknown>;
-    if (typeof m.session_id === "string") {
+    if (typeof m.session_id === "string" && m.session_id !== capturedSessionId) {
       capturedSessionId = m.session_id;
+      savedMessages = -1;
     }
-    if (m.type === "assistant") {
+    if (long && capturedSessionId && savedMessages !== long.received) {
+      // From here on another sandbox can go on with the session.
+      savedMessages = long.received;
+      saveNativeState(cmd.nativeStatePath, { ...session.next(capturedSessionId, cmd.agent.runtime.model, false, savedMessages), runId: cmd.runId });
+    }
+    if (m.type === "assistant" && !long) {
       // Reported as the run goes, so a run that is stopped still has its tokens counted.
       // The result message's totals at the end add whatever this missed.
       const message = m.message as { id?: string; usage?: Record<string, number> } | undefined;
       noteCall(message?.id, message?.usage);
-    } else if (m.type === "stream_event") {
+    } else if (m.type === "stream_event" && !long) {
       // The assistant message arrives before its model call ends, with the output count
       // the call started at. message_delta carries the count the call ended with.
       const ev = m.event as { type?: string; message?: { id?: string; usage?: Record<string, number> }; usage?: Record<string, number> } | undefined;
@@ -243,13 +294,18 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
         } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string") {
           emitter.reasoning(delta.thinking);
         }
+      } else if (long && ev?.type === "message_start") {
+        call = ((ev.message as Record<string, unknown> | undefined)?.usage as Record<string, number>) ?? {};
+      } else if (long && ev?.type === "message_delta") {
+        tokenCounts({ ...call, ...withoutNulls(ev.usage) }).forEach((n, i) => (spent[i] += n));
+        emitter.usageSoFar(...spent);
       }
     } else if (m.type === "result") {
       // An error result (bad key, quota, max turns) fails the run instead of
       // standing in as the answer.
       if (m.is_error === true) {
         // A run that fails here (out of turns, say) still used these tokens.
-        reportResultUsage(m.usage as Record<string, number> | undefined);
+        if (!long) reportResultUsage(m.usage as Record<string, number> | undefined);
         const errs = Array.isArray(m.errors) ? (m.errors as unknown[]).map(String).join("; ") : "";
         if (m.subtype === "error_max_turns") {
           const limit = cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 15;
@@ -263,11 +319,20 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
         finalText = m.result;
         emitter.delta(finalText);
       }
-      reportResultUsage(m.usage as Record<string, number> | undefined);
+      if (!long) reportResultUsage(m.usage as Record<string, number> | undefined);
+      if (long) {
+        if (typeof m.result === "string" && m.result) answers.push(m.result);
+        await long.answered();
+      }
     }
   }
 
-  saveNativeState(cmd.nativeStatePath, session.next(capturedSessionId, cmd.agent.runtime.model, finalText !== ""));
+  // What the agent said on the way was sent already. Its answer is what it ended with.
+  if (long && answers.length > 0) finalText = answers.join("\n\n");
+  saveNativeState(cmd.nativeStatePath, {
+    ...session.next(capturedSessionId, cmd.agent.runtime.model, finalText !== "", long?.received),
+    ...(long ? { runId: cmd.runId, done: { finalText, received: long.received } } : {}),
+  });
   emitter.completed(finalText);
 }
 
@@ -376,9 +441,16 @@ async function main(): Promise<void> {
       await runWithClaudeAgentSDK(cmd, emitter);
     }
   } catch (err) {
+    if (cmd.agent.runtime.longRunning && /terminated by signal|exited with code 137/.test(String(err))) {
+      // Claude Code was killed, for example because memory ran out. That isn't how the run
+      // ends: it goes on in another sandbox.
+      console.error(err);
+      process.exit(3);
+    }
     emitter.failed(err);
     process.exitCode = 1;
   }
+  if (cmd.agent.runtime.longRunning) process.stdin.destroy(); // see LongRun
 }
 
 void main();

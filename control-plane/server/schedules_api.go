@@ -260,6 +260,12 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	if _, ok := s.Store.GetThread(thrID); !ok {
 		return fmt.Errorf("thread %q not found", thrID)
 	}
+	if agentSpec.Runtime.LongRunning {
+		// It can take many hours: the job is done once the run has started, and doesn't
+		// start it again. The run has a record and a webhook of its own.
+		s.launchRunCtx(context.WithoutCancel(ctx), thrID, agentSpec, job.Prompt, job.WebhookURL, false)
+		return nil
+	}
 	run := s.launchRunCtx(ctx, thrID, agentSpec, job.Prompt, job.WebhookURL, false)
 	return s.waitForRunFinish(ctx, run.ID, backgroundJobRunTimeout)
 }

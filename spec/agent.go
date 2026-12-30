@@ -73,6 +73,7 @@ type RuntimeSpec struct {
 	Model            string                    `json:"model"`
 	ProviderBaseURL  string                    `json:"providerBaseUrl,omitempty"`
 	ClusterID        string                    `json:"clusterId,omitempty"` // optional BYOC Data Plane cluster target
+	LongRunning      bool                      `json:"longRunning,omitempty"`
 	Fallback         *HarnessBinding           `json:"fallback,omitempty"`
 	HarnessOverrides map[string]map[string]any `json:"harnessOverrides,omitempty"`
 }
@@ -241,11 +242,26 @@ func (a *AgentSpec) ApplyDefaults() {
 	if a.Kind == "" {
 		a.Kind = KindAgent
 	}
+	turns, timeout := 15, 120
+	if a.Runtime.LongRunning {
+		turns, timeout = 1000, 8*60*60
+	}
+	// The defaults are saved with an agent, and stay when its setting changes.
+	if b := &a.Policies.Budgets; a.Runtime.LongRunning {
+		if b.MaxTurnsPerRun == 15 {
+			b.MaxTurnsPerRun = 0
+		}
+		if b.SandboxTimeoutSec == 120 {
+			b.SandboxTimeoutSec = 0
+		}
+	} else if b.MaxTurnsPerRun == 1000 && b.SandboxTimeoutSec == 8*60*60 {
+		b.MaxTurnsPerRun, b.SandboxTimeoutSec = 0, 0
+	}
 	if a.Policies.Budgets.MaxTurnsPerRun <= 0 {
-		a.Policies.Budgets.MaxTurnsPerRun = 15
+		a.Policies.Budgets.MaxTurnsPerRun = turns
 	}
 	if a.Policies.Budgets.SandboxTimeoutSec <= 0 {
-		a.Policies.Budgets.SandboxTimeoutSec = 120
+		a.Policies.Budgets.SandboxTimeoutSec = timeout
 	}
 	if a.Tools.BuiltIn.Workspace.Enabled && a.Tools.BuiltIn.Workspace.Persistence == "" {
 		a.Tools.BuiltIn.Workspace.Persistence = "thread"
@@ -271,6 +287,9 @@ func (a *AgentSpec) Validate() error {
 	}
 	if strings.TrimSpace(a.Runtime.Model) == "" {
 		return fmt.Errorf("runtime.model is required")
+	}
+	if a.Runtime.LongRunning && a.Runtime.Harness != HarnessClaudeAgentSDK {
+		return fmt.Errorf("runtime.longRunning needs the %s harness", HarnessClaudeAgentSDK)
 	}
 	if a.Runtime.Fallback != nil {
 		if !SupportedHarnesses[a.Runtime.Fallback.Harness] {

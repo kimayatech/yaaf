@@ -112,6 +112,32 @@ type SessionContext struct {
 	Emit         EventSink
 	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
 	Files http.Handler
+	// Messages, if set, gives a long-running run the messages sent to it meanwhile.
+	Messages Mailbox
+	// Waiting, if set, is called when the run starts to wait for a person or the app, and
+	// what it returns when that is over.
+	Waiting func() (over func())
+
+	ended context.Context // since RegisterSession: done once the session is unregistered
+	end   context.CancelFunc
+	calls sync.WaitGroup // tool calls in progress
+}
+
+// waiting marks a wait for a person or the app. It returns what ends it.
+func (sc *SessionContext) waiting() func() {
+	if sc.Waiting == nil {
+		return func() {}
+	}
+	return sc.Waiting()
+}
+
+// Mailbox holds the messages that a user sent to a run in progress.
+type Mailbox interface {
+	// After returns the messages after the nth.
+	After(n int) []protocol.UserMessage
+	// Finish is After for a run that has nothing left to do: if there are no more
+	// messages, none are accepted from then on.
+	Finish(n int) []protocol.UserMessage
 }
 
 // Proxy is the Zero-Secret Credential & MCP Proxy at the Agent Plane boundary.
@@ -242,6 +268,9 @@ func (p *Proxy) Start(listenAddr string) (string, error) {
 // FilesPath is where a sandbox exchanges the thread's files.
 const FilesPath = "/files"
 
+// MessagesPath is where a long-running run gets its messages.
+const MessagesPath = "/messages"
+
 // Handler serves the proxy's routes. Every request needs the session token of a run in
 // progress.
 func (p *Proxy) Handler() http.Handler {
@@ -258,7 +287,41 @@ func (p *Proxy) Handler() http.Handler {
 			sc.Files.ServeHTTP(w, r)
 		}
 	})
+	mux.HandleFunc(MessagesPath, p.handleMessages)
 	return mux
+}
+
+// handleMessages answers GET ?after=n with the messages after the nth. A POST says that the
+// run would end now.
+func (p *Proxy) handleMessages(w http.ResponseWriter, r *http.Request) {
+	sc, ok := p.getSession(r)
+	n, err := strconv.Atoi(r.URL.Query().Get("after"))
+	switch {
+	case !ok:
+		http.Error(w, "invalid session token", http.StatusUnauthorized)
+		return
+	case sc.Messages == nil:
+		http.NotFound(w, r)
+		return
+	case err != nil || n < 0:
+		http.Error(w, "after must be a number", http.StatusBadRequest)
+		return
+	}
+	var msgs []protocol.UserMessage
+	switch r.Method {
+	case http.MethodGet:
+		msgs = sc.Messages.After(n)
+	case http.MethodPost:
+		msgs = sc.Messages.Finish(n)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if msgs == nil {
+		msgs = []protocol.UserMessage{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"messages": msgs})
 }
 
 func (p *Proxy) URL() string {
@@ -282,16 +345,51 @@ func (p *Proxy) RegisterSession(sc *SessionContext) string {
 	_, _ = rand.Read(b)
 	tok := "yaaf_sess_" + hex.EncodeToString(b)
 	sc.Token = tok
+	sc.ended, sc.end = context.WithCancel(context.Background())
 	p.mu.Lock()
 	p.sessions[tok] = sc
 	p.mu.Unlock()
 	return tok
 }
 
+// UnregisterSession ends a session and what its tool calls wait for. An approval that comes
+// later must not run the call: its worker is gone, and another may have asked again.
 func (p *Proxy) UnregisterSession(token string) {
 	p.mu.Lock()
+	sc := p.sessions[token]
 	delete(p.sessions, token)
 	p.mu.Unlock()
+	if sc == nil {
+		return
+	}
+	sc.end()
+	// Their last events belong to the run, so they should come before its end.
+	idle := make(chan struct{})
+	go func() {
+		sc.calls.Wait()
+		close(idle)
+	}()
+	select {
+	case <-idle:
+	case <-time.After(5 * time.Second):
+	}
+}
+
+// beginCall returns a context for a tool call that ends with its session as well.
+func (p *Proxy) beginCall(ctx context.Context, sc *SessionContext) (_ context.Context, done func(), ok bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.sessions[sc.Token] != sc {
+		return nil, nil, false
+	}
+	sc.calls.Add(1)
+	ctx, cancel := context.WithCancel(ctx)
+	unhook := context.AfterFunc(sc.ended, cancel)
+	return ctx, func() {
+		unhook()
+		cancel()
+		sc.calls.Done()
+	}, true
 }
 
 // HasSession reports whether token belongs to a run on this proxy.
@@ -399,7 +497,14 @@ func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 		// load balancers give up on a silent response long before that.
 		stop := KeepAlive(w)
 		defer stop() // also if the call panics
-		res, err := p.callTool(r.Context(), sc, params.Name, params.Arguments)
+		ctx, done, ok := p.beginCall(r.Context(), sc)
+		if !ok {
+			stop()
+			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: "the run has ended"}})
+			return
+		}
+		defer done()
+		res, err := p.callTool(ctx, sc, params.Name, params.Arguments)
 		stop()
 		if err != nil {
 			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: err.Error()}})
@@ -626,13 +731,18 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 				editedArgs map[string]any
 				err        error
 			)
+			over := sc.waiting()
 			if eb, ok := p.approvalBroker.(EditedApprovalBroker); ok {
 				approved, reason, editedArgs, err = eb.RequestApprovalWithEdits(ctx, sc.RunID, callID, policyName, args)
 			} else {
 				approved, reason, err = p.approvalBroker.RequestApproval(ctx, sc.RunID, callID, policyName, args)
 			}
+			over()
+			if err == nil {
+				err = ctx.Err() // answered just as the worker went away
+			}
 			if err != nil {
-				return nil, err
+				approved, reason, editedArgs = false, "the agent stopped waiting", nil
 			}
 			if approved && editedArgs != nil {
 				args = editedArgs
@@ -657,6 +767,9 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 					Timestamp: time.Now().UTC(),
 					Payload:   resolvedPayload,
 				})
+			}
+			if err != nil {
+				return nil, err
 			}
 			if !approved {
 				return mcpTextResult(fmt.Sprintf("Tool execution rejected by user: %s", reason), true), nil
@@ -890,8 +1003,11 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 					},
 				})
 			}
+			over := sc.waiting()
+			defer over()
 			select {
 			case <-waitCh:
+				over()
 				tok, ok, err = p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider)
 				if err != nil || !ok {
 					return mcpTextResult("OAuth completed but token unavailable", true), nil

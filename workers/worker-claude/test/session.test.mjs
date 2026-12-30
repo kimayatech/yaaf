@@ -106,3 +106,19 @@ test("a session goes on only in the folder it worked in", () => {
   assert.equal(resumed(undefined, "/workspace"), undefined);
   assert.equal(planSession(null, handoff, false, "/workspace").next("s", "m", true).cwd, "/workspace");
 });
+
+test("an interrupted run goes on in its session, and only that run", () => {
+  const handoff = { messages: [{ role: "user", content: "a" }], total: 1 };
+  const state = { ...planSession(null, handoff, false).next("s1", "m", false, 2), runId: "r1" };
+  const same = planSession(state, handoff, true, undefined, "r1");
+  assert.equal(same.interrupted, true);
+  assert.equal(same.resume, "s1");
+  // Its transcript was lost: a new session, which must hear that the run was interrupted.
+  const lost = planSession(state, handoff, false, undefined, "r1");
+  assert.equal(lost.interrupted, true);
+  assert.equal(lost.resume, undefined);
+  // The next run finds the prompt and the two messages, but no answer.
+  const next = planSession(state, { messages: [], total: 4 }, true, undefined, "r2");
+  assert.equal(next.interrupted, false);
+  assert.equal(next.resume, "s1");
+});

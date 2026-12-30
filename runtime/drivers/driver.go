@@ -116,7 +116,9 @@ func (d *ProcessDriver) ExecuteTurn(ctx context.Context, startCmd protocol.Start
 		_ = proc.Process.Kill()
 		return fmt.Errorf("write start_run: %w", err)
 	}
-	_ = stdin.Close()
+	if !startCmd.Agent.Runtime.LongRunning { // see streamWorker
+		_ = stdin.Close()
+	}
 
 	// Stream NDJSON canonical events from worker stdout.
 	scanner := bufio.NewScanner(stdout)
@@ -180,6 +182,9 @@ type DockerDriver struct {
 
 func (d *DockerDriver) Name() string { return "local-docker" }
 
+// MaxRunTime is when a long-running run ends whatever it waits for.
+const MaxRunTime = 7 * 24 * time.Hour
+
 // containerNativeDir is where a container has the harness's session state.
 const containerNativeDir = "/yaaf-native"
 
@@ -233,8 +238,17 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	containerCmd := startCmd
 	containerCmd.WorkspaceDir = "/workspace"
 	containerCmd.MCPProxyURL = strings.Replace(startCmd.MCPProxyURL, "127.0.0.1", "host.docker.internal", 1)
+	containerCmd.MessagesURL = strings.Replace(startCmd.MessagesURL, "127.0.0.1", "host.docker.internal", 1)
 
 	name := "yaaf-turn-" + strings.ToLower(rand.Text())
+	if startCmd.Agent.Runtime.LongRunning {
+		// The same for all of its sandboxes, so that there is one at a time.
+		name = "yaaf-run-" + containerName(startCmd.RunID)
+		rm := exec.CommandContext(ctx, dockerBin, "rm", "-f", name)
+		if out, err := rm.CombinedOutput(); err != nil && !bytes.Contains(out, []byte("No such container")) {
+			return fmt.Errorf("remove the run's last container: %w (%s)", err, bytes.TrimSpace(out))
+		}
+	}
 	args := []string{
 		"run", "--rm", "-i", "--name", name,
 		"--add-host=host.docker.internal:host-gateway",
@@ -294,6 +308,22 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	return nil
 }
 
+// maxSilence is after how long a sandbox that sends nothing counts as lost.
+var maxSilence = 6 * protocol.KeepAlive
+
+// maxStart is how long it may take to send its first line: a cluster may have to add a node
+// and pull the image.
+const maxStart = 15 * time.Minute
+
+func containerName(id string) string {
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return '-'
+	}, id)
+}
+
 // streamWorker runs a command that ends in a worker inside a sandbox, and passes on the
 // worker's events. When ctx ends it calls stop, which asks the sandbox to end, and lets the
 // worker's last events and files come through for up to grace. ended is closed when the
@@ -323,17 +353,36 @@ func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunComm
 	}
 	payload, _ := json.Marshal(protocol.WorkerCommand{Type: protocol.CmdStartRun, StartRun: &cmd})
 	_, _ = stdin.Write(append(payload, '\n'))
-	_ = stdin.Close()
+	// A long-running run's worker stops when its input ends, which it does if this process
+	// is killed: the run then goes on in another sandbox.
+	if !cmd.Agent.Runtime.LongRunning {
+		_ = stdin.Close()
+	}
 
-	completed := false
+	// A node can disappear without closing the connection. The pods of long-running runs are
+	// never silent, once they started.
+	var silent *time.Timer
+	if cmd.Agent.Runtime.LongRunning && cmd.FilesURL != "" {
+		silent = time.AfterFunc(maxStart, func() { _ = proc.Process.Kill() })
+		defer silent.Stop()
+	}
+	completed, last := false, 0
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
-		var ev protocol.CanonicalEvent
-		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) == nil {
-			completed = completed || ev.Type == protocol.EventRunCompleted
-			onEvent(ev)
+		if silent != nil {
+			silent.Reset(maxSilence)
 		}
+		var ev struct {
+			protocol.CanonicalEvent
+			Line int `json:"line"` // from yaaf-sandbox
+		}
+		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) != nil || (ev.Line > 0 && ev.Line <= last) {
+			continue
+		}
+		last = max(last, ev.Line)
+		completed = completed || ev.Type == protocol.EventRunCompleted
+		onEvent(ev.CanonicalEvent)
 	}
 	close(ended)
 	err = proc.Wait()
