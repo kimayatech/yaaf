@@ -11,6 +11,8 @@ import urllib.request
 from typing import Any, Dict, Iterator, List, Optional
 
 
+_RUN_ENDED = ("run.completed", "run.failed", "run.cancelled")
+
 class YaafError(Exception):
     """An error answer from the control plane."""
 
@@ -195,6 +197,15 @@ class YaafClient:
                 raise TimeoutError(f"run {run_id} still running after {timeout}s")
             time.sleep(poll)
 
+    def cancel_run(self, run_id: str) -> Dict[str, Any]:
+        """Stop a run and return it.
+
+        Its status is "cancelled" once it has stopped, and what the agent had written is in
+        ``finalText``. A run that had already finished comes back as it ended. If yaaf is
+        still stopping the run, its status is "running": wait_for_run() waits for the end.
+        """
+        return self.request("POST", f"/v1/runs/{_q(run_id)}/cancel")
+
     def resolve_approval(self, run_id: str, call_id: str, approved: bool, reason: str = "") -> Dict[str, Any]:
         return self.request("POST", f"/v1/runs/{_q(run_id)}/approvals/{_q(call_id)}", {"approved": approved, "reason": reason})
 
@@ -230,7 +241,7 @@ class YaafClient:
     def stream(self, thread_id: str, after_seq: int = 0, until_run: Optional[str] = None) -> Iterator[Dict[str, Any]]:
         """Yield events from the thread's SSE stream.
 
-        With ``until_run``, stops after that run's run.completed or run.failed.
+        With ``until_run``, stops after that run's run.completed, run.failed or run.cancelled.
         """
         url = f"{self.base_url}/v1/threads/{_q(thread_id)}/stream"
         if after_seq:
@@ -276,7 +287,7 @@ class YaafClient:
                 finally:
                     data = []
                 yield ev
-                if until_run and ev.get("runId") == until_run and ev.get("type") in ("run.completed", "run.failed"):
+                if until_run and ev.get("runId") == until_run and ev.get("type") in _RUN_ENDED:
                     return
 
     def chat(self, thread_id: str, content: str) -> str:
@@ -287,7 +298,7 @@ class YaafClient:
         for ev in self.stream(thread_id, after_seq=last, until_run=run_id):
             if ev.get("runId") != run_id:
                 continue
-            if ev.get("type") in ("run.completed", "run.failed"):
+            if ev.get("type") in _RUN_ENDED:
                 break
         # Also covers a stream that closed early: wait for the run itself.
         run = self.wait_for_run(run_id)

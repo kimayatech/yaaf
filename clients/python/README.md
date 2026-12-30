@@ -36,6 +36,13 @@ client.delete_account("globex")  # and everything of its users
 
 See [customer accounts](../../docs-site/guides/customer-accounts.md).
 
+Stop a run:
+
+```python
+run = client.cancel_run(run_id)
+print(run["status"], run.get("finalText"))  # "cancelled", and what the agent had written
+```
+
 Webhooks:
 
 ```python

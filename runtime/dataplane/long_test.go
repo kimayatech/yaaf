@@ -97,6 +97,39 @@ func TestLongRunGivesUpOnlyWithoutProgress(t *testing.T) {
 	}
 }
 
+// An outage of what starts the sandboxes doesn't end a run that worked for hours.
+func TestLongRunWaitsForNewSandboxes(t *testing.T) {
+	progress := func(_ context.Context, _ protocol.StartRunCommand, emit func(string)) error {
+		emit(protocol.EventToolCallResult)
+		return errLost
+	}
+	d := &scriptedDriver{steps: []func(context.Context, protocol.StartRunCommand, func(string)) error{progress, lose, lose, lose, lose, lose, finish}}
+	_, run := longPlane(t, d)
+	if _, err := run(context.Background(), "r1"); err != nil {
+		t.Error(err)
+	}
+	// But not forever.
+	old := maxOutage
+	maxOutage = 20 * time.Millisecond
+	defer func() { maxOutage = old }()
+	d.cmds, d.steps = nil, d.steps[:2]
+	if _, err := run(context.Background(), "r2"); err == nil || !strings.Contains(err.Error(), "couldn't get a new sandbox") {
+		t.Error(err)
+	}
+	// And a sandbox that starts and dies each time is given up at once.
+	d.cmds, d.steps = nil, append(d.steps[:1], func(_ context.Context, _ protocol.StartRunCommand, emit func(string)) error {
+		emit(protocol.EventRunStarted)
+		return errLost
+	})
+	if _, err := run(context.Background(), "r3"); err == nil || len(d.cmds) != 1+maxSandboxLosses-1 {
+		t.Errorf("%v after %d", err, len(d.cmds))
+	}
+	d.cmds, d.steps = nil, d.steps[:1]
+	if _, err := run(context.Background(), "r4"); err == nil || len(d.cmds) != maxSandboxes {
+		t.Errorf("%v after %d", err, len(d.cmds))
+	}
+}
+
 func TestLongRunFailsWhenItsWorkerSaysSo(t *testing.T) {
 	d := &scriptedDriver{steps: []func(context.Context, protocol.StartRunCommand, func(string)) error{
 		func(_ context.Context, _ protocol.StartRunCommand, emit func(string)) error {
@@ -149,13 +182,16 @@ func TestLongRunKeepsItsStateOnDisk(t *testing.T) {
 }
 
 func TestLongRunCountsOnlyWorkingTime(t *testing.T) {
-	t.Setenv("YAAF_MAX_WORKING_TIME", "400ms")
+	t.Setenv("YAAF_MAX_WORKING_TIME", "500ms")
 	var ap *AgentPlane
 	d := &scriptedDriver{}
 	d.steps = []func(context.Context, protocol.StartRunCommand, func(string)) error{
 		func(ctx context.Context, _ protocol.StartRunCommand, emit func(string)) error {
 			l := ap.longRuns["r1"].long
+			busy := l.busy()
 			a, b := l.wait(), l.wait()
+			time.Sleep(100 * time.Millisecond) // a model call meanwhile counts
+			busy()
 			time.Sleep(600 * time.Millisecond)
 			a()
 			a() // ends once
@@ -163,6 +199,9 @@ func TestLongRunCountsOnlyWorkingTime(t *testing.T) {
 			b()
 			if ctx.Err() != nil {
 				t.Error("the time spent waiting counted")
+			}
+			if w := l.worked(); w < 100*time.Millisecond {
+				t.Errorf("worked %s", w)
 			}
 			<-ctx.Done()
 			return ctx.Err()
@@ -172,7 +211,7 @@ func TestLongRunCountsOnlyWorkingTime(t *testing.T) {
 	ap = plane
 	start := time.Now()
 	_, err := run(context.Background(), "r1")
-	if err == nil || !strings.Contains(err.Error(), "time limit") || time.Since(start) < 1200*time.Millisecond {
+	if err == nil || !strings.Contains(err.Error(), "time limit") || time.Since(start) < 1300*time.Millisecond {
 		t.Errorf("%v after %s", err, time.Since(start))
 	}
 }

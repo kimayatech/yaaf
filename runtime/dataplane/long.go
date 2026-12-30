@@ -22,8 +22,16 @@ import (
 var (
 	// maxSandboxLosses is how many sandboxes in a row may stop before the agent got on.
 	maxSandboxLosses = 3
-	// restartWait is how long the run waits before its next sandbox. It doubles each time.
-	restartWait = time.Second
+	// maxOutage is how long a run that got on before keeps trying when no sandbox starts,
+	// for example because Docker or the Kubernetes API is being upgraded.
+	maxOutage = 10 * time.Minute
+	// maxSandboxes is how many a run can have. An agent can do what ends its sandbox again
+	// and again, with some progress in between.
+	maxSandboxes = 50
+	// restartWait is how long the run waits before its next sandbox. It doubles each time,
+	// up to maxRestartWait.
+	restartWait    = time.Second
+	maxRestartWait = 30 * time.Second
 	// stateEvery is how often the time worked is saved.
 	stateEvery = 10 * time.Second
 	// snapshotEvery is how often the thread's files go to a store that others share.
@@ -58,6 +66,7 @@ type longState struct {
 	Started  time.Time              `json:"started"`
 	Sandbox  int                    `json:"sandbox"` // how many it has had
 	WorkedMS int64                  `json:"workedMs"`
+	GotOn    bool                   `json:"gotOn,omitempty"` // the agent made some progress
 	Messages []protocol.UserMessage `json:"messages,omitempty"`
 }
 
@@ -74,7 +83,9 @@ type longRun struct {
 	st       longState
 	since    time.Time // when it last began to work; zero while it doesn't
 	waits    int       // tool calls that wait for a person or the app
+	calls    int       // model calls in progress
 	inside   bool      // a sandbox is running
+	started  bool      // it sent something
 	timer    *time.Timer
 	closed   bool // no more messages
 	progress bool // the agent got on since the last sandbox started
@@ -91,7 +102,7 @@ func (l *longRun) worked() time.Duration {
 
 // adjust starts or stops the clock. The caller holds l.mu.
 func (l *longRun) adjust() {
-	works := l.inside && l.waits == 0
+	works := l.inside && (l.waits == 0 || l.calls > 0)
 	switch {
 	case works && l.since.IsZero():
 		l.since = time.Now()
@@ -108,18 +119,23 @@ func (l *longRun) setInside(v bool) {
 	defer l.mu.Unlock()
 	l.inside = v
 	if v {
-		l.waits, l.progress = 0, false
+		l.waits, l.calls, l.progress, l.started = 0, 0, false, false
 		l.closed = false // the last sandbox may have been lost while it was ending
 	}
 	l.adjust()
 }
 
 // wait stops the clock until the returned function is called.
-func (l *longRun) wait() func() {
+func (l *longRun) wait() func() { return l.during(&l.waits) }
+
+// busy says that the agent works, also if one of its tool calls waits.
+func (l *longRun) busy() func() { return l.during(&l.calls) }
+
+func (l *longRun) during(n *int) func() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	sandbox := l.st.Sandbox
-	l.waits++
+	*n++
 	l.adjust()
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
@@ -127,7 +143,7 @@ func (l *longRun) wait() func() {
 		if l.st.Sandbox != sandbox {
 			return // its sandbox was lost, and the count began again
 		}
-		l.waits--
+		*n--
 		l.adjust()
 	})
 }
@@ -280,11 +296,12 @@ func (ap *AgentPlane) runLong(ctx context.Context, t turn) error {
 
 	onEvent := t.onEvent
 	t.onEvent = func(ev protocol.CanonicalEvent) {
+		l.mu.Lock()
+		l.started = true
 		if ev.Type == protocol.EventToolCallResult || ev.Type == protocol.EventMessageCompleted {
-			l.mu.Lock()
-			l.progress = true
-			l.mu.Unlock()
+			l.progress, l.st.GotOn = true, true
 		}
+		l.mu.Unlock()
 		onEvent(ev)
 	}
 	t.long = l
@@ -310,7 +327,9 @@ func (ap *AgentPlane) runLong(ctx context.Context, t turn) error {
 	defer running.Wait()
 	defer endBg()
 
-	for lost := 0; ; {
+	lost, crashed := 0, 0 // sandboxes since the agent last got on; those that had started
+	var outage time.Time
+	for {
 		l.mu.Lock()
 		l.st.Sandbox++
 		sandbox := l.st.Sandbox
@@ -344,17 +363,29 @@ func (ap *AgentPlane) runLong(ctx context.Context, t turn) error {
 		}
 		l.mu.Lock()
 		if l.progress {
-			lost = 0
+			lost, crashed = 0, 0
 		}
+		started, gotOn := l.started, l.st.GotOn
 		l.mu.Unlock()
-		if lost++; lost >= maxSandboxLosses {
+		if lost++; lost == 1 {
+			outage = time.Now()
+		}
+		if started {
+			crashed++
+		}
+		switch {
+		case crashed >= maxSandboxLosses, lost >= maxSandboxLosses && !gotOn:
 			return fmt.Errorf("the run's sandbox stopped %d times in a row before the agent got any further: %w", lost, err)
+		case lost >= maxSandboxLosses && time.Since(outage) > maxOutage:
+			return fmt.Errorf("the run couldn't get a new sandbox for %s: %w", time.Since(outage).Round(time.Second), err)
+		case sandbox >= maxSandboxes:
+			return fmt.Errorf("the run lost %d sandboxes, the most it can have: %w", sandbox, err)
 		}
 		log.Printf("run %s: its sandbox stopped, starting another: %v", t.runID, err)
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
-		case <-time.After(restartWait << (lost - 1)):
+		case <-time.After(min(restartWait<<min(lost-1, 10), maxRestartWait)):
 		}
 	}
 }

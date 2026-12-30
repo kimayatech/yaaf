@@ -236,19 +236,57 @@ func (l *longRunLab) waitsForAPerson(wait time.Duration) {
 	}
 }
 
+// The worker is lost while a call waits for approval. The old request is closed, and only
+// the new one runs the call.
+func (l *longRunLab) asksAgainAfterALostSandbox(kill func() error) {
+	t := l.t
+	t.Helper()
+	l.thread = "thr_ask_again"
+	l.agent.Policies.Budgets.SandboxTimeoutSec = 60
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	asked, resolved, written := []string{}, map[string]bool{}, 0
+	_, err := l.run(ctx, "run_ask_again", "do steps: write approved ;; end", func(ev protocol.CanonicalEvent) {
+		callID, _ := ev.Payload["callId"].(string)
+		switch ev.Type {
+		case protocol.EventApprovalRequired:
+			if asked = append(asked, callID); len(asked) == 1 {
+				time.AfterFunc(500*time.Millisecond, func() { _ = kill() })
+				return
+			}
+			first := asked[0]
+			time.AfterFunc(500*time.Millisecond, func() {
+				if l.broker.ResolveApproval("run_ask_again", first, true, "late") == nil {
+					t.Error("the first request could still be approved")
+				}
+				_ = l.broker.ResolveApproval("run_ask_again", callID, true, "yes")
+			})
+		case protocol.EventApprovalResolved:
+			resolved[callID] = ev.Payload["approved"] == true
+		case protocol.EventArtifactCreated:
+			written++
+		}
+	})
+	if err != nil || len(asked) != 2 || len(resolved) != 2 || resolved[asked[0]] || !resolved[asked[1]] || written != 1 {
+		t.Errorf("%v: asked %v, resolved %v, written %d times\n%s", err, asked, resolved, written, l.dump())
+	}
+}
+
 func TestE2E_LongRunOnTheProcessDriver(t *testing.T) {
 	t.Setenv("YAAF_ALLOW_PROCESS_BASH", "1")
 	l := newLongRunLab(t, dataplane.Config{DriverMode: "process"})
-	l.survivesALostSandbox(500*time.Millisecond, func(string) error {
+	kill := func() error {
 		out, err := exec.Command("pkill", "-KILL", "-P", fmt.Sprint(os.Getpid()), "node").CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, out)
 		}
 		return nil
-	})
+	}
+	l.survivesALostSandbox(500*time.Millisecond, func(string) error { return kill() })
 	l.getsMessages()
 	l.stopsAtItsWorkingTime()
 	l.waitsForAPerson(7 * time.Second)
+	l.asksAgainAfterALostSandbox(kill)
 }
 
 func TestE2E_LongRunOnDocker(t *testing.T) {

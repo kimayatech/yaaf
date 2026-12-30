@@ -9,6 +9,8 @@ export interface ClaudeNativeState {
   cwd?: string;
   /** The long-running run that is working in the session, until it is done. */
   runId?: string;
+  /** Its answer, and how many messages it got, if it was done when the state was saved. */
+  done?: { finalText: string; received: number };
   /** What the session was told of the thread when it began, null for nothing. */
   startedWith?: Handoff | null;
   /** How many of the thread's messages the session holds or was told. */

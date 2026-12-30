@@ -511,6 +511,10 @@ func (c *apiClient) streamRun(threadID, runID string, afterSeq int64, w io.Write
 			}
 			fmt.Fprintln(w)
 			return nil
+		case "run.cancelled":
+			fmt.Fprintln(w)
+			fmt.Fprintln(os.Stderr, "[the run was stopped]")
+			return nil
 		case "run.failed":
 			fmt.Fprintln(w)
 			msg, _ := ev.Payload["error"].(string)
@@ -529,7 +533,7 @@ func (c *apiClient) streamRun(threadID, runID string, afterSeq int64, w io.Write
 func runLogs(args []string) error {
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	limit := fs.Int("n", 20, "number of runs")
-	status := fs.String("status", "", "running, completed or failed")
+	status := fs.String("status", "", "running, completed, failed or cancelled")
 	agentID, err := parseWithLeadingArg(fs, args)
 	if err != nil {
 		return err

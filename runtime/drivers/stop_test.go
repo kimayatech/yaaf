@@ -3,6 +3,7 @@ package drivers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,5 +81,20 @@ func TestStreamWorkerWhenTheTurnIsStopped(t *testing.T) {
 				t.Errorf("%v doesn't say that time ran out", err)
 			}
 		})
+	}
+}
+
+// kubectl prints a pod's whole log when it loses the connection to it.
+func TestStreamWorkerSkipsRepeatedLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts")
+	}
+	proc := exec.CommandContext(t.Context(), "sh", "-c", `cat >/dev/null
+a='{"line":1,"type":"message.delta"}'; b='{"line":2,"type":"usage.metrics"}'
+echo "$a"; echo; echo "$b"; echo "$a"; echo "$b"; echo '{"line":3,"type":"run.completed"}'; echo '{"type":"old.image"}'`)
+	var got []string
+	err := streamWorker(context.Background(), proc, protocol.StartRunCommand{}, nil, time.Second, func(ev protocol.CanonicalEvent) { got = append(got, ev.Type) })
+	if want := "[message.delta usage.metrics run.completed old.image]"; err != nil || fmt.Sprint(got) != want {
+		t.Errorf("%v, %v", got, err)
 	}
 }

@@ -68,6 +68,10 @@ func (d *ProcessDriver) ExecuteTurn(ctx context.Context, startCmd protocol.Start
 	}
 
 	proc := exec.CommandContext(ctx, interpreter, entry)
+	// A worker starts programs of its own (a CLI, a shell, tool servers). End them with
+	// the turn, and don't wait for one that keeps the worker's output open.
+	killWithChildren(proc)
+	proc.WaitDelay = 5 * time.Second
 	proc.Dir = startCmd.WorkspaceDir
 	// Scrubbed environment: ONLY safe system vars + explicit provider endpoint config.
 	// Deliberately strips any YAAF_VAULT_KEY, OAUTH_*, AWS_*, or Control Plane secrets!
@@ -307,6 +311,10 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 // maxSilence is after how long a sandbox that sends nothing counts as lost.
 var maxSilence = 6 * protocol.KeepAlive
 
+// maxStart is how long it may take to send its first line: a cluster may have to add a node
+// and pull the image.
+const maxStart = 15 * time.Minute
+
 func containerName(id string) string {
 	return strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
@@ -354,22 +362,27 @@ func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunComm
 	// A node can disappear without closing the connection. The pods of long-running runs are
 	// never silent, once they started.
 	var silent *time.Timer
-	watch := cmd.Agent.Runtime.LongRunning && cmd.FilesURL != ""
-	completed := false
+	if cmd.Agent.Runtime.LongRunning && cmd.FilesURL != "" {
+		silent = time.AfterFunc(maxStart, func() { _ = proc.Process.Kill() })
+		defer silent.Stop()
+	}
+	completed, last := false, 0
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		if silent != nil {
 			silent.Reset(maxSilence)
-		} else if watch {
-			silent = time.AfterFunc(maxSilence, func() { _ = proc.Process.Kill() })
-			defer silent.Stop()
 		}
-		var ev protocol.CanonicalEvent
-		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) == nil {
-			completed = completed || ev.Type == protocol.EventRunCompleted
-			onEvent(ev)
+		var ev struct {
+			protocol.CanonicalEvent
+			Line int `json:"line"` // from yaaf-sandbox
 		}
+		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) != nil || (ev.Line > 0 && ev.Line <= last) {
+			continue
+		}
+		last = max(last, ev.Line)
+		completed = completed || ev.Type == protocol.EventRunCompleted
+		onEvent(ev.CanonicalEvent)
 	}
 	close(ended)
 	err = proc.Wait()

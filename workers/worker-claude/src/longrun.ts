@@ -24,12 +24,18 @@ export class LongRun {
 
   private constructor(private readonly cmd: StartRunCommand) {}
 
-  static async start(cmd: StartRunCommand, interrupted: boolean): Promise<LongRun> {
+  /** Undefined if an earlier sandbox had the answer already and there is nothing new. */
+  static async start(cmd: StartRunCommand, interrupted: boolean, done?: { received: number }): Promise<LongRun | undefined> {
     const run = new LongRun(cmd);
     // The input stays open while the agent plane lives. Without one nobody gets the result,
     // and another sandbox goes on with the run.
     process.stdin.on("end", () => process.exit(3));
     process.stdin.resume();
+    if (interrupted && done) {
+      run.received = done.received;
+      if ((await run.fetch("POST")).length === 0) return undefined;
+      run.received = 0;
+    }
     const messages = await run.fetch("GET");
     run.next = interrupted ? interruptedPrompt(cmd.prompt, messages) : [cmd.prompt, ...messages.map((m) => m.text)].join("\n\n");
     return run;
@@ -106,5 +112,5 @@ export class LongRun {
 
 function interruptedPrompt(prompt: string, messages: UserMessage[]): string {
   const sent = messages.length > 0 ? `\n\nWhile you were working, the user also sent:\n\n${messages.map((m) => m.text).join("\n\n")}` : "";
-  return `Your work on the task below was interrupted, because the sandbox it ran in stopped. This is a new sandbox. The files in the workspace are as they were last saved, which can be about a minute before that. Programs that you started are no longer running. Check what is already done before you do anything again, then finish the task.\n\nThe task:\n\n${prompt}${sent}`;
+  return `Your work on the task below was interrupted, because the sandbox it ran in stopped. This is a new sandbox. The files in the workspace are as they were last saved, which can be about a minute before that. Programs that you started have probably stopped. If a command was running at that moment, consider that it may have been the cause, for example by using too much memory. Check what is already done before you do anything again, then finish the task.\n\nThe task:\n\n${prompt}${sent}`;
 }

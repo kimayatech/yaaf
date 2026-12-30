@@ -223,7 +223,7 @@ paths:
       parameters:
         - { name: agentId, in: query, schema: { type: string } }
         - { name: accountId, in: query, schema: { type: string }, description: Runs for one customer account }
-        - { name: status, in: query, schema: { type: string, enum: [running, completed, failed] } }
+        - { name: status, in: query, schema: { type: string, enum: [running, completed, failed, cancelled] } }
         - { name: threadId, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 1000 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
@@ -246,6 +246,21 @@ paths:
       summary: Events of one run
       responses:
         "200": { description: Events, content: { application/json: { schema: { type: object, properties: { events: { type: array, items: { $ref: "#/components/schemas/Event" } } } } } } }
+  /v1/runs/{runId}/cancel:
+    parameters: [{ $ref: "#/components/parameters/runId" }]
+    post:
+      operationId: cancelRun
+      tags: [Runs]
+      summary: Stop a run
+      description: >-
+        Stops a run that is under way. What the agent had written stays in the thread and
+        in the run's finalText, and the run ends as cancelled with a run.cancelled event.
+        A developer key can stop any run of its workspace, and an end-user token the runs
+        of its own threads. A run that had already finished is returned as it ended.
+      responses:
+        "200": { description: The run after it ended, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "202": { description: The run is still stopping. Read it again or wait for run.cancelled, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/runs/{runId}/approvals/{callId}:
     parameters:
       - { $ref: "#/components/parameters/runId" }
@@ -1355,7 +1370,7 @@ components:
         accountId: { type: string, description: The end user's customer account }
         harness: { type: string }
         model: { type: string }
-        status: { type: string, enum: [running, completed, failed] }
+        status: { type: string, enum: [running, completed, failed, cancelled] }
         finalText: { type: string }
         error: { type: string }
         inputTokens: { type: integer }
@@ -1392,7 +1407,7 @@ components:
         payload: { type: object }
     WebhookEventType:
       type: string
-      enum: [run.completed, run.failed, approval.required, approval.resolved, member.signed_up, member.invited, "*"]
+      enum: [run.completed, run.failed, run.cancelled, approval.required, approval.resolved, member.signed_up, member.invited, "*"]
     Webhook:
       type: object
       properties:

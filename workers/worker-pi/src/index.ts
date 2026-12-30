@@ -168,6 +168,7 @@ async function main(): Promise<void> {
           cacheRead += msg.usage.cacheRead ?? 0;
           cacheWrite += msg.usage.cacheWrite ?? 0;
           totalOut += msg.usage.output ?? 0;
+          emitter.usageSoFar(totalIn, totalOut, cacheRead, cacheWrite);
         }
         if (msg?.stopReason === "error" && msg.errorMessage) {
           runError = msg.errorMessage;

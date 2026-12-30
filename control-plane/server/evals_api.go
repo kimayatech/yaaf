@@ -462,6 +462,9 @@ func (s *Server) runEvalCase(evalID, agentID string, target, kase int, env strin
 	case "running":
 		res.Status = "error"
 		res.Failures = []string{"run did not finish in time"}
+	case "cancelled":
+		res.Status = "error"
+		res.Failures = []string{"the run was stopped"}
 	default:
 		res.Status = "error"
 		res.Failures = []string{"run failed: " + rec.Error}

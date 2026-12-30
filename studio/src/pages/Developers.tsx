@@ -42,6 +42,7 @@ type DevTab = (typeof TABS)[number];
 const WEBHOOK_EVENTS: { value: WebhookEventType; label: string; hint: string }[] = [
   { value: "run.completed", label: "Run completed", hint: "A run finished with an answer" },
   { value: "run.failed", label: "Run failed", hint: "A run stopped with an error" },
+  { value: "run.cancelled", label: "Run stopped", hint: "Someone stopped a run before it finished" },
   { value: "approval.required", label: "Approval required", hint: "A tool call is waiting for a person" },
   { value: "approval.resolved", label: "Approval resolved", hint: "Someone approved or denied it, or it timed out" },
 ];

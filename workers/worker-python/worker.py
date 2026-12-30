@@ -63,13 +63,24 @@ class WorkerEmitter:
             {"callId": call_id, "toolName": tool_name, "output": output, "isError": is_error},
         )
 
-    def usage(self, input_tokens: int, output_tokens: int) -> None:
+    def usage(self, input_tokens: int, output_tokens: int, final: bool = True) -> None:
+        """Reports the run's token counts so far. The control plane adds usage.metrics
+        events up, so each one carries only the increase. Called after each model call
+        with final=False, so a run that is stopped still has its tokens counted."""
+        sent = getattr(self, "_usage_sent", None)
+        was = sent or (0, 0, 0)
+        totals = (int(input_tokens or 0), int(output_tokens or 0), int(self.cache_read_tokens or 0))
+        more = tuple(max(0, t - w) for t, w in zip(totals, was))
+        # A finished run always has one usage event, even with no tokens.
+        if not any(more) and (not final or sent is not None):
+            return
+        self._usage_sent = tuple(w + m for w, m in zip(was, more))
         self.emit(
             "usage.metrics",
             {
-                "inputTokens": input_tokens,
-                "outputTokens": output_tokens,
-                **({"cacheReadTokens": self.cache_read_tokens} if self.cache_read_tokens else {}),
+                "inputTokens": more[0],
+                "outputTokens": more[1],
+                **({"cacheReadTokens": more[2]} if more[2] else {}),
                 "harness": self.runtime.get("harness", "google-adk"),
                 "model": self.runtime.get("model", ""),
             },
@@ -483,6 +494,7 @@ async def run_with_google_adk(
             total_in += int(getattr(usage, "prompt_token_count", 0) or 0)
             total_out += int(getattr(usage, "candidates_token_count", 0) or 0)
             emitter.cache_read_tokens += int(getattr(usage, "cached_content_token_count", 0) or 0)
+            emitter.usage(total_in, total_out, final=False)
 
         content = getattr(event, "content", None)
         parts = getattr(content, "parts", None) if content is not None else None
@@ -584,6 +596,7 @@ def main() -> None:
             )
             total_in += tin
             total_out += tout
+            emitter.usage(total_in, total_out, final=False)
             if not tool_calls:
                 final_text = text
                 break

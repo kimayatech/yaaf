@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -483,12 +484,17 @@ func (ap *AgentPlane) RunTurn(
 	if agent.Runtime.LongRunning {
 		return ap.runLong(ctx, t)
 	}
-	if sec := agent.Policies.Budgets.SandboxTimeoutSec; sec > 0 {
+	runCtx, sec := ctx, agent.Policies.Budgets.SandboxTimeoutSec
+	if sec > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(sec)*time.Second)
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(sec)*time.Second)
 		defer cancel()
 	}
-	_, err = ap.runSandbox(ctx, t)
+	_, err = ap.runSandbox(runCtx, t)
+	if err != nil && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		// Otherwise the run fails with "signal: killed", which names no limit.
+		err = fmt.Errorf("the run reached its time limit of %d seconds; raise policies.budgets.sandboxTimeoutSec to give it longer", sec)
+	}
 	return err
 }
 
@@ -551,6 +557,9 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		Token:     sessionToken,
 		RunID:     runID,
 		Providers: sessionTargets(agent.Runtime.Harness, targets),
+	}
+	if t.long != nil {
+		llmSession.Working = t.long.busy
 	}
 	ap.llmProxy.RegisterSession(llmSession)
 	defer ap.llmProxy.UnregisterSession(sessionToken)
@@ -680,6 +689,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		}
 		onEvent(ev)
 	})
+	ap.mcpProxy.UnregisterSession(sessionToken) // the worker is gone
 	if files != nil {
 		files.Close()
 		if completedEvent != nil && !files.Fetched() {
@@ -700,7 +710,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		log.Printf("run %s: saving the thread's files: %v", runID, snapErr)
 		onEvent(t.event(protocol.EventPolicyWarning, map[string]any{
 			"toolName": "workspace", "action": "warn",
-			"reason": "The thread's files could not be copied to the shared store, so its next turn may start with older ones: " + snapErr.Error(),
+			"reason": "The thread's files could not be copied to the shared store, so its next turn may start with older ones. The agent plane's log has the details.",
 		}))
 	}
 	if completedEvent != nil {

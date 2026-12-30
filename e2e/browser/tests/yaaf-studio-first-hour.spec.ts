@@ -130,6 +130,21 @@ test("a direct visit keeps the workspace's harness and model when that harness h
   }
 });
 
+test("the workspace's harness applies even when the list of harnesses fails to load", async ({ page }) => {
+  await page.route((url) => url.pathname === "/v1/models", (route) => route.fulfill({ status: 500, json: { error: "down" } }));
+  await page.route(
+    (url) => url.pathname === "/v1/workspace",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const ws = (await (await route.fetch()).json()) as Record<string, unknown>;
+      await route.fulfill({ status: 200, json: { ...ws, defaultHarness: "google-adk", defaultModel: "gemini-3.1-pro-preview" } });
+    },
+  );
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator("#new-agent-harness")).toHaveValue("google-adk");
+});
+
 test("a key that turns up after the page opened moves the agent off the demo harness", async ({ page }) => {
   let keySaved = false;
   await page.clock.install();

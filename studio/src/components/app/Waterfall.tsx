@@ -52,12 +52,13 @@ export function buildSpans(events: CanonicalEvent[]): { spans: Span[]; t0: numbe
         spans.push(run);
         break;
       case "run.completed":
+      case "run.cancelled":
       case "run.failed":
         if (run) {
           run.end = t;
           run.open = false;
           run.error = e.type === "run.failed";
-        } else spans.push({ key: e.id, label: e.type === "run.failed" ? "Run failed" : "Run completed", kind: "marker", start: t, end: t, error: e.type === "run.failed" });
+        } else spans.push({ key: e.id, label: e.type === "run.failed" ? "Run failed" : e.type === "run.cancelled" ? "Run stopped" : "Run completed", kind: "marker", start: t, end: t, error: e.type === "run.failed" });
         if (model) {
           model.end = Math.max(model.end, t);
           model.open = false;

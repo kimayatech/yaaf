@@ -105,7 +105,7 @@ const ACTION_DELAY_MS = 50;
 const SEND_TRIES = 4;
 const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 
-const active = (t: Turn): boolean => t.status !== "completed" && t.status !== "failed";
+const active = (t: Turn): boolean => t.status !== "completed" && t.status !== "failed" && t.status !== "cancelled";
 const seg = encodeURIComponent;
 
 interface RunningAction {
@@ -200,6 +200,29 @@ export class Chat {
   discard(messageId: string): void {
     this.retryOptions.delete(messageId);
     this.set({ outgoing: this.snapshot.outgoing.filter((o) => o.id !== messageId || o.status !== "failed") });
+  }
+
+  /**
+   * Stops the agent. What it has written so far stays in the conversation, and the turn
+   * ends as "cancelled". A message this instance sent that is still waiting for its turn
+   * is stopped too. Resolves once yaaf has stopped every run that was under way; with
+   * nothing running it does nothing.
+   */
+  stop(): Promise<Result> {
+    return this.attempt(async () => {
+      const runIds = new Set(this.snapshot.turns.filter(active).map((t) => t.runId));
+      // A message sent while the agent works has a run already, which would start next.
+      const waiting = new Set(this.snapshot.outgoing.map((o) => o.id));
+      for (const [runId, messageId] of this.sent) if (waiting.has(messageId)) runIds.add(runId);
+      await Promise.all(
+        [...runIds].map((runId) =>
+          this.transport.json(`/v1/runs/${seg(runId)}/cancel`, "POST", {}).catch((err) => {
+            // A run that is gone has nothing left to stop.
+            if (toYaafError(err).status !== 404) throw err;
+          }),
+        ),
+      );
+    });
   }
 
   /** Lets a tool call go ahead, with other arguments if given. */
@@ -508,7 +531,7 @@ export class Chat {
       }
       if (ev.type === "artifact.created") files = true;
       if (ev.type === "interrupt.action_resolved") this.running.get(String(ev.payload?.callId))?.ctrl.abort();
-      if (ev.type === "run.completed" || ev.type === "run.failed") {
+      if (ev.type === "run.completed" || ev.type === "run.failed" || ev.type === "run.cancelled") {
         for (const a of this.running.values()) if (a.runId === ev.runId) a.ctrl.abort();
       }
     }

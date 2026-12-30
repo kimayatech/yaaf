@@ -117,6 +117,10 @@ type SessionContext struct {
 	// Waiting, if set, is called when the run starts to wait for a person or the app, and
 	// what it returns when that is over.
 	Waiting func() (over func())
+
+	ended context.Context // since RegisterSession: done once the session is unregistered
+	end   context.CancelFunc
+	calls sync.WaitGroup // tool calls in progress
 }
 
 // waiting marks a wait for a person or the app. It returns what ends it.
@@ -341,16 +345,51 @@ func (p *Proxy) RegisterSession(sc *SessionContext) string {
 	_, _ = rand.Read(b)
 	tok := "yaaf_sess_" + hex.EncodeToString(b)
 	sc.Token = tok
+	sc.ended, sc.end = context.WithCancel(context.Background())
 	p.mu.Lock()
 	p.sessions[tok] = sc
 	p.mu.Unlock()
 	return tok
 }
 
+// UnregisterSession ends a session and what its tool calls wait for. An approval that comes
+// later must not run the call: its worker is gone, and another may have asked again.
 func (p *Proxy) UnregisterSession(token string) {
 	p.mu.Lock()
+	sc := p.sessions[token]
 	delete(p.sessions, token)
 	p.mu.Unlock()
+	if sc == nil {
+		return
+	}
+	sc.end()
+	// Their last events belong to the run, so they should come before its end.
+	idle := make(chan struct{})
+	go func() {
+		sc.calls.Wait()
+		close(idle)
+	}()
+	select {
+	case <-idle:
+	case <-time.After(5 * time.Second):
+	}
+}
+
+// beginCall returns a context for a tool call that ends with its session as well.
+func (p *Proxy) beginCall(ctx context.Context, sc *SessionContext) (_ context.Context, done func(), ok bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.sessions[sc.Token] != sc {
+		return nil, nil, false
+	}
+	sc.calls.Add(1)
+	ctx, cancel := context.WithCancel(ctx)
+	unhook := context.AfterFunc(sc.ended, cancel)
+	return ctx, func() {
+		unhook()
+		cancel()
+		sc.calls.Done()
+	}, true
 }
 
 // HasSession reports whether token belongs to a run on this proxy.
@@ -458,7 +497,14 @@ func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 		// load balancers give up on a silent response long before that.
 		stop := KeepAlive(w)
 		defer stop() // also if the call panics
-		res, err := p.callTool(r.Context(), sc, params.Name, params.Arguments)
+		ctx, done, ok := p.beginCall(r.Context(), sc)
+		if !ok {
+			stop()
+			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: "the run has ended"}})
+			return
+		}
+		defer done()
+		res, err := p.callTool(ctx, sc, params.Name, params.Arguments)
 		stop()
 		if err != nil {
 			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: err.Error()}})
@@ -692,8 +738,11 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 				approved, reason, err = p.approvalBroker.RequestApproval(ctx, sc.RunID, callID, policyName, args)
 			}
 			over()
+			if err == nil {
+				err = ctx.Err() // answered just as the worker went away
+			}
 			if err != nil {
-				return nil, err
+				approved, reason, editedArgs = false, "the agent stopped waiting", nil
 			}
 			if approved && editedArgs != nil {
 				args = editedArgs
@@ -718,6 +767,9 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 					Timestamp: time.Now().UTC(),
 					Payload:   resolvedPayload,
 				})
+			}
+			if err != nil {
+				return nil, err
 			}
 			if !approved {
 				return mcpTextResult(fmt.Sprintf("Tool execution rejected by user: %s", reason), true), nil

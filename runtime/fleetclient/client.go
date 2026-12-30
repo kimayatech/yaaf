@@ -52,6 +52,8 @@ type dispatchRunPayload struct {
 	Agent     spec.AgentSpec           `json:"agent"`
 	Prompt    string                   `json:"prompt"`
 	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
+	// Cancel is set on the cancel_run event, which ends the run with this id.
+	Cancel bool `json:"cancel,omitempty"`
 }
 
 // Client runs an Apache 2.0 standalone BYOC Agent Plane that connects OUTBOUND-ONLY
@@ -63,8 +65,9 @@ type Client struct {
 	streamHTTP *http.Client
 
 	mu    sync.Mutex
-	turns sync.WaitGroup       // that are running
-	runs  map[string]time.Time // runs received, by when, to run each only once
+	turns sync.WaitGroup                // that are running
+	runs  map[string]time.Time          // runs received, by when, to run each only once
+	live  map[string]context.CancelFunc // runs under way -> ends them
 }
 
 func New(cfg Config) (*Client, error) {
@@ -106,6 +109,7 @@ func New(cfg Config) (*Client, error) {
 	c := &Client{
 		cfg:        cfg,
 		runs:       map[string]time.Time{},
+		live:       map[string]context.CancelFunc{},
 		httpClient: &http.Client{Timeout: 30 * time.Second, Transport: transport},
 		streamHTTP: &http.Client{Timeout: 0, Transport: transport}, // long-lived SSE & HITL/OAuth waits
 	}
@@ -194,8 +198,18 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 			}
 			if eventName == "dispatch_run" {
 				var cmd dispatchRunPayload
-				if err := json.Unmarshal([]byte(data), &cmd); err == nil && c.firstTime(cmd.RunID) {
-					c.turns.Go(func() { c.executeDispatchedRun(ctx, cmd) })
+				if err := json.Unmarshal([]byte(data), &cmd); err == nil && !cmd.Cancel && c.firstTime(cmd.RunID) {
+					runCtx, cancel := context.WithCancel(ctx)
+					c.mu.Lock()
+					c.live[cmd.RunID] = cancel
+					c.mu.Unlock()
+					c.turns.Go(func() { c.executeDispatchedRun(runCtx, cancel, cmd) })
+				}
+			}
+			if eventName == "cancel_run" {
+				var cmd dispatchRunPayload
+				if err := json.Unmarshal([]byte(data), &cmd); err == nil {
+					c.endRun(cmd.RunID)
 				}
 			}
 			eventName = ""
@@ -221,9 +235,24 @@ func (c *Client) firstTime(runID string) bool {
 	return true
 }
 
-func (c *Client) executeDispatchedRun(ctx context.Context, cmd dispatchRunPayload) {
-	runCtx, cancel := context.WithCancel(ctx)
+// endRun stops a run that the control plane has ended.
+func (c *Client) endRun(runID string) {
+	c.mu.Lock()
+	end := c.live[runID]
+	c.mu.Unlock()
+	if end != nil {
+		log.Printf("run %s: the control plane has ended it; stopping", runID)
+		end()
+	}
+}
+
+func (c *Client) executeDispatchedRun(runCtx context.Context, cancel context.CancelFunc, cmd dispatchRunPayload) {
 	defer cancel()
+	defer func() {
+		c.mu.Lock()
+		delete(c.live, cmd.RunID)
+		c.mu.Unlock()
+	}()
 	err := c.dp.RunTurn(
 		dataplane.WithAccount(runCtx, cmd.AccountID),
 		cmd.RunID,

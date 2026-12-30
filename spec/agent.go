@@ -246,6 +246,15 @@ func (a *AgentSpec) ApplyDefaults() {
 	if a.Runtime.LongRunning {
 		turns, timeout = 1000, 8*60*60
 	}
+	// The defaults of normal runs are saved with an agent, and stay when its setting changes.
+	if b := &a.Policies.Budgets; a.Runtime.LongRunning {
+		if b.MaxTurnsPerRun == 15 {
+			b.MaxTurnsPerRun = 0
+		}
+		if b.SandboxTimeoutSec == 120 {
+			b.SandboxTimeoutSec = 0
+		}
+	}
 	if a.Policies.Budgets.MaxTurnsPerRun <= 0 {
 		a.Policies.Budgets.MaxTurnsPerRun = turns
 	}
