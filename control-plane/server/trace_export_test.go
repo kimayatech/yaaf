@@ -285,3 +285,104 @@ func TestTraceExportRetries(t *testing.T) {
 		t.Errorf("%d requests, want 3", n)
 	}
 }
+
+// Collectors refuse single spans, for example ones that are too old. The rest still goes out.
+func TestTraceExportGoesOnAfterRefusedSpans(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv.AllowPrivateWebhooks = true
+	c := newCollector(t)
+	c.body = `{"partialSuccess":{"rejectedSpans":"1","errorMessage":"too\nold"}}`
+	spans := make([]otlpSpan, 2*otelBatch+50)
+
+	status, err := e.srv.sendSpans(t.Context(), traceExport{Endpoint: c.URL}, spans)
+	if status != 200 || err == nil || err.Error() != `collector refused 3 of 450 spans: "too\nold"` || len(c.got()) != len(spans) {
+		t.Errorf("workspace: status %d, %v, %d spans", status, err, len(c.got()))
+	}
+
+	exp := NewOTelExporter(c.URL, nil, "svc")
+	exp.enqueue(spans)
+	if err := exp.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(c.got()); n != 2*len(spans) {
+		t.Errorf("server-wide: %d of %d spans", n-len(spans), len(spans))
+	}
+
+	for answer, want := range map[string]bool{
+		``: false, `{}`: false, `{"partialSuccess":{"rejectedSpans":0}}`: false, `{"partialSuccess":{"rejectedSpans":"x\ny"}}`: false,
+		`{"partialSuccess":{"rejectedSpans":2}}`: true, `{"partialSuccess":{"rejectedSpans":"2","errorMessage":"` + strings.Repeat("a", 60000) + `"}}`: true,
+	} {
+		if err := refusedIn([]byte(answer), 5); (err != nil) != want || (err != nil && len(err.Error()) > 300) {
+			t.Errorf("%.60s: %v", answer, err)
+		}
+	}
+}
+
+func TestTraceExportOutcome(t *testing.T) {
+	e := newTestEnv(t)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	view := func(c traceExport) *traceExportTry { return e.srv.viewTraceExport("acme", c).LastAttempt }
+	old := traceExport{UpdatedAt: time.Now().Add(-time.Hour)}
+	cur := traceExport{UpdatedAt: time.Now()}
+
+	e.srv.noteTraceExport("acme", old, errTracesDropped, false)
+	if got := view(old); got == nil || got.OK || got.Error != errTracesDropped.Error() {
+		t.Errorf("dropped: %+v", got)
+	}
+	if got := view(cur); got != nil {
+		t.Errorf("an outcome of the old settings shows for the new ones: %+v", got)
+	}
+	e.srv.noteTraceExport("acme", cur, nil, false)
+	e.srv.noteTraceExport("acme", old, errTracesDropped, false) // was still under way
+	first := view(cur)
+	if first == nil || !first.OK {
+		t.Fatalf("the late outcome of the old settings won: %+v", first)
+	}
+	// The same again is saved at most once a minute, a test always.
+	time.Sleep(2 * time.Millisecond)
+	e.srv.noteTraceExport("acme", cur, nil, false)
+	if got := view(cur); !got.At.Equal(first.At) {
+		t.Error("saved again")
+	}
+	e.srv.noteTraceExport("acme", cur, nil, true)
+	if got := view(cur); !got.At.After(first.At) {
+		t.Error("a test wasn't saved")
+	}
+}
+
+// Workspaces whose endpoints hang don't keep another one's trace from going out.
+func TestTraceExportWithHangingEndpoints(t *testing.T) {
+	release := make(chan struct{})
+	delivered := make(chan string, 1)
+	p := newPool("trace export", traceExportLimits, func(_ context.Context, j webhookJob) (int, error) {
+		if j.hook.ID == "ok" {
+			delivered <- j.ev.ID
+		} else {
+			<-release
+		}
+		return 200, nil
+	})
+	job := func(tenant string) webhookJob { return webhookJob{hook: enterprise.Webhook{ID: tenant}} }
+	for _, tenant := range strings.Split("abcdefghijklmno", "") { // 15 use 30 of the 32 workers
+		for range traceExportLimits.perHookWorkers + traceExportLimits.perHookQueue {
+			if !p.enqueue(job(tenant), false) {
+				t.Fatal("dropped too early")
+			}
+		}
+		if p.enqueue(job(tenant), false) {
+			t.Fatal("no limit per workspace")
+		}
+	}
+	if !p.enqueue(job("ok"), false) {
+		t.Fatal("no room for another workspace")
+	}
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Error("held up")
+	}
+	close(release)
+	if err := p.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

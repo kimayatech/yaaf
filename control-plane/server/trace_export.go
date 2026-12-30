@@ -47,14 +47,27 @@ type traceExportView struct {
 // traceExportTry is the outcome of a delivery, so that admins who can't read the
 // server's log see why nothing arrives.
 type traceExportTry struct {
-	TenantID string    `json:"tenantId"`
-	OK       bool      `json:"ok"`
-	Error    string    `json:"error,omitempty"`
-	At       time.Time `json:"at"`
+	OK    bool      `json:"ok"`
+	Error string    `json:"error,omitempty"`
+	At    time.Time `json:"at"`
 }
 
+// savedTraceExportTry is how an outcome is stored. Settings is the UpdatedAt of the
+// settings it was sent with: after a change, an outcome of the old ones means nothing.
+type savedTraceExportTry struct {
+	traceExportTry
+	TenantID string    `json:"tenantId"`
+	Settings time.Time `json:"settings"`
+}
+
+// traceExportLimits allow more than the webhooks' limits: every run of a workspace is
+// sent, and it takes this many more hanging endpoints to delay the other workspaces.
+var traceExportLimits = poolLimits{workers: 32, perHookWorkers: 2, queue: 8192, perHookQueue: 128}
+
+var errTracesDropped = errors.New("too many traces were waiting for the endpoint, so some were dropped")
+
 const (
-	stateTraceExportTry = "trace_export_try" // workspace id -> traceExportTry
+	stateTraceExportTry = "trace_export_try" // workspace id -> savedTraceExportTry
 
 	// traceExportService is the service.name of exported traces.
 	traceExportService = "yaaf"
@@ -154,9 +167,6 @@ func (s *Server) handleTraceExport(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "saving trace export settings: "+err.Error())
 			return
 		}
-		if err := s.forgetTraceExportTry(tenant); err != nil {
-			log.Printf("trace export of %s: %v", tenant, err)
-		}
 		view := s.viewTraceExport(tenant, next)
 		s.Governance.RecordAudit(p, "trace_export.updated", tenant, map[string]any{
 			"endpoint": withoutQuery(next.Endpoint), "headers": view.HeaderNames, "enabled": next.Enabled, "redact": next.Redact,
@@ -210,7 +220,7 @@ func (s *Server) handleTraceExportTest(w http.ResponseWriter, r *http.Request) {
 		Status:     otlpStatus{Code: 1},
 	}
 	status, err := s.sendSpans(r.Context(), c, []otlpSpan{span})
-	s.noteTraceExport(tenant, err)
+	s.noteTraceExport(tenant, c, err, true)
 	res := map[string]any{"delivered": err == nil, "status": status, "traceId": span.TraceID}
 	if err != nil {
 		res["error"] = err.Error()
@@ -227,8 +237,8 @@ func (s *Server) viewTraceExport(tenant string, c traceExport) traceExportView {
 		v.HeaderNames = append(v.HeaderNames, name)
 	}
 	sort.Strings(v.HeaderNames)
-	if t, ok := s.lastTraceExportTry(tenant); ok {
-		v.LastAttempt = &t
+	if t, ok := s.lastTraceExportTry(tenant); ok && t.Settings.Equal(c.UpdatedAt) {
+		v.LastAttempt = &t.traceExportTry
 	}
 	return v
 }
@@ -314,10 +324,9 @@ func (rec RunRecord) tenant() string {
 
 func (s *Server) tracePool() *webhookPool {
 	s.tracePoolOnce.Do(func() {
-		s.traces = newWebhookPool(func(ctx context.Context, j webhookJob) (int, error) {
+		s.traces = newPool("trace export", traceExportLimits, func(ctx context.Context, j webhookJob) (int, error) {
 			return s.deliverRunTrace(ctx, j.hook.ID, *j.run)
 		})
-		s.traces.what = "trace export"
 	})
 	return s.traces
 }
@@ -337,11 +346,14 @@ func (s *Server) queueRunTrace(rec RunRecord) {
 	if !ok || !c.Enabled {
 		return
 	}
-	s.tracePool().enqueue(webhookJob{
+	queued := s.tracePool().enqueue(webhookJob{
 		hook: enterprise.Webhook{ID: tenant, TenantID: tenant},
 		ev:   WebhookEvent{ID: rec.ID, Type: "trace"},
 		run:  &rec,
 	}, false)
+	if !queued {
+		s.noteTraceExport(tenant, c, errTracesDropped, false)
+	}
 	s.stayAwake()
 }
 
@@ -355,7 +367,7 @@ func (s *Server) deliverRunTrace(ctx context.Context, tenant string, rec RunReco
 		return 0, nil
 	}
 	status, err := s.sendSpans(ctx, c, s.runTrace(rec, c.Redact || otelRedact()))
-	s.noteTraceExport(tenant, err)
+	s.noteTraceExport(tenant, c, err, false)
 	return status, err
 }
 
@@ -365,9 +377,18 @@ func (s *Server) sendSpans(ctx context.Context, c traceExport, spans []otlpSpan)
 	if _, err := s.tracesURL(c.Endpoint); err != nil { // the server's policy may have changed
 		return 0, err
 	}
-	for len(spans) > 0 {
-		n := min(len(spans), otelBatch)
-		if status, err = postSpans(ctx, s.webhookClient(), c.Endpoint, c.Headers, traceExportService, spans[:n]); err != nil {
+	var refused *spansRefused // over all requests
+	for sent := 0; sent < len(spans); sent += otelBatch {
+		batch := spans[sent:min(sent+otelBatch, len(spans))]
+		status, err = postSpans(ctx, s.webhookClient(), c.Endpoint, c.Headers, traceExportService, batch)
+		if some := (*spansRefused)(nil); errors.As(err, &some) {
+			if refused == nil {
+				refused = &spansRefused{of: int64(len(spans)), reason: some.reason}
+			}
+			refused.refused += some.refused
+			continue
+		}
+		if err != nil {
 			// The transport's error repeats the URL, which can hold a key.
 			var ue *url.Error
 			if errors.As(err, &ue) {
@@ -375,40 +396,46 @@ func (s *Server) sendSpans(ctx context.Context, c traceExport, spans []otlpSpan)
 			}
 			return status, err
 		}
-		spans = spans[n:]
+	}
+	if refused != nil {
+		return status, refused
 	}
 	return status, nil
 }
 
-// noteTraceExport saves the outcome of a delivery for the workspace's admins.
-func (s *Server) noteTraceExport(tenant string, sendErr error) {
-	t := traceExportTry{TenantID: tenant, OK: sendErr == nil, At: time.Now().UTC()}
+// noteTraceExport saves the outcome of a delivery with settings c for the workspace's
+// admins. Unless always is set, it skips an outcome like the one saved a moment ago.
+func (s *Server) noteTraceExport(tenant string, c traceExport, sendErr error, always bool) {
+	t := savedTraceExportTry{TenantID: tenant, Settings: c.UpdatedAt}
+	t.OK, t.At = sendErr == nil, time.Now().UTC()
 	if sendErr != nil {
 		t.Error = truncate(sendErr.Error(), 300)
 	}
-	if prev, ok := s.traceTries.Load(tenant); ok {
-		p := prev.(traceExportTry)
-		if p.OK == t.OK && p.Error == t.Error && t.At.Sub(p.At) < traceExportTryEvery {
+	if prev, ok := s.lastTraceExportTry(tenant); ok {
+		same := prev.Settings.Equal(t.Settings) && prev.OK == t.OK && prev.Error == t.Error
+		if prev.Settings.After(t.Settings) || (same && !always && t.At.Sub(prev.At) < traceExportTryEvery) {
 			return
 		}
 	}
 	if s.Governance.WorkspaceDeleted(tenant) {
 		return
 	}
-	s.traceTries.Store(tenant, t)
-	if p := s.runPersistence(); p != nil {
-		b, err := json.Marshal(t)
-		if err == nil {
-			err = p.SaveState(stateTraceExportTry, tenant, b)
-		}
-		if err != nil {
-			log.Printf("trace export of %s: saving the outcome: %v", tenant, err)
-		}
+	p := s.runPersistence()
+	if p == nil {
+		s.traceTries.Store(tenant, t)
+		return
+	}
+	b, err := json.Marshal(t)
+	if err == nil {
+		err = p.SaveState(stateTraceExportTry, tenant, b)
+	}
+	if err != nil {
+		log.Printf("trace export of %s: saving the outcome: %v", tenant, err)
 	}
 }
 
-func (s *Server) lastTraceExportTry(tenant string) (traceExportTry, bool) {
-	var t traceExportTry
+func (s *Server) lastTraceExportTry(tenant string) (savedTraceExportTry, bool) {
+	var t savedTraceExportTry
 	if p := s.runPersistence(); p != nil { // other instances deliver too
 		raw, ok, err := p.GetState(stateTraceExportTry, tenant)
 		ok = err == nil && ok && json.Unmarshal(raw, &t) == nil
@@ -416,7 +443,7 @@ func (s *Server) lastTraceExportTry(tenant string) (traceExportTry, bool) {
 	}
 	v, ok := s.traceTries.Load(tenant)
 	if ok {
-		t = v.(traceExportTry)
+		t = v.(savedTraceExportTry)
 	}
 	return t, ok
 }

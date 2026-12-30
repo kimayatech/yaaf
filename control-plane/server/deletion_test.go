@@ -250,7 +250,7 @@ func (st storage) customer(t *testing.T, name string) customer {
 		c.admin.must(201, "POST", "/v1/api-keys", map[string]any{"name": "key of " + name, "role": "developer"}, ws)
 		c.admin.must(201, "POST", "/v1/webhooks", map[string]any{"url": "https://hooks.example.com/" + name}, ws)
 		c.admin.must(200, "PUT", "/v1/trace-export", map[string]any{"endpoint": "https://otel.example.com/" + name, "enabled": false}, ws)
-		s.noteTraceExport(ws, nil)
+		s.noteTraceExport(ws, traceExport{}, nil, true)
 		c.admin.must(201, "POST", "/v1/members", map[string]any{"email": "guest@" + name + ".test", "role": "viewer"}, ws)
 		c.admin.must(201, "POST", "/v1/fleet/clusters", map[string]any{"name": name + " cluster", "target": "docker", "mode": "guided"}, ws)
 		c.admin.must(200, "POST", "/v1/channels/slack/config", map[string]any{"signingSecret": "s", "botToken": "xoxb-" + name, "defaultAgentId": agent}, ws)

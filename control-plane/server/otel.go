@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -195,7 +196,12 @@ func (e *OTelExporter) Flush(ctx context.Context) {
 		if n == 0 {
 			return
 		}
-		if err := e.post(ctx, batch); err != nil {
+		err := e.post(ctx, batch)
+		if refused := (*spansRefused)(nil); errors.As(err, &refused) {
+			log.Printf("otel: exporting to %s: %v", e.endpoint, err)
+			continue
+		}
+		if err != nil {
 			log.Printf("otel: exporting %d spans to %s: %v (dropped)", n, e.endpoint, err)
 			return
 		}
@@ -243,19 +249,40 @@ func postSpans(ctx context.Context, client *http.Client, endpoint string, header
 	if resp.StatusCode >= 300 {
 		return resp.StatusCode, fmt.Errorf("collector answered %d", resp.StatusCode)
 	}
-	// A collector may accept the request and still refuse spans in it.
-	var partial struct {
+	return resp.StatusCode, refusedIn(answer, len(spans))
+}
+
+// spansRefused is the error for a request that the collector accepted except for some of
+// its spans. Sending them again wouldn't help, and later requests aren't affected.
+type spansRefused struct {
+	refused, of int64
+	reason      string
+}
+
+func (e *spansRefused) Error() string {
+	msg := fmt.Sprintf("collector refused %d of %d spans", e.refused, e.of)
+	if e.reason != "" {
+		msg += fmt.Sprintf(": %q", truncate(e.reason, 200)) // quoted: the text ends up in our log
+	}
+	return msg
+}
+
+// refusedIn reads the partialSuccess of a collector's answer.
+func refusedIn(answer []byte, sent int) error {
+	var a struct {
 		PartialSuccess struct {
 			RejectedSpans json.RawMessage `json:"rejectedSpans"` // a number, or a string holding one
 			ErrorMessage  string          `json:"errorMessage"`
 		} `json:"partialSuccess"`
 	}
-	if json.Unmarshal(answer, &partial) == nil {
-		if n := strings.Trim(string(partial.PartialSuccess.RejectedSpans), `"`); n != "" && n != "0" && n != "null" {
-			return resp.StatusCode, fmt.Errorf("collector refused %s of %d spans: %s", n, len(spans), truncate(partial.PartialSuccess.ErrorMessage, 200))
-		}
+	if json.Unmarshal(answer, &a) != nil {
+		return nil
 	}
-	return resp.StatusCode, nil
+	n, err := strconv.ParseInt(strings.Trim(string(a.PartialSuccess.RejectedSpans), `"`), 10, 64)
+	if err != nil || n <= 0 {
+		return nil
+	}
+	return &spansRefused{refused: n, of: int64(sent), reason: a.PartialSuccess.ErrorMessage}
 }
 
 // OTLP JSON shapes.
@@ -362,6 +389,7 @@ func runSpans(rec RunRecord, agentName string, events []protocol.CanonicalEvent,
 		strAttr("yaaf.tenant.id", rec.TenantID),
 		strAttr("yaaf.cluster.id", rec.ClusterID),
 		strAttr("yaaf.run.status", rec.Status),
+		boolAttr("yaaf.run.eval", rec.IsEval),
 		floatAttr("yaaf.cost_usd", rec.CostUSD),
 	}
 	if rec.EndUserID != "" && !redact {

@@ -31,7 +31,7 @@ yaaf sends one trace when a run finishes, whether it completed or failed. Its `s
 
 | Span | What it covers | Attributes |
 | --- | --- | --- |
-| `invoke_agent <agent name>` | The whole run | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` (the thread), `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `yaaf.run.id`, `yaaf.run.status`, `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id` (the workspace), `yaaf.end_user.id`, `yaaf.cost_usd` |
+| `invoke_agent <agent name>` | The whole run | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` (the thread), `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `yaaf.run.id`, `yaaf.run.status`, `yaaf.run.eval` (true for runs started by an eval), `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id` (the workspace), `yaaf.end_user.id`, `yaaf.cost_usd` |
 | `execute_tool <tool>` | One tool call | `gen_ai.tool.name`, `gen_ai.tool.call.id` |
 | `approval <tool>` | The wait for a person to approve a call | `gen_ai.tool.name`, `yaaf.approval.approved` |
 
@@ -39,6 +39,6 @@ Prompts, answers, tool arguments and tool results are never sent. A failed run's
 
 ## When traces don't arrive
 
-**Developers → Trace export** shows how the latest delivery went, with the status your endpoint answered. yaaf tries again after 1, 5 and 30 seconds if the endpoint can't be reached or answers 408, 429 or a 5xx status. After that the trace is dropped, but the run is still in Studio under **Runs & traces**.
+**Developers → Trace export** shows how the latest delivery went, with the status your endpoint answered. yaaf tries again after 1, 5 and 30 seconds if the endpoint can't be reached or answers 408, 429 or a 5xx status. After that the trace is dropped, as are new traces while more than 128 are waiting for your endpoint. The run is still in Studio under **Runs & traces**.
 
 If you run yaaf yourself, you can also send [every workspace's traces to one place](../../docs/self-hosting.md#observability).
