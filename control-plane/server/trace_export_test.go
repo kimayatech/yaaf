@@ -401,3 +401,39 @@ func TestTraceExportWithHangingEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A trace that fails while the queue is full has no room to wait for its retry.
+func TestTraceExportShowsDroppedRetries(t *testing.T) {
+	was := traceExportLimits
+	traceExportLimits = poolLimits{workers: 1, perHookWorkers: 1, queue: 8, perHookQueue: 1}
+	defer func() { traceExportLimits = was }()
+	e := newTestEnv(t)
+	e.srv.AllowPrivateWebhooks = true
+	arrived, release := make(chan struct{}, 2), make(chan struct{})
+	c := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer c.Close()
+	e.must(200, "PUT", "/v1/trace-export", "", map[string]any{"endpoint": c.URL})
+	e.srv.queueRunTrace(RunRecord{ID: "run_1"})
+	<-arrived
+	e.srv.queueRunTrace(RunRecord{ID: "run_2"}) // takes the only place
+	settings := func() map[string]any {
+		return e.must(200, "GET", "/v1/trace-export", "", nil)["traceExport"].(map[string]any)
+	}
+	if v := settings(); v["droppedAt"] != nil {
+		t.Fatalf("nothing was dropped yet: %v", v)
+	}
+	close(release)
+	<-arrived // run_2 is only sent once run_1 is dealt with
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.srv.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := settings(); v["droppedAt"] == nil {
+		t.Errorf("the drop doesn't show: %v", v)
+	}
+}

@@ -333,6 +333,11 @@ func (s *Server) tracePool() *webhookPool {
 		s.traces = newPool("trace export", traceExportLimits, func(ctx context.Context, j webhookJob) (int, error) {
 			return s.deliverRunTrace(ctx, j.hook.ID, *j.run)
 		})
+		s.traces.noRetry = func(j webhookJob) {
+			if c, ok, err := s.traceExportOf(context.Background(), j.hook.ID); err == nil && ok {
+				s.noteTraceExport(stateTraceExportDrop, j.hook.ID, c, nil, false)
+			}
+		}
 	})
 	return s.traces
 }

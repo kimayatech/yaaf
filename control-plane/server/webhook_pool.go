@@ -47,6 +47,9 @@ type webhookPool struct {
 	what    string // for the log
 	limits  poolLimits
 	deliver func(context.Context, webhookJob) (int, error)
+	// noRetry, when set, is told of a failed job that is dropped because the queue has no
+	// room for its retry. enqueue's callers learn of the other drops from its result.
+	noRetry func(webhookJob)
 
 	ctx    context.Context // cancelled by Close once its deadline passes
 	cancel context.CancelFunc
@@ -177,6 +180,12 @@ func (p *webhookPool) run(j webhookJob) {
 	status, err := p.deliver(ctx, j)
 	cancel()
 
+	noRoom := false
+	defer func() { // after unlocking
+		if noRoom && p.noRetry != nil {
+			p.noRetry(j)
+		}
+	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	q := p.hooks[j.hook.ID]
@@ -191,6 +200,7 @@ func (p *webhookPool) run(j webhookJob) {
 		case !retryable || j.attempt >= len(webhookRetryDelays):
 			log.Printf("%s %s: giving up on %s (%s): %v", p.what, j.hook.ID, j.ev.ID, j.ev.Type, err)
 		case p.total >= p.limits.queue || len(q.pending)+q.waiting >= p.limits.perHookQueue:
+			noRoom = true
 			log.Printf("%s %s: retry queue full, dropping %s (%s): %v", p.what, j.hook.ID, j.ev.ID, j.ev.Type, err)
 		default:
 			next := j
