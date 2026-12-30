@@ -4,12 +4,15 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, dir, name, text string, perm os.FileMode) {
@@ -152,9 +155,27 @@ func TestPlaneKeepsWhatChangedThereMeanwhile(t *testing.T) {
 	box, st := sandboxCopy(t, url)
 	write(t, files, "a.txt", "uploaded", 0o644)
 	write(t, files, "c.txt", "uploaded", 0o644)
+	write(t, files, "sub/both.txt", "uploaded", 0o644)
+	write(t, box["files"], "sub/both.txt", "newer, from the agent", 0o644)
+	write(t, files, "both2", "uploaded", 0o644)
+	write(t, box["files"], "both2", "older, from the agent", 0o644)
+	write(t, files, "same.txt", "same", 0o644)
+	write(t, box["files"], "same.txt", "same", 0o644)
+	hour := time.Now().Add(time.Hour)
+	_ = os.Chtimes(filepath.Join(box["files"], "sub/both.txt"), hour, hour)
+	_ = os.Chtimes(filepath.Join(files, "both2"), hour, hour)
 	_ = os.Remove(filepath.Join(box["files"], "a.txt"))
 	_ = os.Remove(filepath.Join(box["files"], "b.txt"))
 	send(t, url, box, st)
+	for name, want := range map[string]string{
+		"sub/both.txt": "newer, from the agent", "sub/both.older.txt": "uploaded",
+		"both2": "uploaded", "both2.older": "older, from the agent",
+		"same.txt": "same", "same.older.txt": "<none>",
+	} {
+		if got := read(files, name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
 	if read(files, "a.txt") != "uploaded" || read(files, "c.txt") != "uploaded" || exists(files, "b.txt") {
 		t.Fatalf("a=%s b=%s c=%s", read(files, "a.txt"), read(files, "b.txt"), read(files, "c.txt"))
 	}
@@ -234,5 +255,181 @@ func TestPartOfAnArchiveChangesNothing(t *testing.T) {
 	}
 	if read(files, "a.txt") != "1" || exists(files, "b.txt") {
 		t.Fatal("a part was applied")
+	}
+}
+
+// What the sandbox can't send isn't gone.
+func TestWhatIsLeftOutIsntDeleted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no links")
+	}
+	files, _, url := newPlane(t)
+	write(t, files, "priv/a.txt", "a", 0o644)
+	write(t, files, "data.txt", "data", 0o644)
+	write(t, files, "\xff.txt", "not UTF-8", 0o644)
+	box, st := sandboxCopy(t, url)
+	ws := box["files"]
+	_ = os.Rename(filepath.Join(ws, "data.txt"), filepath.Join(ws, "moved.txt"))
+	_ = os.Symlink("moved.txt", filepath.Join(ws, "data.txt"))
+	_ = os.Remove(filepath.Join(ws, "\xff.txt"))
+	if os.Getuid() != 0 {
+		_ = os.Chmod(filepath.Join(ws, "priv"), 0)
+		defer os.Chmod(filepath.Join(ws, "priv"), 0o755)
+	}
+	send(t, url, box, st)
+	if read(files, "data.txt") != "data" || read(files, "moved.txt") != "data" || read(files, "priv/a.txt") != "a" {
+		t.Error("a file is gone")
+	}
+	if exists(files, "\xff.txt") {
+		t.Error("a deleted file came back")
+	}
+}
+
+func TestFileTimes(t *testing.T) {
+	files, _, url := newPlane(t)
+	write(t, files, "main.c", "", 0o644)
+	at := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	_ = os.Chtimes(filepath.Join(files, "main.c"), at, at)
+	box, _ := sandboxCopy(t, url)
+	if fi, err := os.Stat(filepath.Join(box["files"], "main.c")); err != nil || !fi.ModTime().Equal(at) {
+		t.Fatalf("%v, want %v (%v)", fi.ModTime(), at, err)
+	}
+}
+
+func setLimits(t *testing.T, bytes int64, entries int) {
+	b, e := MaxBytes, MaxEntries
+	MaxBytes, MaxEntries = bytes, entries
+	t.Cleanup(func() { MaxBytes, MaxEntries = b, e })
+}
+
+// A thread that is over the limits could not be loaded again, and would fill the disk.
+func TestLimits(t *testing.T) {
+	setLimits(t, 1000, 10)
+	files, _, url := newPlane(t)
+	full := strings.Repeat("x", 600)
+	pack := func(fill func(dir string)) []byte {
+		dir := t.TempDir()
+		fill(dir)
+		var b bytes.Buffer
+		if _, err := (Tree{"files": dir}).Pack(&b, nil); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	if got := post(t, url, pack(func(dir string) { write(t, dir, "a", full, 0o644) })); got != http.StatusNoContent {
+		t.Fatal(got)
+	}
+	for name, body := range map[string][]byte{
+		"with what is there": pack(func(dir string) { write(t, dir, "b", full, 0o644) }),
+		"in one archive":     pack(func(dir string) { write(t, dir, "b", full+full, 0o644) }),
+		"too many": pack(func(dir string) {
+			for i := range 11 {
+				write(t, dir, strings.Repeat("n", i+1), "", 0o644)
+			}
+		}),
+	} {
+		if got := post(t, url, body); got != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+	// A new version takes the place of the old one.
+	if got := post(t, url, pack(func(dir string) { write(t, dir, "a", full+"y", 0o644) })); got != http.StatusNoContent {
+		t.Error(got)
+	}
+	if exists(files, "b") || read(files, "a") != full+"y" {
+		t.Error("wrong files")
+	}
+}
+
+// Names are kept in memory, and compress well.
+func TestLongNamesAreRefused(t *testing.T) {
+	_, _, url := newPlane(t)
+	long := "files/" + strings.Repeat("a/", 100_000)
+	if got := post(t, url, archive(t, &tar.Header{Typeflag: tar.TypeDir, Name: long, Format: tar.FormatPAX})); got < 400 {
+		t.Fatal(got)
+	}
+	// This disk's own limit for one name only leaves out that file.
+	got := post(t, url, archive(t,
+		&tar.Header{Typeflag: tar.TypeReg, Name: "files/" + strings.Repeat("a", 300)},
+		&tar.Header{Typeflag: tar.TypeReg, Name: "files/ok"}))
+	if got != http.StatusNoContent && runtime.GOOS != "windows" {
+		t.Fatal(got)
+	}
+}
+
+func startUpload(t *testing.T, url string, first []byte) (w *io.PipeWriter, status chan int) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	status = make(chan int, 1)
+	go func() {
+		resp, err := http.Post(url, "application/gzip", pr)
+		if err != nil {
+			status <- 0
+			return
+		}
+		resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	if _, err := pw.Write(first); err != nil {
+		t.Fatal(err)
+	}
+	return pw, status
+}
+
+func TestNothingIsAppliedAfterClose(t *testing.T) {
+	dir := t.TempDir()
+	p := &Plane{Tree: Tree{"files": filepath.Join(dir, "files")}, Scratch: filepath.Join(dir, "scratch")}
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	body := archive(t, &tar.Header{Typeflag: tar.TypeReg, Name: "files/late"})
+	pw, status := startUpload(t, srv.URL, body[:10])
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	p.Close()
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Close waited %s for a client that sends nothing", d)
+	}
+	go func() { _, _ = pw.Write(body[10:]); pw.Close() }()
+	if got := <-status; got == http.StatusNoContent {
+		t.Error("the late upload was accepted")
+	}
+	if got := post(t, srv.URL, body); got != http.StatusGone {
+		t.Errorf("after Close: %d", got)
+	}
+	if exists(dir, "files/late") {
+		t.Fatal("the late file was written")
+	}
+}
+
+// A sandbox that lost its connection tries again while the first request still hangs.
+func TestAStuckUploadDoesntBlockTheNext(t *testing.T) {
+	files, _, url := newPlane(t)
+	body := archive(t, &tar.Header{Typeflag: tar.TypeReg, Name: "files/a"})
+	pw, _ := startUpload(t, url, body[:10])
+	defer pw.Close()
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	if got := post(t, url, body); got != http.StatusNoContent || time.Since(start) > 5*time.Second || !exists(files, "a") {
+		t.Fatalf("%d after %s", got, time.Since(start))
+	}
+}
+
+func TestPutReplacesLinks(t *testing.T) {
+	ws, host := t.TempDir(), t.TempDir()
+	write(t, host, "secret", "secret", 0o644)
+	if err := os.Symlink(host, filepath.Join(ws, "dir")); err != nil {
+		t.Skip(err)
+	}
+	_ = os.Symlink(filepath.Join(host, "secret"), filepath.Join(ws, "file"))
+	for _, name := range []string{"dir/secret", "file"} {
+		if err := Put(ws, name, []byte("new")); err != nil {
+			t.Fatal(err)
+		}
+		if read(ws, name) != "new" {
+			t.Errorf("%s wasn't written", name)
+		}
+	}
+	if read(host, "secret") != "secret" {
+		t.Fatal("wrote through a link")
 	}
 }

@@ -2,7 +2,9 @@ package drivers
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/version"
@@ -176,6 +179,22 @@ func (d *DockerDriver) Name() string { return "local-docker" }
 // containerNativeDir is where a container has the harness's session state.
 const containerNativeDir = "/yaaf-native"
 
+// containerScript runs the worker, passes docker stop on to it, and then, if $0 is "chown",
+// gives what the container's root wrote to the owner of the workspace. The agent plane can
+// then read, change and delete the thread's files. Asking for the owner in there is right
+// for a rootless Docker too.
+const containerScript = `exec 3<&0
+"$@" <&3 &
+pid=$!
+trap 'kill -TERM $pid; { sleep 5; kill -KILL $pid; } 2>/dev/null &' TERM
+wait $pid; code=$?
+while kill -0 $pid 2>/dev/null; do wait $pid; code=$?; done
+trap '' TERM
+if [ "$0" = chown ]; then
+  for d in /workspace ` + containerNativeDir + `; do [ -d "$d" ] && chown -Rh "$(stat -c %u:%g "$d")" "$d"; done
+fi
+exit $code`
+
 func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartRunCommand, onEvent func(protocol.CanonicalEvent)) error {
 	entry, ok := d.Entrypoints[startCmd.Agent.Runtime.Harness]
 	if !ok {
@@ -211,8 +230,9 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	containerCmd.WorkspaceDir = "/workspace"
 	containerCmd.MCPProxyURL = strings.Replace(startCmd.MCPProxyURL, "127.0.0.1", "host.docker.internal", 1)
 
+	name := "yaaf-turn-" + strings.ToLower(rand.Text())
 	args := []string{
-		"run", "--rm", "-i",
+		"run", "--rm", "-i", "--name", name,
 		"--add-host=host.docker.internal:host-gateway",
 		"-v", d.RepoRoot + ":/yaaf:ro",
 		"-v", startCmd.WorkspaceDir + ":/workspace:rw",
@@ -245,21 +265,45 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		cliEnv = append(cliEnv, k+"="+v)
 	}
 	// Same user and entrypoint for every image: the worker images set their own.
-	args = append(args, "--user", "0:0")
-	entryPath := "/yaaf/" + filepath.ToSlash(relEntry)
+	args = append(args, "--user", "0:0", "--entrypoint", "sh", image, "-c", containerScript)
 	if runtime.GOOS == "linux" && os.Getuid() > 0 {
-		// The container's root owns what it writes. Give it to the owner of the workspace,
-		// so that the agent plane can read, change and delete the thread's files. Asking for
-		// the owner in there is right for a rootless Docker too.
-		args = append(args, "--entrypoint", "sh", image, "-c",
-			`"$@"; code=$?; for d in /workspace `+containerNativeDir+`; do [ -d "$d" ] && chown -Rh "$(stat -c %u:%g "$d")" "$d"; done; exit $code`,
-			"sh", interpreter, entryPath)
+		args = append(args, "chown")
 	} else {
-		args = append(args, "--entrypoint", interpreter, image, entryPath)
+		args = append(args, "keep")
 	}
+	args = append(args, interpreter, "/yaaf/"+filepath.ToSlash(relEntry))
 
 	proc := exec.CommandContext(ctx, dockerBin, args...)
 	proc.Env = cliEnv
+	stop := func(args ...string) error {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return exec.CommandContext(sctx, dockerBin, args...).Run()
+	}
+	err = streamWorker(ctx, proc, containerCmd, func() error { return stop("stop", "-t", "10", name) }, 20*time.Second, onEvent)
+	if ctx.Err() != nil {
+		_ = stop("rm", "-f", name) // usually gone already
+	}
+	if err != nil {
+		return fmt.Errorf("docker worker failed: %w", err)
+	}
+	return nil
+}
+
+// streamWorker runs a command that ends in a worker inside a sandbox, and passes on the
+// worker's events. When ctx ends it calls stop, which asks the sandbox to end, and lets the
+// worker's last events and files come through for up to grace. A turn that completed in
+// that time counts as completed.
+func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunCommand, stop func() error, grace time.Duration, onEvent func(protocol.CanonicalEvent)) error {
+	proc.Cancel = func() error {
+		if err := stop(); err != nil {
+			return proc.Process.Kill()
+		}
+		return nil
+	}
+	proc.WaitDelay = grace
+	var stderr strings.Builder
+	proc.Stderr = &stderr
 	stdin, err := proc.StdinPipe()
 	if err != nil {
 		return err
@@ -268,44 +312,34 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	if err != nil {
 		return err
 	}
-	stderr, err := proc.StderrPipe()
-	if err != nil {
+	if err := proc.Start(); err != nil {
 		return err
 	}
-	if err := proc.Start(); err != nil {
-		return fmt.Errorf("start docker worker: %w", err)
-	}
-
-	var stderrBuf strings.Builder
-	stderrDone := make(chan struct{})
-	go func() {
-		defer close(stderrDone)
-		_, _ = io.Copy(&stderrBuf, stderr)
-	}()
-
-	payload, _ := json.Marshal(protocol.WorkerCommand{Type: protocol.CmdStartRun, StartRun: &containerCmd})
+	payload, _ := json.Marshal(protocol.WorkerCommand{Type: protocol.CmdStartRun, StartRun: &cmd})
 	_, _ = stdin.Write(append(payload, '\n'))
 	_ = stdin.Close()
 
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
+	completed := false
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
 		var ev protocol.CanonicalEvent
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			continue
+		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) == nil {
+			completed = completed || ev.Type == protocol.EventRunCompleted
+			onEvent(ev)
 		}
-		onEvent(ev)
 	}
-	waitErr := proc.Wait()
-	<-stderrDone
-	if waitErr != nil {
-		return fmt.Errorf("docker worker failed: %w (stderr: %s)", waitErr, strings.TrimSpace(stderrBuf.String()))
+	err = proc.Wait()
+	if err == nil || (completed && ctx.Err() != nil) {
+		return nil
 	}
-	return nil
+	if ctx.Err() != nil {
+		err = fmt.Errorf("stopped: %w (%v)", ctx.Err(), err)
+	}
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return fmt.Errorf("%w (stderr: %s)", err, msg)
+	}
+	return err
 }
 
 func buildScrubbedEnv(providerEnv map[string]string) []string {

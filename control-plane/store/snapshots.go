@@ -1,10 +1,12 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/kimayatech/yaaf/runtime/workspace"
@@ -20,12 +22,40 @@ type SnapshotStore struct{ DB *sql.DB }
 var _ workspace.ObjectStore = SnapshotStore{}
 
 func (s SnapshotStore) PutObject(ctx context.Context, key string, data []byte) (string, error) {
-	if len(data) > maxSnapshotBytes {
-		return "", fmt.Errorf("the thread's files are %d MB compressed and Postgres holds at most %d MB: configure an S3 bucket", len(data)>>20, maxSnapshotBytes>>20)
+	if err := checkSnapshotSize(int64(len(data))); err != nil {
+		return "", err
 	}
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO workspace_snapshots (key, data, updated_at) VALUES ($1, $2, NOW())
 		ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`, key, data)
 	return "postgres://workspace_snapshots/" + key, err
+}
+
+// PutFile looks at the size first, so that too many files don't fill the memory.
+func (s SnapshotStore) PutFile(ctx context.Context, key, file, _ string) (string, error) {
+	fi, err := os.Stat(file)
+	if err != nil {
+		return "", err
+	}
+	if err := checkSnapshotSize(fi.Size()); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	return s.PutObject(ctx, key, data)
+}
+
+func (s SnapshotStore) OpenObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	data, err := s.GetObject(ctx, key)
+	return io.NopCloser(bytes.NewReader(data)), err
+}
+
+func checkSnapshotSize(n int64) error {
+	if n > maxSnapshotBytes {
+		return fmt.Errorf("the thread's files are %d MB compressed and Postgres holds at most %d MB: configure an S3 bucket", n>>20, maxSnapshotBytes>>20)
+	}
+	return nil
 }
 
 func (s SnapshotStore) GetObject(ctx context.Context, key string) ([]byte, error) {

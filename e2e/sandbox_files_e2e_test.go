@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ import (
 // keepsThread runs several turns of a Claude agent with a shell in real sandboxes. Each
 // turn has a sandbox of its own, and must find the files and the Claude session of the
 // turns before it.
-func keepsThread(t *testing.T, cfg dataplane.Config, beforeTurn func(ctx context.Context, dp *dataplane.AgentPlane)) {
+func keepsThread(t *testing.T, cfg dataplane.Config, beforeTurn func(ctx context.Context, dp *dataplane.AgentPlane), left func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -94,6 +95,28 @@ func keepsThread(t *testing.T, cfg dataplane.Config, beforeTurn func(ctx context
 
 	turn("read", `run command: ./run.sh && cat src/deep/a.txt upload.txt gone.txt && rm gone.txt && echo two >> src/deep/a.txt && pwd`, "it ran\none\nfrom the person\nold\n/workspace")
 	turn("check", `run command: cat src/deep/a.txt; ls gone.txt 2>&1 | grep -c "No such file"`, "one\ntwo\n1")
+	// A turn that is stopped, by a person or by its time limit, keeps what it did.
+	stopped, stop := context.WithCancel(ctx)
+	if beforeTurn != nil {
+		beforeTurn(ctx, dp)
+	}
+	start := time.Now()
+	err = dp.RunTurn(stopped, "run_files_stop", thread, "usr_files", agent, "run command: echo half > half.txt; sleep 100", nil, func(ev protocol.CanonicalEvent) {
+		if ev.Type == protocol.EventToolCallStarted {
+			time.AfterFunc(2*time.Second, stop)
+		}
+	})
+	t.Logf("the stopped turn took %s: %v", time.Since(start).Round(time.Millisecond), err)
+	if err == nil || time.Since(start) > 40*time.Second {
+		t.Errorf("the stopped turn: %v after %s", err, time.Since(start))
+	}
+	if b, err := os.ReadFile(filepath.Join(files, "half.txt")); err != nil || string(b) != "half\n" {
+		t.Errorf("the stopped turn's file: %q, %v", b, err)
+	}
+	if left(); t.Failed() {
+		return
+	}
+	turn("after", "run command: cat half.txt", "half")
 	// The turns got no history, so only the Claude session can know this.
 	turn("remember", "repeat the code", "PHOENIX-7")
 
@@ -111,7 +134,11 @@ func TestE2E_DockerDriverKeepsFilesAndSession(t *testing.T) {
 	if os.Getenv("YAAF_DOCKER_E2E") != "1" {
 		t.Skip("set YAAF_DOCKER_E2E=1 with a running Docker daemon to run this test")
 	}
-	keepsThread(t, dataplane.Config{DriverMode: "docker"}, nil)
+	keepsThread(t, dataplane.Config{DriverMode: "docker"}, nil, func() {
+		if out, err := exec.Command("docker", "ps", "-aq", "--filter", "name=yaaf-turn-").Output(); err != nil || len(out) > 0 {
+			t.Errorf("containers left: %s %v", out, err)
+		}
+	})
 }
 
 // Enable with YAAF_K8S_E2E=1. YAAF_KUBECTL_CONTEXT names the cluster, which has the image
@@ -149,12 +176,19 @@ func TestE2E_KubernetesKeepsFilesAndSession(t *testing.T) {
 			},
 		}
 	}
-	t.Run("new pods", func(t *testing.T) { keepsThread(t, config(0), nil) })
+	t.Run("new pods", func(t *testing.T) {
+		keepsThread(t, config(0), nil, func() {
+			out, err := k8sCmd(context.Background(), kubeCtx, "get", "pods", "-n", ns, "-o", "name").Output()
+			if err != nil || strings.Contains(string(out), "filesstop") || strings.Contains(string(out), "files-stop") {
+				t.Errorf("the stopped turn's pod is left: %s %v", out, err)
+			}
+		})
+	})
 	t.Run("warm pods", func(t *testing.T) {
 		keepsThread(t, config(1), func(ctx context.Context, dp *dataplane.AgentPlane) {
 			if err := dp.EnsureWarmPool(ctx, spec.HarnessClaudeAgentSDK); err != nil {
 				t.Fatal(err)
 			}
-		})
+		}, func() {})
 	})
 }

@@ -14,6 +14,11 @@ import (
 // SignRequest signs an HTTP request with AWS Signature Version 4 (HMAC-SHA256).
 // Used by both S3/MinIO workspace snapshot storage and AWS Bedrock AgentCore Runtime.
 func SignRequest(req *http.Request, payload []byte, region, service, accessKey, secretKey, sessionToken string, now time.Time) {
+	SignRequestHash(req, sha256Hex(payload), region, service, accessKey, secretKey, sessionToken, now)
+}
+
+// SignRequestHash signs a request whose payload has the given SHA-256, in hex.
+func SignRequestHash(req *http.Request, payloadHash, region, service, accessKey, secretKey, sessionToken string, now time.Time) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -21,7 +26,6 @@ func SignRequest(req *http.Request, payload []byte, region, service, accessKey, 
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 
-	payloadHash := sha256Hex(payload)
 	req.Header.Set("X-Amz-Date", amzDate)
 	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	if sessionToken != "" {

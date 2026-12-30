@@ -82,15 +82,8 @@ func TestDockerDriverPicksInterpreter(t *testing.T) {
 		args, _ := os.ReadFile(argsFile)
 		image, command, _ := strings.Cut(want, "|")
 		got := strings.TrimSpace(string(args))
-		if runtime.GOOS == "linux" && os.Getuid() > 0 { // through sh, which hands the files over afterwards
-			if !strings.Contains(got, "--entrypoint sh "+image+" -c ") || !strings.HasSuffix(got, " sh "+command) {
-				t.Errorf("%s: docker %s\nwant sh in %s with %q", harness, got, image, command)
-			}
-			continue
-		}
-		interpreter, entry, _ := strings.Cut(command, " ")
-		if want := "--entrypoint " + interpreter + " " + image + " " + entry; !strings.HasSuffix(got, " "+want) {
-			t.Errorf("%s: docker %s\nwant suffix %q", harness, got, want)
+		if !strings.Contains(got, "--entrypoint sh "+image+" -c ") || !strings.HasSuffix(got, " "+command) {
+			t.Errorf("%s: docker %s\nwant sh in %s with %q", harness, got, image, command)
 		}
 	}
 }

@@ -157,3 +157,23 @@ func TestDoesNotWaitForWhatTheAgentLeftRunning(t *testing.T) {
 		t.Fatalf("exit %d after %s", code, time.Since(start))
 	}
 }
+
+func TestGivesUpAConnectionThatStandsStill(t *testing.T) {
+	idle := transferIdle
+	transferIdle = 200 * time.Millisecond
+	t.Cleanup(func() { transferIdle = idle })
+	tries := 0
+	b := newBox(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tries++; tries == 1 {
+				_ = http.NewResponseController(w).Flush()
+				time.Sleep(time.Second)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	if code, _ := b.run(t, done); code != 0 || tries < 2 {
+		t.Fatalf("exit %d after %d requests", code, tries)
+	}
+}

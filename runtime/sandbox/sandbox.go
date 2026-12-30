@@ -23,8 +23,13 @@ import (
 	"github.com/kimayatech/yaaf/runtime/filesync"
 )
 
-// How long a transfer of files is tried again while the agent plane can't be reached.
-var transferRetry = time.Minute
+var (
+	// How long a transfer of files is tried again while the agent plane can't be reached.
+	transferRetry = time.Minute
+	// How long one may stand still, and how long all tries may take.
+	transferIdle  = 90 * time.Second
+	transferLimit = 15 * time.Minute
+)
 
 // Run starts the worker and returns its exit code.
 func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -45,6 +50,9 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer stop()
 	if s.cmd.FilesURL != "" {
 		if err := s.fetchFiles(ctx); err != nil {
+			if ctx.Err() != nil {
+				return 1 // stopped before it began
+			}
 			s.emit(protocol.EventRunFailed, map[string]any{"error": "could not load the thread's files into the sandbox: " + err.Error()})
 			return 1
 		}
@@ -164,6 +172,9 @@ func (s *session) fetchFiles(ctx context.Context) error {
 		defer resp.Body.Close()
 		// The folders can be on two volumes, and nobody uses them yet.
 		_, err = s.tree().Unpack(resp.Body, "", nil)
+		if errors.Is(err, filesync.ErrTooBig) {
+			return &refusedError{err.Error()}
+		}
 		return err
 	})
 	if err == nil {
@@ -207,6 +218,11 @@ type refusedError struct{ msg string }
 func (e *refusedError) Error() string { return e.msg }
 
 func (s *session) request(ctx context.Context, method string, body io.Reader) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(transferIdle, cancel)
+	if body != nil {
+		body = watched{body, timer}
+	}
 	req, err := http.NewRequestWithContext(ctx, method, s.cmd.FilesURL, body)
 	if err != nil {
 		return nil, err
@@ -225,13 +241,34 @@ func (s *session) request(ctx context.Context, method string, body io.Reader) (*
 		}
 		return nil, errors.New(msg)
 	}
+	resp.Body = watchedBody{watched{resp.Body, timer}, resp.Body}
 	return resp, nil
+}
+
+// watched cancels a transfer that stands still. Every read of one of its bodies counts as
+// progress.
+type watched struct {
+	io.Reader
+	timer *time.Timer
+}
+
+func (w watched) Read(p []byte) (int, error) {
+	n, err := w.Reader.Read(p)
+	w.timer.Reset(transferIdle)
+	return n, err
+}
+
+type watchedBody struct {
+	watched
+	io.Closer
 }
 
 // planeClient reaches the agent plane directly, whatever proxy the image is set up with.
 var planeClient = &http.Client{Transport: &http.Transport{}}
 
 func (s *session) transfer(ctx context.Context, try func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, transferLimit)
+	defer cancel()
 	deadline := time.Now().Add(transferRetry)
 	for wait := 200 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
 		err := try(ctx)

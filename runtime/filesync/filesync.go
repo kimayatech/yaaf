@@ -6,8 +6,8 @@ package filesync
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,20 +19,29 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
-// Limits of one archive, unpacked. A sandbox pod's workspace holds 2 GiB.
-const (
-	MaxBytes   = 3 << 30
-	MaxEntries = 500_000
+// What a thread can hold, and so an archive. A sandbox pod's workspace holds 2 GiB. They
+// are variables for the tests.
+var (
+	MaxBytes   int64 = 2 << 30
+	MaxEntries       = 500_000
 )
 
-// manifestName is the archive entry that lists what was deleted. It isn't below any
-// synced folder, so no file can have its name.
-const manifestName = "deleted.json"
+// Names are kept in memory while an archive is unpacked, so they have limits of their own.
+const (
+	maxName  = 4 << 10
+	maxNames = 64 << 20
+)
 
-const maxManifest = 64 << 20
+// ErrTooBig is wrapped by the errors for a thread or archive that is over the limits.
+var ErrTooBig = errors.New("too many files")
+
+// manifestName is the archive entry that lists what was deleted, each name followed by a
+// zero byte. It isn't below any synced folder, so no file can have its name.
+const manifestName = "deleted"
 
 // Tree is a set of folders that are synced, by the name each has in an archive.
 type Tree map[string]string
@@ -56,8 +65,8 @@ func stampOf(fi fs.FileInfo) Stamp {
 }
 
 // walk calls fn for every folder and regular file. What it can't read, links and special
-// files are left out.
-func (t Tree) walk(fn func(name, full string, fi fs.FileInfo) error) error {
+// files are left out, and named to skipped if that is set.
+func (t Tree) walk(fn func(name, full string, fi fs.FileInfo) error, skipped func(name string)) error {
 	names := make([]string, 0, len(t))
 	for name := range t {
 		names = append(names, name)
@@ -66,23 +75,32 @@ func (t Tree) walk(fn func(name, full string, fi fs.FileInfo) error) error {
 	for _, top := range names {
 		root := t[top]
 		err := filepath.Walk(root, func(full string, fi fs.FileInfo, err error) error {
+			rel, relErr := filepath.Rel(root, full)
+			if relErr != nil {
+				return relErr
+			}
+			name := path.Join(top, filepath.ToSlash(rel))
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) { // else it was deleted meanwhile
 					log.Printf("files: leaving out %s: %v", full, err)
+					if skipped != nil {
+						skipped(name)
+					}
 				}
 				if fi != nil && fi.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if full == root || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+			if full == root {
 				return nil
 			}
-			rel, err := filepath.Rel(root, full)
-			if err != nil {
-				return err
+			if !fi.IsDir() && !fi.Mode().IsRegular() {
+				if skipped != nil {
+					skipped(name)
+				}
+				return nil
 			}
-			name := top + "/" + filepath.ToSlash(rel)
 			if fi.IsDir() {
 				name += "/"
 			}
@@ -101,7 +119,7 @@ func (t Tree) State() (State, error) {
 	err := t.walk(func(name, _ string, fi fs.FileInfo) error {
 		st[name] = stampOf(fi)
 		return nil
-	})
+	}, nil)
 	return st, err
 }
 
@@ -117,6 +135,7 @@ func (t Tree) Pack(w io.Writer, since State) (now State, err error) {
 	gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
 	tw := tar.NewWriter(gz)
 	now = State{}
+	skipped := map[string]bool{}
 	err = t.walk(func(name, full string, fi fs.FileInfo) error {
 		if was, ok := since[name]; ok && was == stampOf(fi) {
 			now[name] = was
@@ -143,7 +162,10 @@ func (t Tree) Pack(w io.Writer, since State) (now State, err error) {
 		}
 		// A change from here on makes the next stamp differ, so it is sent next time.
 		now[name] = stampOf(fi)
-		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Size: fi.Size(), Mode: int64(filePerm(fi.Mode()))}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg, Name: name, Size: fi.Size(), Mode: int64(filePerm(fi.Mode())),
+			ModTime: fi.ModTime(), Format: tar.FormatPAX, // with fractions of a second, for make
+		}); err != nil {
 			return err
 		}
 		n, err := io.Copy(tw, io.LimitReader(src, fi.Size()))
@@ -151,22 +173,29 @@ func (t Tree) Pack(w io.Writer, since State) (now State, err error) {
 			_, err = io.CopyN(tw, zeros{}, fi.Size()-n)
 		}
 		return err
-	})
+	}, func(name string) { skipped[name] = true })
 	if err != nil {
 		return nil, err
 	}
 	var deleted []string
-	for name := range since {
-		if _, ok := now[name]; !ok {
+	for name, was := range since {
+		if _, ok := now[name]; ok {
+			continue
+		}
+		// Something is still there that isn't sent. The other side keeps what it has.
+		left := false
+		for p := path.Clean(name); p != "." && !left; p = path.Dir(p) {
+			left = skipped[p]
+		}
+		if left {
+			now[name] = was
+		} else {
 			deleted = append(deleted, name)
 		}
 	}
 	if len(deleted) > 0 {
 		sort.Sort(sort.Reverse(sort.StringSlice(deleted))) // what a folder held comes before it
-		b, err := json.Marshal(deleted)
-		if err != nil {
-			return nil, err
-		}
+		b := []byte(strings.Join(deleted, "\x00") + "\x00")
 		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: manifestName, Size: int64(len(b)), Mode: 0o600}); err != nil {
 			return nil, err
 		}
@@ -214,7 +243,25 @@ type incoming struct {
 	deleted []string
 }
 
-type incomingFile struct{ name, tmp string }
+type incomingFile struct {
+	name, tmp string
+	size      int64
+	mod       time.Time
+}
+
+// limited fails once more than left bytes were read.
+type limited struct {
+	r    io.Reader
+	left int64
+}
+
+func (l *limited) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if l.left -= int64(n); l.left < 0 {
+		return 0, fmt.Errorf("%w: the archive is too long", ErrTooBig)
+	}
+	return n, err
+}
 
 // receive unpacks an archive into dirs, a new folder for each synced one.
 func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
@@ -223,8 +270,9 @@ func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
 		return nil, err
 	}
 	in := &incoming{}
-	tr := tar.NewReader(gz)
-	left := int64(MaxBytes)
+	// Headers take room too, and can be made to take a lot.
+	tr := tar.NewReader(&limited{r: gz, left: MaxBytes + 1<<30})
+	left, names := MaxBytes, 0
 	for n := 0; ; n++ {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -234,18 +282,23 @@ func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
 			return nil, err
 		}
 		if n >= MaxEntries {
-			return nil, fmt.Errorf("more than %d files", MaxEntries)
+			return nil, fmt.Errorf("%w: more than %d", ErrTooBig, MaxEntries)
 		}
 		if left -= hdr.Size; left < 0 || hdr.Size < 0 {
-			return nil, fmt.Errorf("more than %d GiB of files", MaxBytes>>30)
+			return nil, fmt.Errorf("%w: more than %d MiB", ErrTooBig, MaxBytes>>20)
 		}
 		if hdr.Name == manifestName {
-			if hdr.Size > maxManifest {
-				return nil, errors.New("the list of deleted files is too long")
+			if names += int(min(hdr.Size, maxNames)); names >= maxNames {
+				return nil, fmt.Errorf("%w: the names of the deleted ones are too long", ErrTooBig)
 			}
-			if err := json.NewDecoder(tr).Decode(&in.deleted); err != nil {
-				return nil, fmt.Errorf("list of deleted files: %w", err)
+			b, err := io.ReadAll(tr)
+			if err != nil {
+				return nil, err
 			}
+			if bytes.Count(b, []byte{0}) > MaxEntries {
+				return nil, fmt.Errorf("%w: more than %d deleted", ErrTooBig, MaxEntries)
+			}
+			in.deleted = strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
 			for _, name := range in.deleted {
 				if _, _, err := t.split(name); err != nil {
 					return nil, err
@@ -255,6 +308,12 @@ func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
 		}
 		if hdr.Typeflag != tar.TypeDir && hdr.Typeflag != tar.TypeReg {
 			continue
+		}
+		if len(hdr.Name) > maxName {
+			return nil, fmt.Errorf("a file's path is longer than %d bytes", maxName)
+		}
+		if names += len(hdr.Name); names > maxNames {
+			return nil, fmt.Errorf("%w: their names are too long", ErrTooBig)
 		}
 		top, _, err := t.split(hdr.Name)
 		if err != nil {
@@ -276,7 +335,10 @@ func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
 		if err != nil {
 			return nil, err
 		}
-		in.files = append(in.files, incomingFile{path.Clean(hdr.Name), tmp})
+		if !hdr.ModTime.IsZero() {
+			_ = os.Chtimes(tmp, time.Time{}, hdr.ModTime)
+		}
+		in.files = append(in.files, incomingFile{path.Clean(hdr.Name), tmp, hdr.Size, hdr.ModTime})
 	}
 	// The checksum is after the last file.
 	if _, err := io.Copy(io.Discard, gz); err != nil {
@@ -285,13 +347,17 @@ func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
 	return in, gz.Close()
 }
 
-// Unpack applies an archive to the tree. Nothing changes unless all of it arrived. keep, if
-// set, says which deletions to ignore. It returns the names of the files it wrote.
+// Unpack applies an archive to the tree. Nothing changes unless all of it arrived and the
+// tree stays within the limits. It returns the names of what it wrote.
+//
+// changed, if set, says that something here isn't what the archive's sender had. It isn't
+// deleted then, and of two versions of a file the newer one keeps the name and the other
+// one stays beside it, under OlderName.
 //
 // The archive is first unpacked in scratch, which must be on the same file system as the
 // folders. If it is "", that happens inside the folders themselves, which no one else may
 // be using then.
-func (t Tree) Unpack(r io.Reader, scratch string, keep func(name string) bool) ([]string, error) {
+func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool) ([]string, error) {
 	dirs := map[string]string{}
 	for top, folder := range t {
 		if err := os.MkdirAll(folder, 0o755); err != nil {
@@ -312,6 +378,9 @@ func (t Tree) Unpack(r io.Reader, scratch string, keep func(name string) bool) (
 	if err != nil {
 		return nil, err
 	}
+	if err := t.checkLimits(in, changed); err != nil {
+		return nil, err
+	}
 	roots := map[string]*os.Root{}
 	defer func() {
 		for _, r := range roots {
@@ -326,7 +395,7 @@ func (t Tree) Unpack(r io.Reader, scratch string, keep func(name string) bool) (
 		roots[top] = root
 	}
 	for _, name := range in.deleted {
-		if keep != nil && keep(name) {
+		if changed != nil && changed(name) {
 			continue
 		}
 		top, rel, _ := t.split(name)
@@ -340,31 +409,169 @@ func (t Tree) Unpack(r io.Reader, scratch string, keep func(name string) bool) (
 			return nil, err
 		}
 	}
+	written := make([]string, 0, len(in.folders)+len(in.files))
 	for _, name := range in.folders {
 		top, rel, _ := t.split(name)
-		if err := makeFolder(roots[top], filepath.FromSlash(rel)); err != nil {
+		if err := makeFolder(roots[top], filepath.FromSlash(rel)); err == nil {
+			written = append(written, name+"/")
+		} else if !tooLong(name, err) {
 			return nil, err
 		}
 	}
-	written := make([]string, 0, len(in.files))
 	for _, f := range in.files {
-		top, rel, _ := t.split(f.name)
-		rel = filepath.FromSlash(rel)
-		if err := makeFolder(roots[top], filepath.Dir(rel)); err != nil {
-			return written, err
-		}
-		if fi, err := roots[top].Lstat(rel); err == nil && fi.IsDir() {
-			if err := roots[top].RemoveAll(rel); err != nil {
+		name := f.name
+		if changed != nil && changed(name) {
+			if name, err = t.keepBoth(roots, f); err != nil {
 				return written, err
 			}
 		}
-		// makeFolder made sure that no folder on the way is a link.
-		if err := os.Rename(f.tmp, filepath.Join(t[top], rel)); err != nil {
+		if err := t.place(roots, name, f.tmp); err == nil {
+			written = append(written, name)
+		} else if !tooLong(name, err) {
 			return written, err
 		}
-		written = append(written, f.name)
 	}
 	return written, nil
+}
+
+// tooLong reports an error about one name, which mustn't keep the other files from being
+// saved: this disk's limits can be lower than the sender's.
+func tooLong(name string, err error) bool {
+	if !errors.Is(err, syscall.ENAMETOOLONG) {
+		return false
+	}
+	log.Printf("files: leaving out %.200s: %v", name, syscall.ENAMETOOLONG)
+	return true
+}
+
+// checkLimits refuses an archive after which the tree would be over the limits. The next
+// sandbox couldn't load it.
+func (t Tree) checkLimits(in *incoming, changed func(name string) bool) error {
+	sizes := map[string]int64{}
+	err := t.walk(func(name, _ string, fi fs.FileInfo) error {
+		sizes[name] = 0
+		if !fi.IsDir() {
+			sizes[name] = fi.Size()
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		return err
+	}
+	for _, name := range in.deleted {
+		if changed == nil || !changed(name) {
+			delete(sizes, name)
+		}
+	}
+	for _, name := range in.folders {
+		sizes[name+"/"] = 0
+	}
+	for _, f := range in.files {
+		if changed != nil && changed(f.name) {
+			sizes[OlderName(f.name)] = f.size // or that of the version here
+		} else {
+			sizes[f.name] = f.size
+		}
+	}
+	var total int64
+	for _, n := range sizes {
+		total += n
+	}
+	if total > MaxBytes || len(sizes) > MaxEntries {
+		return fmt.Errorf("%w: a thread can keep %d MiB in %d files, and this would be %d MiB in %d",
+			ErrTooBig, MaxBytes>>20, MaxEntries, total>>20, len(sizes))
+	}
+	return nil
+}
+
+// OlderName is where the older of two versions of a file is kept: notes.older.txt.
+func OlderName(name string) string {
+	ext := path.Ext(name)
+	if ext == path.Base(name) {
+		ext = "" // .env
+	}
+	return strings.TrimSuffix(name, ext) + ".older" + ext
+}
+
+// keepBoth returns the name for a file that also changed here, and moves this side's
+// version away if it is the older one.
+func (t Tree) keepBoth(roots map[string]*os.Root, f incomingFile) (string, error) {
+	top, rel, _ := t.split(f.name)
+	rel = filepath.FromSlash(rel)
+	fi, err := roots[top].Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() {
+		return f.name, nil
+	}
+	full := filepath.Join(t[top], rel)
+	if fi.Size() == f.size && sameContent(full, f.tmp) {
+		return f.name, nil
+	}
+	if fi.ModTime().After(f.mod) {
+		return OlderName(f.name), nil
+	}
+	err = t.place(roots, OlderName(f.name), full)
+	if tooLong(OlderName(f.name), err) {
+		err = nil
+	}
+	return f.name, err
+}
+
+func sameContent(a, b string) bool {
+	x, err := os.OpenFile(a, os.O_RDONLY|noFollow, 0)
+	if err != nil {
+		return false
+	}
+	defer x.Close()
+	y, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer y.Close()
+	p, q := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, err := io.ReadFull(x, p)
+		m, _ := io.ReadFull(y, q)
+		if n != m || !bytes.Equal(p[:n], q[:m]) {
+			return false
+		}
+		if err != nil {
+			return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		}
+	}
+}
+
+// place moves a file on the same disk to its name in the tree.
+func (t Tree) place(roots map[string]*os.Root, name, from string) error {
+	top, rel, _ := t.split(name)
+	rel = filepath.FromSlash(rel)
+	if err := makeFolder(roots[top], filepath.Dir(rel)); err != nil {
+		return err
+	}
+	if fi, err := roots[top].Lstat(rel); err == nil && fi.IsDir() {
+		if err := roots[top].RemoveAll(rel); err != nil {
+			return err
+		}
+	}
+	// makeFolder made sure that no folder on the way is a link.
+	return os.Rename(from, filepath.Join(t[top], rel))
+}
+
+// Put writes a file in a folder that an agent can change. Links in the way are replaced.
+func Put(folder, rel string, data []byte) error {
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := makeFolder(root, filepath.Dir(rel)); err != nil {
+		return err
+	}
+	if fi, err := root.Lstat(rel); err == nil && !fi.Mode().IsRegular() {
+		if err := root.RemoveAll(rel); err != nil {
+			return err
+		}
+	}
+	return root.WriteFile(rel, data, 0o644)
 }
 
 // makeFolder creates a folder one step at a time. A file or link in the way is replaced.

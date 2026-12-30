@@ -1,7 +1,6 @@
 package drivers
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -519,11 +518,7 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 	podName := meta["name"].(string)
 	image := d.Cfg.HarnessImages[cmd.Agent.Runtime.Harness]
 
-	args := []string{}
-	if d.Cfg.KubectlContext != "" {
-		args = append(args, "--context", d.Cfg.KubectlContext)
-	}
-	args = append(args,
+	args := append(d.kubectlArgs(),
 		"run", podName,
 		"-n", d.Cfg.Namespace,
 		"--rm", "-i",
@@ -532,43 +527,36 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 		"--overrides="+string(overrides),
 	)
 	proc := exec.CommandContext(ctx, d.Cfg.KubectlBin, args...)
-	var stderrBuf strings.Builder
-	proc.Stderr = &stderrBuf
-	stdin, err := proc.StdinPipe()
+	// The pod's yaaf-sandbox gets SIGTERM, ends the worker and saves the files.
+	stop := func() error {
+		return d.kubectl("delete", "pod", podName, "-n", d.Cfg.Namespace, "--ignore-not-found=true", "--wait=false")
+	}
+	err = streamWorker(ctx, proc, cmd, stop, stopGrace, onEvent)
+	if ctx.Err() != nil {
+		_ = d.kubectl("delete", "pod", podName, "-n", d.Cfg.Namespace, "--ignore-not-found=true", "--wait=false", "--grace-period=0", "--force")
+	}
 	if err != nil {
-		return err
-	}
-	stdout, err := proc.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := proc.Start(); err != nil {
-		return fmt.Errorf("launch gke-gvisor pod: %w", err)
-	}
-	payload, _ := json.Marshal(protocol.WorkerCommand{Type: protocol.CmdStartRun, StartRun: &cmd})
-	_, _ = stdin.Write(append(payload, '\n'))
-	_ = stdin.Close()
-
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var ev protocol.CanonicalEvent
-		if err := json.Unmarshal([]byte(line), &ev); err == nil {
-			onEvent(ev)
-		}
-	}
-	if err := proc.Wait(); err != nil {
-		msg := strings.TrimSpace(stderrBuf.String())
-		if msg != "" {
-			return fmt.Errorf("gke-gvisor pod %s failed: %w (stderr: %s)", podName, err, msg)
-		}
 		return fmt.Errorf("gke-gvisor pod %s failed: %w", podName, err)
 	}
 	return nil
+}
+
+// stopGrace is how long a stopped turn's pod has to save the thread's files. Kubernetes
+// kills it after 30 seconds.
+const stopGrace = 35 * time.Second
+
+func (d *GKEgVisorDriver) kubectlArgs() []string {
+	if d.Cfg.KubectlContext != "" {
+		return []string{"--context", d.Cfg.KubectlContext}
+	}
+	return nil
+}
+
+// kubectl runs a command to end a turn, so not under the turn's own context.
+func (d *GKEgVisorDriver) kubectl(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, d.Cfg.KubectlBin, append(d.kubectlArgs(), args...)...).Run()
 }
 
 func (d *GKEgVisorDriver) executeInWarmPod(
@@ -582,52 +570,22 @@ func (d *GKEgVisorDriver) executeInWarmPod(
 	if ns == "" {
 		ns = d.Cfg.Namespace
 	}
-	args := []string{}
-	if d.Cfg.KubectlContext != "" {
-		args = append(args, "--context", d.Cfg.KubectlContext)
-	}
 	// Through yaaf-sandbox, like the images' own entrypoint. Images from before it was
 	// added start the worker directly.
-	args = append(args, "exec", "-i", "-n", ns, pod.Name, "--",
-		"sh", "-c", `if [ -x "$0" ]; then exec "$0" "$@"; fi; exec "$@"`, "/yaaf/bin/yaaf-sandbox")
+	args := append(d.kubectlArgs(), "exec", "-i", "-n", ns, pod.Name, "--",
+		"sh", "-c", `if [ -x "$0" ]; then exec "$0" "$@"; fi; exec "$@"`, sandboxBin)
 	args = append(args, entrypoint...)
-
 	proc := exec.CommandContext(ctx, d.Cfg.KubectlBin, args...)
-	var stderrBuf strings.Builder
-	proc.Stderr = &stderrBuf
-	stdin, err := proc.StdinPipe()
-	if err != nil {
-		return err
+	// Ending kubectl exec, or deleting the pod, gives the turn's processes no signal.
+	stop := func() error {
+		return d.kubectl("exec", "-n", ns, pod.Name, "--", "sh", "-c",
+			`found=1; for p in /proc/[0-9]*; do [ "$(readlink "$p/exe")" = "$0" ] && kill -TERM "${p#/proc/}" && found=0; done; exit $found`, sandboxBin)
 	}
-	stdout, err := proc.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := proc.Start(); err != nil {
-		return fmt.Errorf("exec in warm pod %s: %w", pod.Name, err)
-	}
-	payload, _ := json.Marshal(protocol.WorkerCommand{Type: protocol.CmdStartRun, StartRun: &cmd})
-	_, _ = stdin.Write(append(payload, '\n'))
-	_ = stdin.Close()
-
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var ev protocol.CanonicalEvent
-		if err := json.Unmarshal([]byte(line), &ev); err == nil {
-			onEvent(ev)
-		}
-	}
-	if err := proc.Wait(); err != nil {
-		msg := strings.TrimSpace(stderrBuf.String())
-		if msg != "" {
-			return fmt.Errorf("gke-gvisor warm pod %s failed: %w (stderr: %s)", pod.Name, err, msg)
-		}
+	if err := streamWorker(ctx, proc, cmd, stop, stopGrace, onEvent); err != nil {
 		return fmt.Errorf("gke-gvisor warm pod %s failed: %w", pod.Name, err)
 	}
 	return nil
 }
+
+// sandboxBin is yaaf-sandbox in the worker images.
+const sandboxBin = "/yaaf/bin/yaaf-sandbox"

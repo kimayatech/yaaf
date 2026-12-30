@@ -3,6 +3,8 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +50,40 @@ func (l *LocalObjectStore) PutObject(_ context.Context, key string, data []byte)
 	return full, nil
 }
 
+// PutFile moves the file into the store, so that a snapshot is never half written.
+func (l *LocalObjectStore) PutFile(_ context.Context, key, file, _ string) (string, error) {
+	full := filepath.Join(l.rootDir, filepath.FromSlash(key))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return "", err
+	}
+	if os.Rename(file, full) == nil {
+		return full, nil
+	}
+	// The store is on another disk.
+	src, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(full), ".put-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.Copy(tmp, src)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), full)
+	}
+	return full, err
+}
+
+func (l *LocalObjectStore) OpenObject(_ context.Context, key string) (io.ReadCloser, error) {
+	return os.Open(filepath.Join(l.rootDir, filepath.FromSlash(key)))
+}
+
 func (l *LocalObjectStore) GetObject(_ context.Context, key string) ([]byte, error) {
 	full := filepath.Join(l.rootDir, filepath.FromSlash(key))
 	return os.ReadFile(full)
@@ -82,7 +118,7 @@ func NewS3ObjectStore(cfg S3Config) *S3ObjectStore {
 	}
 	return &S3ObjectStore{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: 60 * time.Second},
+		httpClient: &http.Client{},
 	}
 }
 
@@ -91,14 +127,37 @@ func (s *S3ObjectStore) objectURL(key string) string {
 }
 
 func (s *S3ObjectStore) PutObject(ctx context.Context, key string, data []byte) (string, error) {
-	u := s.objectURL(key)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(data))
+	sum := sha256.Sum256(data)
+	return s.put(ctx, key, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }, int64(len(data)), hex.EncodeToString(sum[:]))
+}
+
+func (s *S3ObjectStore) PutFile(ctx context.Context, key, file, hash string) (string, error) {
+	fi, err := os.Stat(file)
 	if err != nil {
 		return "", err
 	}
+	return s.put(ctx, key, func() (io.ReadCloser, error) { return os.Open(file) }, fi.Size(), hash)
+}
+
+func (s *S3ObjectStore) put(ctx context.Context, key string, open func() (io.ReadCloser, error), size int64, hash string) (string, error) {
+	// A minute, and more for what is large.
+	ctx, cancel := context.WithTimeout(ctx, time.Minute+time.Duration(size>>20)*time.Second)
+	defer cancel()
+	u := s.objectURL(key)
+	body, err := open()
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, body)
+	if err != nil {
+		body.Close()
+		return "", err
+	}
+	// GetBody lets the client try again on a new connection.
+	req.ContentLength, req.GetBody = size, open
 	req.Header.Set("Content-Type", "application/gzip")
 	if s.cfg.AccessKey != "" {
-		sigv4.SignRequest(req, data, s.cfg.Region, "s3", s.cfg.AccessKey, s.cfg.SecretKey, "", time.Now().UTC())
+		sigv4.SignRequestHash(req, hash, s.cfg.Region, "s3", s.cfg.AccessKey, s.cfg.SecretKey, "", time.Now().UTC())
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -113,6 +172,33 @@ func (s *S3ObjectStore) PutObject(ctx context.Context, key string, data []byte) 
 }
 
 func (s *S3ObjectStore) GetObject(ctx context.Context, key string) ([]byte, error) {
+	body, err := s.OpenObject(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return io.ReadAll(body)
+}
+
+// cancelBody ends the request's time limit with its body.
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (s *S3ObjectStore) OpenObject(ctx context.Context, key string) (_ io.ReadCloser, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(time.Minute, cancel)
+	defer func() {
+		if err != nil {
+			cancel()
+		}
+	}()
 	u := s.objectURL(key)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -125,7 +211,11 @@ func (s *S3ObjectStore) GetObject(ctx context.Context, key string) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err != nil {
+			resp.Body.Close()
+		}
+	}()
 	// AWS answers 403 for a missing object when the key may not list the bucket. Keys
 	// that can't read at all can't be told apart, so say that it looks like this.
 	if resp.StatusCode == http.StatusForbidden {
@@ -137,12 +227,15 @@ func (s *S3ObjectStore) GetObject(ctx context.Context, key string) ([]byte, erro
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("s3 GET %s returned %d", key, resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	timer.Reset(time.Minute + time.Duration(max(resp.ContentLength, 0)>>20)*time.Second)
+	return cancelBody{resp.Body, cancel}, nil
 }
 
 // DeleteObject removes an object. In a bucket with versioning, S3 keeps the old versions
 // until the bucket's lifecycle rules remove them.
 func (s *S3ObjectStore) DeleteObject(ctx context.Context, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.objectURL(key), nil)
 	if err != nil {
 		return err
