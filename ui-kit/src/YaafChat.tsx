@@ -53,6 +53,8 @@ function statusLabel(status: TurnStatus, details: boolean): string {
       return "Completed";
     case "failed":
       return "Failed";
+    case "cancelled":
+      return "Stopped";
   }
 }
 
@@ -75,6 +77,8 @@ function emptyAssistantPlaceholder(turn: ChatTurn): string {
     case "completed":
       // A file is a reply too.
       return turn.artifacts.length > 0 ? "" : "No reply";
+    case "cancelled":
+      return "Stopped before it replied.";
     default:
       return "";
   }
@@ -100,6 +104,8 @@ export const YaafChat: React.FC<YaafChatProps> = ({
     events,
     artifacts,
     sending,
+    working,
+    stop,
     connectionState,
     errorBanner,
     dismissError,
@@ -111,6 +117,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
   const [input, setInput] = useState("");
   const [atBottom, setAtBottom] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
   const [artifactPanelOpen, setArtifactPanelOpen] = useState(false);
   const [selectedArtifact, setSelectedArtifact] = useState<string | null>(null);
@@ -172,6 +179,15 @@ export const YaafChat: React.FC<YaafChatProps> = ({
       }
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleStop = async () => {
+    setStopping(true);
+    try {
+      await stop();
+    } finally {
+      setStopping(false);
     }
   };
 
@@ -483,6 +499,17 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                   onClick={() => setArtifactPanelOpen((v) => !v)}
                 >
                   Artifacts ({artifacts.length})
+                </button>
+              )}
+              {working && (
+                <button
+                  type="button"
+                  className="yaaf-btn-inline"
+                  data-testid="chat-stop-btn"
+                  disabled={stopping}
+                  onClick={() => void handleStop()}
+                >
+                  {stopping ? "Stopping…" : "Stop"}
                 </button>
               )}
               <button

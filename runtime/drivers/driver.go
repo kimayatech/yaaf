@@ -68,6 +68,10 @@ func (d *ProcessDriver) ExecuteTurn(ctx context.Context, startCmd protocol.Start
 	}
 
 	proc := exec.CommandContext(ctx, interpreter, entry)
+	// A worker starts programs of its own (a CLI, a shell, tool servers). End them with
+	// the turn, and don't wait for one that keeps the worker's output open.
+	killWithChildren(proc)
+	proc.WaitDelay = 5 * time.Second
 	proc.Dir = startCmd.WorkspaceDir
 	// Scrubbed environment: ONLY safe system vars + explicit provider endpoint config.
 	// Deliberately strips any YAAF_VAULT_KEY, OAUTH_*, AWS_*, or Control Plane secrets!

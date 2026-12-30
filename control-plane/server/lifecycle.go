@@ -30,6 +30,8 @@ var errTurnInterrupted = errors.New("the server restarted while this turn was ru
 
 type activeRun struct {
 	Instance string `json:"instance"`
+	// Peer is where the other instances reach this one, when they can.
+	Peer string `json:"peer,omitempty"`
 }
 
 type lifecycle struct {
@@ -76,7 +78,11 @@ func (l *lifecycle) liveRuns() int {
 
 // activeRunState is the registration of a turn on this instance.
 func (s *Server) activeRunState() []byte {
-	b, _ := json.Marshal(activeRun{Instance: s.life.instance})
+	a := activeRun{Instance: s.life.instance}
+	if peers := s.peers(); peers != nil {
+		a.Peer = peers.ID
+	}
+	b, _ := json.Marshal(a)
 	return b
 }
 
@@ -104,6 +110,7 @@ func (s *Server) beginRun(ctx context.Context, runID, tenant, agentID string) (r
 		stop()
 		unwatch()
 		cancel(nil)
+		s.forgetStop(runID)
 		l.mu.Lock()
 		l.live--
 		delete(l.unlisted, runID)
@@ -291,6 +298,7 @@ func (s *Server) failLostRuns(p enterprise.Persistence, dead func(instance strin
 		if !ok || rec.Status != "running" {
 			continue
 		}
+		_ = p.DeleteState(stateRunStop, runID)
 		log.Printf("run %s was interrupted: instance %s stopped", runID, a.Instance)
 		s.finishRunRecord(runID, "failed", "", errTurnInterrupted.Error(), rec.WebhookURL)
 		s.emitFailed(rec, errTurnInterrupted)

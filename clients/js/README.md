@@ -79,13 +79,14 @@ Text from an agent is untrusted. Render it as text, or sanitize the HTML you mak
 | --- | --- |
 | `send(text, { files })` | Sends a message, after uploading the files |
 | `retry(messageId)`, `discard(messageId)` | Sends a failed message again, or removes it from `outgoing` |
+| `stop()` | Stops the agent. What it has written stays, and the turn's `status` becomes `cancelled` |
 | `approve(callId, { editedArgs, reason })`, `reject(callId, reason)` | Answers a tool call that waits for approval |
 | `connectAccount(provider)` | Opens the sign-in window for an account the agent needs. Call it from a click. |
 | `upload(file)`, `download(name)`, `refreshFiles()` | Works with the conversation's files |
 | `runAction(callId)`, `resolveAction(callId, output)` | Answers an [in-app action](#in-app-actions) yourself |
 | `reconnect()`, `dismissError()`, `destroy()` | |
 
-`send`, `retry`, `approve`, `reject`, `upload`, `download` and the action methods don't throw. They resolve to `{ ok: true, value }` or `{ ok: false, error }`, and the error is also in the state.
+`send`, `retry`, `stop`, `approve`, `reject`, `upload`, `download` and the action methods don't throw. They resolve to `{ ok: true, value }` or `{ ok: false, error }`, and the error is also in the state.
 
 The SDK sends messages, files and action results again when yaaf is briefly unreachable. Messages go out one at a time, in the order you sent them. Each message has an id, so yaaf never runs it twice. A dropped stream resumes after the last event it got.
 

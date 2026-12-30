@@ -50,9 +50,19 @@ nothing.
 | `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
 | `policy.blocked` | Policy stopped a tool call | `toolName`, `action`, `reason`, `source`, `pattern`, `args` |
 | `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
-| `usage.metrics` | Token counts for the run | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
+| `usage.metrics` | Token counts. A run can send several, one after each model call: add them up for the run's total | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
 | `run.completed` | The run finished | `finalText` |
 | `run.failed` | The run failed | `error` |
+| `run.cancelled` | Someone stopped the run | `finalText`: what the agent had written by then, which may be empty |
+
+A run ends with one of `run.completed`, `run.failed` and `run.cancelled`.
+
+Stop a run with `POST /v1/runs/{runId}/cancel`. It takes a developer key, or the
+end-user token of the thread's own user. The answer is the run: `cancelled` once it has
+stopped, or as it ended if it had already finished. A status of 202 means yaaf is still
+stopping it. A cluster you connected yourself is told to end the run. If it runs a yaaf
+version from before this endpoint, its agent stops the next time it reports something,
+so a long tool call can run to its end first.
 
 Resolve an approval with `POST /v1/runs/{runId}/approvals/{callId}` and body
 `{"approved": true}`. Answer an in-app action with
@@ -83,6 +93,7 @@ without holding a stream open. Subscribe with `POST /v1/webhooks` (see
 | --- | --- | --- |
 | `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `accountId` (empty without a [customer account](../docs-site/guides/customer-accounts.md)), `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
 | `run.failed` | A run failed | as above, with `error` |
+| `run.cancelled` | Someone stopped a run | as `run.completed`; `finalText` is what the agent had written. Not in the default subscription |
 | `approval.required` | A tool call waits for approval | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `args` |
 | `approval.resolved` | An approval was answered (API, Studio, Slack or Teams) or timed out | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `approved`, `reason` |
 | `member.signed_up` | Someone signed in for the first time, by [open signup](self-hosting.md#open-signup) or from an allowed domain. Only the operator workspace can subscribe | `memberId`, `email`, `name`, `workspaceId`, `workspaceName`, `orgId`, `role`, `source` (`signup` or `sso`), `signedUpAt` |

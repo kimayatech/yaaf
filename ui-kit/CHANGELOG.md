@@ -1,5 +1,13 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `<YaafChat>` and the widget show a **Stop** button while the agent works. It ends
+  the run and keeps what the agent had written. The turn then reads "Stopped".
+- `useYaafChat()` returns `stop()` and `working`.
+- `YaafClient.cancelRun(runId)`. `RunRecord.status` and `TurnStatus` can be
+  `"cancelled"`, and `"run.cancelled"` is a webhook event type.
+
 ## 0.2.0-alpha.4
 
 - **Changed default:** `<YaafChat>` and the widget no longer show the harness and

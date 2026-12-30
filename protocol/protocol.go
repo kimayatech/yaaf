@@ -38,6 +38,7 @@ const (
 	EventUsageMetrics    = "usage.metrics"
 	EventRunCompleted    = "run.completed"
 	EventRunFailed       = "run.failed"
+	EventRunCancelled    = "run.cancelled"
 )
 
 // WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.

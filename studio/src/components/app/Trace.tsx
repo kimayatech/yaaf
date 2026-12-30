@@ -30,6 +30,7 @@ function summary(ev: CanonicalEvent): string {
     return t.length > 80 ? t.slice(0, 80) + "…" : t;
   }
   if (ev.type === "run.failed") return String(p.error ?? "");
+  if (ev.type === "run.cancelled") return "Stopped before it finished";
   if (ev.type === "handoff.applied") return `${p.fromHarness ?? p.from ?? "?"} → ${p.toHarness ?? p.to ?? "?"}`;
   return "";
 }

@@ -182,11 +182,28 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   let capturedSessionId = session.resume;
   // Tool names by tool_use id, so results can be reported under the same name.
   const toolNames = new Map<string, string>();
+  // Tokens of the model calls finished so far, by message id: one message can arrive in
+  // several parts that repeat its usage.
+  const callUsage = new Map<string, number[]>();
 
   for await (const msg of stream) {
     const m = msg as Record<string, unknown>;
     if (typeof m.session_id === "string") {
       capturedSessionId = m.session_id;
+    }
+    if (m.type === "assistant") {
+      // Reported as the run goes, so a run that is stopped still has its tokens counted.
+      // The result message's totals at the end add whatever this missed.
+      const message = m.message as { id?: string; usage?: Record<string, number> } | undefined;
+      if (message?.id && message.usage) {
+        const u = message.usage;
+        const read = u.cache_read_input_tokens ?? 0;
+        const written = u.cache_creation_input_tokens ?? 0;
+        callUsage.set(message.id, [(u.input_tokens ?? 0) + read + written, u.output_tokens ?? 0, read, written]);
+        const sum = [0, 0, 0, 0];
+        for (const one of callUsage.values()) one.forEach((n, i) => (sum[i] += n));
+        emitter.usageSoFar(sum[0], sum[1], sum[2], sum[3]);
+      }
     }
     if (m.type === "assistant" || m.type === "user") {
       // Complete assistant turns carry the tool calls Claude made; the user
@@ -209,6 +226,10 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       // standing in as the answer.
       if (m.is_error === true) {
         const errs = Array.isArray(m.errors) ? (m.errors as unknown[]).map(String).join("; ") : "";
+        if (m.subtype === "error_max_turns") {
+          const limit = cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 15;
+          throw new Error(`stopped after ${limit} turns (policies.budgets.maxTurnsPerRun)`);
+        }
         throw new Error(
           (typeof m.result === "string" && m.result) || errs || `Claude Code ended with ${String(m.subtype ?? "an error")}`,
         );
@@ -280,6 +301,7 @@ async function runWithAnthropicMessagesSDK(cmd: StartRunCommand, emitter: Worker
     const msg = await stream.finalMessage();
     totalIn += msg.usage?.input_tokens ?? 0;
     totalOut += msg.usage?.output_tokens ?? 0;
+    emitter.usageSoFar(totalIn, totalOut);
 
     const toolUses = msg.content.filter(
       (b): b is Anthropic.Messages.ToolUseBlock => b.type === "tool_use",

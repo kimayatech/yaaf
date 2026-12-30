@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Bundle starts real local HTTP wire-protocol simulators for:
@@ -116,6 +117,8 @@ type plannedAction struct {
 	ToolName  string
 	ToolArgs  map[string]any
 	FinalText string
+	// Slow holds the second half of the answer back for a minute, for tests that stop a run.
+	Slow bool
 }
 
 var codePattern = regexp.MustCompile(`(?i)secret code(?: is)?[:\s]+([A-Z0-9_-]{3,})`)
@@ -210,6 +213,7 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 	return plannedAction{
 		Thinking:  "Responding directly using native harness.",
 		FinalText: fmt.Sprintf("[%s] Acknowledged: %s", harnessTag, strings.TrimSpace(lastUserText)),
+		Slow:      strings.Contains(lowerUser, "take your time"),
 	}
 }
 
@@ -394,6 +398,13 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 			"type": "content_block_delta", "index": 0,
 			"delta": map[string]any{"type": "text_delta", "text": plan.FinalText[:mid]},
 		})
+		if plan.Slow {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
 		if mid < len(plan.FinalText) {
 			send("content_block_delta", map[string]any{
 				"type": "content_block_delta", "index": 0,
@@ -688,6 +699,13 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 			mid = len(plan.FinalText)
 		}
 		sendChunk(map[string]any{"role": "assistant", "content": plan.FinalText[:mid]}, nil)
+		if plan.Slow {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
 		if mid < len(plan.FinalText) {
 			sendChunk(map[string]any{"content": plan.FinalText[mid:]}, nil)
 		}

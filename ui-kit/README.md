@@ -97,11 +97,11 @@ The control plane serves this standalone IIFE bundle at `/yaaf-widget.js`, with 
 | `showRunDetails` | `boolean` | Shows each turn's harness, model, tokens and timings, harness switches and the connection state. Defaults to `false`; turn it on for internal tools. |
 | `onEventsChange` | `(events) => void` | Every canonical event on the thread, for your own analytics or UI. |
 
-The chat handles these events for you: streamed text and reasoning, tool calls and results, file uploads (`POST /v1/threads/{id}/attachments`), downloadable workspace artifacts (`GET /v1/threads/{id}/artifacts`), `interrupt.approval_required` (approve, reject, or edit JSON tool arguments inline before approving), `interrupt.auth_required` (connect an account in a popup), policy warnings and blocks, usage, and failures with the control plane's next-step hint.
+The chat handles these events for you: streamed text and reasoning, tool calls and results, file uploads (`POST /v1/threads/{id}/attachments`), downloadable workspace artifacts (`GET /v1/threads/{id}/artifacts`), `interrupt.approval_required` (approve, reject, or edit JSON tool arguments inline before approving), `interrupt.auth_required` (connect an account in a popup), policy warnings and blocks, usage, a Stop button while the agent works, and failures with the control plane's next-step hint.
 
 ## Build your own UI
 
-- `useYaafChat(baseUrl, threadId, turnOverrides?, token?)` gives you the turns, events, connection state, error banner, and the `sendMessage` and `resolveApproval` actions that `<YaafChat>` renders, so you can draw your own.
+- `useYaafChat(baseUrl, threadId, turnOverrides?, token?)` gives you the turns, events, connection state, error banner, and the `sendMessage`, `stop` and `resolveApproval` actions that `<YaafChat>` renders, so you can draw your own.
 - `YaafClient` is a typed client for the whole control-plane API: agents, versions and promotion, threads and runs, members and API keys, MCP servers and tool governance, model providers, fleet, usage and audit. `new YaafClient(baseUrl, tokenOrApiKey)`; use API keys only from servers.
 - `subscribeThread(threadId, onEvent)` streams canonical events over SSE. The browser reconnects on its own and the server replays missed events (`Last-Event-ID`). If the server rejects the stream (for example an expired token), the state becomes `"closed"`: pass a fresh token to reconnect.
 

@@ -69,6 +69,9 @@ type DispatchRunCommand struct {
 	Agent     spec.AgentSpec           `json:"agent"`
 	Prompt    string                   `json:"prompt"`
 	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
+	// Cancel tells the agent plane to end a run it was sent before. It goes out as the
+	// stream event cancel_run, which an agent plane from before it ignores.
+	Cancel bool `json:"cancel,omitempty"`
 }
 
 type remoteCluster struct {
@@ -1041,6 +1044,15 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 	case err := <-ar.doneCh:
 		return err
 	case <-ctx.Done():
+		// The run was stopped or given up. The agent plane would notice with the next
+		// event it reports, which a long tool call can delay, so tell it now.
+		go func() {
+			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := m.deliver(cctx, clusterID, DispatchRunCommand{RunID: cmd.RunID, AccountID: cmd.AccountID, Cancel: true}); err != nil {
+				log.Printf("fleet: telling cluster %s to end run %s: %v", clusterID, cmd.RunID, err)
+			}
+		}()
 		return ctx.Err()
 	}
 }
@@ -1240,7 +1252,12 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 			flusher.Flush()
 		case c := <-stream.cmds:
 			b, _ := json.Marshal(c.cmd)
-			_, err := fmt.Fprintf(w, "event: dispatch_run\ndata: %s\n\n", string(b))
+			// Under a name of its own, so that an agent plane from before it ignores it.
+			event := "dispatch_run"
+			if c.cmd.Cancel {
+				event = "cancel_run"
+			}
+			_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(b))
 			flusher.Flush()
 			if err != nil {
 				c.sent <- errNotConnected
