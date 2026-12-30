@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/llmproxy"
 	"github.com/kimayatech/yaaf/runtime/netguard"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -66,11 +67,15 @@ var vendorDefaultBase = map[string]string{
 // ProviderConfigured reports whether runs on this plane can reach the
 // provider. The catalog (GET /v1/models) and the run preflight both use it.
 func (ap *AgentPlane) ProviderConfigured(ctx context.Context, provider string) bool {
-	t, ok := ap.resolveLLMTargets(ctx, spec.AgentSpec{})[provider]
-	if !ok {
-		return false
-	}
-	return ap.endpointReady(ctx, provider, t.BaseURL, t.APIKey)
+	_, ok := ap.ProviderEndpoint(ctx, provider)
+	return ok
+}
+
+// ProviderEndpoint is where runs on this plane reach a provider, and with which key. ok is
+// false when they can't.
+func (ap *AgentPlane) ProviderEndpoint(ctx context.Context, provider string) (target llmproxy.ProviderTarget, ok bool) {
+	target = ap.resolveLLMTargets(ctx, spec.AgentSpec{})[provider]
+	return target, ap.endpointReady(ctx, provider, target.BaseURL, target.APIKey)
 }
 
 // ReadyProviders lists the model providers runs on this plane can reach. known

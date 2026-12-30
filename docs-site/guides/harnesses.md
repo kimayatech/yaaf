@@ -22,7 +22,15 @@ An agent's `runtime` names its harness and model:
 | `pi` | Open models and any OpenAI-compatible endpoint | Pi |
 | `demo` | Trying yaaf without a model key | Scripted replies |
 
-`GET /v1/models` lists the harnesses on your deployment, suggested models for each, and whether a provider key is set. You can use any model id your provider accepts, not only the suggested ones.
+`GET /v1/models` lists the harnesses on your deployment, the models for each, and whether a provider key is set. You can use any model id your provider accepts, not only the ones in the list.
+
+## Use a new model on release day
+
+The list starts with the models yaaf suggests. After them come the ones your provider says your key can use, read from the provider every 10 minutes. When a provider releases a model, it shows up in Studio's model menu without a yaaf update. If you already know its id, type it in.
+
+To try a new model safely, run your [evals](evals.md) against it with `-target env:prod+model:<new model>`, then change the agent's model and publish.
+
+Some models also need a newer version of their maker's SDK. yaaf checks for SDK releases six times a day and tests each one with real models before adopting it. If you host yaaf yourself, you can [update an SDK yourself](../../docs/self-hosting.md#new-models) without waiting for a yaaf release.
 
 ## Add a provider key
 
