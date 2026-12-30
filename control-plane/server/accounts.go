@@ -429,7 +429,7 @@ func (s *Server) serveUserDeletion(w http.ResponseWriter, r *http.Request, p ent
 	if err != nil {
 		log.Printf("deletions: data of a user of %s: %v", p.TenantID, err)
 		w.Header().Set("Retry-After", "60")
-		writeErr(w, http.StatusServiceUnavailable, "not everything is deleted yet; it goes on by itself, and sending the request again tells you when it is done")
+		writeErr(w, http.StatusServiceUnavailable, "not everything is deleted yet; it goes on by itself, and the audit log says when it is done")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id, "threads": threads})

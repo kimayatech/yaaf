@@ -33,6 +33,7 @@ tags:
   - name: Threads
   - name: End users
   - name: Webhooks
+  - name: Trace export
   - name: Connected apps
   - name: Evals
   - name: Schedules & Jobs
@@ -520,7 +521,7 @@ paths:
         and the audit log stay.
       responses:
         "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Deletion" } } } }
-        "503": { description: Some data is left. The deletion goes on by itself; send the request again to see whether it is done., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: "Some data is left. The deletion goes on by itself, and the audit log has an entry when it is done. Sending the request again also deletes what was created since.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/users/{endUserId}:
     parameters: [{ name: endUserId, in: path, required: true, schema: { type: string } }]
     delete:
@@ -533,7 +534,7 @@ paths:
       responses:
         "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Deletion" } } } }
         "400": { $ref: "#/components/responses/Error" }
-        "503": { description: Some data is left. The deletion goes on by itself; send the request again to see whether it is done., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: "Some data is left. The deletion goes on by itself, and the audit log has an entry when it is done. Sending the request again also deletes what was created since.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/connected-apps:
     get:
       operationId: listConnectedApps
@@ -625,6 +626,50 @@ paths:
       summary: Send a signed webhook.test event now
       responses:
         "200": { description: Delivery result, content: { application/json: { schema: { type: object, properties: { delivered: { type: boolean }, status: { type: integer }, error: { type: string } } } } } }
+  /v1/trace-export:
+    get:
+      operationId: getTraceExport
+      tags: [Trace export]
+      summary: Where the workspace sends its runs' traces
+      description: Needs an admin key, like the other trace export operations.
+      responses:
+        "200": { description: "The settings, or null", content: { application/json: { schema: { $ref: "#/components/schemas/TraceExportResult" } } } }
+    put:
+      operationId: updateTraceExport
+      tags: [Trace export]
+      summary: Send traces to an OpenTelemetry endpoint
+      description: |
+        When a run finishes, yaaf posts its trace to the endpoint as OTLP over
+        HTTP with a JSON body. Failed deliveries are retried after 1s, 5s and
+        30s. Fields you leave out keep their value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                endpoint: { type: string, format: uri, description: "Public https URL. /v1/traces is added unless the path ends in it. Required the first time." }
+                headers: { type: object, additionalProperties: { type: string }, description: "Sent with every request. Replaces all saved headers; values can't be read back. Required again when the endpoint moves to another host." }
+                enabled: { type: boolean, description: On by default }
+                redact: { type: boolean, description: Leave out end-user ids and error messages }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/TraceExportResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTraceExport
+      tags: [Trace export]
+      summary: Stop sending traces and delete the endpoint and its headers
+      responses:
+        "204": { description: Deleted }
+  /v1/trace-export/test:
+    post:
+      operationId: testTraceExport
+      tags: [Trace export]
+      summary: Send a trace with one span named "yaaf test" now
+      responses:
+        "200": { description: Delivery result, content: { application/json: { schema: { type: object, properties: { delivered: { type: boolean }, status: { type: integer }, traceId: { type: string }, error: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/evals:
     get:
       operationId: listEvals
@@ -1359,6 +1404,26 @@ components:
         enabled: { type: boolean }
         createdBy: { type: string }
         createdAt: { type: string, format: date-time }
+    TraceExportResult:
+      type: object
+      properties:
+        traceExport:
+          type: [object, "null"]
+          properties:
+            endpoint: { type: string }
+            headerNames: { type: array, items: { type: string } }
+            enabled: { type: boolean }
+            redact: { type: boolean }
+            updatedAt: { type: string, format: date-time }
+            updatedBy: { type: string }
+            droppedAt: { type: string, format: date-time, description: When a trace was last dropped because too many were waiting for the endpoint }
+            lastAttempt:
+              type: object
+              description: How the latest delivery went
+              properties:
+                ok: { type: boolean }
+                error: { type: string }
+                at: { type: string, format: date-time }
     WebhookEvent:
       type: object
       properties:

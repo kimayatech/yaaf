@@ -47,7 +47,7 @@ curl -X PUT "$YAAF_URL/v1/accounts/globex" \
 
 In both errors, `scope` is `account`. It is `user` when one user reached their own limit, and `workspace` when the budget of the whole workspace is spent. The budget error names no amounts, so you can show it to the account's users.
 
-Runs are counted from the moment a limit is set. Spend is estimated from list prices, and models without a known price count as $0.
+Runs are counted from the moment a limit is set. Spend is estimated from list prices. For a model without a known price, yaaf uses the price of similar models.
 
 ## Usage
 
@@ -88,7 +88,7 @@ Leave out `accountId` for a user without an account. Deleting a user needs the `
 
 Turns that are under way stop. Then yaaf deletes conversations with their files and runs, memories, connected accounts, queued jobs and schedules. Tokens issued before stop working. If you create a new token for the same user later, they start from nothing.
 
-A 503 means that some data is left. yaaf goes on by itself, and you can send the request again to find out whether it's done.
+A 503 means that some data is left. yaaf goes on by itself, and the audit log has an `account.deleted` or `end_user.deleted` entry when it's done. Sending the request again also deletes anything created since.
 
 These stay:
 

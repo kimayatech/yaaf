@@ -45,6 +45,7 @@ export const qk = {
   toolGovernance: ["tool-governance"] as const,
   secrets: ["secrets"] as const,
   webhooks: ["webhooks"] as const,
+  traceExport: ["trace-export"] as const,
   evals: (agentId: string) => ["evals", agentId] as const,
   eval: (id: string) => ["eval", id] as const,
   modelProviders: ["model-providers"] as const,
@@ -663,6 +664,26 @@ export function useDeleteWebhook() {
 
 export function useTestWebhook() {
   return useMutation({ mutationFn: (id: string) => client.testWebhook(id) });
+}
+
+export const useTraceExport = () => useQuery({ queryKey: qk.traceExport, queryFn: () => client.getTraceExport() });
+
+export function useUpdateTraceExport() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: Parameters<typeof client.updateTraceExport>[0]) => client.updateTraceExport(req),
+    onSuccess: () => inv(["trace-export"], ["audit"]),
+  });
+}
+
+export function useDeleteTraceExport() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: () => client.deleteTraceExport(), onSuccess: () => inv(["trace-export"], ["audit"]) });
+}
+
+export function useTestTraceExport() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: () => client.testTraceExport(), onSettled: () => inv(["trace-export"]) });
 }
 
 export const useEvals = (agentId = "") =>

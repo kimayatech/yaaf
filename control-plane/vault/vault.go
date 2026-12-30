@@ -554,14 +554,14 @@ func (v *Vault) RemoveWorkspaceSecret(name string) (bool, error) {
 }
 
 // PurgeTenant deletes everything stored for a customer workspace: its secrets, model
-// provider keys, cluster credentials, and its end users' connections. It stops at the
+// provider keys, cluster credentials, trace export settings, and its end users' connections. It stops at the
 // first failure, and is safe to run again.
 func (v *Vault) PurgeTenant(tenantID string) error {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" || tenantID == "default" || strings.Contains(tenantID, ":") {
 		return fmt.Errorf("cannot purge workspace %q", tenantID)
 	}
-	for _, prefix := range []string{tenantSecretPrefix + tenantID + ":", "__llm:" + tenantID + ":", "__cluster:" + tenantID + ":"} {
+	for _, prefix := range []string{tenantSecretPrefix + tenantID + ":", "__llm:" + tenantID + ":", "__cluster:" + tenantID + ":", "__otel:" + tenantID + ":"} {
 		names, err := v.WorkspaceSecretNames(prefix)
 		if err != nil {
 			return err

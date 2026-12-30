@@ -18,6 +18,7 @@ export const PAGES = [
   { source: "docs-site/guides/channels.md", slug: "guides/channels", description: "Answer in Slack and Microsoft Teams." },
   { source: "docs-site/guides/ai-apps.md", slug: "guides/ai-apps", description: "Set up yaaf and create, test and publish agents from an AI app over MCP." },
   { source: "docs-site/guides/background-runs.mdx", slug: "guides/background-runs", description: "Start runs from your backend or on a schedule, and get results by webhook." },
+  { source: "docs-site/guides/traces.md", slug: "guides/traces", description: "Send a trace of every run to your own OpenTelemetry collector or tracing service." },
 
   { source: "docs/self-hosting.md", slug: "self-hosting", label: "Self-hosting", description: "Authentication, storage, runtime drivers, clusters, Kubernetes and upgrades." },
   { source: "docs/vertex-ai.md", slug: "vertex-ai", label: "Vertex AI", description: "Set up Google Cloud to run agents on Vertex AI Agent Engine and call Gemini through Vertex AI." },

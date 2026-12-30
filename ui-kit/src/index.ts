@@ -62,6 +62,7 @@ export type {
   UserConnectionSummary,
   WorkspaceSecretSummary,
   WorkspaceToolGovernance,
+  TraceExport,
   Webhook,
   WebhookEventType,
   EvalCase,

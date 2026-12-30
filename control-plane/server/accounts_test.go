@@ -897,3 +897,16 @@ func TestUserDeletionGetsAsFarAsItCan(t *testing.T) {
 		}
 	})
 }
+
+func TestRedactedTracesNameNoAccount(t *testing.T) {
+	rec := RunRecord{ID: "run_1", EndUserID: "ann", AccountID: "globex"}
+	for redact, want := range map[bool]bool{false: true, true: false} {
+		b, err := json.Marshal(runSpans(rec, "support", nil, redact))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(b), "globex"); got != want {
+			t.Errorf("redact %v: names the account: %v", redact, got)
+		}
+	}
+}
