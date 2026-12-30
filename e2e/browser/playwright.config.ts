@@ -1,16 +1,19 @@
 import { defineConfig } from "@playwright/test";
 import * as path from "node:path";
 
+// With YAAF_LIVE_TESTS=1 only the live spec runs, on real models and their keys.
+const live = process.env.YAAF_LIVE_TESTS === "1";
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 
 export default defineConfig({
   testDir: "./tests",
   // The visual spec's baselines were rendered on CI's Linux runner;
   // YAAF_VISUAL=0 leaves it out locally (CI runs it in its own job).
-  testIgnore: process.env.YAAF_VISUAL === "0" ? /visual\.spec\.ts$/ : undefined,
+  testIgnore: process.env.YAAF_VISUAL === "0" ? /(visual|live)\.spec\.ts$/ : /live\.spec\.ts$/,
+  ...(live && { testMatch: /live\.spec\.ts$/, testIgnore: undefined }),
   timeout: 60_000,
   expect: {
-    timeout: 20_000,
+    timeout: live ? 90_000 : 20_000, // a real model's whole turn
   },
   fullyParallel: false,
   workers: 1,

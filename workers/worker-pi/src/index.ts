@@ -10,6 +10,54 @@ import {
   saveNativeState,
 } from "@yaaf-ai/worker-sdk";
 
+/**
+ * Gemini's OpenAI-compatible API puts a signature in the `extra_content` of a
+ * tool call and refuses the next request if the call comes back without it. Pi
+ * drops the field, so read it from the stream and put it back.
+ */
+class ToolCallExtras {
+  private byCallId = new Map<string, unknown>();
+
+  fetch: typeof fetch = async (input, init) => {
+    const res = await fetch(input, init);
+    if (!res.ok || !res.body || !res.headers.get("content-type")?.includes("text/event-stream")) return res;
+    const decoder = new TextDecoder();
+    let rest = "";
+    const reader = new TransformStream<Uint8Array, Uint8Array>({
+      transform: (chunk, out) => {
+        const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+        rest = lines.pop() ?? "";
+        lines.forEach((line) => this.read(line));
+        out.enqueue(chunk);
+      },
+      flush: () => this.read(rest),
+    });
+    return new Response(res.body.pipeThrough(reader), res);
+  };
+
+  private read(line: string): void {
+    if (!line.startsWith("data:") || !line.includes('"extra_content"')) return;
+    try {
+      for (const choice of JSON.parse(line.slice(5)).choices ?? []) {
+        for (const call of choice.delta?.tool_calls ?? []) {
+          if (call.id && call.extra_content) this.byCallId.set(call.id, call.extra_content);
+        }
+      }
+    } catch {
+      // Pi reads the same line and reports what is wrong with it.
+    }
+  }
+
+  restore = (payload: unknown): unknown => {
+    const { messages } = payload as { messages?: { tool_calls?: { id: string; extra_content?: unknown }[] }[] };
+    for (const call of messages?.flatMap((m) => m.tool_calls ?? []) ?? []) {
+      const extra = this.byCallId.get(call.id);
+      if (extra) call.extra_content = extra;
+    }
+    return payload;
+  };
+}
+
 async function main(): Promise<void> {
   const cmd = await readStartRunCommand();
   const emitter = new WorkerEmitter(cmd);
@@ -69,6 +117,7 @@ async function main(): Promise<void> {
     }));
 
     const systemPrompt = buildSystemPrompt(cmd);
+    const extras = new ToolCallExtras();
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -78,7 +127,8 @@ async function main(): Promise<void> {
       },
       // The model is a custom OpenAI-compatible endpoint, so stream through
       // pi-ai's compat layer rather than a provider catalog.
-      streamFn: streamSimple,
+      streamFn: (model, context, options) =>
+        streamSimple(model, context, { ...options, fetch: extras.fetch, onPayload: extras.restore }),
       getApiKey: () => apiKey,
     });
 
