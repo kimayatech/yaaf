@@ -57,3 +57,41 @@ test("useYaafChat sends to the thread it was called for", async ({ page }) => {
   await expect.poll(() => sent).toEqual(["a: for a", "b: for b", "a: later"]);
   await expect(page.locator("#state")).not.toContainText(/undefined|destroyed/);
 });
+
+const CHAT = `
+import { createRoot } from "react-dom/client";
+import { YaafChat } from "@yaaf-ai/react";
+const root = createRoot(document.getElementById("root"));
+window.show = (showRunDetails) => root.render(<YaafChat baseUrl="http://yaaf.test" threadId="t" showRunDetails={showRunDetails} />);
+`;
+
+test("a turn that only calls a tool leaves no empty reply card without run details", async ({ page }) => {
+  const { outputFiles } = await build({
+    stdin: { contents: CHAT, loader: "jsx", resolveDir: dirname(fileURLToPath(import.meta.url)) },
+    bundle: true,
+    write: false,
+    format: "iife",
+    jsx: "automatic",
+  });
+  const events = [
+    { type: "run.started", payload: { prompt: "Save it", harness: "demo", model: "demo" } },
+    { type: "tool.call.started", payload: { callId: "c1", toolName: "memory__store", args: {} } },
+    { type: "tool.call.result", payload: { callId: "c1", toolName: "memory__store", output: "ok" } },
+    { type: "run.completed", payload: {} },
+  ].map((e, i) => ({ id: `e${i}`, seq: i + 1, runId: "r", threadId: "t", harness: "demo", model: "demo", timestamp: "2026-01-01T00:00:00Z", ...e }));
+  const stream = events.map((e) => `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+  await page.route("http://yaaf.test/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+    if (path.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: stream });
+    return route.fulfill({ json: { artifacts: [] } });
+  });
+  await page.goto("http://yaaf.test/");
+  await page.addScriptTag({ content: outputFiles[0].text });
+
+  await page.evaluate("show(true)");
+  await expect(page.getByTestId("assistant-message")).toContainText("Completed");
+  await page.evaluate("show(false)");
+  await expect(page.getByTestId("assistant-message")).toHaveCount(0);
+  await expect(page.getByTestId("tool-card")).toContainText("done");
+});

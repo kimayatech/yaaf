@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useYaafChat, type TurnStatus } from "./useYaafChat.js";
+import { useYaafChat, type ChatTurn, type TurnStatus } from "./useYaafChat.js";
 import type { CanonicalEvent } from "./client.js";
 import { MarkdownRenderer } from "./components/MarkdownRenderer.js";
 import { ArtifactPanel } from "./components/ArtifactPanel.js";
@@ -54,6 +54,11 @@ function statusLabel(status: TurnStatus, details: boolean): string {
     case "failed":
       return "Failed";
   }
+}
+
+/** Without details, a finished turn that only called tools has nothing to put in a card. */
+function hasAssistantCard(turn: ChatTurn, details: boolean): boolean {
+  return details || turn.status !== "completed" || Boolean(turn.assistantText || turn.error) || turn.artifacts.length > 0;
 }
 
 function emptyAssistantPlaceholder(status: TurnStatus): string {
@@ -302,78 +307,80 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                 </div>
               ))}
 
-              <div
-                className="yaaf-assistant"
-                data-testid="assistant-message"
-                data-state={turn.status}
-                data-yaaf-harness={showRunDetails ? (turn.harness ?? "") : undefined}
-              >
-                {(showRunDetails || turn.status !== "completed") && (
-                  <div className="yaaf-assistant-meta">
-                    {showRunDetails && (
-                      <span className="yaaf-harness-pill" data-testid="turn-harness-badge">
-                        <span className="yaaf-dot" data-tone="harness" />
-                        {turn.harness} / {turn.model}
-                      </span>
-                    )}
-                    <span className="yaaf-status-chip" data-state={turn.status}>
-                      {(turn.status === "running" ||
-                        turn.status === "awaiting_auth" ||
-                        turn.status === "awaiting_approval") && (
-                        <span
-                          className="yaaf-dot yaaf-pulse"
-                          data-tone={turn.status === "awaiting_approval" ? "warning" : "accent"}
-                        />
+              {hasAssistantCard(turn, showRunDetails) && (
+                <div
+                  className="yaaf-assistant"
+                  data-testid="assistant-message"
+                  data-state={turn.status}
+                  data-yaaf-harness={showRunDetails ? (turn.harness ?? "") : undefined}
+                >
+                  {(showRunDetails || turn.status !== "completed") && (
+                    <div className="yaaf-assistant-meta">
+                      {showRunDetails && (
+                        <span className="yaaf-harness-pill" data-testid="turn-harness-badge">
+                          <span className="yaaf-dot" data-tone="harness" />
+                          {turn.harness} / {turn.model}
+                        </span>
                       )}
-                      {statusLabel(turn.status, showRunDetails)}
-                    </span>
-                  </div>
-                )}
-
-                {turn.error ? (
-                  <div className="yaaf-turn-error" data-testid="yaaf-turn-error">
-                    <div>Error: {turn.error}</div>
-                    {turn.errorHint ? <div className="yaaf-turn-error-hint">{turn.errorHint}</div> : null}
-                  </div>
-                ) : turn.assistantText ? (
-                  <MarkdownRenderer text={turn.assistantText} />
-                ) : (
-                  // Without details the status above already says it's working.
-                  (showRunDetails || turn.status !== "running") && (
-                    <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn.status)}</div>
-                  )
-                )}
-
-                {(turn.artifacts.length > 0 ||
-                  (showRunDetails && (turn.usage || typeof turn.durationMs === "number"))) && (
-                  <div className="yaaf-assistant-footer">
-                    {showRunDetails && (
-                      <span data-testid="usage-metrics-badge">
-                        {turn.usage
-                          ? `${turn.usage.inputTokens} in · ${turn.usage.outputTokens} out tokens`
-                          : ""}
-                        {typeof turn.durationMs === "number"
-                          ? `${turn.usage ? " · " : ""}${(turn.durationMs / 1000).toFixed(2)}s`
-                          : ""}
+                      <span className="yaaf-status-chip" data-state={turn.status}>
+                        {(turn.status === "running" ||
+                          turn.status === "awaiting_auth" ||
+                          turn.status === "awaiting_approval") && (
+                          <span
+                            className="yaaf-dot yaaf-pulse"
+                            data-tone={turn.status === "awaiting_approval" ? "warning" : "accent"}
+                          />
+                        )}
+                        {statusLabel(turn.status, showRunDetails)}
                       </span>
-                    )}
-                    {turn.artifacts.length > 0 && (
-                      <span className="yaaf-artifact-chips">
-                        {turn.artifacts.map((a) => (
-                          <button
-                            key={a.name}
-                            type="button"
-                            className="yaaf-artifact-chip"
-                            onClick={() => openArtifact(a.name)}
-                          >
-                            {a.name}
-                          </button>
-                        ))}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
+
+                  {turn.error ? (
+                    <div className="yaaf-turn-error" data-testid="yaaf-turn-error">
+                      <div>Error: {turn.error}</div>
+                      {turn.errorHint ? <div className="yaaf-turn-error-hint">{turn.errorHint}</div> : null}
+                    </div>
+                  ) : turn.assistantText ? (
+                    <MarkdownRenderer text={turn.assistantText} />
+                  ) : (
+                    // Without details the status above already says it's working.
+                    (showRunDetails || turn.status !== "running") && (
+                      <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn.status)}</div>
+                    )
+                  )}
+
+                  {(turn.artifacts.length > 0 ||
+                    (showRunDetails && (turn.usage || typeof turn.durationMs === "number"))) && (
+                    <div className="yaaf-assistant-footer">
+                      {showRunDetails && (
+                        <span data-testid="usage-metrics-badge">
+                          {turn.usage
+                            ? `${turn.usage.inputTokens} in · ${turn.usage.outputTokens} out tokens`
+                            : ""}
+                          {typeof turn.durationMs === "number"
+                            ? `${turn.usage ? " · " : ""}${(turn.durationMs / 1000).toFixed(2)}s`
+                            : ""}
+                        </span>
+                      )}
+                      {turn.artifacts.length > 0 && (
+                        <span className="yaaf-artifact-chips">
+                          {turn.artifacts.map((a) => (
+                            <button
+                              key={a.name}
+                              type="button"
+                              className="yaaf-artifact-chip"
+                              onClick={() => openArtifact(a.name)}
+                            >
+                              {a.name}
+                            </button>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>
