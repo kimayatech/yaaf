@@ -1,5 +1,11 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `YaafClient.getOAuthProviders()` returns the workspace's OAuth apps and the
+  redirect URL to register them with. `registerOAuthProvider()` takes
+  `tokenAuth`, and listed apps have `tokenAuth` and `shared`.
+
 ## 0.2.0-alpha.3
 
 - `useYaafChat`, `<YaafChat>` and the widget now run on the new package
