@@ -44,7 +44,7 @@ export const ConnectedApps: React.FC = () => {
           ) : (
             <p data-testid="mcp-off">
               Apps can't sign in to this server yet: its public URL has to be set to an https address.{" "}
-              <a href={`${DOCS.selfHosting}#connect-ai-apps-mcp`} target="_blank" rel="noreferrer" className="text-accent-text hover:underline">
+              <a href={DOCS.connectApps} target="_blank" rel="noreferrer" className="text-accent-text hover:underline">
                 How to set it
               </a>
             </p>

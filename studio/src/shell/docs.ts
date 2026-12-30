@@ -1,17 +1,20 @@
-// Developer documentation links shown in Studio. They point at the docs in the
-// repository so they always match the code.
-const REPO = "https://github.com/kimayatech/yaaf/blob/main";
+// Documentation links shown in Studio. Page addresses come from
+// docs-site/pages.mjs, so update them here when a page moves.
+const SITE = "https://yaaf.ai/docs";
 
 export const DOCS = {
-  gettingStarted: `${REPO}/docs/getting-started.md`,
-  openapi: `${REPO}/docs/openapi.yaml`,
-  events: `${REPO}/docs/events.md`,
-  webhooks: `${REPO}/docs/events.md#webhooks`,
-  agentSpec: `${REPO}/docs/agent-spec.md`,
-  selfHosting: `${REPO}/docs/self-hosting.md`,
-  clusterKeys: `${REPO}/docs/self-hosting.md#byoc-clusters`,
-  vertex: `${REPO}/docs/vertex-ai.md`,
-  react: `${REPO}/ui-kit/README.md`,
-  python: `${REPO}/clients/python/README.md`,
-  embedExample: `${REPO}/examples/embed-quickstart`,
+  home: `${SITE}/`,
+  gettingStarted: `${SITE}/getting-started/`,
+  openapi: `${SITE}/api/`,
+  events: `${SITE}/reference/events/`,
+  webhooks: `${SITE}/reference/events/#webhooks`,
+  agentSpec: `${SITE}/reference/agent-spec/`,
+  selfHosting: `${SITE}/self-hosting/`,
+  clusterKeys: `${SITE}/self-hosting/#byoc-clusters`,
+  connectApps: `${SITE}/self-hosting/#connect-ai-apps-mcp`,
+  vertex: `${SITE}/vertex-ai/`,
+  react: `${SITE}/reference/react/`,
+  python: `${SITE}/reference/python/`,
+  // Example code, which only lives in the repository.
+  embedExample: "https://github.com/kimayatech/yaaf/tree/main/examples/embed-quickstart",
 } as const;

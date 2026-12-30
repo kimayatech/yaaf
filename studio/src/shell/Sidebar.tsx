@@ -47,6 +47,7 @@ import {
   cn,
   useToast,
 } from "../ui";
+import { DOCS } from "./docs";
 import { NAV } from "./nav";
 import { useSignOut } from "./useSignOut";
 import { useSwitchWorkspace } from "./useSwitchWorkspace";
@@ -572,7 +573,7 @@ const UserMenu: React.FC<{ collapsed: boolean; onOpenShortcuts: () => void }> = 
           Keyboard shortcuts
         </DropdownMenuItem>
         <DropdownMenuItem icon={<BookOpen />} asChild>
-          <a href="https://github.com/kimayatech/yaaf#readme" target="_blank" rel="noreferrer">
+          <a href={DOCS.home} target="_blank" rel="noreferrer">
             Documentation
           </a>
         </DropdownMenuItem>
