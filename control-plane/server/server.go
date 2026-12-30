@@ -218,6 +218,15 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	if br != nil {
 		br.OnApprovalWait = s.clock.approval
 	}
+	if v != nil {
+		v.DeletedSince = func(scopedUser string, since time.Time) (bool, error) {
+			tenant, account, id, ok := mcpproxy.SplitScopedEndUser(scopedUser)
+			if !ok {
+				return false, nil
+			}
+			return s.userGone(tenant, store.EndUser{AccountID: account, ID: id}, since)
+		}
+	}
 	s.Governance.OnForget(s.forgetWorkspaces)
 	s.SAML = enterprise.NewSAMLProvider()
 	s.SAML.Keys = s.Governance.SAMLKeyPair
@@ -1337,6 +1346,10 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 	if !s.allowUserRun(w, agentTenant(agentRec), tr.User(), access.EndUser != "") {
 		return
 	}
+	if _, ok := s.Store.GetThread(threadID); !ok { // deleted while the message came in
+		writeErr(w, http.StatusNotFound, "thread not found")
+		return
+	}
 	launched = true
 	started := s.launchRunCtx(withEnvironment(withChatMessage(context.Background(), msg), env), threadID, agentSpec, body.Content, "", false)
 	run, _ := s.getRun(started.ID) // a copy: the turn is already changing the record
@@ -1442,10 +1455,13 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	limitCustomerTurn(&agentSpec)
 	offerAppActions(ctx, &agentSpec)
 	var user store.EndUser
+	recorded := prompt
 	if tr, ok := s.Store.GetThread(threadID); ok {
 		user = tr.User()
+	} else {
+		recorded = "" // it fails, and nobody could find what a deleted user wrote
 	}
-	r := newRunRecord(runID, threadID, user, agentSpec, prompt)
+	r := newRunRecord(runID, threadID, user, agentSpec, recorded)
 	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
 	rec := &r
 	s.putRun(rec)

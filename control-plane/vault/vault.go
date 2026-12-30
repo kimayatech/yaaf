@@ -98,6 +98,11 @@ type Vault struct {
 	waiters       map[string][]chan struct{} // key: endUserID + "|" + provider
 	httpClient    *http.Client
 	devKey        bool // encrypting with the built-in development key
+
+	// DeletedSince, if set, reports whether an end user's data was deleted at or after a
+	// time. A sign-in or refresh from before that must not store a token any more. Set it
+	// before use.
+	DeletedSince func(scopedUser string, since time.Time) (bool, error)
 }
 
 // devMasterSecret is the well-known key used when no secret is configured.
@@ -660,6 +665,37 @@ func (v *Vault) ListProviders() []ProviderConfig {
 	return out
 }
 
+var errUserDeleted = errors.New("this user's data was deleted; connect again")
+
+// storeTokenFrom is StoreToken for a token that was asked for at since, unless the user's
+// data was deleted in the meantime.
+func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec TokenRecord) error {
+	deleted := func() (bool, error) {
+		if v.DeletedSince == nil {
+			return false, nil
+		}
+		return v.DeletedSince(endUserID, since)
+	}
+	if gone, err := deleted(); err != nil {
+		return err
+	} else if gone {
+		return errUserDeleted
+	}
+	if err := v.StoreToken(endUserID, provider, rec); err != nil {
+		return err
+	}
+	// A deletion that began after the first look may have been past the connections already.
+	gone, err := deleted()
+	if err != nil {
+		log.Printf("vault: was the user of a new connection deleted: %v", err) // hardly
+	}
+	if !gone {
+		return nil
+	}
+	v.DeleteConnection(endUserID, provider)
+	return errUserDeleted
+}
+
 // StoreToken encrypts the token record with AES-256-GCM/KMS, persists to Postgres if attached,
 // and notifies any paused agent runs.
 func (v *Vault) StoreToken(endUserID, provider string, rec TokenRecord) error {
@@ -721,7 +757,7 @@ func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) 
 		if err != nil {
 			return "", false, fmt.Errorf("oauth refresh failed for %s: %w", provider, err)
 		}
-		if err := v.StoreToken(endUserID, provider, refreshed); err != nil {
+		if err := v.storeTokenFrom(enc.ConnectedAt, endUserID, provider, refreshed); err != nil {
 			return "", false, err
 		}
 		return refreshed.AccessToken, true, nil
@@ -903,7 +939,7 @@ func (v *Vault) ExchangeCallback(ctx context.Context, state, code string) (provi
 	if tokenResp.ExpiresIn > 0 {
 		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
 	}
-	if err := v.StoreToken(st.EndUserID, st.Provider, rec); err != nil {
+	if err := v.storeTokenFrom(st.CreatedAt, st.EndUserID, st.Provider, rec); err != nil {
 		return "", "", err
 	}
 	return st.Provider, st.EndUserID, nil

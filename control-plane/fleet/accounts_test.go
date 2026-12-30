@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -35,27 +36,48 @@ func TestScopesFollowTheAccount(t *testing.T) {
 // An agent plane from before customer accounts would mix up two people with one user id.
 func TestOldAgentPlaneGetsNoAccountRuns(t *testing.T) {
 	f := newFleets(t, 2)
-	id, token := f[0].join(t, "prod")
-	runs := f[0].connect(t, id, token)
-	cmd := testCommand("run_1")
-	cmd.AccountID = "globex"
+	a, b := f[0], f[1]
+	id, token := a.join(t, "prod")
+	old := a.connectWith(t, id, token, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go func() { _ = f[1].DispatchRun(ctx, id, cmd, nil) }()
-	if got := nextRun(t, runs); got.AccountID != "globex" {
-		t.Errorf("dispatched %+v", got)
+	dispatch := func(in *fleetInstance, run, account string) <-chan error {
+		cmd := testCommand(run)
+		cmd.AccountID = account
+		done := make(chan error, 1)
+		go func() { done <- in.DispatchRun(ctx, id, cmd, nil) }()
+		return done
+	}
+	refused := func(when string) {
+		t.Helper()
+		for i, in := range f {
+			select {
+			case err := <-dispatch(in, "run_refused", "globex"):
+				if err == nil || !strings.Contains(err.Error(), "upgrade it") {
+					t.Errorf("%s, instance %d: %v", when, i, err)
+				}
+			case cmd := <-old:
+				t.Fatalf("%s, instance %d: the old one got %s", when, i, cmd.RunID)
+			}
+		}
+	}
+	refused("only an old one")
+	dispatch(b, "run_plain", "")
+	if got := nextRun(t, old); got.RunID != "run_plain" {
+		t.Errorf("the old one got %+v", got)
 	}
 
-	if err := f[0].changeCluster(id, func(c *ClusterInfo) { c.Accounts = false }); err != nil {
-		t.Fatal(err)
+	// With a new one beside it, that one gets them, for as long as it is there.
+	newer, leave := context.WithCancel(t.Context())
+	runs := b.connectUntil(newer, t, id, token, "&accounts=1")
+	for i, in := range f {
+		dispatch(in, fmt.Sprint("run_", i), "globex")
+		if got := nextRun(t, runs); got.AccountID != "globex" {
+			t.Errorf("instance %d dispatched %+v", i, got)
+		}
 	}
-	cmd.RunID = "run_2"
-	if err := f[1].DispatchRun(t.Context(), id, cmd, nil); err == nil || !strings.Contains(err.Error(), "upgrade it") {
-		t.Errorf("an account's run on an old agent plane: %v", err)
+	leave()
+	for range runs {
 	}
-	cmd.RunID, cmd.AccountID = "run_3", ""
-	go func() { _ = f[1].DispatchRun(ctx, id, cmd, nil) }()
-	if got := nextRun(t, runs); got.RunID != "run_3" {
-		t.Errorf("dispatched %+v", got)
-	}
+	refused("the new one left")
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -716,4 +717,110 @@ func TestQueuedTurnHonoursAccountBudget(t *testing.T) {
 	if rec := e.waitStatus(queued.ID, "failed"); rec.Error != errAccountBudget.Error() {
 		t.Errorf("queued turn: %s", rec.Error)
 	}
+}
+
+// While a sign-in or a token refresh waits for the provider, the user may be deleted.
+func TestConnectionOfADeletedUserIsNotStored(t *testing.T) {
+	onBothStores(t, func(t *testing.T, st storage) {
+		e := st.env
+		asked, answer := make(chan struct{}), make(chan struct{})
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			asked <- struct{}{}
+			<-answer
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"new","refresh_token":"r","expires_in":1}`)
+		}))
+		defer provider.Close()
+		e.srv.Vault.RegisterProvider(vault.ProviderConfig{Name: "crm", ClientID: "c", ClientSecret: "s", AuthURL: provider.URL, TokenURL: provider.URL})
+		scoped := mcpproxy.ScopedEndUser(defaultTenant, "globex", "ann")
+		signIn := func() (finish func() error) {
+			link, _, err := e.srv.Vault.BeginConnectAuth(t.Context(), "run", scoped, "crm", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := link[strings.LastIndex(link, "=")+1:]
+			return func() error {
+				_, _, err := e.srv.Vault.ExchangeCallback(t.Context(), state, "code")
+				return err
+			}
+		}
+		refresh := func() error {
+			_, _, err := e.srv.Vault.GetAccessToken(t.Context(), scoped, "crm")
+			return err
+		}
+		during := func(f func() error, change func()) error {
+			done := make(chan error, 1)
+			go func() { done <- f() }()
+			<-asked
+			change()
+			answer <- struct{}{}
+			return <-done
+		}
+		remove := func() { e.want(t, 200, "DELETE", "/v1/users/ann?accountId=globex", nil) }
+		connected := func(want int, when string) {
+			t.Helper()
+			if got := len(e.srv.Vault.ListConnections(scoped)); got != want {
+				t.Errorf("%s: %d connections, want %d", when, got, want)
+			}
+		}
+
+		if during(signIn(), remove) == nil {
+			t.Error("the sign-in went through")
+		}
+		connected(0, "deleted during the sign-in")
+		time.Sleep(2 * time.Millisecond)
+		if err := during(signIn(), func() {}); err != nil {
+			t.Error(err)
+		}
+		connected(1, "a new sign-in")
+		if err := during(refresh, func() {}); err != nil {
+			t.Error(err)
+		}
+		connected(1, "refreshed")
+		if during(refresh, remove) == nil {
+			t.Error("the refresh went through")
+		}
+		connected(0, "deleted during the refresh")
+	})
+}
+
+func TestMessageToADeletedThreadIsNotKept(t *testing.T) {
+	onBothStores(t, func(t *testing.T, st storage) {
+		e := st.env
+		agent := e.newAgent(t, "support")
+		auth := e.accountToken(t, "globex", "ann", agent)
+		thread := e.newThread(t, agent, auth)
+		body, send := io.Pipe()
+		req, err := http.NewRequest("POST", e.ts.URL+"/v1/threads/"+thread+"/messages", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", auth)
+		got := make(chan int, 1)
+		go func() {
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				got <- 0
+				return
+			}
+			resp.Body.Close()
+			got <- resp.StatusCode
+		}()
+		if _, err := io.WriteString(send, `{"content":`); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond) // it is past the token by now
+		e.want(t, 200, "DELETE", "/v1/users/ann?accountId=globex", nil)
+		_, _ = io.WriteString(send, `"a late secret"}`)
+		send.Close()
+		if code := <-got; code != 404 {
+			t.Errorf("answered %d", code)
+		}
+		// Nor is it when the thread goes in the last moment.
+		rec, _ := e.srv.Store.GetAgent(agent)
+		e.waitStatus(e.srv.launchRun(thread, rec.ActiveSpec(), "", "a late secret", "").ID, "failed")
+		if where := st.find("a late secret"); len(where) > 0 {
+			t.Errorf("kept in %v", where)
+		}
+	})
 }
