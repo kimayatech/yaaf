@@ -505,6 +505,16 @@ func (lr *longRun) heard(id, text string) bool {
 	return true
 }
 
+// takeBack stops counting a message that didn't arrive. If it did after all, heard counts it.
+func (lr *longRun) takeBack(m protocol.UserMessage) {
+	lr.mu.Lock()
+	defer lr.mu.Unlock()
+	if lr.sent[m.ID] && !lr.taken[m.ID] {
+		delete(lr.sent, m.ID)
+		lr.size -= messageSize(m.ID, m.Text)
+	}
+}
+
 func (lr *longRun) messages() []protocol.UserMessage {
 	lr.mu.Lock()
 	defer lr.mu.Unlock()
@@ -557,6 +567,9 @@ func (s *Server) deliverMessage(ctx context.Context, m runMessage) runMessageAns
 		return runMessageAnswer{Ending: true}
 	} else if err != nil {
 		log.Printf("run %s: passing on a message: %v", m.RunID, err)
+		if errors.Is(err, fleet.ErrNotConnected) || errors.Is(err, dataplane.ErrNoSuchRun) {
+			lr.takeBack(m.Message)
+		}
 		return runMessageAnswer{}
 	}
 	select {
@@ -667,6 +680,9 @@ func (s *Server) handleRunMessage(w http.ResponseWriter, r *http.Request, runID 
 		ended()
 	default:
 		w.Header().Set("Retry-After", "2")
-		writeErrCode(w, http.StatusServiceUnavailable, codeBusy, "the agent could not be reached just now; send the message again with the same messageId")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "the agent could not be reached just now; send the message again with the same messageId",
+			"code":  codeBusy, "messageId": body.MessageID,
+		})
 	}
 }

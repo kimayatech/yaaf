@@ -1647,7 +1647,18 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	// (essential when switching models + native harnesses mid-thread!).
 	history, historyErr := s.Store.ThreadMessages(threadID)
 	var handoff *protocol.HandoffContext
-	recent, omitted := recentMessages(history[threadID])
+	earlier := history[threadID]
+	if len(before) > 0 {
+		// The run began before, but what the thread held then wasn't noted. What it has
+		// from this run's prompt on is the run itself.
+		for i := len(earlier) - 1; i >= 0; i-- {
+			if earlier[i].Role == "user" && earlier[i].Content == prompt {
+				earlier = earlier[:i]
+				break
+			}
+		}
+	}
+	recent, omitted := recentMessages(earlier)
 	carried := len(recent)
 	if carried > 0 {
 		if omitted > 0 {
@@ -1917,7 +1928,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 
 	duration, idle := stopClock()
 	if len(before) > 0 {
-		took, waited := timesOf(before) // on earlier instances
+		took, waited := timesOf(before, onBuiltIn) // on earlier instances
 		duration, idle = duration+took, idle+waited
 	}
 

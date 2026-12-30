@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/spec"
@@ -550,10 +552,20 @@ func TestATakenOverRunDoesNotQueueBehindItsThread(t *testing.T) {
 	_ = p.SaveState(stateLongRun, run.ID, raw)
 
 	next, nd := e.restarted(t, p)
+	got := make(chan protocol.StartRunCommand, 5)
+	nd.during = func(_ context.Context, cmd protocol.StartRunCommand) { got <- cmd }
 	later := next.srv.launchRun(run.ThreadID, sp, "", "next", "")
 	nd.noStart(t, "the thread is taken")
 	next.srv.failLostRuns(p, func(string) bool { return false })
 	nd.nextStart(t)
+	select {
+	case cmd := <-got:
+		if cmd.RunID != run.ID || cmd.Handoff != nil {
+			t.Errorf("its own prompt is history: %+v", cmd.Handoff)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("nothing to look at")
+	}
 	close(nd.finish)
 	next.waitStatus(run.ID, "completed")
 	next.waitStatus(later.ID, "completed")
@@ -570,8 +582,48 @@ func TestTimesOfARun(t *testing.T) {
 	total, idle := timesOf([]protocol.CanonicalEvent{
 		at(0, protocol.EventRunStarted, ""), at(1, protocol.EventApprovalRequired, "a"), at(2, protocol.EventActionRequired, "b"),
 		at(5, protocol.EventApprovalResolved, "a"), at(6, protocol.EventActionResolved, "b"), at(8, protocol.EventApprovalRequired, "c"), at(9, protocol.EventMessageDelta, ""),
-	})
+	}, true)
 	if total != 9*time.Minute || idle != 6*time.Minute {
 		t.Errorf("%s, idle %s", total, idle)
+	}
+}
+
+// Between two instances nobody works on the built-in cluster.
+func TestTimeWithoutAServerIsIdle(t *testing.T) {
+	start := time.Now()
+	at := func(m int, typ string) protocol.CanonicalEvent {
+		return protocol.CanonicalEvent{Type: typ, Timestamp: start.Add(time.Duration(m) * time.Minute)}
+	}
+	evs := []protocol.CanonicalEvent{at(0, protocol.EventRunStarted), at(5, protocol.EventMessageDelta), at(605, protocol.EventRunResumed), at(610, protocol.EventMessageDelta)}
+	for onBuiltIn, want := range map[bool]time.Duration{true: 600 * time.Minute, false: 0} {
+		if total, idle := timesOf(evs, onBuiltIn); total != 610*time.Minute || idle != want {
+			t.Errorf("%s, idle %s", total, idle)
+		}
+	}
+}
+
+// Messages that never arrived don't use up what a run may get.
+func TestLostMessagesDoNotCount(t *testing.T) {
+	e, d, sp := longEnv(t)
+	run := e.launch(sp)
+	d.nextStart(t)
+	lr := e.srv.longRunOf(run.ID)
+	lr.mu.Lock()
+	send := lr.send
+	lr.send = func(context.Context, protocol.UserMessage) error {
+		return fmt.Errorf("cluster is %w", fleet.ErrNotConnected)
+	}
+	lr.mu.Unlock()
+	text := strings.Repeat("<", maxRunMessage)
+	for range 4 {
+		if code, out := e.say(run.ID, "", text); code != http.StatusServiceUnavailable || out["messageId"] == "" {
+			t.Fatalf("%d %v", code, out)
+		}
+	}
+	lr.mu.Lock()
+	lr.send = send
+	lr.mu.Unlock()
+	if code, out := e.say(run.ID, "m1", text); code != http.StatusAccepted {
+		t.Errorf("%d %v", code, out)
 	}
 }
