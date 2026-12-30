@@ -70,9 +70,9 @@ func TestDockerDriverPicksInterpreter(t *testing.T) {
 		spec.HarnessAntigravitySDK: filepath.Join(repo, "workers", "worker-antigravity", "worker.py"),
 	}}
 	for harness, want := range map[string]string{
-		spec.HarnessClaudeAgentSDK: "--entrypoint node node:22-slim /yaaf/workers/worker-claude/dist/index.js",
-		spec.HarnessGoogleADK:      "--entrypoint python3 python:3.12-slim /yaaf/workers/worker-python/worker.py",
-		spec.HarnessAntigravitySDK: "--entrypoint python3 ghcr.io/kimayatech/yaaf-worker-antigravity:" + version.Version + " /yaaf/workers/worker-antigravity/worker.py",
+		spec.HarnessClaudeAgentSDK: "node:22-slim|node /yaaf/workers/worker-claude/dist/index.js",
+		spec.HarnessGoogleADK:      "python:3.12-slim|python3 /yaaf/workers/worker-python/worker.py",
+		spec.HarnessAntigravitySDK: "ghcr.io/kimayatech/yaaf-worker-antigravity:" + version.Version + "|python3 /yaaf/workers/worker-antigravity/worker.py",
 	} {
 		var a spec.AgentSpec
 		a.Runtime.Harness = harness
@@ -80,8 +80,10 @@ func TestDockerDriverPicksInterpreter(t *testing.T) {
 			t.Fatal(err)
 		}
 		args, _ := os.ReadFile(argsFile)
-		if !strings.HasSuffix(strings.TrimSpace(string(args)), " "+want) {
-			t.Errorf("%s: docker %s\nwant suffix %q", harness, args, want)
+		image, command, _ := strings.Cut(want, "|")
+		got := strings.TrimSpace(string(args))
+		if !strings.Contains(got, "--entrypoint sh "+image+" -c ") || !strings.HasSuffix(got, " "+command) {
+			t.Errorf("%s: docker %s\nwant sh in %s with %q", harness, got, image, command)
 		}
 	}
 }

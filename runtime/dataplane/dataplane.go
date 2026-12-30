@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/drivers"
+	"github.com/kimayatech/yaaf/runtime/filesync"
 	"github.com/kimayatech/yaaf/runtime/llmproxy"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/runtime/workspace"
@@ -475,6 +477,15 @@ func (ap *AgentPlane) RunTurn(
 		return err
 	}
 
+	var files *filesync.Plane
+	var filesHandler http.Handler // nil, not a nil *Plane
+	filesURL := ""
+	if r, ok := ap.driver.(interface{ RemoteFiles() bool }); ok && r.RemoteFiles() {
+		tree, scratch := ap.wsMgr.SyncTree(threadID, agent.Runtime.Harness)
+		files = &filesync.Plane{Tree: tree, Scratch: scratch}
+		filesHandler = files
+		filesURL = strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.FilesPath
+	}
 	sessionToken := ap.mcpProxy.RegisterSession(&mcpproxy.SessionContext{
 		RunID:        runID,
 		ThreadID:     threadID,
@@ -483,6 +494,7 @@ func (ap *AgentPlane) RunTurn(
 		Agent:        agent,
 		WorkspaceDir: wsDir,
 		Emit:         onEvent,
+		Files:        filesHandler,
 	})
 	defer ap.mcpProxy.UnregisterSession(sessionToken)
 
@@ -602,6 +614,7 @@ func (ap *AgentPlane) RunTurn(
 		SessionToken:      sessionToken,
 		RequiredApprovals: agent.Policies.Approvals.RequireApprovalFor,
 		ProviderEnv:       env,
+		FilesURL:          filesURL,
 	}
 
 	runCtx := ctx
@@ -620,6 +633,12 @@ func (ap *AgentPlane) RunTurn(
 		}
 		onEvent(ev)
 	})
+	if files != nil {
+		files.Close()
+		if completedEvent != nil && !files.Fetched() {
+			log.Printf("WARNING: run %s: the sandbox image for %s has no yaaf-sandbox, so the thread's files don't carry over to its next turn. Use the image of this version.", runID, agent.Runtime.Harness)
+		}
+	}
 	// Snapshot workspace & native session state BEFORE emitting run.completed
 	// so durability is guaranteed when clients observe completion.
 	snapPath, snapErr := ap.wsMgr.Snapshot(threadID)

@@ -46,7 +46,7 @@ var (
 	ownerCheck = 10 * time.Second
 	// stopWait is how long a deletion waits for turns to stop. Other instances need up to
 	// ownerCheck to notice, and Governance a few seconds more.
-	stopWait = 45 * time.Second
+	stopWait = 60 * time.Second
 	// closeWait is how long other instances may still let the members of an organization in
 	// after its deletion began: they read the shared settings every 5 seconds.
 	closeWait = 6 * time.Second

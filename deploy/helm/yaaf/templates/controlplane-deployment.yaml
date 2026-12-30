@@ -38,7 +38,7 @@ spec:
         app.kubernetes.io/component: control-plane
     spec:
       serviceAccountName: {{ $cp.serviceAccount.name }}
-      terminationGracePeriodSeconds: {{ add (int $cp.shutdownGraceSeconds) 15 }}
+      terminationGracePeriodSeconds: {{ add (int $cp.shutdownGraceSeconds) 60 }}
       containers:
         - name: controlplane
           image: {{ $cp.image }}

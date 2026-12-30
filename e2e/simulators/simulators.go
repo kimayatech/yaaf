@@ -165,6 +165,13 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 			ToolArgs: map[string]any{"path": "handoff-notes.txt"},
 		}
 	}
+	if _, command, ok := strings.Cut(lastUserText, "run command: "); ok {
+		return plannedAction{
+			Thinking: "Running a command in the sandbox.",
+			ToolName: "Bash",
+			ToolArgs: map[string]any{"command": command, "description": "Run a command"},
+		}
+	}
 	if strings.Contains(lowerUser, "check github") {
 		return plannedAction{
 			Thinking: "Calling OAuth-protected GitHub MCP tool.",

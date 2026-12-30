@@ -1,0 +1,180 @@
+package sandbox
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/filesync"
+)
+
+type box struct {
+	plane string // the thread's files at the agent plane
+	cmd   protocol.StartRunCommand
+}
+
+func newBox(t *testing.T, wrap func(http.Handler) http.Handler) *box {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("sandboxes run Linux")
+	}
+	dir := t.TempDir()
+	b := &box{plane: filepath.Join(dir, "plane")}
+	if err := os.MkdirAll(b.plane, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var h http.Handler = &filesync.Plane{
+		Tree:    filesync.Tree{"files": b.plane, "native": filepath.Join(dir, "plane-native")},
+		Scratch: filepath.Join(dir, "scratch"),
+	}
+	if wrap != nil {
+		h = wrap(h)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	b.cmd = protocol.StartRunCommand{
+		RunID: "r1", WorkspaceDir: filepath.Join(dir, "box"),
+		NativeStatePath: filepath.Join(dir, "box-native", "session.json"),
+		FilesURL:        srv.URL, SessionToken: "tok",
+	}
+	return b
+}
+
+func (b *box) run(t *testing.T, script string) (int, string) {
+	t.Helper()
+	line, err := json.Marshal(protocol.WorkerCommand{Type: "start_run", StartRun: &b.cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	t.Setenv("BOX", b.cmd.WorkspaceDir)
+	code := Run([]string{"sh", "-c", script}, bytes.NewReader(append(line, '\n')), &out, &errs)
+	t.Logf("exit %d\n%s%s", code, out.String(), errs.String())
+	return code, out.String()
+}
+
+const done = `echo '{"type":"run.completed"}'`
+
+func TestFilesGoThereAndBack(t *testing.T) {
+	b := newBox(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer tok" {
+				http.Error(w, "no", http.StatusUnauthorized)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	if err := os.WriteFile(filepath.Join(b.plane, "in.txt"), []byte("in"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The worker reads the command on its stdin, as without yaaf-sandbox.
+	code, out := b.run(t, `grep -q '"runId":"r1"' || exit 3; echo '{"type":"message.delta"}'; cat "$BOX/in.txt" > "$BOX/out.txt"; `+done)
+	if code != 0 || strings.Count(out, "\n") != 2 {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b.plane, "out.txt")); string(got) != "in" {
+		t.Fatalf("out.txt = %q", got)
+	}
+}
+
+func TestAFailedRunKeepsItsFiles(t *testing.T) {
+	b := newBox(t, nil)
+	if code, _ := b.run(t, `echo half > "$BOX/half.txt"; exit 7`); code != 7 {
+		t.Fatalf("exit %d", code)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b.plane, "half.txt")); string(got) != "half\n" {
+		t.Fatalf("half.txt = %q", got)
+	}
+}
+
+func TestTransfersAreTriedAgain(t *testing.T) {
+	tries := 0
+	b := newBox(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tries++; tries%2 == 1 {
+				http.Error(w, "busy", http.StatusBadGateway)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	if code, _ := b.run(t, `echo x > "$BOX/x"; `+done); code != 0 || tries != 4 {
+		t.Fatalf("exit %d after %d requests", code, tries)
+	}
+	if _, err := os.Stat(filepath.Join(b.plane, "x")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The person must learn that files are missing, and before the run ends.
+func TestSaysWhenFilesWereNotSaved(t *testing.T) {
+	b := newBox(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				http.Error(w, "too big", http.StatusRequestEntityTooLarge)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	_, out := b.run(t, `echo x > "$BOX/x"; `+done)
+	warn, end := strings.Index(out, protocol.EventPolicyWarning), strings.Index(out, protocol.EventRunCompleted)
+	if warn < 0 || end < warn {
+		t.Fatalf("output %q", out)
+	}
+}
+
+func TestFailsWithoutTheFiles(t *testing.T) {
+	b := newBox(t, func(http.Handler) http.Handler { return http.NotFoundHandler() })
+	code, out := b.run(t, "echo started")
+	if code == 0 || strings.Contains(out, "started") || !strings.Contains(out, protocol.EventRunFailed) {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}
+
+// Without a FilesURL, as on Docker, it only runs the worker.
+func TestRunsTheWorkerAlone(t *testing.T) {
+	b := newBox(t, nil)
+	b.cmd.FilesURL = ""
+	if code, out := b.run(t, "printf last"); code != 0 || out != "last\n" {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}
+
+func TestDoesNotWaitForWhatTheAgentLeftRunning(t *testing.T) {
+	b := newBox(t, nil)
+	start := time.Now()
+	if code, _ := b.run(t, "sleep 60 & "+done); code != 0 || time.Since(start) > 30*time.Second {
+		t.Fatalf("exit %d after %s", code, time.Since(start))
+	}
+}
+
+func TestGivesUpAConnectionThatStandsStill(t *testing.T) {
+	// As in production, one try stands still for longer than failures are tried again.
+	idle, retry := transferIdle, transferRetry
+	transferIdle, transferRetry = 600*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() { transferIdle, transferRetry = idle, retry })
+	tries := 0
+	b := newBox(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tries++; tries == 1 {
+				_ = http.NewResponseController(w).Flush()
+				time.Sleep(1500 * time.Millisecond)
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	if code, _ := b.run(t, done); code != 0 || tries < 2 {
+		t.Fatalf("exit %d after %d requests", code, tries)
+	}
+}

@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/kimayatech/yaaf/runtime/filesync"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -40,7 +42,21 @@ func NewManagerWithStore(baseDir string, obj ObjectStore) (*Manager, error) {
 		}
 		obj = local
 	}
-	return &Manager{baseDir: baseDir, objects: obj}, nil
+	m := &Manager{baseDir: baseDir, objects: obj}
+	m.dropOldTemps()
+	return m, nil
+}
+
+// dropOldTemps removes what transfers left behind when the process was killed. Others may
+// use the same disk, so only what no transfer can still be using.
+func (m *Manager) dropOldTemps() {
+	dir := filepath.Join(m.baseDir, "incoming")
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // WorkspaceDir returns the jailed files directory for a thread.
@@ -69,6 +85,15 @@ func (m *Manager) HarnessHomeDir(threadID, harness string) (string, error) {
 	return abs, nil
 }
 
+// SyncTree is what a sandbox with a disk of its own gets of a thread and sends back: the
+// workspace files, and the harness's session state and HOME.
+func (m *Manager) SyncTree(threadID, harness string) (tree filesync.Tree, scratch string) {
+	return filesync.Tree{
+		"files":  m.WorkspaceDir(threadID),
+		"native": filepath.Dir(m.NativeStatePath(threadID, harness)),
+	}, filepath.Join(m.baseDir, "incoming")
+}
+
 // Prepare ensures the workspace and native state dirs exist, restores from snapshot if needed,
 // and materializes any inline SKILL.md bundles into .yaaf/skills/<name>/SKILL.md.
 func (m *Manager) Prepare(threadID, harness string, skills []spec.SkillRef) (workspaceDir string, nativeStatePath string, err error) {
@@ -90,11 +115,8 @@ func (m *Manager) Prepare(threadID, harness string, skills []spec.SkillRef) (wor
 		if sk.Name == "" || sk.Content == "" {
 			continue
 		}
-		skillDir := filepath.Join(workspaceDir, ".yaaf", "skills", sanitizeID(sk.Name))
-		if err := os.MkdirAll(skillDir, 0o755); err != nil {
-			return "", "", err
-		}
-		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(sk.Content), 0o644); err != nil {
+		// The agent may have put a link there, which mustn't lead out of its workspace.
+		if err := filesync.Put(workspaceDir, filepath.Join(".yaaf", "skills", sanitizeID(sk.Name), "SKILL.md"), []byte(sk.Content)); err != nil {
 			return "", "", err
 		}
 	}
@@ -113,13 +135,28 @@ func (m *Manager) Prepare(threadID, harness string, skills []spec.SkillRef) (wor
 // special files (sockets, devices, FIFOs) are skipped too.
 func (m *Manager) Snapshot(threadID string) (string, error) {
 	threadRoot := filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID))
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	// On disk, because a thread can hold more than this process may use of memory.
+	tmp, err := m.tempFile("snapshot-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	hash := sha256.New()
+	gz := gzip.NewWriter(io.MultiWriter(tmp, hash))
 	tw := tar.NewWriter(gz)
 
 	// filepath.Walk reports entries with Lstat and does not descend into
 	// symlinked directories.
-	err := filepath.Walk(threadRoot, func(path string, info os.FileInfo, walkErr error) error {
+	err = filepath.Walk(threadRoot, func(path string, info os.FileInfo, walkErr error) error {
+		if errors.Is(walkErr, os.ErrPermission) {
+			// Made by a container that ran as another user.
+			log.Printf("workspace snapshot %s: skipping %v", sanitizeID(threadID), walkErr)
+			if info != nil && info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -183,12 +220,69 @@ func (m *Manager) Snapshot(threadID string) (string, error) {
 		return "", err
 	}
 
-	key := sanitizeID(threadID) + ".tar.gz"
-	ref, err := m.objects.PutObject(context.Background(), key, buf.Bytes())
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	key, sum := sanitizeID(threadID)+".tar.gz", hex.EncodeToString(hash.Sum(nil))
+	var ref string
+	if f, ok := m.objects.(fileStore); ok {
+		ref, err = f.PutFile(context.Background(), key, tmp.Name(), sum)
+	} else {
+		var raw []byte
+		if raw, err = os.ReadFile(tmp.Name()); err == nil {
+			ref, err = m.objects.PutObject(context.Background(), key, raw)
+		}
+	}
 	if err == nil {
-		m.markSnapshot(threadID, buf.Bytes())
+		m.markSnapshot(threadID, sum)
 	}
 	return ref, err
+}
+
+// tempFile makes a file on the disk that the threads are on.
+func (m *Manager) tempFile(pattern string) (*os.File, error) {
+	dir := filepath.Join(m.baseDir, "incoming")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(dir, pattern)
+}
+
+// load copies a snapshot to a temporary file, for the caller to remove.
+func (m *Manager) load(key string) (name, hash string, err error) {
+	var body io.ReadCloser
+	if f, ok := m.objects.(fileStore); ok {
+		body, err = f.OpenObject(context.Background(), key)
+	} else {
+		var raw []byte
+		raw, err = m.objects.GetObject(context.Background(), key)
+		body = io.NopCloser(bytes.NewReader(raw))
+	}
+	if err != nil {
+		return "", "", err
+	}
+	defer body.Close()
+	tmp, err := m.tempFile("restore-*")
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.New()
+	_, err = io.Copy(io.MultiWriter(tmp, sum), body)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return "", "", err
+	}
+	return tmp.Name(), hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// fileStore is an ObjectStore that needn't hold an object in memory. hash is the file's
+// SHA-256, in hex. PutFile may move the file.
+type fileStore interface {
+	PutFile(ctx context.Context, key, file, hash string) (ref string, err error)
+	OpenObject(ctx context.Context, key string) (io.ReadCloser, error)
 }
 
 // objectHasher is an ObjectStore that can tell an object's SHA-256 (in hex) without
@@ -226,7 +320,7 @@ func (m *Manager) catchUp(threadID string) error {
 			return nil
 		}
 	}
-	raw, err := m.objects.GetObject(context.Background(), key)
+	snapshot, hash, err := m.load(key)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			// Working on old or missing files would then overwrite the good snapshot.
@@ -234,17 +328,18 @@ func (m *Manager) catchUp(threadID string) error {
 		}
 		return nil
 	}
-	if statErr == nil && string(mark) == snapshotHash(raw) {
+	defer os.Remove(snapshot)
+	if statErr == nil && string(mark) == hash {
 		return nil
 	}
 	if err := os.RemoveAll(root); err != nil {
 		return err
 	}
-	if err := m.unpack(threadID, raw); err != nil {
+	if err := m.unpack(threadID, snapshot); err != nil {
 		_ = os.RemoveAll(root)
 		return fmt.Errorf("restore the thread's files: %w", err)
 	}
-	m.markSnapshot(threadID, raw)
+	m.markSnapshot(threadID, hash)
 	return nil
 }
 
@@ -288,15 +383,10 @@ func (m *Manager) snapshotMark(threadID string) string {
 	return filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID)+".snapshot")
 }
 
-func (m *Manager) markSnapshot(threadID string, raw []byte) {
-	if err := os.WriteFile(m.snapshotMark(threadID), []byte(snapshotHash(raw)), 0o600); err != nil {
+func (m *Manager) markSnapshot(threadID, hash string) {
+	if err := os.WriteFile(m.snapshotMark(threadID), []byte(hash), 0o600); err != nil {
 		log.Printf("workspace snapshot %s: %v", sanitizeID(threadID), err)
 	}
-}
-
-func snapshotHash(raw []byte) string {
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
 }
 
 type zeroReader struct{}
@@ -313,15 +403,21 @@ func (zeroReader) Read(p []byte) (int, error) {
 // never through a symlink already on disk.
 func (m *Manager) Restore(threadID string) error {
 	key := sanitizeID(threadID) + ".tar.gz"
-	raw, err := m.objects.GetObject(context.Background(), key)
+	snapshot, _, err := m.load(key)
 	if err != nil {
 		return err
 	}
-	return m.unpack(threadID, raw)
+	defer os.Remove(snapshot)
+	return m.unpack(threadID, snapshot)
 }
 
-func (m *Manager) unpack(threadID string, raw []byte) error {
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+func (m *Manager) unpack(threadID, snapshot string) error {
+	src, err := os.Open(snapshot)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	gz, err := gzip.NewReader(src)
 	if err != nil {
 		return err
 	}
@@ -365,11 +461,15 @@ func (m *Manager) unpack(threadID string, raw []byte) error {
 		if err != nil {
 			return err
 		}
+		if hdr.Mode&0o111 != 0 {
+			_ = dst.Chmod(0o755) // a program the agent made
+		}
 		if _, err := io.Copy(dst, tr); err != nil {
 			dst.Close()
 			return err
 		}
 		dst.Close()
+		_ = os.Chtimes(target, time.Time{}, hdr.ModTime)
 	}
 	return nil
 }
