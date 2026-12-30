@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,4 +158,118 @@ func TestOldAgentPlaneGetsNoLongRuns(t *testing.T) {
 		t.Error(err)
 	}
 	noRun(t, old, "it got the run")
+}
+
+// An instance that has just started doesn't know the cluster yet.
+func TestNewInstanceKnowsAClusterByItsToken(t *testing.T) {
+	st := newMemTokenStore()
+	first := NewManager("", nil, nil, nil)
+	if err := first.AttachTokenStore(st); err != nil {
+		t.Fatal(err)
+	}
+	c, _, tok, err := first.DeployCluster(DeployClusterRequest{Name: "east", Target: TargetKubernetes}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(m *Manager, token, cluster string) int {
+		r := tokenRequest(token)
+		r.Header.Set("X-Yaaf-Cluster", cluster)
+		w := httptest.NewRecorder()
+		m.HandleRunEvent(w, r, "run_1")
+		return w.Code
+	}
+	fresh := func() *Manager {
+		m := NewManager("", nil, nil, nil)
+		if err := m.AttachTokenStore(st); err != nil {
+			t.Fatal(err)
+		}
+		m.RunPending = func(string, string) bool { return true }
+		return m
+	}
+	if code := ask(fresh(), tok, c.ID); code != http.StatusServiceUnavailable {
+		t.Errorf("a known cluster: %d", code)
+	}
+	if code := ask(fresh(), "guess", c.ID); code != http.StatusUnauthorized {
+		t.Errorf("a wrong token: %d", code)
+	}
+	m := fresh()
+	st.fail(true, false)
+	if code := ask(m, tok, c.ID); code != http.StatusServiceUnavailable {
+		t.Errorf("while the store is away: %d", code)
+	}
+}
+
+// The instance was paused, and another took the run over meanwhile.
+func TestALostRunsEndIsNotTaken(t *testing.T) {
+	quickly(t)
+	defer func(d time.Duration) { repeatEvery = d }(repeatEvery)
+	repeatEvery = 100 * time.Millisecond
+	f := newFleets(t, 1)[0]
+	f.RunPending = func(string, string) bool { return true }
+	id, token := f.join(t, "paused")
+	runs := f.connectWith(t, id, token, "&long=1&plane=one")
+	run := "run_" + randHex(6)
+	cmd := longCommand(run)
+	var owned atomic.Bool
+	cmd.Owns = owned.Load
+	ended := make(chan error, 1)
+	go func() { ended <- f.DispatchRun(t.Context(), id, cmd, func(protocol.CanonicalEvent) {}) }()
+	nextRun(t, runs)
+	for _, path := range []string{"/events/", "/done/"} {
+		if code, _, _ := f.post(t, t.Context(), path+run, token, map[string]any{}, "X-Yaaf-Plane", "one"); code != http.StatusServiceUnavailable {
+			t.Errorf("%s %d", path, code)
+		}
+	}
+	if got := nextRun(t, runs); got.RunID != run || !got.Resume {
+		t.Errorf("not sent again: %+v", got)
+	}
+	owned.Store(true)
+	if code, _, _ := f.post(t, t.Context(), "/done/"+run, token, map[string]any{}, "X-Yaaf-Plane", "one"); code != http.StatusOK {
+		t.Errorf("done: %d", code)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestARunGoesOnOnADrainingCluster(t *testing.T) {
+	quickly(t)
+	f := newFleets(t, 1)[0]
+	id, token := f.join(t, "draining")
+	runs := f.connectWith(t, id, token, "&long=1&plane=one")
+	if _, err := f.SetDraining(id, true); err != nil {
+		t.Fatal(err)
+	}
+	cmd := longCommand("run_" + randHex(6))
+	if err := f.DispatchRun(t.Context(), id, cmd, nil); err == nil || !strings.Contains(err.Error(), "draining") {
+		t.Errorf("a new run: %v", err)
+	}
+	cmd.Resume, cmd.Plane = true, "one"
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- f.DispatchRun(ctx, id, cmd, nil) }()
+	if got := nextRun(t, runs); got.RunID != cmd.RunID {
+		t.Errorf("%+v", got)
+	}
+	cancel()
+	<-ended
+}
+
+// Between two instances, the agent's memory calls are to be repeated, not refused.
+func TestMemoryOfARunBetweenInstances(t *testing.T) {
+	f := newFleets(t, 1)[0]
+	id, token := f.join(t, "between")
+	f.PendingRuns = func(cluster string) []PendingRun {
+		return []PendingRun{{ClusterID: cluster, EndUserID: "alice", ThreadID: "thr_1", AgentID: "agt_1"}}
+	}
+	for user, want := range map[string]int{"alice": http.StatusServiceUnavailable, "bob": http.StatusForbidden} {
+		for path, body := range map[string]any{
+			"/broker/memory/search": map[string]any{"scope": "user:" + user},
+			"/broker/auth/token":    map[string]any{"endUserId": user, "provider": "p"},
+		} {
+			if code, _, _ := f.post(t, t.Context(), path, token, body, "X-Yaaf-Cluster", id); code != want {
+				t.Errorf("%s for %s: %d", path, user, code)
+			}
+		}
+	}
 }

@@ -25,6 +25,9 @@ import (
 
 const (
 	stateLongRun = "long_run" // run id -> longRunRecord, while the run lasts
+	// stateLongThread names the long-running run that a thread is busy with. Between two
+	// instances nobody holds the thread's lock, and its next run must not start then.
+	stateLongThread = "long_thread" // thread id -> longThread
 
 	forwardedRunMessage = "run-message"
 
@@ -59,22 +62,31 @@ type longRunRecord struct {
 
 // longRun is one that this instance has.
 type longRun struct {
-	mu    sync.Mutex
-	rec   longRunRecord
-	end   context.CancelCauseFunc                                 // errRunMoved gives the run up for another instance
-	send  func(ctx context.Context, m protocol.UserMessage) error // nil until the run started
-	said  []protocol.UserMessage                                  // those the agent plane has
-	taken map[string]bool                                         // messages the agent plane has
-	waits map[string][]chan struct{}                              // by message id
+	after   <-chan struct{} // nil, or closed once the thread's earlier run is on its way
+	started chan struct{}   // closed once this one is
+	begin   func()          // closes it
+
+	saving sync.Mutex // held while the record is written or removed
+	over   bool       // it was removed
+
+	mu      sync.Mutex
+	rec     longRunRecord
+	cost    func() float64                                          // so far; nil until the run started
+	end     context.CancelCauseFunc                                 // errRunMoved gives the run up for another instance
+	account string                                                  // whose user it is for
+	send    func(ctx context.Context, m protocol.UserMessage) error // nil until the run started
+	said    []protocol.UserMessage                                  // those the agent plane has
+	taken   map[string]bool                                         // messages the agent plane has
+	waits   map[string][]chan struct{}                              // by message id
 }
 
-// keepLongRun writes down a long-running run. One that can't be written down ends with this
-// instance, like any other.
-func (s *Server) keepLongRun(rec longRunRecord) *longRun {
-	lr := &longRun{rec: rec, taken: map[string]bool{}, waits: map[string][]chan struct{}{}}
-	if err := s.saveLongRun(lr); err != nil {
-		log.Printf("run %s: it would not survive a restart: %v", rec.RunID, err)
-	}
+type longThread struct {
+	RunID string `json:"runId"`
+}
+
+func newLongRun(rec longRunRecord) *longRun {
+	lr := &longRun{rec: rec, started: make(chan struct{}), taken: map[string]bool{}, waits: map[string][]chan struct{}{}}
+	lr.begin = sync.OnceFunc(func() { close(lr.started) })
 	return lr
 }
 
@@ -89,7 +101,91 @@ func (s *Server) saveLongRun(lr *longRun) error {
 	if err != nil {
 		return err
 	}
+	lr.saving.Lock()
+	defer lr.saving.Unlock()
+	if lr.over {
+		return nil
+	}
 	return p.SaveState(stateLongRun, lr.rec.RunID, b)
+}
+
+// forgetLongRun removes what was kept of a run that ended.
+func (s *Server) forgetLongRun(p enterprise.Persistence, lr *longRun) {
+	lr.saving.Lock()
+	defer lr.saving.Unlock()
+	lr.over = true
+	if err := p.DeleteState(stateLongRun, lr.rec.RunID); err != nil {
+		log.Printf("run %s: forgetting what it needed to go on: %v", lr.rec.RunID, err)
+	}
+	if t, ok := longThreadOf(p, lr.rec.ThreadID); ok && t == lr.rec.RunID {
+		_ = p.DeleteState(stateLongThread, lr.rec.ThreadID)
+	}
+}
+
+func longThreadOf(p enterprise.Persistence, threadID string) (runID string, ok bool) {
+	raw, ok, err := p.GetState(stateLongThread, threadID)
+	var t longThread
+	return t.RunID, err == nil && ok && json.Unmarshal(raw, &t) == nil
+}
+
+// sweepLongRuns removes the records of runs that ended without doing so, for example
+// because the database was away just then. They hold what a user wrote.
+func (s *Server) sweepLongRuns() {
+	p := s.runPersistence()
+	if p == nil {
+		return
+	}
+	kept, err := p.ListState(stateLongRun)
+	if err != nil {
+		log.Printf("runs: looking for leftover records: %v", err)
+		return
+	}
+	for id := range kept {
+		if _, active, err := p.GetState(stateActiveRun, id); err != nil || active || s.longRunOf(id) != nil {
+			continue
+		}
+		raw, ok, err := p.GetState(enterprise.StateRun, id)
+		var run RunRecord
+		if err != nil || (ok && json.Unmarshal(raw, &run) == nil && run.Status == "running") {
+			continue
+		}
+		if err := p.DeleteState(stateLongRun, id); err != nil {
+			log.Printf("run %s: removing its leftover record: %v", id, err)
+		}
+	}
+}
+
+// lockThread waits until the thread is free, also of a long-running run that is on its way
+// from one instance to another. That one's agent may still be working.
+func (s *Server) lockThread(ctx context.Context, threadID, runID string) (unlock func(), err error) {
+	for {
+		unlock, err := s.Broker.LockThread(ctx, threadID)
+		if err != nil || !s.threadTaken(threadID, runID) {
+			return unlock, err
+		}
+		unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(threadCheck):
+		}
+	}
+}
+
+// threadCheck is how often a run looks whether its thread's earlier run has ended.
+var threadCheck = time.Second
+
+func (s *Server) threadTaken(threadID, runID string) bool {
+	p := s.runPersistence()
+	if p == nil {
+		return false
+	}
+	by, ok := longThreadOf(p, threadID)
+	if !ok || by == runID {
+		return false
+	}
+	_, active, err := p.GetState(stateActiveRun, by)
+	return err != nil || active
 }
 
 func (s *Server) longRunOf(runID string) *longRun {
@@ -123,8 +219,11 @@ func (s *Server) ownsRun(runID string) bool {
 	if err != nil {
 		return true // nobody can take it over either
 	}
+	if !ok {
+		return s.life.isUnlisted(runID) // ours, but we could not write that down
+	}
 	var a activeRun
-	return ok && json.Unmarshal(raw, &a) == nil && a.Instance == s.life.instance
+	return json.Unmarshal(raw, &a) == nil && a.Instance == s.life.instance
 }
 
 // moved reports whether a run goes on elsewhere, so that this instance must not record an
@@ -162,8 +261,9 @@ func (s *Server) moveLongRuns() {
 }
 
 // takeOver goes on with a run whose instance is gone. raw is that instance's registration.
-// It returns false if the run can't go on and has to be failed.
-func (s *Server) takeOver(p enterprise.Persistence, runID string, raw []byte) bool {
+// It returns false if the run can't go on and has to be failed. onThread has the last run
+// taken over on each thread: the next one starts after it.
+func (s *Server) takeOver(p enterprise.Persistence, runID string, raw []byte, onThread map[string]*longRun) bool {
 	b, ok, err := p.GetState(stateLongRun, runID)
 	if err != nil {
 		log.Printf("run %s: looking for what it needs to go on: %v", runID, err)
@@ -177,7 +277,13 @@ func (s *Server) takeOver(p enterprise.Persistence, runID string, raw []byte) bo
 	if s.life.isDraining() {
 		return true // for another instance
 	}
-	if run, found := s.getRun(runID); !found || run.Status != "running" {
+	stored, found, err := p.GetState(enterprise.StateRun, runID)
+	if err != nil {
+		log.Printf("run %s: looking for its record: %v", runID, err)
+		return true
+	}
+	var run RunRecord
+	if !found || json.Unmarshal(stored, &run) != nil || run.Status != "running" {
 		return false
 	}
 	if mine, err := sc.ReplaceState(stateActiveRun, runID, raw, s.activeRunState()); err != nil || !mine {
@@ -187,7 +293,11 @@ func (s *Server) takeOver(p enterprise.Persistence, runID string, raw []byte) bo
 		return true // another instance has it
 	}
 	rec.Takeovers++
-	lr := s.keepLongRun(rec)
+	lr := newLongRun(rec)
+	if last := onThread[rec.ThreadID]; last != nil {
+		lr.after = last.started
+	}
+	onThread[rec.ThreadID] = lr
 	log.Printf("run %s goes on here", runID)
 	ctx := withEnvironment(withChatMessage(context.Background(), chatMessage{ID: rec.MessageID, RunID: runID}), rec.Environment)
 	s.startRun(ctx, runID, rec.ThreadID, rec.Agent, rec.Prompt, rec.WebhookURL, lr)
@@ -206,7 +316,8 @@ var errOverBudget = errors.New("the run was ended")
 
 // watchBudget ends a long-running run once it has used up what its workspace or account may
 // spend. A run's cost is recorded when it ends, so the budgets don't have it yet.
-func (s *Server) watchBudget(ctx context.Context, lr *longRun, tenant, account string, cost func() float64) {
+// What the other long-running runs on this instance have used counts too.
+func (s *Server) watchBudget(ctx context.Context, lr *longRun, tenant, account string) {
 	t := time.NewTicker(budgetCheck)
 	defer t.Stop()
 	for {
@@ -215,10 +326,25 @@ func (s *Server) watchBudget(ctx context.Context, lr *longRun, tenant, account s
 			return
 		case <-t.C:
 		}
-		c := cost()
-		err := s.budgetErrorWith(tenant, c)
+		var all, ofAccount float64
+		s.longRuns.Range(func(_, v any) bool {
+			other := v.(*longRun)
+			other.mu.Lock()
+			cost, theirs := other.cost, other.account
+			other.mu.Unlock()
+			if cost == nil || runTenant(other.rec.Agent) != tenant {
+				return true
+			}
+			c := cost()
+			all += c
+			if theirs == account {
+				ofAccount += c
+			}
+			return true
+		})
+		err := s.budgetErrorWith(tenant, all)
 		if err == nil {
-			if err = s.accountBudgetError(tenant, account, c); !errors.Is(err, errAccountBudget) {
+			if err = s.accountBudgetError(tenant, account, ofAccount); !errors.Is(err, errAccountBudget) {
 				continue
 			}
 		}
@@ -265,6 +391,29 @@ func (s *Server) runPending(runID, clusterID string) bool {
 	return ok && run.LongRunning && run.Status == "running" && (clusterID == "*" || run.ClusterID == clusterID)
 }
 
+// pendingRuns lists a cluster's long-running runs in progress.
+func (s *Server) pendingRuns(clusterID string) []fleet.PendingRun {
+	p := s.runPersistence()
+	if p == nil {
+		return nil
+	}
+	all, err := p.ListState(stateLongRun)
+	if err != nil {
+		log.Printf("runs: listing long-running ones: %v", err)
+		return nil
+	}
+	var out []fleet.PendingRun
+	for id := range all {
+		if run, ok := s.getRun(id); ok && run.Status == "running" && run.ClusterID == clusterID {
+			out = append(out, fleet.PendingRun{
+				ClusterID: run.ClusterID, TenantID: run.TenantID, EndUserID: run.EndUserID,
+				AccountID: run.AccountID, ThreadID: run.ThreadID, AgentID: run.AgentID,
+			})
+		}
+	}
+	return out
+}
+
 /* ---- Messages to a run in progress ---- */
 
 // heard notes that the agent plane has a message. It returns false if it was known.
@@ -292,6 +441,7 @@ func (lr *longRun) messages() []protocol.UserMessage {
 type runMessage struct {
 	RunID   string               `json:"runId"`
 	Message protocol.UserMessage `json:"message"`
+	Check   bool                 `json:"check,omitempty"` // only ask whether it arrived before
 }
 
 type runMessageAnswer struct {
@@ -308,7 +458,7 @@ func (s *Server) deliverMessage(ctx context.Context, m runMessage) runMessageAns
 	}
 	lr.mu.Lock()
 	send := lr.send
-	if lr.taken[m.Message.ID] || send == nil {
+	if lr.taken[m.Message.ID] || send == nil || m.Check {
 		defer lr.mu.Unlock()
 		return runMessageAnswer{Taken: lr.taken[m.Message.ID]}
 	}
@@ -391,8 +541,13 @@ func (s *Server) handleRunMessage(w http.ResponseWriter, r *http.Request, runID 
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("messageId may have at most %d characters", maxMessageID))
 		return
 	}
-	if body.MessageID == "" {
+	repeated := body.MessageID != ""
+	if !repeated {
 		body.MessageID = newRandID("msg")
+	}
+	msg := runMessage{RunID: runID, Message: protocol.UserMessage{ID: body.MessageID, Text: body.Content}}
+	accepted := func() {
+		writeJSON(w, http.StatusAccepted, map[string]any{"runId": runID, "messageId": body.MessageID})
 	}
 	if rec.Status == "running" && !rec.LongRunning {
 		writeErrCode(w, http.StatusConflict, codeNotLongRunning, "only runs of agents with runtime.longRunning take messages while they work; send it to the thread instead")
@@ -405,13 +560,22 @@ func (s *Server) handleRunMessage(w http.ResponseWriter, r *http.Request, runID 
 		ended()
 		return
 	}
+	if repeated {
+		// One that arrived must not count twice, or be refused now.
+		check := msg
+		check.Check = true
+		if s.passMessage(r.Context(), check).Taken {
+			accepted()
+			return
+		}
+	}
 	if !s.allowBudget(w, rec.TenantID, rec.ClusterID) || !s.allowUserRun(w, rec.TenantID, rec.user(), endUserToken(r, false) != "") {
 		return
 	}
-	ans := s.passMessage(r.Context(), runMessage{RunID: runID, Message: protocol.UserMessage{ID: body.MessageID, Text: body.Content}})
+	ans := s.passMessage(r.Context(), msg)
 	switch now, _ := s.getRun(runID); {
 	case ans.Taken:
-		writeJSON(w, http.StatusAccepted, map[string]any{"runId": runID, "messageId": body.MessageID})
+		accepted()
 	case ans.Ending || now.Status != "running":
 		ended()
 	default:

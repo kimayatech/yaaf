@@ -220,9 +220,11 @@ A long-running run also goes on when the control plane stops, is upgraded or cra
 - **On a connected cluster** the agent keeps working meanwhile and reports what it did once it can. The agent plane tries for up to 24 hours. If the agent plane itself is restarted, the run goes on when it is back, so give it a persistent volume or a shared store. A run fails when its cluster has been away for 15 minutes.
 - **On the built-in cluster** the agent works inside the server's own agent plane, so it goes on in a new sandbox. If the machine and its disk are gone, it starts from the last copy in the shared store.
 
+The thread's next message waits until the run has ended, also while no server has it.
+
 The connected cluster needs an agent plane of this version. Long-running runs on older ones fail with a message that says so.
 
-`POST /v1/runs/{runId}/messages` sends the agent a message while it works, and `POST /v1/runs/{runId}/cancel` stops it. A long-running run is checked against the workspace's and the customer's budget every minute, and ends when the budget is used up. On an install where customers sign up themselves, their agents can only be long-running on clusters they connected.
+`POST /v1/runs/{runId}/messages` sends the agent a message while it works, and `POST /v1/runs/{runId}/cancel` stops it. A long-running run is checked against the workspace's and the customer's budget every minute, together with the others on its server instance, and ends when the budget is used up. On an install where customers sign up themselves, their agents can only be long-running on clusters they connected.
 
 The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` and `kubernetes`, where they bind 8091 (LLM) and 8092 (MCP) so the sandbox `NetworkPolicy` can admit only those. Set `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT` to pin other ports with any driver, and keep the `NetworkPolicy` in step.
 
@@ -376,7 +378,7 @@ If you run containers, build the image from that clone instead, such as `docker 
 ## Upgrading
 
 - Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.4` get only their full version, never `latest`. Pin a version in production.
-- Postgres migrations run on start.
+- Postgres migrations run on start. One of this release replaces an index on `canonical_events`, and new events wait until it is built. If that table has millions of rows, upgrade at a quiet time.
 - Read the release notes for spec changes. For example, MCP server names containing `__` or `:`, or starting with `workspace_` or `memory_`, are now rejected and must be renamed on the agent's next edit.
 
 ### Upgrading the Helm chart

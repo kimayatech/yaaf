@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,6 +142,7 @@ func TestALongRunGoesOnAfterARestart(t *testing.T) {
 func TestStopARunBetweenServers(t *testing.T) {
 	e, d, sp := longEnv(t)
 	p := e.srv.Governance.Persistence()
+	d.say = "So far"
 	run := e.launch(sp)
 	d.nextStart(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -151,6 +154,9 @@ func TestStopARunBetweenServers(t *testing.T) {
 	next, _ := e.restarted(t, p)
 	next.srv.RecoverRuns(ctx, false)
 	next.waitStatus(run.ID, "cancelled")
+	if rec, _ := next.srv.getRun(run.ID); rec.InputTokens != 120 || rec.FinalText != "So far" {
+		t.Errorf("what it had done is lost: %+v", rec)
+	}
 }
 
 // Two instances look for lost runs. One of them gets the run.
@@ -162,7 +168,7 @@ func TestOnlyOneInstanceTakesARun(t *testing.T) {
 	raw, _, _ := p.GetState(stateActiveRun, run.ID)
 	a, _ := e.restarted(t, p)
 	b, _ := e.restarted(t, p)
-	if !a.srv.takeOver(p, run.ID, raw) || !b.srv.takeOver(p, run.ID, raw) {
+	if !a.srv.takeOver(p, run.ID, raw, map[string]*longRun{}) || !b.srv.takeOver(p, run.ID, raw, map[string]*longRun{}) {
 		t.Fatal("the run would be failed")
 	}
 	if (a.srv.longRunOf(run.ID) != nil) == (b.srv.longRunOf(run.ID) != nil) {
@@ -256,4 +262,158 @@ func TestRequestsLeftOpenAreClosed(t *testing.T) {
 	if len(got) != 2 || strings.Contains(string(b), `"callId":"a"`) {
 		t.Errorf("%s", b)
 	}
+}
+
+// The thread's next message waited for the run when the server stopped, and still does.
+func TestAThreadsRunsGoOnInOrder(t *testing.T) {
+	for range 6 {
+		e, d, sp := longEnv(t)
+		p := e.srv.Governance.Persistence()
+		first := e.launch(sp)
+		d.nextStart(t)
+		var rest []string
+		for range 3 {
+			rest = append(rest, e.srv.launchRun(first.ThreadID, sp, "", "next", "").ID)
+			time.Sleep(2 * time.Millisecond)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		e.srv.Drain(ctx)
+		next, nd := e.restarted(t, p)
+		order := make(chan string, 10)
+		nd.during = func(_ context.Context, cmd protocol.StartRunCommand) { order <- cmd.RunID }
+		next.srv.RecoverRuns(ctx, false)
+		if got := <-order; got != first.ID {
+			t.Fatalf("%s went first", got)
+		}
+		nd.nextStart(t)
+		nd.noStart(t, "two of one thread")
+		close(nd.finish)
+		for _, id := range rest {
+			if got := <-order; got != id {
+				t.Fatalf("got %s, want %s", got, id)
+			}
+		}
+		for _, id := range append(rest, first.ID) {
+			next.waitStatus(id, "completed")
+		}
+		for _, kind := range []string{stateLongRun, stateLongThread, stateActiveRun} {
+			if left, _ := p.ListState(kind); len(left) != 0 {
+				t.Errorf("%s kept: %v", kind, left)
+			}
+		}
+		cancel()
+	}
+}
+
+// Another instance waits with the thread's next message while the run changes hands.
+func TestNoRunOvertakesALongRunBetweenServers(t *testing.T) {
+	defer func(d time.Duration) { threadCheck = d }(threadCheck)
+	threadCheck = 10 * time.Millisecond
+	e, d, sp := longEnv(t)
+	p := e.srv.Governance.Persistence()
+	run := e.launch(sp)
+	d.nextStart(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	e.srv.Drain(ctx)
+
+	other, od := e.restarted(t, p)
+	sp.Runtime.LongRunning = false
+	later := other.srv.launchRun(run.ThreadID, sp, "", "next", "")
+	od.noStart(t, "the thread's long-running run has not ended")
+	next, nd := e.restarted(t, p)
+	next.srv.failLostRuns(p, func(string) bool { return false })
+	nd.nextStart(t)
+	od.noStart(t, "the thread's long-running run has not ended")
+	close(nd.finish)
+	next.waitStatus(run.ID, "completed")
+	od.nextStart(t)
+	close(od.finish)
+	other.waitStatus(later.ID, "completed")
+}
+
+// unwritable fails to write a kind of state for a while.
+type unwritable struct {
+	*enterprise.MemoryPersistence
+	kind string
+	down atomic.Bool
+}
+
+func (f *unwritable) SaveState(kind, id string, data []byte) error {
+	if kind == f.kind && f.down.Load() {
+		return errors.New("the database is away")
+	}
+	return f.MemoryPersistence.SaveState(kind, id, data)
+}
+
+func TestALongRunThatCouldNotBeRegistered(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		e, d := heldEnv(t)
+		d.name = "local-docker"
+		p := &unwritable{MemoryPersistence: enterprise.NewMemoryPersistence(), kind: stateActiveRun}
+		e.persistIn(p)
+		sp := e.longAgent("agt_long", defaultTenant)
+		p.down.Store(true)
+		run := e.launch(sp)
+		d.nextStart(t)
+		if !e.srv.ownsRun(run.ID) {
+			t.Fatal("it is this instance's run")
+		}
+		if back {
+			p.down.Store(false)
+			e.srv.recheckOwners()
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if _, ok, _ := p.GetState(stateActiveRun, run.ID); ok {
+					break
+				} else if time.Now().After(deadline) {
+					t.Fatal("not registered later")
+				}
+			}
+		}
+		close(d.finish)
+		e.waitStatus(run.ID, "completed")
+		for _, kind := range []string{stateLongRun, stateActiveRun} {
+			if left, _ := p.ListState(kind); len(left) != 0 {
+				t.Errorf("%s kept: %v", kind, left)
+			}
+		}
+	}
+}
+
+func TestLeftoverRecordsAreRemoved(t *testing.T) {
+	e, d, sp := longEnv(t)
+	p := e.srv.Governance.Persistence()
+	run := e.launch(sp)
+	d.nextStart(t)
+	_ = p.SaveState(stateLongRun, "run_gone", []byte("{}"))
+	e.srv.sweepLongRuns()
+	if left, _ := p.ListState(stateLongRun); len(left) != 1 || left[run.ID] == nil {
+		t.Errorf("%v", left)
+	}
+	lr := e.srv.longRunOf(run.ID)
+	close(d.finish)
+	e.waitStatus(run.ID, "completed")
+	e.srv.setPlane(lr, "late")
+	_ = e.srv.saveLongRun(lr)
+	if left, _ := p.ListState(stateLongRun); len(left) != 0 {
+		t.Errorf("written after its end: %v", left)
+	}
+}
+
+// A run that starts while its instance shuts down is handed over like the others.
+func TestALongRunStartedWhileShuttingDown(t *testing.T) {
+	e, _, sp := longEnv(t)
+	p := e.srv.Governance.Persistence()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	e.srv.life.mu.Lock()
+	e.srv.life.draining = true
+	e.srv.life.mu.Unlock()
+	run := e.launch(sp)
+	e.srv.life.waitIdle(ctx)
+	next, nd := e.restarted(t, p)
+	next.srv.RecoverRuns(ctx, false)
+	nd.nextStart(t)
+	close(nd.finish)
+	next.waitStatus(run.ID, "completed")
 }

@@ -84,6 +84,7 @@ func (s *Server) watchOwner(ctx context.Context, cancel context.CancelCauseFunc,
 			case <-look:
 			case <-t.C:
 			}
+			s.registerAgain(runID)
 			if s.stopRequested(runID) {
 				s.stops.Store(runID, true)
 				s.stopHelpers(runID)
@@ -464,6 +465,7 @@ func (s *Server) FinishDeletions(ctx context.Context) {
 			s.finishUserDeletions(ctx)
 			s.Governance.ExpireDeleted(time.Now(), s.sweepDeleted(ctx))
 			s.dropFileCopies(ctx)
+			s.sweepLongRuns()
 			select {
 			case <-ctx.Done():
 				return

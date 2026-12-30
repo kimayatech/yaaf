@@ -81,6 +81,9 @@ type runInfo struct {
 	AgentID   string `json:"agentId"`
 }
 
+// PendingRun says who a run is for.
+type PendingRun = runInfo
+
 // AttachState makes st the source of truth for clusters and deployments. Call it before
 // serving requests.
 func (m *Manager) AttachState(st StateStore) {
@@ -541,16 +544,22 @@ var (
 	// cluster, usually the same one after a restart, gets the run.
 	lostPlane   = 8 * time.Second
 	followEvery = 2 * time.Second
+	// repeatEvery is how often a run is sent again on the same connection, in case its
+	// agent plane lost it, or reported its end to an instance that no longer had the run.
+	repeatEvery = time.Minute
+	// ownedFor is how long this instance trusts that a run is still its own. Another takes
+	// a run over only after a longer silence, for example while this one was paused.
+	ownedFor = 2 * time.Second
 )
 
 // followRun looks after a long-running run while its cluster's agent plane comes and goes.
-// It sends the run again on each new connection: an agent plane that has the run ignores
-// that, and another one goes on with it. It returns when the run can't go on.
+// It sends the run again on each new connection and from time to time: an agent plane that
+// has the run ignores that, one that ended it says so again, and another one goes on with it. It returns when the run can't go on.
 func (m *Manager) followRun(ctx context.Context, clusterID string, ar *activeRemoteRun, cmd DispatchRunCommand) error {
-	sent := map[string]bool{} // connections that the run was sent on, or that existed then
+	sent := map[string]time.Time{} // by connection, those that existed at first included
 	if !cmd.Resume {
 		for _, s := range m.connections(ctx, clusterID) {
-			sent[s.id] = true
+			sent[s.id] = time.Now()
 		}
 	}
 	cmd.Resume = true
@@ -571,14 +580,14 @@ func (m *Manager) followRun(ctx context.Context, clusterID string, ar *activeRem
 				to = s
 			}
 		}
-		if to.id != "" && !sent[to.id] || to.id != "" && to.Plane != holder {
+		if to.id != "" && (to.Plane != holder || time.Since(sent[to.id]) > repeatEvery) {
 			if to.Plane == holder || holder == "" || time.Since(planeSeen) > lostPlane {
 				cmd.toPlane = to.Plane
 				if cmd.Said != nil {
 					cmd.Earlier = cmd.Said()
 				}
 				if err := m.deliver(ctx, clusterID, cmd); err == nil {
-					sent[to.id] = true
+					sent[to.id] = time.Now()
 				} else if ctx.Err() == nil {
 					log.Printf("fleet: sending run %s to cluster %s again: %v", cmd.RunID, clusterID, err)
 				}
@@ -684,6 +693,7 @@ func (m *Manager) answerDispatch(ctx context.Context, payload []byte) ([]byte, e
 
 type activeRemoteRun struct {
 	runInfo
+	owns    func() bool // nil, or whether this instance still has the run
 	onEvent func(protocol.CanonicalEvent)
 	doneCh  chan error
 	ctx     context.Context // ends with the run
@@ -694,6 +704,7 @@ type activeRemoteRun struct {
 	moved   bool
 
 	mu        sync.Mutex
+	ownedAt   time.Time       // when owns said so last
 	plane     string          // the agent plane that a long-running run was sent to last
 	seen      map[string]bool // event ids, because an agent plane may repeat a request
 	approvals map[string]*sharedApproval
@@ -854,7 +865,7 @@ func (m *Manager) applyRunCall(ctx context.Context, ar *activeRemoteRun, call ru
 	if call.Approval == nil {
 		ar.handing.RLock()
 		defer ar.handing.RUnlock()
-		if ar.moved {
+		if ar.moved || !ar.ours(call.Done != nil) {
 			return runAnswer{Ended: true}
 		}
 	}
@@ -880,6 +891,27 @@ func (m *Manager) applyRunCall(ctx context.Context, ar *activeRemoteRun, call ru
 		return runAnswer{Approval: &ans}
 	}
 	return runAnswer{}
+}
+
+// ours reports whether the run is still this instance's. now asks for a fresh answer.
+func (ar *activeRemoteRun) ours(now bool) bool {
+	if ar.owns == nil {
+		return true
+	}
+	at := time.Now().Round(0) // the wall clock, which goes on while a machine is paused
+	ar.mu.Lock()
+	age := at.Sub(ar.ownedAt)
+	ar.mu.Unlock()
+	if !now && age >= 0 && age < ownedFor {
+		return true
+	}
+	if !ar.owns() {
+		return false
+	}
+	ar.mu.Lock()
+	ar.ownedAt = at
+	ar.mu.Unlock()
+	return true
 }
 
 func (ar *activeRemoteRun) holder() string {

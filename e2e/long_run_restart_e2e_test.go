@@ -133,6 +133,10 @@ func threadFile(dataDir, thread, name string) string {
 	return string(b)
 }
 
+// checksTokens gives the control plane a shared secret, which no cluster here has. So it
+// refuses whoever has no valid join token, as it does with sign-in on.
+const checksTokens = "YAAF_CLUSTER_TOKEN=somebody-elses"
+
 const (
 	// settle is how long Claude Code may take to write its last step down.
 	settle = 500 * time.Millisecond
@@ -209,6 +213,7 @@ type plane struct {
 	bin, url string
 	dir      string
 	env      []string
+	args     []string
 	cmd      *exec.Cmd
 	log      *os.File
 }
@@ -234,7 +239,7 @@ func newPlane(t *testing.T, controlPlane, token string, sims *simulators.Bundle)
 
 func (p *plane) start() {
 	p.t.Helper()
-	p.cmd = exec.Command(p.bin, "-control-plane", p.url, "-cluster-id", "vpc", "-data-dir", p.dir, "-repo-root", "..")
+	p.cmd = exec.Command(p.bin, append([]string{"-control-plane", p.url, "-cluster-id", "vpc", "-data-dir", p.dir, "-repo-root", ".."}, p.args...)...)
 	p.cmd.Stdout, p.cmd.Stderr, p.cmd.Env = p.log, p.log, p.env
 	if err := p.cmd.Start(); err != nil {
 		p.t.Fatal(err)
@@ -292,7 +297,7 @@ func TestE2E_LongRunOnAConnectedCluster(t *testing.T) {
 	sims := simulators.Start()
 	defer sims.Close()
 	addr, dir := freeAddr(t), tempDataDir(t)
-	start := func() *instance { return startInstanceOn(t, bin, addr, dir, sims, longEnv(sims)...) }
+	start := func() *instance { return startInstanceOn(t, bin, addr, dir, sims, longEnv(sims, checksTokens)...) }
 	in := start()
 	p := newPlane(t, "http://"+addr, in.join("http://"+addr), sims)
 	p.start()
@@ -323,6 +328,9 @@ func TestE2E_LongRunOnAConnectedCluster(t *testing.T) {
 		thread, run := in.startLong(agent, "do steps: write approved ;; end")
 		call := in.waitEvents(run, protocol.EventApprovalRequired, 1).Payload["callId"].(string)
 		in.kill(sig, 15*time.Second)
+		if sig == syscall.SIGKILL {
+			time.Sleep(35 * time.Second) // longer than a normal run would wait
+		}
 		in = start()
 		in.waitCluster("online")
 		approved := 0
@@ -391,7 +399,7 @@ func TestE2E_LongRunMovesToAnotherInstance(t *testing.T) {
 		r.SetURL(&url.URL{Scheme: "http", Host: to})
 	}}))
 	t.Cleanup(front.Close)
-	env := longEnv(sims, "YAAF_DATABASE_URL="+testDatabase(t, pgURL), "YAAF_REDIS_ADDR="+redisAddr, "YAAF_CHECKPOINT_INTERVAL=1s")
+	env := longEnv(sims, checksTokens, "YAAF_DATABASE_URL="+testDatabase(t, pgURL), "YAAF_REDIS_ADDR="+redisAddr, "YAAF_CHECKPOINT_INTERVAL=1s")
 	b := startInstance(t, bin, addrB, sims, env...)
 	a := startInstance(t, bin, addrA, sims, env...)
 	p := newPlane(t, front.URL, b.join(front.URL), sims)

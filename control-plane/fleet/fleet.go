@@ -86,6 +86,8 @@ type DispatchRunCommand struct {
 	// one gets it.
 	Plane string             `json:"-"`
 	Held  func(plane string) `json:"-"`
+	// Owns reports whether the run is still this instance's.
+	Owns func() bool `json:"-"`
 
 	toPlane string             // only this agent plane may get the command
 	sending func(plane string) // called before it is sent
@@ -152,6 +154,9 @@ type Manager struct {
 	// RunPending, when set, reports whether a cluster has a long-running run that no server
 	// instance looks after at the moment, because one just stopped.
 	RunPending func(runID, clusterID string) bool
+	// PendingRuns, when set, lists a cluster's long-running runs in progress, also those
+	// that no server instance looks after.
+	PendingRuns func(clusterID string) []PendingRun
 
 	state          StateStore    // see shared.go
 	peers          *broker.Peers // nil when this is the only instance
@@ -820,7 +825,15 @@ func (m *Manager) clusterIdentityErr(r *http.Request) (string, bool, error) {
 	m.mu.RUnlock()
 	if tok != "" {
 		gotHash := sha256.Sum256([]byte(tok))
-		if id, ok := m.matchCachedToken(gotHash); ok {
+		id, ok := m.matchCachedToken(gotHash)
+		if claimed := r.Header.Get("X-Yaaf-Cluster"); !ok && claimed != "" {
+			// This instance may not have heard of the cluster since it started.
+			if _, _, err := m.tokenHash(claimed); err != nil {
+				return "", false, err
+			}
+			id, ok = m.matchCachedToken(gotHash)
+		}
+		if ok {
 			// Confirm against the store so a token revoked or rotated on
 			// another replica stops working here once the cache expires.
 			want, ok, err := m.tokenHash(id)
@@ -891,12 +904,35 @@ func (m *Manager) checkClusterForID(r *http.Request, clusterID string) (bool, er
 	return !scoped || secret != "", nil
 }
 
+// identifyCaller returns the calling cluster, or answers the request.
+func (m *Manager) identifyCaller(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, ok, err := m.clusterIdentityErr(r)
+	if err != nil {
+		log.Printf("fleet: %v", err)
+		http.Error(w, "the cluster token store is unavailable; try again", http.StatusServiceUnavailable)
+		return "", false
+	}
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}
+	return id, ok
+}
+
+// refuseCaller answers a cluster that asks for someone it has no run for. serves looks for
+// one among the runs that no instance looks after right now, which are still going on there.
+func (m *Manager) refuseCaller(w http.ResponseWriter, id string, serves func([]runInfo) bool, why string) {
+	if id != anyCluster && m.PendingRuns != nil && serves(m.PendingRuns(id)) {
+		http.Error(w, "the server is restarting; try again", http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(w, why, http.StatusForbidden)
+}
+
 // runForCaller returns the run in progress if the calling cluster has it. Otherwise it
 // answers the request.
 func (m *Manager) runForCaller(w http.ResponseWriter, r *http.Request, runID string) (runInfo, bool) {
-	id, ok := m.clusterIdentity(r)
+	id, ok := m.identifyCaller(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return runInfo{}, false
 	}
 	info, _, found, err := m.findRun(r.Context(), runID)
@@ -920,9 +956,10 @@ func (m *Manager) runForCaller(w http.ResponseWriter, r *http.Request, runID str
 // owns a memory scope ("user:<id>", "thread:<id>" or "agent:<id>").
 func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 	id, ok := m.clusterIdentity(r)
-	if !ok {
-		return false
-	}
+	return ok && servesScope(id, scope, m.remoteRuns(r.Context()))
+}
+
+func servesScope(id, scope string, runs []runInfo) bool {
 	// A missing or malformed scope never matches, not even for the shared
 	// secret: an empty scope would otherwise search every memory.
 	// Supported forms: "user:<id>", "thread:<id>", "agent:<id>",
@@ -941,6 +978,7 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 	}
 	account := ""
 	if rest, has := strings.CutPrefix(rawScope, "account:"); has {
+		var ok bool
 		if account, rawScope, ok = strings.Cut(rest, ":"); !ok || account == "" {
 			return false
 		}
@@ -950,7 +988,7 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 		return false
 	}
 	otherAccount := false
-	for _, ar := range m.remoteRuns(r.Context()) {
+	for _, ar := range runs {
 		if id != anyCluster && ar.ClusterID != id {
 			continue
 		}
@@ -987,15 +1025,16 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 // the default workspace's end user, who is someone else.
 func (m *Manager) callerServesEndUser(r *http.Request, scopedUser string) bool {
 	id, ok := m.clusterIdentity(r)
-	if !ok {
-		return false
-	}
+	return ok && servesEndUser(id, scopedUser, m.remoteRuns(r.Context()))
+}
+
+func servesEndUser(id, scopedUser string, runs []runInfo) bool {
 	tenant, account, endUserID, ok := mcpproxy.SplitScopedEndUser(scopedUser)
 	if !ok {
 		return false
 	}
 	someoneElse := false
-	for _, ar := range m.remoteRuns(r.Context()) {
+	for _, ar := range runs {
 		if (id != anyCluster && ar.ClusterID != id) || ar.EndUserID != endUserID {
 			continue
 		}
@@ -1019,9 +1058,9 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 	switch {
 	case !ok:
 		return fmt.Errorf("byoc cluster %q is not connected", clusterID)
+	case info.Mode == "byoc" && cmd.Resume: // it connects again after a restart, as we do
 	case info.Draining:
 		return fmt.Errorf("cluster %q is draining and not accepting new runs", clusterID)
-	case info.Mode == "byoc" && cmd.Resume: // it connects again after a restart, as we do
 	case info.Mode != "byoc", info.Status != "online" && (peers == nil || info.Status != "offline"):
 		return fmt.Errorf("byoc cluster %q is not connected (status=%s)", clusterID, info.Status)
 	}
@@ -1043,6 +1082,7 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		onEvent:   onEvent,
 		doneCh:    make(chan error, 1),
 		ctx:       runCtx,
+		owns:      cmd.Owns,
 		seen:      map[string]bool{},
 		approvals: map[string]*sharedApproval{},
 	}
@@ -1397,8 +1437,8 @@ func writeDecodeError(w http.ResponseWriter, err error) {
 // HandleBroker exposes Control Plane Memory, Zero-Secret OAuth Vault, and HITL Approval
 // over outbound-authenticated HTTP endpoints for remote BYOC Data Planes.
 func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action string) {
-	if _, ok := m.clusterIdentity(r); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	cluster, ok := m.identifyCaller(w, r)
+	if !ok {
 		return
 	}
 	// Every broker call acts for a run's end user; the cluster must be running
@@ -1413,7 +1453,8 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		if !m.callerServesScope(r, entry.Scope) {
-			http.Error(w, "no active run for this memory scope on this cluster", http.StatusForbidden)
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool { return servesScope(cluster, entry.Scope, runs) },
+				"no active run for this memory scope on this cluster")
 			return
 		}
 		entry.UpdatedAt = time.Now().UTC() // by this clock, which deletions go by
@@ -1432,7 +1473,8 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		if !m.callerServesScope(r, req.Scope) {
-			http.Error(w, "no active run for this memory scope on this cluster", http.StatusForbidden)
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool { return servesScope(cluster, req.Scope, runs) },
+				"no active run for this memory scope on this cluster")
 			return
 		}
 		entries, err := m.memoryStore.SearchMemory(req.Scope, req.Query)
@@ -1451,7 +1493,8 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		if !m.callerServesEndUser(r, req.EndUserID) {
-			http.Error(w, "no active run for this end user on this cluster", http.StatusForbidden)
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool { return servesEndUser(cluster, req.EndUserID, runs) },
+				"no active run for this end user on this cluster")
 			return
 		}
 		tok, ok, err := m.authBroker.GetAccessToken(r.Context(), req.EndUserID, req.Provider)

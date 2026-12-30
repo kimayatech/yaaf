@@ -76,6 +76,14 @@ type Client struct {
 	runs  map[string]time.Time          // runs received, by when, to run each only once
 	live  map[string]context.CancelFunc // runs under way -> ends them
 	long  map[string]bool               // those of them that are long-running
+	ended map[string]endedRun           // long-running runs that ended here
+}
+
+// endedRun is what the control plane was told of a run's end. An instance that took the
+// answer can stop before it writes it down, and the next one asks for the run again.
+type endedRun struct {
+	report map[string]any
+	at     time.Time
 }
 
 func New(cfg Config) (*Client, error) {
@@ -122,6 +130,7 @@ func New(cfg Config) (*Client, error) {
 		runs:       map[string]time.Time{},
 		live:       map[string]context.CancelFunc{},
 		long:       map[string]bool{},
+		ended:      map[string]endedRun{},
 		httpClient: &http.Client{Timeout: 30 * time.Second, Transport: transport},
 		streamHTTP: &http.Client{Timeout: 0, Transport: transport}, // long-lived SSE & HITL/OAuth waits
 	}
@@ -253,6 +262,19 @@ func (c *Client) takes(cmd dispatchRunPayload) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for id, e := range c.ended {
+		if time.Since(e.at) > longRetryFor {
+			delete(c.ended, id)
+		}
+	}
+	if e, ok := c.ended[cmd.RunID]; ok {
+		go func() {
+			if err := c.postRun(context.Background(), cmd.RunID, "done", e.report); err != nil {
+				log.Printf("run %s: reporting its end again: %v", cmd.RunID, err)
+			}
+		}()
+		return false
+	}
 	return c.live[cmd.RunID] == nil
 }
 
@@ -269,6 +291,12 @@ func (c *Client) isLong(runID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.long[runID]
+}
+
+func (c *Client) anyLong() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.long) > 0
 }
 
 // firstTime reports whether a run is new. The control plane sends one again when it can't
@@ -318,6 +346,7 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 		stopPosting()
 	})()
 	var unsent atomic.Bool
+	var failure atomic.Value // what the worker said when it failed
 	turnCtx := dataplane.WithAccount(runCtx, cmd.AccountID)
 	if cmd.Resume {
 		turnCtx = dataplane.WithEarlier(turnCtx, cmd.Earlier)
@@ -331,6 +360,9 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 		cmd.Prompt,
 		cmd.Handoff,
 		func(ev protocol.CanonicalEvent) {
+			if msg, _ := ev.Payload["error"].(string); ev.Type == protocol.EventRunFailed && msg != "" {
+				failure.CompareAndSwap(nil, msg)
+			}
 			if posting.Err() != nil {
 				unsent.Store(true)
 				return
@@ -355,8 +387,17 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 	if err != nil {
 		donePayload["error"] = err.Error()
 	}
-	if err := c.postRun(context.Background(), cmd.RunID, "done", donePayload); err != nil && runCtx.Err() == nil {
+	if msg, ok := failure.Load().(string); ok && cmd.Agent.Runtime.LongRunning {
+		donePayload["error"] = msg // the instance that heard it may be gone
+	}
+	err = c.postRun(context.Background(), cmd.RunID, "done", donePayload)
+	if err != nil && runCtx.Err() == nil {
 		log.Printf("run %s: reporting its end: %v", cmd.RunID, err)
+	}
+	if err == nil && cmd.Agent.Runtime.LongRunning {
+		c.mu.Lock()
+		c.ended[cmd.RunID] = endedRun{donePayload, time.Now()}
+		c.mu.Unlock()
 	}
 }
 
@@ -365,7 +406,12 @@ func (c *Client) postRun(ctx context.Context, runID, what string, payload any) e
 	id := make([]byte, 12)
 	_, _ = rand.Read(id)
 	header := http.Header{"X-Yaaf-Event-Id": {hex.EncodeToString(id)}}
-	return c.retryWithin(ctx, c.patience(c.isLong(runID)), func() error {
+	long := c.isLong(runID)
+	again := temporary
+	if long {
+		again = worthRepeating
+	}
+	return c.retryWithin(ctx, c.patience(long), again, func() error {
 		return c.post(ctx, fmt.Sprintf("/v1/fleet/runs/%s/%s", runID, what), header, payload, nil)
 	})
 }
@@ -394,20 +440,56 @@ func temporary(err error) bool {
 	return refused.code == http.StatusBadGateway || refused.code == http.StatusServiceUnavailable || refused.code == http.StatusGatewayTimeout
 }
 
-// longRetryFor is retryFor for long-running runs.
-var longRetryFor = 24 * time.Hour
+var (
+	// longRetryFor is retryFor for long-running runs.
+	longRetryFor = 24 * time.Hour
+	// refusedRetryFor is how long they repeat a request that was answered with an error
+	// that may pass, such as a token that the server can't check just now.
+	refusedRetryFor = 15 * time.Minute
+)
 
-func (c *Client) retry(ctx context.Context, try func() error) error {
-	return c.retryWithin(ctx, retryFor, try)
+// unsettled reports an answer that says nothing about the request itself.
+func unsettled(err error) bool {
+	var refused *statusError
+	if temporary(err) || !errors.As(err, &refused) {
+		return temporary(err)
+	}
+	return refused.code == http.StatusUnauthorized || refused.code == http.StatusTooManyRequests
 }
 
-func (c *Client) retryWithin(ctx context.Context, patience time.Duration, try func() error) error {
+// worthRepeating is temporary for what a long-running run did. Losing that is worse than
+// asking in vain.
+func worthRepeating(err error) bool {
+	var refused *statusError
+	if temporary(err) || !errors.As(err, &refused) {
+		return temporary(err)
+	}
+	switch refused.code {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusGone, http.StatusRequestEntityTooLarge:
+		return false
+	}
+	return true
+}
+
+// retry repeats a request for as long as the runs under way can wait.
+func (c *Client) retry(ctx context.Context, long bool, try func() error) error {
+	again := temporary
+	if long {
+		again = unsettled
+	}
+	return c.retryWithin(ctx, c.patience(long), again, try)
+}
+
+func (c *Client) retryWithin(ctx context.Context, patience time.Duration, again func(error) bool, try func() error) error {
 	wait := 200 * time.Millisecond
 	failing := time.Now()
 	for {
 		started := time.Now()
 		err := try()
-		if err == nil || ctx.Err() != nil || !temporary(err) {
+		if err == nil || ctx.Err() != nil || !again(err) {
+			return err
+		}
+		if !temporary(err) && time.Since(failing) > refusedRetryFor {
 			return err
 		}
 		if time.Since(started) > patience {
@@ -455,7 +537,7 @@ func (c *Client) GetAccessToken(ctx context.Context, endUserID, provider string)
 
 func (c *Client) BeginConnectAuth(ctx context.Context, runID, endUserID, provider string, scopes []string) (string, <-chan struct{}, error) {
 	var resp *http.Response
-	err := c.retry(ctx, func() (err error) {
+	err := c.retry(ctx, c.isLong(runID), func() (err error) {
 		resp, err = c.send(ctx, c.streamHTTP, "/v1/fleet/broker/auth/begin", nil, map[string]any{
 			"runId": runID, "endUserId": endUserID, "provider": provider, "scopes": scopes,
 		})
@@ -549,7 +631,7 @@ type controlPlaneAnswer struct {
 func (c *Client) askControlPlane(ctx context.Context, runID, callID, toolName string, args map[string]any) (out controlPlaneAnswer, err error) {
 	// The control plane keeps the question open for a while, so asking again after a
 	// broken connection gets the answer to the same one.
-	err = c.retry(ctx, func() error {
+	err = c.retry(ctx, c.isLong(runID), func() error {
 		resp, err := c.send(ctx, c.streamHTTP, "/v1/fleet/broker/approval/request", nil, map[string]any{
 			"runId": runID, "callId": callID, "toolName": toolName, "args": args,
 		})
@@ -564,7 +646,7 @@ func (c *Client) askControlPlane(ctx context.Context, runID, callID, toolName st
 
 // postJSON is for requests that can be repeated without harm.
 func (c *Client) postJSON(ctx context.Context, path string, payload any, out any) error {
-	return c.retry(ctx, func() error { return c.post(ctx, path, nil, payload, out) })
+	return c.retry(ctx, c.anyLong(), func() error { return c.post(ctx, path, nil, payload, out) })
 }
 
 func (c *Client) post(ctx context.Context, path string, header http.Header, payload any, out any) error {
@@ -594,6 +676,7 @@ func (c *Client) send(ctx context.Context, hc *http.Client, path string, header 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Yaaf-Plane", c.id)
+	req.Header.Set("X-Yaaf-Cluster", c.cfg.ClusterID)
 	if c.cfg.ClusterToken != "" {
 		req.Header.Set("X-Yaaf-Cluster-Token", c.cfg.ClusterToken)
 	}
