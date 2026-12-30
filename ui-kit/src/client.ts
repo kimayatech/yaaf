@@ -341,6 +341,22 @@ export interface Webhook {
   createdAt: string;
 }
 
+/** Where a workspace sends its runs' traces. Header values can't be read back. */
+export interface TraceExport {
+  /** The full URL traces are posted to, ending in /v1/traces. */
+  endpoint: string;
+  headerNames: string[];
+  enabled: boolean;
+  /** Leaves end-user ids and error messages out of the traces. */
+  redact: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+  /** How the latest delivery went. */
+  lastAttempt?: { ok: boolean; error?: string; at: string };
+  /** When a trace was last dropped because too many were waiting for the endpoint. */
+  droppedAt?: string;
+}
+
 export interface SSOSummary {
   enabled: boolean;
   protocol: "oidc" | "saml";
@@ -1308,6 +1324,28 @@ export class YaafClient {
 
   async testWebhook(id: string): Promise<{ delivered: boolean; status: number; error?: string }> {
     return this.json(`/v1/webhooks/${encodeURIComponent(id)}/test`, "POST");
+  }
+
+  /** Where this workspace sends its runs' traces, or null. */
+  async getTraceExport(): Promise<TraceExport | null> {
+    return (await this.json<{ traceExport: TraceExport | null }>("/v1/trace-export")).traceExport;
+  }
+
+  /**
+   * Send this workspace's traces to an OTLP/HTTP endpoint that accepts JSON. Fields
+   * that are left out keep their value; `headers` replaces all saved headers.
+   */
+  async updateTraceExport(req: { endpoint?: string; headers?: Record<string, string>; enabled?: boolean; redact?: boolean }): Promise<TraceExport> {
+    return (await this.json<{ traceExport: TraceExport }>("/v1/trace-export", "PUT", req)).traceExport;
+  }
+
+  async deleteTraceExport(): Promise<void> {
+    await this.json("/v1/trace-export", "DELETE");
+  }
+
+  /** Send a trace with one span to the saved endpoint now. */
+  async testTraceExport(): Promise<{ delivered: boolean; status: number; traceId: string; error?: string }> {
+    return this.json("/v1/trace-export/test", "POST");
   }
 
   async resolveApproval(

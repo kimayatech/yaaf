@@ -10,6 +10,9 @@
 - `YaafClient.getOAuthProviders()` returns the workspace's OAuth apps and the
   redirect URL to register them with. `registerOAuthProvider()` takes
   `tokenAuth`, and listed apps have `tokenAuth` and `shared`.
+- `YaafClient` manages where a workspace sends its traces: `getTraceExport()`,
+  `updateTraceExport()`, `deleteTraceExport()` and `testTraceExport()`. New type
+  `TraceExport`.
 
 ## 0.2.0-alpha.3
 

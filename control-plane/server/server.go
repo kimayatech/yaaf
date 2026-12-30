@@ -171,6 +171,9 @@ type Server struct {
 	webhookPoolOnce sync.Once
 	webhookPool     *webhookPool
 	webhookClients  map[bool]*http.Client
+	tracePoolOnce   sync.Once
+	traces          *webhookPool // see tracePool
+	traceTries      sync.Map     // kind:workspace id -> savedTraceExportTry; without a Persistence
 	probeClients    map[bool]*http.Client
 	channelsMu      sync.Mutex        // one RestoreChannels at a time
 	channelsApplied map[string]string // stored channel configs now in use, by state id
@@ -420,6 +423,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/secrets/", s.handleSecretByName)
 	s.mux.HandleFunc("/v1/webhooks", s.handleWebhooks)
 	s.mux.HandleFunc("/v1/webhooks/", s.handleWebhookByID)
+	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
+	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
 	s.mux.HandleFunc("/v1/jobs/", s.handleJobByID)
 	s.mux.HandleFunc("/v1/schedules", s.handleSchedules)
@@ -1846,6 +1851,9 @@ func (s *Server) finishRunRecord(runID, status, finalText, errMsg, webhookURL st
 	}
 	if ok && s.OTel != nil {
 		s.inBackground(func() { s.exportRunTrace(snapshot) })
+	}
+	if ok {
+		s.queueRunTrace(snapshot)
 	}
 	return snapshot, ok
 }

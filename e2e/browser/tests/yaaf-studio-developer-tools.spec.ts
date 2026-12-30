@@ -98,6 +98,38 @@ test("developers: embed guide and a webhook whose secret is shown once", async (
   await expect(row).toHaveCount(0);
 });
 
+test("developers: trace export keeps header values secret and can be tested and removed", async ({ page }) => {
+  cleanups.push((request) => ok(request.delete("/v1/trace-export"), "delete trace export"));
+  await page.goto("/developers?tab=traces");
+  await page.getByTestId("trace-export-endpoint").fill("https://otel.example.com");
+  await page.getByLabel("Header 1 name").fill("authorization");
+  await page.getByLabel("Header 1 value").fill("Bearer s3cret");
+  await page.getByTestId("trace-export-save").click();
+  await expect(page.getByTestId("toast").last()).toContainText("Trace export saved");
+  await expect(page.getByTestId("trace-export-endpoint")).toHaveValue("https://otel.example.com/v1/traces");
+  await expect(page.getByTestId("trace-export-saved-headers")).toContainText("Authorization");
+  await page.reload();
+  await expect(page.getByTestId("trace-export-saved-headers")).toContainText("Authorization");
+  expect(await page.content()).not.toContain("s3cret");
+
+  // Changing something else keeps the saved headers.
+  await page.getByLabel("Leave out user ids and error messages").click();
+  await page.getByTestId("trace-export-save").click();
+  await expect(page.getByTestId("trace-export-save")).toBeDisabled();
+  await expect(page.getByTestId("trace-export-saved-headers")).toContainText("Authorization");
+
+  await page.route(
+    (u) => u.pathname === "/v1/trace-export/test",
+    (route) => route.fulfill({ status: 200, json: { delivered: false, status: 401, traceId: "x", error: "collector answered 401" } }),
+  );
+  await page.getByTestId("trace-export-test").click();
+  await expect(page.getByTestId("toast").last()).toContainText("collector answered 401");
+
+  await page.getByTestId("trace-export-remove").click();
+  await page.getByTestId("trace-export-remove-confirm").click();
+  await expect(page.getByTestId("trace-export-endpoint")).toHaveValue("");
+});
+
 test("settings: per-user limits and a monthly budget", async ({ page }) => {
   const before = (await (await ok(page.request.get("/v1/workspace"), "get workspace")).json()) as {
     retentionDays?: number;
