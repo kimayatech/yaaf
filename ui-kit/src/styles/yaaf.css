@@ -478,6 +478,11 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+/* Approve and Reject wrap together in a narrow chat. */
+.yaaf-approval-buttons {
+  display: flex;
+  gap: 8px;
+}
 .yaaf-approval-note {
   flex: 1;
   min-width: 180px;
@@ -928,6 +933,7 @@
   color: var(--yaaf-danger);
 }
 .yaaf-composer-actions {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;

@@ -150,6 +150,24 @@ test("the sign-in page finds a company's identity provider by email", async ({ p
   expect(new URL(started).searchParams.get("email")).toBe("alice+spec@acme.test");
 });
 
+test("the sign-in page links the terms and privacy policy only when they are set", async ({ page }) => {
+  await page.route(
+    (u) => u.pathname === "/v1/me",
+    (route) => route.fulfill({ status: 401, json: { error: "sign in", sso: { enabled: true, displayName: "Google", openSignup: true } } }),
+  );
+  await page.goto("/signin");
+  await expect(page.getByTestId("sso-signin-btn")).toBeVisible();
+  await expect(page.getByRole("img", { name: "yaaf" })).toBeVisible();
+  await expect(page.getByTestId("signin-legal")).toHaveCount(0);
+
+  await page.route("**/studio-config.json", (route) =>
+    route.fulfill({ json: { termsUrl: "https://example.com/terms", privacyUrl: "https://example.com/privacy" } }),
+  );
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Terms of service" })).toHaveAttribute("href", "https://example.com/terms");
+  await expect(page.getByRole("link", { name: "Privacy policy" })).toHaveAttribute("href", "https://example.com/privacy");
+});
+
 test("someone who is signed in stays so when a sign-in link is refused", async ({ page }) => {
   await page.goto("/signin?error=You%27re%20signed%20in%20as%20alice");
   await expect(page.getByTestId("signin-stayed")).toContainText("You're signed in as alice");

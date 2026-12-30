@@ -289,6 +289,15 @@ This sends the traces of every workspace to one place. [Send traces to OpenTelem
 
 Workspace admins can also send their own workspace's traces to [an endpoint they choose](../docs-site/guides/traces.md), under **Developers → Trace export** in Studio. The two work independently, so a run's trace goes to both if both are set. Workspace endpoints must be public `https` addresses. `YAAF_ALLOW_PRIVATE_WEBHOOKS=1` allows private addresses and plain `http`, for webhooks as well, so leave it off if people you don't trust can be workspace admins.
 
+## Terms and privacy links
+
+To link your own terms and privacy policy under Studio's sign-in form, set either or both of these on the control plane:
+
+```bash
+YAAF_TERMS_URL=https://example.com/terms
+YAAF_PRIVACY_URL=https://example.com/privacy
+```
+
 ## Studio analytics
 
 Studio sends no usage data by default. To send it to your own [PostHog](https://posthog.com) project, set both of these on the control plane:

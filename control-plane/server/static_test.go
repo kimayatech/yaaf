@@ -28,6 +28,10 @@ func TestStudioConfig(t *testing.T) {
 	if want := `{"posthog":{"key":"phc_test","host":"https://ph.example"}}`; on.Body.String() != want {
 		t.Fatalf("with PostHog: got %q, want %q", on.Body, want)
 	}
+	legal := get(StudioConfig{TermsURL: "https://a.example/terms", PrivacyURL: "https://a.example/privacy"}, "/studio-config.json")
+	if want := `{"termsUrl":"https://a.example/terms","privacyUrl":"https://a.example/privacy"}`; legal.Body.String() != want {
+		t.Fatalf("with legal links: got %q, want %q", legal.Body, want)
+	}
 	if ct := on.Header().Get("Content-Type"); ct != "application/json" {
 		t.Fatalf("content type %q", ct)
 	}

@@ -2,12 +2,17 @@
 
 ## Unreleased
 
-- `YaafClient` manages where a workspace sends its traces: `getTraceExport()`,
-  `updateTraceExport()`, `deleteTraceExport()` and `testTraceExport()`. New type
-  `TraceExport`.
+- **Changed default:** `<YaafChat>` and the widget no longer show the harness and
+  model of each turn, harness switches, tokens, timings or the connection state.
+  Pass `showRunDetails` to `<YaafChat>` to show them again.
+- The default composer placeholder is "Message" and the `agentName`, or "Write a
+  message" without one.
 - `YaafClient.getOAuthProviders()` returns the workspace's OAuth apps and the
   redirect URL to register them with. `registerOAuthProvider()` takes
   `tokenAuth`, and listed apps have `tokenAuth` and `shared`.
+- `YaafClient` manages where a workspace sends its traces: `getTraceExport()`,
+  `updateTraceExport()`, `deleteTraceExport()` and `testTraceExport()`. New type
+  `TraceExport`.
 
 ## 0.2.0-alpha.3
 
