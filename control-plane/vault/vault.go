@@ -98,6 +98,10 @@ type pendingOAuthState struct {
 // Vault provides AES-256-GCM (or Cloud KMS) encrypted end-user OAuth token storage,
 // automatic refresh on expiry, optional Postgres persistence, and OAuth2 flow orchestration.
 type Vault struct {
+	// RefreshGrace is how long another instance gets to save a token it is refreshing,
+	// before a refused refresh token ends the connection. Longer than a token request may take.
+	RefreshGrace time.Duration
+
 	mu            sync.RWMutex
 	masterKey     [32]byte
 	customCipher  EnvelopeCipher
@@ -134,7 +138,8 @@ func New(masterSecret, publicBaseURL string) *Vault {
 		pendingStates: make(map[string]pendingOAuthState),
 		waiters:       make(map[string][]chan struct{}),
 		refreshing:    make(map[string]chan struct{}),
-		httpClient:    &http.Client{Timeout: 15 * time.Second},
+		httpClient:    &http.Client{Timeout: tokenTimeout},
+		RefreshGrace:  tokenTimeout + 2*time.Second,
 		guardedClient: newProviderClient(),
 	}
 }
@@ -716,23 +721,20 @@ func (v *Vault) refreshConnection(ctx context.Context, endUserID, provider strin
 	if v.database() != nil {
 		// Another instance may have just used the refresh token, and be about to save its
 		// new one.
-		for deadline := time.Now().Add(refreshGrace); time.Now().Before(deadline); {
+		for deadline := time.Now().Add(v.RefreshGrace); time.Now().Before(deadline); {
 			if replaced, err := changed(); err != nil || replaced {
 				return "", replaced, err
 			}
 			select {
 			case <-ctx.Done():
 				return "", false, ctx.Err()
-			case <-time.After(refreshGrace / 10):
+			case <-time.After(min(v.RefreshGrace/10, 500*time.Millisecond)):
 			}
 		}
 	}
 	replaced, err = v.endConnection(ctx, endUserID, provider, enc)
 	return "", replaced, err
 }
-
-// refreshGrace is how long another instance gets to save a token it has refreshed.
-var refreshGrace = 3 * time.Second
 
 // lockRefresh waits for its turn to refresh the connection with the given key.
 func (v *Vault) lockRefresh(ctx context.Context, key string) (unlock func(), err error) {

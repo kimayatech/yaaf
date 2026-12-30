@@ -24,8 +24,11 @@ import (
 
 const oauthProviderPrefix = "__oauth:provider:"
 
-// maxTokenResponse bounds what is read from a token endpoint.
-const maxTokenResponse = 1 << 20
+const (
+	// maxTokenResponse and tokenTimeout bound a request to a token endpoint.
+	maxTokenResponse = 1 << 20
+	tokenTimeout     = 15 * time.Second
+)
 
 var (
 	providerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -54,7 +57,7 @@ func providerPrefix(workspace string) string {
 
 func newProviderClient() *http.Client {
 	return &http.Client{
-		Timeout: 15 * time.Second,
+		Timeout: tokenTimeout,
 		Transport: &http.Transport{
 			DialContext:         netguard.Dialer(10*time.Second, true, errPrivateProvider).DialContext,
 			TLSHandshakeTimeout: 10 * time.Second,

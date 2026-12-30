@@ -103,7 +103,7 @@ func TestOAuthAppsOnSeveralInstances(t *testing.T) {
 	var rotated func()
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if f := rotated; f != nil {
-			go func() { time.Sleep(300 * time.Millisecond); f() }() // saved a moment later
+			go func() { time.Sleep(4 * time.Second); f() }() // saved a moment later
 		}
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprint(w, `{"error":"invalid_grant"}`)
@@ -127,6 +127,7 @@ func TestOAuthAppsOnSeveralInstances(t *testing.T) {
 		t.Errorf("after the other instance refreshed: %q %v %v", tok, ok, err)
 	}
 	rotated = nil
+	a.RefreshGrace = time.Second
 	put(a, "old", -time.Hour)
 	if tok, ok, err := a.GetAccessToken(t.Context(), user, "crm"); tok != "" || ok || err != nil {
 		t.Errorf("revoked: %q %v %v", tok, ok, err)
