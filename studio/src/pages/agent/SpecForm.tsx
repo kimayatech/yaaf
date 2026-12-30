@@ -181,35 +181,6 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(e) => set((d) => void (d.runtime.providerBaseUrl = e.target.value))}
             />
           </Field>
-          <Field label="Fallback harness" htmlFor="fallback-select" hint="Used automatically when the primary harness is unavailable.">
-            <Select
-              id="fallback-select"
-              value={spec.runtime.fallback?.harness ?? ""}
-              onChange={(e) =>
-                set((d) => {
-                  const h = e.target.value as HarnessName | "";
-                  d.runtime.fallback = h ? { harness: h, model: HARNESS_DEFAULT_MODEL[h] } : undefined;
-                })
-              }
-            >
-              <option value="">None</option>
-              {HARNESSES.filter((h) => h !== harness).map((h) => (
-                <option key={h} value={h}>
-                  {HARNESS_LABEL[h]}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {spec.runtime.fallback && (
-            <Field className="animate-reveal" label="Fallback model" htmlFor="fallback-model">
-              <Input
-                id="fallback-model"
-                className="font-mono"
-                value={spec.runtime.fallback.model ?? ""}
-                onChange={(e) => set((d) => void (d.runtime.fallback!.model = e.target.value))}
-              />
-            </Field>
-          )}
         </CardBody>
       </Card>
 
