@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -50,6 +51,9 @@ func decodeObjects(t *testing.T, manifest string) map[string]kubeObject {
 			t.Fatalf("decode manifest: %v\n%s", err, manifest)
 		}
 		if o.Kind != "" {
+			if strings.HasSuffix(o.Metadata.Name, "-proxy-only") {
+				o.Kind += " proxy-only"
+			}
 			if _, dup := out[o.Kind]; dup {
 				t.Errorf("more than one %s rendered", o.Kind)
 			}
@@ -90,7 +94,7 @@ func containerOf(t *testing.T, o kubeObject) (image string, args []string, env m
 func checkAgentPlane(t *testing.T, manifest, namespace, driver, runtimeClass, tag string) {
 	t.Helper()
 	objs := decodeObjects(t, manifest)
-	for _, kind := range []string{"ServiceAccount", "Secret", "Deployment", "Namespace", "Role", "RoleBinding", "NetworkPolicy"} {
+	for _, kind := range []string{"ServiceAccount", "Secret", "Deployment", "Namespace", "Role", "RoleBinding", "NetworkPolicy", "NetworkPolicy proxy-only"} {
 		if _, ok := objs[kind]; !ok {
 			t.Errorf("no %s rendered", kind)
 		}
@@ -100,6 +104,15 @@ func checkAgentPlane(t *testing.T, manifest, namespace, driver, runtimeClass, ta
 		if _, ok := objs[kind]; ok {
 			t.Errorf("%s rendered for an agent plane", kind)
 		}
+	}
+	// Sandboxes with an environment reach the proxies and nothing else, and the other
+	// policy, which would allow more, leaves them out.
+	selector := func(kind string) string { return fmt.Sprint(objs[kind].Spec["podSelector"]) }
+	if egress := fmt.Sprint(objs["NetworkPolicy proxy-only"].Spec["egress"]); strings.Contains(egress, "ipBlock") || strings.Contains(egress, "port:53") || !strings.Contains(egress, "port:8092") {
+		t.Errorf("sandboxes with an environment may reach %s", egress)
+	}
+	if !strings.Contains(selector("NetworkPolicy proxy-only"), "yaaf.dev/network:proxy-only") || !strings.Contains(selector("NetworkPolicy"), "NotIn") {
+		t.Errorf("the policies are for %s and %s", selector("NetworkPolicy proxy-only"), selector("NetworkPolicy"))
 	}
 	d := objs["Deployment"]
 	if d.Metadata.Name != "yaaf-dataplane-prod" || d.Metadata.Namespace != namespace {
