@@ -31,17 +31,24 @@ export interface YaafChatProps {
   suggestedPrompts?: string[];
   turnOverrides?: { harness?: string; model?: string };
   onEventsChange?: (events: CanonicalEvent[]) => void;
+  /** Defaults to "Message <agentName>". */
   placeholder?: string;
+  /**
+   * Shows what a developer wants to see: harness and model of each turn, harness
+   * switches, tokens, timings and the connection state. Off by default, because the
+   * chat is usually embedded for people who only want the answer.
+   */
+  showRunDetails?: boolean;
 }
 
-function statusLabel(status: TurnStatus): string {
+function statusLabel(status: TurnStatus, details: boolean): string {
   switch (status) {
     case "awaiting_auth":
       return "Awaiting authorization";
     case "awaiting_approval":
       return "Awaiting approval";
     case "running":
-      return "Streaming";
+      return details ? "Streaming" : "Working";
     case "completed":
       return "Completed";
     case "failed":
@@ -73,7 +80,8 @@ export const YaafChat: React.FC<YaafChatProps> = ({
   suggestedPrompts = [],
   turnOverrides,
   onEventsChange,
-  placeholder = "Message your agent... (Enter to send, Shift+Enter for newline)",
+  placeholder = agentName ? `Message ${agentName}` : "Write a message",
+  showRunDetails = false,
 }) => {
   const {
     client,
@@ -241,7 +249,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
 
           {turns.map((turn) => (
             <div key={turn.runId} className="yaaf-turn" data-testid="chat-turn">
-              {turn.switchedFrom && (
+              {showRunDetails && turn.switchedFrom && (
                 <HandoffDivider
                   fromHarness={turn.switchedFrom}
                   toHarness={turn.harness ?? ""}
@@ -265,7 +273,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
               )}
 
               {turn.tools.map((tool, i) => (
-                <ToolCallCard key={`${tool.callId}-${i}`} tool={tool} />
+                <ToolCallCard key={`${tool.callId}-${i}`} tool={tool} showDuration={showRunDetails} />
               ))}
 
               {turn.authRequests.map((ar, idx) => (
@@ -298,25 +306,29 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                 className="yaaf-assistant"
                 data-testid="assistant-message"
                 data-state={turn.status}
-                data-yaaf-harness={turn.harness ?? ""}
+                data-yaaf-harness={showRunDetails ? (turn.harness ?? "") : undefined}
               >
-                <div className="yaaf-assistant-meta">
-                  <span className="yaaf-harness-pill" data-testid="turn-harness-badge">
-                    <span className="yaaf-dot" data-tone="harness" />
-                    {turn.harness} / {turn.model}
-                  </span>
-                  <span className="yaaf-status-chip" data-state={turn.status}>
-                    {(turn.status === "running" ||
-                      turn.status === "awaiting_auth" ||
-                      turn.status === "awaiting_approval") && (
-                      <span
-                        className="yaaf-dot yaaf-pulse"
-                        data-tone={turn.status === "awaiting_approval" ? "warning" : "accent"}
-                      />
+                {(showRunDetails || turn.status !== "completed") && (
+                  <div className="yaaf-assistant-meta">
+                    {showRunDetails && (
+                      <span className="yaaf-harness-pill" data-testid="turn-harness-badge">
+                        <span className="yaaf-dot" data-tone="harness" />
+                        {turn.harness} / {turn.model}
+                      </span>
                     )}
-                    {statusLabel(turn.status)}
-                  </span>
-                </div>
+                    <span className="yaaf-status-chip" data-state={turn.status}>
+                      {(turn.status === "running" ||
+                        turn.status === "awaiting_auth" ||
+                        turn.status === "awaiting_approval") && (
+                        <span
+                          className="yaaf-dot yaaf-pulse"
+                          data-tone={turn.status === "awaiting_approval" ? "warning" : "accent"}
+                        />
+                      )}
+                      {statusLabel(turn.status, showRunDetails)}
+                    </span>
+                  </div>
+                )}
 
                 {turn.error ? (
                   <div className="yaaf-turn-error" data-testid="yaaf-turn-error">
@@ -326,19 +338,25 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                 ) : turn.assistantText ? (
                   <MarkdownRenderer text={turn.assistantText} />
                 ) : (
-                  <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn.status)}</div>
+                  // Without details the status above already says it's working.
+                  (showRunDetails || turn.status !== "running") && (
+                    <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn.status)}</div>
+                  )
                 )}
 
-                {(turn.usage || turn.artifacts.length > 0 || typeof turn.durationMs === "number") && (
-                  <div className="yaaf-assistant-footer" data-testid="usage-metrics-badge">
-                    <span>
-                      {turn.usage
-                        ? `${turn.usage.inputTokens} in · ${turn.usage.outputTokens} out tokens`
-                        : ""}
-                      {typeof turn.durationMs === "number"
-                        ? `${turn.usage ? " · " : ""}${(turn.durationMs / 1000).toFixed(2)}s`
-                        : ""}
-                    </span>
+                {(turn.artifacts.length > 0 ||
+                  (showRunDetails && (turn.usage || typeof turn.durationMs === "number"))) && (
+                  <div className="yaaf-assistant-footer">
+                    {showRunDetails && (
+                      <span data-testid="usage-metrics-badge">
+                        {turn.usage
+                          ? `${turn.usage.inputTokens} in · ${turn.usage.outputTokens} out tokens`
+                          : ""}
+                        {typeof turn.durationMs === "number"
+                          ? `${turn.usage ? " · " : ""}${(turn.durationMs / 1000).toFixed(2)}s`
+                          : ""}
+                      </span>
+                    )}
                     {turn.artifacts.length > 0 && (
                       <span className="yaaf-artifact-chips">
                         {turn.artifacts.map((a) => (
@@ -407,22 +425,24 @@ export const YaafChat: React.FC<YaafChatProps> = ({
             disabled={!threadId || sending}
           />
           <div className="yaaf-composer-bar">
-            <span className="yaaf-composer-hint">
-              <span
-                className="yaaf-dot"
-                data-tone={
-                  connectionState === "open" ? "success" : connectionState === "reconnecting" ? "warning" : "muted"
-                }
-              />
-              <span>
-                {!threadId
-                  ? "No active thread"
-                  : connectionState === "open"
-                    ? "Live"
-                    : connectionState}
+            {showRunDetails && (
+              <span className="yaaf-composer-hint" data-testid="composer-hint">
+                <span
+                  className="yaaf-dot"
+                  data-tone={
+                    connectionState === "open" ? "success" : connectionState === "reconnecting" ? "warning" : "muted"
+                  }
+                />
+                <span>
+                  {!threadId
+                    ? "No active thread"
+                    : connectionState === "open"
+                      ? "Live"
+                      : connectionState}
+                </span>
+                <span>· Enter to send</span>
               </span>
-              <span>· Enter to send</span>
-            </span>
+            )}
             <div className="yaaf-composer-actions">
               <input
                 ref={fileInputRef}

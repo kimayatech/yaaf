@@ -189,6 +189,7 @@ export const PreviewChat: React.FC<{ title?: string; showInspector?: boolean }> 
                   agentName={ws.published.metadata?.name}
                   turnOverrides={ws.testOverrides}
                   onEventsChange={ws.setEvents}
+                  showRunDetails
                 />
               ) : (
                 <FirstMessage />

@@ -1,5 +1,13 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- **Changed default:** `<YaafChat>` and the widget no longer show the harness and
+  model of each turn, harness switches, tokens, timings or the connection state.
+  Pass `showRunDetails` to `<YaafChat>` to show them again.
+- The default composer placeholder is "Message" and the `agentName`, or "Write a
+  message" without one.
+
 ## 0.2.0-alpha.3
 
 - `useYaafChat`, `<YaafChat>` and the widget now run on the new package

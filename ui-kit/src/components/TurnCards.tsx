@@ -57,7 +57,7 @@ export const ReasoningTimeline: React.FC<{
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span>{isStreaming ? "Reasoning..." : `Reasoning trace · ${text.length} chars`}</span>
+        <span>{isStreaming ? "Reasoning..." : "Reasoning"}</span>
         <span>{open ? "Hide" : "Show"}</span>
       </button>
       {open && <div className="yaaf-reasoning-body">{text}</div>}
@@ -65,7 +65,7 @@ export const ReasoningTimeline: React.FC<{
   );
 };
 
-export const ToolCallCard: React.FC<{ tool: ToolCardState }> = ({ tool }) => {
+export const ToolCallCard: React.FC<{ tool: ToolCardState; showDuration?: boolean }> = ({ tool, showDuration = true }) => {
   const [expanded, setExpanded] = useState(Boolean(tool.isError));
   const label = formatToolLabel(tool.toolName);
   const statusTone = tool.status === "running" ? "accent" : tool.isError ? "danger" : "success";
@@ -92,7 +92,7 @@ export const ToolCallCard: React.FC<{ tool: ToolCardState }> = ({ tool }) => {
           <span>{label}</span>
         </span>
         <span className="yaaf-tool-right">
-          {typeof tool.durationMs === "number" && <span>{tool.durationMs}ms</span>}
+          {showDuration && typeof tool.durationMs === "number" && <span>{tool.durationMs}ms</span>}
           <span className="yaaf-tool-state" data-tone={statusTone}>
             {tool.status === "done" ? (tool.isError ? "error" : "done") : "running"}
           </span>
