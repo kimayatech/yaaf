@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/kimayatech/yaaf/protocol"
@@ -171,6 +173,9 @@ type DockerDriver struct {
 
 func (d *DockerDriver) Name() string { return "local-docker" }
 
+// containerNativeDir is where a container has the harness's session state.
+const containerNativeDir = "/yaaf-native"
+
 func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartRunCommand, onEvent func(protocol.CanonicalEvent)) error {
 	entry, ok := d.Entrypoints[startCmd.Agent.Runtime.Harness]
 	if !ok {
@@ -213,11 +218,22 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		"-v", startCmd.WorkspaceDir + ":/workspace:rw",
 		"-w", "/workspace",
 	}
+	env := maps.Clone(startCmd.ProviderEnv)
+	if env == nil {
+		env = map[string]string{}
+	}
+	if startCmd.NativeStatePath != "" {
+		// The harness's session state and Claude's config, so the next turn goes on with
+		// the same session. They stay outside the workspace.
+		args = append(args, "-v", filepath.Dir(startCmd.NativeStatePath)+":"+containerNativeDir+":rw")
+		containerCmd.NativeStatePath = containerNativeDir + "/" + filepath.Base(startCmd.NativeStatePath)
+		env["CLAUDE_CONFIG_DIR"] = containerNativeDir + "/home/.claude"
+	}
 	// Values go through the docker CLI's environment ("-e NAME"), not its
 	// argv: argv is world-readable in /proc/<pid>/cmdline and holds the run's
 	// session token otherwise.
 	cliEnv := os.Environ()
-	for k, v := range startCmd.ProviderEnv {
+	for k, v := range env {
 		if k == "GOOGLE_APPLICATION_CREDENTIALS" {
 			// A path on this host: the container needs the file itself.
 			const mounted = "/run/yaaf/google-credentials.json"
@@ -229,7 +245,18 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		cliEnv = append(cliEnv, k+"="+v)
 	}
 	// Same user and entrypoint for every image: the worker images set their own.
-	args = append(args, "--user", "0:0", "--entrypoint", interpreter, image, "/yaaf/"+filepath.ToSlash(relEntry))
+	args = append(args, "--user", "0:0")
+	entryPath := "/yaaf/" + filepath.ToSlash(relEntry)
+	if runtime.GOOS == "linux" && os.Getuid() > 0 {
+		// The container's root owns what it writes. Give it to the owner of the workspace,
+		// so that the agent plane can read, change and delete the thread's files. Asking for
+		// the owner in there is right for a rootless Docker too.
+		args = append(args, "--entrypoint", "sh", image, "-c",
+			`"$@"; code=$?; for d in /workspace `+containerNativeDir+`; do [ -d "$d" ] && chown -Rh "$(stat -c %u:%g "$d")" "$d"; done; exit $code`,
+			"sh", interpreter, entryPath)
+	} else {
+		args = append(args, "--entrypoint", interpreter, image, entryPath)
+	}
 
 	proc := exec.CommandContext(ctx, dockerBin, args...)
 	proc.Env = cliEnv

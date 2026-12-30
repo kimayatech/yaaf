@@ -110,6 +110,8 @@ type SessionContext struct {
 	Agent        spec.AgentSpec
 	WorkspaceDir string
 	Emit         EventSink
+	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
+	Files http.Handler
 }
 
 // Proxy is the Zero-Secret Credential & MCP Proxy at the Agent Plane boundary.
@@ -237,11 +239,25 @@ func (p *Proxy) Start(listenAddr string) (string, error) {
 	return "http://" + p.addr + "/mcp", nil
 }
 
-// Handler serves the proxy's route, /mcp. Every request needs the session
-// token of a run in progress.
+// FilesPath is where a sandbox exchanges the thread's files.
+const FilesPath = "/files"
+
+// Handler serves the proxy's routes. Every request needs the session token of a run in
+// progress.
 func (p *Proxy) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", p.handleMCP)
+	mux.HandleFunc(FilesPath, func(w http.ResponseWriter, r *http.Request) {
+		sc, ok := p.getSession(r)
+		switch {
+		case !ok:
+			http.Error(w, "invalid session token", http.StatusUnauthorized)
+		case sc.Files == nil:
+			http.NotFound(w, r)
+		default:
+			sc.Files.ServeHTTP(w, r)
+		}
+	})
 	return mux
 }
 
@@ -769,14 +785,11 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 	case "workspace_write_file":
 		rel, _ := args["path"].(string)
 		content, _ := args["content"].(string)
-		full, err := workspace.SafePath(sc.WorkspaceDir, rel)
-		if err != nil {
+		// The agent can put links in its workspace, which must not lead anywhere on this host.
+		if _, err := workspace.SafePath(sc.WorkspaceDir, rel); err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return mcpTextResult(err.Error(), true), nil
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		if err := workspace.WriteFileNoSymlinks(sc.WorkspaceDir, rel, []byte(content)); err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
 		if sc.Emit != nil {
@@ -798,11 +811,10 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 
 	case "workspace_read_file":
 		rel, _ := args["path"].(string)
-		full, err := workspace.SafePath(sc.WorkspaceDir, rel)
-		if err != nil {
+		if _, err := workspace.SafePath(sc.WorkspaceDir, rel); err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
-		data, err := os.ReadFile(full)
+		data, err := workspace.ReadFileNoSymlinks(sc.WorkspaceDir, rel, 0)
 		if err != nil {
 			return mcpTextResult("Read error: "+err.Error(), true), nil
 		}

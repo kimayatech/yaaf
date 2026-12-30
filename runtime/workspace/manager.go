@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kimayatech/yaaf/runtime/filesync"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -69,6 +70,15 @@ func (m *Manager) HarnessHomeDir(threadID, harness string) (string, error) {
 	return abs, nil
 }
 
+// SyncTree is what a sandbox with a disk of its own gets of a thread and sends back: the
+// workspace files, and the harness's session state and HOME.
+func (m *Manager) SyncTree(threadID, harness string) (tree filesync.Tree, scratch string) {
+	return filesync.Tree{
+		"files":  m.WorkspaceDir(threadID),
+		"native": filepath.Dir(m.NativeStatePath(threadID, harness)),
+	}, filepath.Join(m.baseDir, "incoming")
+}
+
 // Prepare ensures the workspace and native state dirs exist, restores from snapshot if needed,
 // and materializes any inline SKILL.md bundles into .yaaf/skills/<name>/SKILL.md.
 func (m *Manager) Prepare(threadID, harness string, skills []spec.SkillRef) (workspaceDir string, nativeStatePath string, err error) {
@@ -120,6 +130,14 @@ func (m *Manager) Snapshot(threadID string) (string, error) {
 	// filepath.Walk reports entries with Lstat and does not descend into
 	// symlinked directories.
 	err := filepath.Walk(threadRoot, func(path string, info os.FileInfo, walkErr error) error {
+		if errors.Is(walkErr, os.ErrPermission) {
+			// Made by a container that ran as another user.
+			log.Printf("workspace snapshot %s: skipping %v", sanitizeID(threadID), walkErr)
+			if info != nil && info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -364,6 +382,9 @@ func (m *Manager) unpack(threadID string, raw []byte) error {
 		dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|oNoFollow, 0o644)
 		if err != nil {
 			return err
+		}
+		if hdr.Mode&0o111 != 0 {
+			_ = dst.Chmod(0o755) // a program the agent made
 		}
 		if _, err := io.Copy(dst, tr); err != nil {
 			dst.Close()

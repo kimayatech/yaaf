@@ -124,6 +124,13 @@ func NewGKEgVisorDriver(cfg GKEgVisorConfig) *GKEgVisorDriver {
 
 func (d *GKEgVisorDriver) Name() string { return "gke-gvisor" }
 
+// RemoteFiles reports that sandboxes have their own disk, so the thread's files are sent
+// to them and back.
+func (d *GKEgVisorDriver) RemoteFiles() bool { return true }
+
+// podNativeDir is where a pod keeps the harness's session state and Claude's config.
+const podNativeDir = "/tmp/yaaf-native"
+
 // BuildSandboxPodSpec generates a hardened Kubernetes Pod manifest running under gVisor.
 func (d *GKEgVisorDriver) BuildSandboxPodSpec(cmd protocol.StartRunCommand) (map[string]any, error) {
 	image, ok := d.Cfg.HarnessImages[cmd.Agent.Runtime.Harness]
@@ -338,17 +345,22 @@ func (d *GKEgVisorDriver) sandboxCommand(cmd protocol.StartRunCommand) protocol.
 	} else if d.Cfg.AdvertiseHost != "" {
 		cmd.MCPProxyURL = rewriteLoopbackHost(cmd.MCPProxyURL, d.Cfg.AdvertiseHost)
 	}
-	if d.Cfg.AdvertiseHost != "" && len(cmd.ProviderEnv) > 0 {
-		env := make(map[string]string, len(cmd.ProviderEnv))
-		for k, v := range cmd.ProviderEnv {
-			env[k] = rewriteLoopbackHost(v, d.Cfg.AdvertiseHost)
+	if cmd.FilesURL != "" {
+		cmd.FilesURL = strings.TrimSuffix(cmd.MCPProxyURL, "/mcp") + cmd.FilesURL[strings.LastIndex(cmd.FilesURL, "/"):]
+	}
+	env := make(map[string]string, len(cmd.ProviderEnv)+1)
+	for k, v := range cmd.ProviderEnv {
+		if d.Cfg.AdvertiseHost != "" {
+			v = rewriteLoopbackHost(v, d.Cfg.AdvertiseHost)
 		}
-		cmd.ProviderEnv = env
+		env[k] = v
 	}
 	cmd.WorkspaceDir = "/workspace"
 	if cmd.NativeStatePath != "" {
-		cmd.NativeStatePath = "/tmp/yaaf-native-state.json"
+		cmd.NativeStatePath = podNativeDir + "/session.json"
+		env["CLAUDE_CONFIG_DIR"] = podNativeDir + "/home/.claude"
 	}
+	cmd.ProviderEnv = env
 	return cmd
 }
 
@@ -574,7 +586,10 @@ func (d *GKEgVisorDriver) executeInWarmPod(
 	if d.Cfg.KubectlContext != "" {
 		args = append(args, "--context", d.Cfg.KubectlContext)
 	}
-	args = append(args, "exec", "-i", "-n", ns, pod.Name, "--")
+	// Through yaaf-sandbox, like the images' own entrypoint. Images from before it was
+	// added start the worker directly.
+	args = append(args, "exec", "-i", "-n", ns, pod.Name, "--",
+		"sh", "-c", `if [ -x "$0" ]; then exec "$0" "$@"; fi; exec "$@"`, "/yaaf/bin/yaaf-sandbox")
 	args = append(args, entrypoint...)
 
 	proc := exec.CommandContext(ctx, d.Cfg.KubectlBin, args...)

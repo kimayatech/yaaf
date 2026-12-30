@@ -83,7 +83,7 @@ function reportToolBlocks(m: Record<string, unknown>, toolNames: Map<string, str
 
 async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitter): Promise<void> {
   const nativeState = loadNativeState<ClaudeNativeState>(cmd.nativeStatePath);
-  const session = planSession(nativeState, cmd.handoff, sessionTranscriptExists(nativeState?.sessionId ?? ""));
+  const session = planSession(nativeState, cmd.handoff, sessionTranscriptExists(nativeState?.sessionId ?? ""), cmd.workspaceDir);
 
   const yaafMcp: McpHttpServerConfig = {
     type: "http",

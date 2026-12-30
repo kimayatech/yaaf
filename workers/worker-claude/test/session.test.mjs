@@ -95,3 +95,14 @@ test("a control plane that sends no messages still resumes, and once it does, no
 test("a lost transcript starts a new session", () => {
   assert.equal(planSession({ sessionId: "s", seen: 2, startedWith: null }, { messages: [], total: 2 }, false).resume, undefined);
 });
+
+test("a session goes on only in the folder it worked in", () => {
+  const handoff = { messages: [{ role: "user", content: "a" }], total: 2 };
+  const resumed = (cwd, now) => planSession({ sessionId: "s", seen: 2, cwd }, handoff, true, now).resume;
+  assert.equal(resumed("/workspace", "/workspace"), "s");
+  assert.equal(resumed("/data/t/files", "/workspace"), undefined);
+  // States from before the folder was saved are the process driver's.
+  assert.equal(resumed(undefined, "/data/t/files"), "s");
+  assert.equal(resumed(undefined, "/workspace"), undefined);
+  assert.equal(planSession(null, handoff, false, "/workspace").next("s", "m", true).cwd, "/workspace");
+});
