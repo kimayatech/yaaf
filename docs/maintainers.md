@@ -42,7 +42,7 @@ After the first release, make all eight packages public (`charts/yaaf-dataplane`
 
 `.github/workflows/new-models.yml` runs six times a day and on demand. It does two things:
 
-- When npm or PyPI has a newer Claude Agent SDK, OpenAI Agents SDK, Pi or Antigravity SDK, it opens a pull request that updates it, and runs CI and the live tests on that branch. A newer release updates the same pull request. If you push a fix to the branch, the workflow leaves it alone.
+- When npm or PyPI has a newer Claude Agent SDK, OpenAI Agents SDK, Pi or Antigravity SDK, it opens a pull request that updates it, and runs CI and the live tests on that branch. A newer release updates the same pull request. If you push a fix to the branch, the workflow leaves it alone. If you close the pull request, it stays closed until the next release.
 - When Anthropic, OpenAI or Google serves a new model without a price in `control-plane/models/catalog.json`, it opens an issue that lists it.
 
 It never merges or releases anything. It needs **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**, and the three keys of the live tests. The live tests run the new SDK, which nobody has reviewed yet, with those keys, so keep their spend limits low.

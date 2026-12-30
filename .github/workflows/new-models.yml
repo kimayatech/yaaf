@@ -79,8 +79,14 @@ jobs:
         run: |
           set -euo pipefail
           gh auth setup-git
+          title="Update the $NAME to $TO"
+          export title
           number=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
-          old=""
+          if [ -z "$number" ] && [ "$(gh pr list --head "$BRANCH" --base main --state closed --limit 100 --json title,mergedAt --jq 'any(.[]; .title == env.title and .mergedAt == null)')" = true ]; then
+            echo "Someone closed the pull request for $PACKAGE $TO, so it stays closed."
+            exit 0
+          fi
+          old="" sha=""
           if git fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null; then
             old=$(git rev-parse "origin/$BRANCH")
             base=$(git merge-base HEAD "$old")
@@ -90,13 +96,19 @@ jobs:
             fi
             if [ "$base" != "$old" ] && git diff --quiet "$old" -- "workers/worker-$ID" && git diff --quiet "$base" HEAD -- package-lock.json workers; then
               echo "$BRANCH already has $PACKAGE $TO."
-              exit 0
+              sha=$old
             fi
           fi
-          title="Update the $NAME to $TO"
-          git switch -q -c "$BRANCH"
-          git -c user.name="github-actions[bot]" -c user.email="$BOT" commit -q -a -m "$title"
-          git push -q --force-with-lease="refs/heads/$BRANCH:$old" origin "HEAD:refs/heads/$BRANCH"
+          pushed=""
+          if [ -z "$sha" ]; then
+            git switch -q -c "$BRANCH"
+            git -c user.name="github-actions[bot]" -c user.email="$BOT" commit -q -a -m "$title"
+            git push -q --force-with-lease="refs/heads/$BRANCH:$old" origin "HEAD:refs/heads/$BRANCH"
+            sha=$(git rev-parse HEAD) pushed=1
+          fi
+
+          # An earlier run may have stopped after its push, so each step below looks at
+          # what is still missing.
 
           url=https://www.npmjs.com/package/$PACKAGE
           [ "$ID" = antigravity ] && url=https://pypi.org/project/$PACKAGE/
@@ -108,12 +120,14 @@ jobs:
           If a check fails, push the fix to this branch. The workflow leaves the branch alone once someone else has committed to it.
           EOF
           if [ -n "$number" ]; then
-            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+            [ -z "$pushed" ] || gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body.md"
           else
             gh pr create --head "$BRANCH" --base main --title "$title" --body-file "$RUNNER_TEMP/body.md"
           fi
-          gh workflow run ci.yml --ref "$BRANCH"
-          gh workflow run live-tests.yml --ref "$BRANCH"
+          for workflow in ci.yml live-tests.yml; do
+            runs=$(gh run list --workflow "$workflow" --commit "$sha" --json databaseId --jq length)
+            [ "$runs" != 0 ] || gh workflow run "$workflow" --ref "$BRANCH"
+          done
 
   prices:
     name: Look for models without a price

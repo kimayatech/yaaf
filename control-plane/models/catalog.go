@@ -91,6 +91,25 @@ func parse(raw []byte) (*Catalog, error) {
 			return nil, fmt.Errorf("models of %q: the list or one of its ids is empty", harness)
 		}
 	}
+	// An amount that is missing or misspelled would make its tokens free.
+	type amounts struct{ Input, Output *float64 }
+	var given struct {
+		Prices    map[string]amounts
+		Estimates []amounts
+	}
+	if err := json.Unmarshal(raw, &given); err != nil {
+		return nil, err
+	}
+	for id, p := range given.Prices {
+		if p.Input == nil || p.Output == nil {
+			return nil, fmt.Errorf("price of %q: input and output are required", id)
+		}
+	}
+	for i, p := range given.Estimates {
+		if p.Input == nil || p.Output == nil {
+			return nil, fmt.Errorf("estimate %q: input and output are required", c.Estimates[i].Match)
+		}
+	}
 	for id, p := range c.Prices {
 		if err := p.check(); err != nil {
 			return nil, fmt.Errorf("price of %q: %w", id, err)

@@ -86,21 +86,25 @@ export async function update(id, version) {
   }
   const file = `workers/${sdk.worker}/package.json`;
   const manifest = JSON.parse(read(file));
-  const set = (name, v) => {
-    // Keep how far npm may move on its own: ~ or ^.
-    const range = manifest.dependencies[name].match(/^[~^]?/)[0];
-    manifest.dependencies[name] = range + v;
+  const versions = {};
+  for (const name of sdk.packages) versions[name] = version;
+  for (const name of sdk.along) versions[name] = await newest(name);
+  // How far npm may move on its own: ~ or ^.
+  const ranges = Object.fromEntries(Object.keys(versions).map((name) => [name, manifest.dependencies[name].match(/^[~^]?/)[0]]));
+  const lock = (range) => {
+    for (const [name, v] of Object.entries(versions)) manifest.dependencies[name] = range(name) + v;
+    write(file, JSON.stringify(manifest, null, 2) + "\n");
+    // Without package names, which would make npm write ranges of its own.
+    execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], {
+      cwd: root,
+      stdio: ["ignore", 2, 2],
+    });
   };
-  for (const name of sdk.packages) set(name, version);
-  for (const name of sdk.along) set(name, await newest(name));
-  write(file, JSON.stringify(manifest, null, 2) + "\n");
-  // Without package names, which would make npm write ranges of its own.
-  execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], {
-    cwd: root,
-    stdio: ["ignore", 2, 2],
-  });
+  // Lock exactly these versions first, or npm would go on to the newest in the range.
+  lock(() => "");
+  lock((name) => ranges[name]);
   const to = installed(sdk);
-  if (to !== version) throw new Error(`the lockfile has ${sdk.packages[0]} ${to}, not ${version}; this only moves to newer versions`);
+  if (to !== version) throw new Error(`the lockfile has ${sdk.packages[0]} ${to}, not ${version}`);
   return { from, to };
 }
 

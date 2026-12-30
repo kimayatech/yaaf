@@ -532,11 +532,11 @@ func (s *Server) mcpHarness(ctx context.Context, c mcpCaller, id string) (Harnes
 	return models.Harnesses[i], nil
 }
 
-// checkModel refuses a model that belongs to a harness of another provider. Others may be
-// new models that the catalog doesn't list yet.
-func checkModel(harness, model string) error {
-	catalog := models.Current().Models
-	if slices.Contains(catalog[harness], model) {
+// checkModel refuses a model that belongs to a harness of another provider, unless h lists
+// it too: Pi can use the same endpoint. Others may be new models that no list has yet.
+func checkModel(h HarnessCatalogEntry, model string) error {
+	catalog, harness := models.Current().Models, h.Harness
+	if slices.Contains(h.Models, model) || slices.Contains(catalog[harness], model) {
 		return nil
 	}
 	own, _ := dataplane.ProviderForHarness(harness)
@@ -587,7 +587,7 @@ func (s *Server) mcpCreateAgent(ctx context.Context, c mcpCaller, in createAgent
 	if in.Model == "" {
 		in.Model = h.DefaultModel
 	}
-	if err := checkModel(h.Harness, in.Model); err != nil {
+	if err := checkModel(h, in.Model); err != nil {
 		return none, err
 	}
 	a := spec.AgentSpec{

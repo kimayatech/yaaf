@@ -65,8 +65,8 @@ func (s *Server) HarnessCatalogForTenant(r *http.Request, tenantID string) []Har
 		}
 		e.Provider = info.Provider
 		e.ProviderName = info.DisplayName
+		e.Models = addServed(e.Models, served[info.Provider])
 		if rec, ok := s.Governance.GetModelProviderForTenant(tenantID, info.Provider); ok && rec.Harness == c.harness {
-			e.Models = addServed(e.Models, served[info.Provider])
 			if dm := strings.TrimSpace(rec.DefaultModel); dm != "" {
 				e.DefaultModel = dm
 				if !contains(e.Models, dm) {

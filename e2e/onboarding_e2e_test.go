@@ -15,6 +15,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/server"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
+	"github.com/kimayatech/yaaf/e2e/simulators"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/dataplane"
 	"github.com/kimayatech/yaaf/spec"
@@ -197,9 +198,17 @@ func TestE2E_CatalogListsWhatProvidersServe(t *testing.T) {
 	}
 	// The simulators serve these, and yaaf suggests neither.
 	const claude, openai = "claude-opus-4-6", "o3-mini"
-	got := list(setupTestEnv(t))
+	google := simulators.Start()
+	defer google.Close()
+	got := list(setupTestEnvWith(t, map[string]string{"GOOGLE_ADK_BASE_URL": google.GoogleADKBaseURL(), "GEMINI_API_KEY": "sim-gemini-key"}))
 	if !slices.Contains(got[spec.HarnessClaudeAgentSDK], claude) || !slices.Contains(got[spec.HarnessOpenAIAgents], openai) {
 		t.Errorf("the catalog lacks models the providers serve: %v", got)
+	}
+	// Both Google harnesses use the same key.
+	for _, h := range []string{spec.HarnessAntigravitySDK, spec.HarnessGoogleADK} {
+		if !slices.Contains(got[h], "gemini-2.5-pro") {
+			t.Errorf("%s lacks a model Google serves: %v", h, got[h])
+		}
 	}
 	if first := got[spec.HarnessClaudeAgentSDK][0]; first == claude {
 		t.Errorf("suggested models come first, not %s", first)

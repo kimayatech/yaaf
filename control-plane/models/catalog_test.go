@@ -87,6 +87,20 @@ func TestFollowPutsAFileOnTop(t *testing.T) {
 	}
 }
 
+func TestParseNeedsInputAndOutput(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		`{"prices": {"m": {"input": 6, "output": 0}}}`:               true,
+		`{"prices": {"m": {"input": 6}}}`:                            false,
+		`{"prices": {"m": {"input": 6, "ouput": 30}}}`:               false,
+		`{"estimates": [{"match": "m-*", "input": 1, "output": 2}]}`: true,
+		`{"estimates": [{"match": "m-*", "output": 2}]}`:             false,
+	} {
+		if _, err := parse([]byte(raw)); (err == nil) != ok {
+			t.Errorf("parse(%s) = %v", raw, err)
+		}
+	}
+}
+
 func TestCheckSource(t *testing.T) {
 	for src, ok := range map[string]bool{
 		"/etc/yaaf/models.json": true, "https://example.com/models.json": true,
@@ -121,6 +135,9 @@ func TestListAndSuggest(t *testing.T) {
 		// Pi can point at Google's list too.
 		{"pi", "/models", `{"data":[{"id":"models/aqa"},{"id":"models/genie-4"},{"id":"models/antigravity-preview-latest"},
 			{"id":"models/gemma-4-31b-it"},{"id":"models/gemini-helium"}]}`, []string{"gemma-4-31b-it", "gemini-helium"}},
+		// "Instruct" is the chat version of an open model, and a completion model of OpenAI's.
+		{"pi", "/models", `{"data":[{"id":"meta-llama/Llama-3.3-70B-Instruct"}]}`, []string{"meta-llama/Llama-3.3-70B-Instruct"}},
+		{"openai", "/models", `{"data":[{"id":"gpt-3.5-turbo-instruct"},{"id":"gpt-7-sol"}]}`, []string{"gpt-7-sol"}},
 		// A gateway with names of its own keeps them.
 		{"openai", "/models", `{"data":[{"id":"team-default"}]}`, []string{"team-default"}},
 		{"pi", "/models", `{"models":[{"name":"qwen4:32b"}]}`, []string{"qwen4:32b"}},

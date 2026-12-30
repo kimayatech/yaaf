@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/models"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 func TestServedListsKeepTheLastAnswer(t *testing.T) {
@@ -50,6 +51,16 @@ func TestServedListsKeepTheLastAnswer(t *testing.T) {
 	key.tenant = "t2"
 	if ask(); reads != 4 {
 		t.Fatalf("%d reads, want one for the other workspace", reads)
+	}
+}
+
+func TestCheckModelAcceptsWhatTheHarnessLists(t *testing.T) {
+	gemini := models.Current().Models[spec.HarnessAntigravitySDK][0]
+	if err := checkModel(HarnessCatalogEntry{Harness: spec.HarnessPi}, gemini); err == nil {
+		t.Errorf("Pi took %s without serving it", gemini)
+	}
+	if err := checkModel(HarnessCatalogEntry{Harness: spec.HarnessPi, Models: []string{gemini}}, gemini); err != nil {
+		t.Error(err)
 	}
 }
 
