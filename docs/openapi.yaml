@@ -1034,11 +1034,54 @@ paths:
       responses:
         "200": { description: Job, content: { application/json: { schema: { $ref: "#/components/schemas/BackgroundJob" } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/oauth/providers:
+    get:
+      operationId: listOAuthProviders
+      tags: [Security]
+      summary: List the OAuth apps the workspace's agents can use, without their secrets
+      responses:
+        "200":
+          description: OAuth apps
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  providers: { type: array, items: { $ref: "#/components/schemas/OAuthProvider" } }
+                  callbackUrl: { type: string, description: Redirect URL to register the workspace's own apps with }
+    post:
+      operationId: registerOAuthProvider
+      tags: [Security]
+      summary: Register an OAuth app in the workspace, replacing one with the same name
+      description: Admins only. Apps of the home workspace can be used by every workspace. In other workspaces both URLs must be public https addresses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/OAuthProvider"
+                - type: object
+                  properties:
+                    clientSecret: { type: string, writeOnly: true }
+      responses:
+        "201": { description: Registered, content: { application/json: { schema: { type: object, properties: { status: { type: string }, name: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/oauth/providers/{name}:
+    parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+    delete:
+      operationId: deleteOAuthProvider
+      tags: [Security]
+      summary: Delete one of the workspace's own OAuth apps
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean }, name: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/oauth/templates:
     get:
       operationId: listOAuthTemplates
       tags: [Security]
-      summary: List built-in starter OAuth provider templates (GitHub, Google, Slack, Linear, Notion, Jira)
+      summary: List built-in starter OAuth provider templates (GitHub, Google, Slack, Linear, Notion, Jira, Microsoft 365)
       responses:
         "200": { description: Templates, content: { application/json: { schema: { type: object, properties: { templates: { type: array, items: { $ref: "#/components/schemas/OAuthTemplate" } } } } } } }
   /v1/vault/rotate:
@@ -1413,6 +1456,17 @@ components:
         lastError: { type: string }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    OAuthProvider:
+      type: object
+      required: [name, authUrl, tokenUrl]
+      properties:
+        name: { type: string, description: What agents call it in `auth.provider` }
+        clientId: { type: string }
+        authUrl: { type: string }
+        tokenUrl: { type: string }
+        scopes: { type: array, items: { type: string }, description: Requested when an agent names no scopes }
+        tokenAuth: { type: string, enum: [basic], description: Set to `basic` to sign in at tokenUrl with an HTTP Basic header instead of in the body }
+        shared: { type: boolean, readOnly: true, description: An app of the home workspace }
     OAuthTemplate:
       type: object
       properties:
@@ -1424,3 +1478,4 @@ components:
         defaultScopes: { type: array, items: { type: string } }
         docsUrl: { type: string }
         notes: { type: string }
+        tokenAuth: { type: string }

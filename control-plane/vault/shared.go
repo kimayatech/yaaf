@@ -19,8 +19,7 @@ var errUnknownState = errors.New("unknown or expired oauth state")
 // Postgres. Pending sign-ins and providers are kept there as internal secrets.
 
 const (
-	oauthStatePrefix    = "__oauth:state:"
-	oauthProviderPrefix = "__oauth:provider:"
+	oauthStatePrefix = "__oauth:state:"
 
 	// oauthStateTTL is how long a user has to finish signing in to a provider.
 	oauthStateTTL = 24 * time.Hour
@@ -132,24 +131,6 @@ func (v *Vault) purgeStates(userPrefix string) error {
 		}
 	}
 	return nil
-}
-
-// provider finds an OAuth provider, registered on any instance.
-func (v *Vault) provider(ctx context.Context, name string) (ProviderConfig, bool) {
-	if v.database() != nil {
-		if raw, ok, err := v.GetWorkspaceSecret(ctx, oauthProviderPrefix+name); err != nil {
-			log.Printf("vault: reading OAuth provider %s: %v", name, err)
-		} else if ok {
-			var cfg ProviderConfig
-			if json.Unmarshal([]byte(raw), &cfg) == nil {
-				return cfg, true
-			}
-		}
-	}
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	cfg, ok := v.providers[name]
-	return cfg, ok
 }
 
 // connection reads a stored connection, made on any instance.

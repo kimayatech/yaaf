@@ -52,7 +52,7 @@ import {
   useUpdateModelProvider,
   useUpdateToolGovernance,
 } from "../api/hooks";
-import { useCan, useIsOperator } from "../auth";
+import { useCan } from "../auth";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import {
   Badge,
@@ -61,6 +61,7 @@ import {
   CardBody,
   CardHeader,
   Collapse,
+  CopyButton,
   Dialog,
   DialogContent,
   EmptyState,
@@ -93,7 +94,6 @@ export const IntegrationsPage: React.FC = () => {
   const can = useCan();
   const isAdmin = can("admin");
   const isDev = can("developer");
-  const isOperator = useIsOperator();
   const toast = useToast();
 
   const mcpServers = useMCPServers();
@@ -178,7 +178,7 @@ export const IntegrationsPage: React.FC = () => {
             <TabsTrigger value="oauth" data-testid="integrations-tab-oauth">
               <KeyRound className="size-3.5" />
               OAuth providers
-              <TabCount>{providers.data?.length ?? 0}</TabCount>
+              <TabCount>{providers.data?.providers.length ?? 0}</TabCount>
             </TabsTrigger>
             {isDev && (
               <TabsTrigger value="secrets" data-testid="integrations-tab-secrets">
@@ -234,14 +234,14 @@ export const IntegrationsPage: React.FC = () => {
 
           <TabsContent value="oauth">
             <OAuthProvidersTab
-              providers={providers.data ?? []}
+              providers={providers.data?.providers ?? []}
               connections={connections.data ?? []}
               isPending={providers.isPending}
               error={providers.isError && !providers.data ? providers.error : undefined}
               onRetry={() => void providers.refetch()}
               retrying={providers.isFetching}
               connectionsQuery={connections}
-              isAdmin={isAdmin && isOperator}
+              isAdmin={isAdmin}
               onAdd={() => setOAuthDialogOpen(true)}
             />
           </TabsContent>
@@ -270,7 +270,7 @@ export const IntegrationsPage: React.FC = () => {
           </TabsContent>
         </Tabs>
 
-        <OAuthProviderDialog open={oauthDialogOpen} onClose={() => setOAuthDialogOpen(false)} />
+        <OAuthProviderDialog open={oauthDialogOpen} callbackUrl={providers.data?.callbackUrl ?? ""} onClose={() => setOAuthDialogOpen(false)} />
         <WorkspaceSecretDialog open={secretDialogOpen} onClose={() => setSecretDialogOpen(false)} />
         <ModelProviderDialog provider={editingModelProvider} onClose={() => setEditingModelProvider(null)} />
       </PageBody>
@@ -730,7 +730,7 @@ const ToolGovernanceTab: React.FC<{
  * ========================================================================== */
 
 const OAuthProvidersTab: React.FC<{
-  providers: Array<{ name: string; clientId: string; authUrl: string; tokenUrl: string; scopes?: string[] }>;
+  providers: Array<{ name: string; clientId: string; authUrl: string; tokenUrl: string; scopes?: string[]; shared?: boolean }>;
   connections: Array<{ provider: string; connectedAt: string }>;
   isPending: boolean;
   error?: unknown;
@@ -781,7 +781,8 @@ const OAuthProvidersTab: React.FC<{
                   actions={
                     <div className="flex items-center gap-1.5">
                       {conn ? <Badge tone="success" dot>Connected</Badge> : <Badge tone="outline">Not connected</Badge>}
-                      {isAdmin && (
+                      {p.shared && <Badge title="Set up by whoever runs this yaaf server. Register one with the same name to use your own.">Shared</Badge>}
+                      {isAdmin && !p.shared && (
                         <IconButton
                           label={`Delete ${p.name}`}
                           size="sm"
@@ -927,7 +928,7 @@ export const MCPServerWizardPage: React.FC = () => {
     [params.serverId, server?.id],
   );
   // Stable lists, so the form's defaults are set once rather than on every refetch.
-  const providerKey = (providers.data ?? []).map((p) => p.name).join("\n");
+  const providerKey = (providers.data?.providers ?? []).map((p) => p.name).join("\n");
   const secretKey = (secrets.data ?? []).map((x) => x.name).join("\n");
   const oauthProviders = useMemo(() => (providerKey ? providerKey.split("\n") : []), [providerKey]);
   const secretNames = useMemo(() => (secretKey ? secretKey.split("\n") : []), [secretKey]);
@@ -1332,7 +1333,7 @@ const MCPServerWizard: React.FC<{
   );
 };
 
-const OAuthProviderDialog: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+const OAuthProviderDialog: React.FC<{ open: boolean; callbackUrl: string; onClose: () => void }> = ({ open, callbackUrl, onClose }) => {
   const register = useRegisterOAuthProvider();
   const templates = useOAuthTemplates();
   const toast = useToast();
@@ -1342,13 +1343,15 @@ const OAuthProviderDialog: React.FC<{ open: boolean; onClose: () => void }> = ({
   const [authUrl, setAuthUrl] = useState("");
   const [tokenUrl, setTokenUrl] = useState("");
   const [scopes, setScopes] = useState("");
+  const [basicAuth, setBasicAuth] = useState(false);
   const [selectedNote, setSelectedNote] = useState("");
 
-  const applyTemplate = (t: { name: string; authUrl: string; tokenUrl: string; defaultScopes: string[]; notes?: string }) => {
+  const applyTemplate = (t: { name: string; authUrl: string; tokenUrl: string; defaultScopes: string[]; notes?: string; tokenAuth?: "basic" }) => {
     setName(t.name);
     setAuthUrl(t.authUrl);
     setTokenUrl(t.tokenUrl);
     setScopes((t.defaultScopes ?? []).join(", "));
+    setBasicAuth(t.tokenAuth === "basic");
     setSelectedNote(t.notes ?? "");
   };
 
@@ -1362,6 +1365,7 @@ const OAuthProviderDialog: React.FC<{ open: boolean; onClose: () => void }> = ({
         authUrl: authUrl.trim(),
         tokenUrl: tokenUrl.trim(),
         scopes: scopes.split(",").map((s) => s.trim()).filter(Boolean),
+        tokenAuth: basicAuth ? "basic" : undefined,
       },
       {
         onSuccess: () => {
@@ -1372,6 +1376,8 @@ const OAuthProviderDialog: React.FC<{ open: boolean; onClose: () => void }> = ({
           setAuthUrl("");
           setTokenUrl("");
           setScopes("");
+          setBasicAuth(false);
+          setSelectedNote("");
           onClose();
         },
         onError: (e) => toast({ title: "Registration failed", description: friendlyMessage(e), tone: "danger" }),
@@ -1413,6 +1419,16 @@ const OAuthProviderDialog: React.FC<{ open: boolean; onClose: () => void }> = ({
               {selectedNote && <p className="text-[11px] text-fg-muted">{selectedNote}</p>}
             </div>
           )}
+          {callbackUrl && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-fg-secondary">Redirect URL</span>
+              <div className="flex items-center gap-2 rounded-sm border border-line bg-subtle px-2.5 py-1.5" data-testid="oauth-callback-url">
+                <code className="min-w-0 flex-1 break-all font-mono text-xs text-fg">{callbackUrl}</code>
+                <CopyButton value={callbackUrl} label="Copy redirect URL" />
+              </div>
+              <span className="text-xs text-fg-muted">Add this to the app you create with the provider.</span>
+            </div>
+          )}
           <div className="grid gap-3 md:grid-cols-2">
             <Field label="Provider name" htmlFor="oauth-name">
               <Input id="oauth-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="linear" />
@@ -1433,6 +1449,13 @@ const OAuthProviderDialog: React.FC<{ open: boolean; onClose: () => void }> = ({
           <Field label="Default scopes" htmlFor="oauth-scopes" hint="Comma separated">
             <Input id="oauth-scopes" value={scopes} onChange={(e) => setScopes(e.target.value)} placeholder="read, write" />
           </Field>
+          <SwitchRow
+            id="oauth-basic"
+            label="Send the client secret as HTTP Basic"
+            description="Turn this on if the provider doesn't accept the secret in the request body."
+            checked={basicAuth}
+            onCheckedChange={setBasicAuth}
+          />
         </div>
       </DialogContent>
     </Dialog>

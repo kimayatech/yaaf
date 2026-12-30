@@ -11,6 +11,7 @@ type OAuthProviderTemplate struct {
 	DefaultScopes []string `json:"defaultScopes"`
 	DocsURL       string   `json:"docsUrl"`
 	Notes         string   `json:"notes,omitempty"`
+	TokenAuth     string   `json:"tokenAuth,omitempty"` // see ProviderConfig
 }
 
 // StarterOAuthTemplates returns built-in OAuth2 configuration templates for common SaaS tools.
@@ -22,29 +23,29 @@ func StarterOAuthTemplates() []OAuthProviderTemplate {
 			Category:      "Developer",
 			AuthURL:       "https://github.com/login/oauth/authorize",
 			TokenURL:      "https://github.com/login/oauth/access_token",
-			DefaultScopes: []string{"repo:read", "issues:write", "read:user"},
+			DefaultScopes: []string{"repo", "read:user"},
 			DocsURL:       "https://docs.github.com/en/apps/oauth-apps",
-			Notes:         "Register <public-url>/v1/oauth/callback as the Authorization callback URL.",
+			Notes:         "In GitHub, open Settings, Developer settings, OAuth apps. The repo scope can read and write private repositories.",
 		},
 		{
 			Name:          "google",
 			DisplayName:   "Google Workspace",
 			Category:      "Productivity",
-			AuthURL:       "https://accounts.google.com/o/oauth2/v2/auth",
+			AuthURL:       "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent",
 			TokenURL:      "https://oauth2.googleapis.com/token",
 			DefaultScopes: []string{"openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/calendar.readonly"},
 			DocsURL:       "https://developers.google.com/identity/protocols/oauth2",
-			Notes:         "Enable Gmail/Calendar/Drive APIs in Google Cloud Console and add <public-url>/v1/oauth/callback.",
+			Notes:         "Create a web application client in Google Cloud Console, and enable the Gmail and Calendar APIs there.",
 		},
 		{
 			Name:          "slack",
 			DisplayName:   "Slack",
 			Category:      "Communication",
-			AuthURL:       "https://slack.com/oauth/v2/authorize",
-			TokenURL:      "https://slack.com/api/oauth.v2.access",
+			AuthURL:       "https://slack.com/oauth/v2_user/authorize",
+			TokenURL:      "https://slack.com/api/oauth.v2.user.access",
 			DefaultScopes: []string{"channels:read", "chat:write", "users:read"},
 			DocsURL:       "https://api.slack.com/authentication/oauth-v2",
-			Notes:         "Configure Redirect URL in your Slack App under OAuth & Permissions.",
+			Notes:         "In your Slack app, open OAuth & Permissions, then add the redirect URL and these scopes under User Token Scopes.",
 		},
 		{
 			Name:          "linear",
@@ -59,11 +60,22 @@ func StarterOAuthTemplates() []OAuthProviderTemplate {
 			Name:          "notion",
 			DisplayName:   "Notion",
 			Category:      "Knowledge",
-			AuthURL:       "https://api.notion.com/v1/oauth/authorize",
+			AuthURL:       "https://api.notion.com/v1/oauth/authorize?owner=user",
 			TokenURL:      "https://api.notion.com/v1/oauth/token",
 			DefaultScopes: []string{},
 			DocsURL:       "https://developers.notion.com/docs/authorization",
-			Notes:         "Notion manages granular capabilities on the integration settings page.",
+			Notes:         "Create a public integration. Notion sets what it can do on the integration's settings page, not with scopes.",
+			TokenAuth:     TokenAuthBasic,
+		},
+		{
+			Name:          "jira",
+			DisplayName:   "Jira",
+			Category:      "Project Management",
+			AuthURL:       "https://auth.atlassian.com/authorize?audience=api.atlassian.com&prompt=consent",
+			TokenURL:      "https://auth.atlassian.com/oauth/token",
+			DefaultScopes: []string{"read:jira-work", "write:jira-work", "offline_access"},
+			DocsURL:       "https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/",
+			Notes:         "Create an OAuth 2.0 integration in the Atlassian developer console, and add the Jira API to its permissions.",
 		},
 		{
 			Name:          "microsoft",
