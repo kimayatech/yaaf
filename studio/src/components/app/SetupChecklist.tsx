@@ -26,7 +26,8 @@ const STARTING_NAME = "Default workspace";
 
 /**
  * Getting-started steps on Home: name the workspace, choose where agents
- * run, connect a model, create an agent, get a reply, embed it. The cluster
+ * run, connect a model, create an agent, get a reply, give it a tool,
+ * promote it, embed it. The cluster
  * comes before the model because it decides where the model keys go. The first
  * two have defaults that take one click. Shown until dismissed; each step
  * checks itself off from live data.
@@ -81,6 +82,13 @@ const SetupChecklistCard: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) 
   const firstAgent = agents.data[0];
   const completed = (runs.data?.items ?? []).filter((r) => r.status === "completed");
   const replied = completed.length > 0;
+  const hasTool = agents.data.some((a) => {
+    const tools = a.versions[String(a.latestVersion)]?.tools;
+    return Boolean(tools?.mcpServers?.length || tools?.appActions?.length);
+  });
+  const promoted = agents.data.some((a) => Boolean(a.environments?.prod));
+  // Tokens for end users always name an environment. Runs from Studio's playground don't.
+  const embedded = completed.some((r) => Boolean(r.environment) && Boolean(r.endUserId));
   const named = Boolean(ws.data.nameConfirmed) || ws.data.name !== STARTING_NAME;
   const clusterName = opts.cluster?.name ?? clusterId;
   // Some clusters don't report their keys; a real reply from one proves it has a key.
@@ -154,10 +162,36 @@ const SetupChecklistCard: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) 
       ) : undefined,
     },
     {
+      id: "tool",
+      title: "Give it a tool",
+      detail: "Connect an MCP server, so the agent can read or change something real.",
+      done: hasTool,
+      action: firstAgent ? (
+        <Button asChild size="sm" variant="secondary">
+          <Link to="/agents/$agentId/build" params={{ agentId: firstAgent.id }} hash="section-tools" data-testid="setup-add-tool">
+            Add a tool
+          </Link>
+        </Button>
+      ) : undefined,
+    },
+    {
+      id: "promote",
+      title: "Promote it to prod",
+      detail: `Your users, Slack and Teams get the version in prod. New agents start on dev only.${askAdmin}`,
+      done: promoted,
+      action: firstAgent ? (
+        <Button asChild size="sm" variant="secondary">
+          <Link to="/agents/$agentId/deploy" params={{ agentId: firstAgent.id }} data-testid="setup-open-deploy">
+            Open Deploy
+          </Link>
+        </Button>
+      ) : undefined,
+    },
+    {
       id: "embed",
       title: "Embed it in your app",
       detail: "Mint end-user tokens on your server and render <YaafChat> in your frontend.",
-      done: false,
+      done: embedded,
       action: firstAgent ? (
         <Button asChild size="sm" variant="ghost">
           <Link to="/developers" search={{ tab: "embed" }} data-testid="setup-embed">
@@ -168,10 +202,10 @@ const SetupChecklistCard: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) 
     },
   ];
   const doneCount = steps.filter((s) => s.done).length;
-  // Set up once there is a model, an agent and a reply. The name and cluster
-  // have working defaults and the embed step is a pointer, so none of them
-  // keeps the card on Home.
-  if (modelReady && agents.data.length > 0 && replied) return null;
+  // Set up once there is a model, an agent, a reply and a version in prod. The
+  // name and cluster have working defaults, and the tool and embed steps are
+  // pointers, so none of those keeps the card on Home.
+  if (modelReady && agents.data.length > 0 && replied && promoted) return null;
   const next = steps.find((s) => !s.done);
 
   return (

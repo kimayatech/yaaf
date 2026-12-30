@@ -1,0 +1,219 @@
+import { expect, test, type Page } from "@playwright/test";
+import { createAgent, deleteAgent, uniqueName } from "./studio-helpers";
+
+/** A fresh install: no provider has a key, so only keyless harnesses are ready. */
+async function withoutModelKeys(page: Page) {
+  await page.route(
+    (url) => url.pathname === "/v1/models",
+    async (route) => {
+      const upstream = await route.fetch();
+      const body = (await upstream.json()) as { harnesses: Array<{ harness: string; ready: boolean; keyless?: boolean }> };
+      for (const h of body.harnesses) {
+        if (!h.keyless) h.ready = false;
+      }
+      await route.fulfill({ status: 200, json: body });
+    },
+  );
+}
+
+async function agentIdFromUrl(page: Page): Promise<string> {
+  await page.waitForURL(/\/agents\/agt_[^/]+\/build/);
+  return page.url().match(/agents\/(agt_[^/]+)/)![1];
+}
+
+test("a new engineer gets from Home to a first reply without a model key", async ({ page, request }) => {
+  await withoutModelKeys(page);
+  await page.addInitScript(() => localStorage.removeItem("yaaf.setup.dismissed"));
+  await page.route((url) => url.pathname === "/v1/runs", (route) => route.fulfill({ json: { runs: [], total: 0 } }));
+  let agentId: string | undefined;
+  try {
+    // Home as a new workspace sees it: the shared server's agents are left out.
+    const noAgents = (url: URL) => url.pathname === "/v1/agents";
+    await page.route(noAgents, (route) => (route.request().method() === "GET" ? route.fulfill({ json: { agents: [] } }) : route.continue()));
+    await page.goto("/");
+    await expect(page.getByTestId("setup-checklist").locator("li")).toHaveCount(8);
+    await page.getByTestId("setup-new-agent").click();
+    await page.unroute(noAgents);
+    await page.getByTestId("new-agent-template-support").click();
+    await page.getByRole("button", { name: "Continue" }).click();
+
+    // A display name as people write one, with a capital and a space.
+    await page.getByTestId("new-agent-name").fill("Billing helper");
+    await expect(page.getByText("Use lowercase letters")).toHaveCount(0);
+    // No key anywhere, so the wizard starts on the demo harness and says why.
+    await expect(page.locator("#new-agent-harness")).toHaveValue("demo");
+    await expect(page.getByTestId("new-agent-demo-note")).toBeVisible();
+    await expect(page.getByTestId("provider-setup-notice")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByTestId("create-agent-confirm").click();
+    agentId = await agentIdFromUrl(page);
+
+    const rec = await (await request.get(`/v1/agents/${agentId}`)).json();
+    const spec = rec.versions[String(rec.latestVersion)];
+    expect(spec.metadata.name).toBe("Billing helper");
+    expect(spec.runtime.harness).toBe("demo");
+    expect(spec.instructions.system).toContain("You are Billing helper.");
+
+    await page.goto(`/agents/${agentId}/test`);
+    await page.getByTestId("chat-input").fill("Hello there");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("chat-messages")).toContainText('You said: "Hello there"');
+  } finally {
+    await deleteAgent(request, agentId);
+  }
+});
+
+test("a harness picked by hand is kept when no key is saved", async ({ page }) => {
+  await withoutModelKeys(page);
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator("#new-agent-harness")).toHaveValue("demo");
+  await page.locator("#new-agent-harness").selectOption("openai-agents-sdk");
+  await expect(page.locator("#new-agent-harness")).toHaveValue("openai-agents-sdk");
+  await expect(page.getByTestId("new-agent-demo-note")).toHaveCount(0);
+  // The notice still warns, as before.
+  await expect(page.getByTestId("provider-setup-notice")).toBeVisible();
+});
+
+test("with a key saved the wizard keeps the workspace's harness", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator("#new-agent-harness")).not.toHaveValue("demo");
+  await expect(page.getByTestId("new-agent-demo-note")).toHaveCount(0);
+});
+
+test("a name over the limit is refused with a reason", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("new-agent-name").fill("x".repeat(81));
+  await expect(page.getByText("Use at most 80 characters.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await page.getByTestId("new-agent-name").fill("   ");
+  await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled();
+});
+
+test("the MCP servers step offers a way to connect one when the workspace has none", async ({ page }) => {
+  await page.route((url) => url.pathname === "/v1/mcp-servers", (route) => route.fulfill({ json: { servers: [] } }));
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("new-agent-name").fill("Tool finder");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByTestId("new-agent-mcp-empty")).toContainText("no MCP servers yet");
+  const link = page.getByTestId("new-agent-connect-mcp");
+  await expect(link).toHaveAttribute("href", "/integrations/mcp/new");
+  const popup = page.waitForEvent("popup");
+  await link.click();
+  const opened = await popup;
+  await expect(opened).toHaveURL(/\/integrations\/mcp\/new/);
+  await opened.close();
+});
+
+test("the embed snippet uses dev until a version is in prod", async ({ page, request }) => {
+  const agent = await createAgent(request, uniqueName("e2e-embed-env"), { harness: "demo", model: "demo" });
+  try {
+    await page.goto("/developers?tab=embed");
+    await page.getByTestId("embed-agent-select").selectOption(agent.id);
+    await expect(page.getByTestId("embed-no-prod")).toBeVisible();
+    await expect(page.getByTestId("embed-server-snippet")).toContainText('environment: "dev"');
+    await expect(page.getByTestId("embed-open-deploy")).toHaveAttribute("href", `/agents/${agent.id}/deploy`);
+
+    // The snippet's own request works as written: a dev token, a thread and a reply.
+    const token = (await (await request.post("/v1/auth/end-user-token", { data: { endUserId: "embed-user", agentIds: [agent.id], environment: "dev" } })).json()).token;
+    const auth = { Authorization: `Bearer ${token}` };
+    const thread = await (await request.post("/v1/threads", { headers: auth, data: { agentId: agent.id } })).json();
+    const sent = await request.post(`/v1/threads/${thread.id}/messages`, { headers: auth, data: { content: "hi" } });
+    expect(sent.status()).toBe(202);
+
+    const promoted = await request.post(`/v1/agents/${agent.id}/promote`, { data: { environment: "prod", version: 1, note: "first" } });
+    expect(promoted.ok()).toBeTruthy();
+    await page.reload();
+    await page.getByTestId("embed-agent-select").selectOption(agent.id);
+    await expect(page.getByTestId("embed-server-snippet")).toContainText('environment: "prod"');
+    await expect(page.getByTestId("embed-no-prod")).toHaveCount(0);
+  } finally {
+    await deleteAgent(request, agent.id);
+  }
+});
+
+test("the Build tab offers no fallback harness, and the trace count matches the list", async ({ page, request }) => {
+  const agent = await createAgent(request, uniqueName("e2e-trace-count"), { harness: "demo", model: "demo" });
+  try {
+    await page.goto(`/agents/${agent.id}/build`);
+    await expect(page.locator("#harness-select, #section-model select").first()).toBeVisible();
+    await expect(page.getByText("Fallback harness")).toHaveCount(0);
+
+    await page.goto(`/agents/${agent.id}/test`);
+    await page.getByTestId("chat-input").fill("Count the events");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("chat-messages")).toContainText('You said: "Count the events"');
+    const inspector = page.getByTestId("trace-inspector");
+    await expect(inspector).toContainText("run.completed");
+    const listed = await inspector.locator("ol > li").count();
+    expect(listed).toBeGreaterThan(0);
+    await expect(page.getByTestId("tab-trace")).toHaveText(new RegExp(`Trace\\s*${listed}$`));
+  } finally {
+    await deleteAgent(request, agent.id);
+  }
+});
+
+test("the Deploy tab explains an empty history while v1 is on dev", async ({ page, request }) => {
+  const agent = await createAgent(request, uniqueName("e2e-deploy-empty"), { harness: "demo", model: "demo" });
+  try {
+    await page.goto(`/agents/${agent.id}/deploy`);
+    await expect(page.getByText("No promotions yet")).toBeVisible();
+    await expect(page.getByText("Publishing moves dev by itself.")).toBeVisible();
+  } finally {
+    await deleteAgent(request, agent.id);
+  }
+});
+
+test("the checklist goes on to a tool, prod and the embed", async ({ page, request }) => {
+  const agent = await createAgent(request, uniqueName("e2e-checklist"), { harness: "demo", model: "demo" });
+  const run = (extra: object) => ({
+    id: "run_x", threadId: "thr_x", agentId: agent.id, harness: "demo", model: "demo", status: "completed",
+    inputTokens: 0, outputTokens: 0, costUsd: 0, durationMs: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...extra,
+  });
+  let runs: object[] = [run({})];
+  try {
+    await page.addInitScript(() => localStorage.removeItem("yaaf.setup.dismissed"));
+    await page.route((url) => url.pathname === "/v1/runs", (route) => route.fulfill({ json: { runs, total: runs.length } }));
+    // Only this agent, so the shared server's other agents don't tick steps.
+    await page.route(
+      (url) => url.pathname === "/v1/agents",
+      async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        const fresh = await (await request.get(`/v1/agents/${agent.id}`)).json();
+        await route.fulfill({ json: { agents: [fresh] } });
+      },
+    );
+    await page.goto("/");
+    const done = (id: string) => expect(page.getByTestId(`setup-step-${id}`)).toHaveAttribute("data-done", "true");
+    const open = (id: string) => expect(page.getByTestId(`setup-step-${id}`)).not.toHaveAttribute("data-done", "true");
+    await done("reply");
+    await open("tool");
+    await open("promote");
+    await open("embed");
+    await expect(page.getByTestId("setup-add-tool")).toHaveAttribute("href", new RegExp(`/agents/${agent.id}/build`));
+    await expect(page.getByTestId("setup-open-deploy")).toHaveAttribute("href", `/agents/${agent.id}/deploy`);
+
+    // A run from Studio's playground names no environment, so it isn't an embed.
+    runs = [run({ endUserId: "someone" })];
+    await page.reload();
+    await open("embed");
+    runs = [run({ endUserId: "someone", environment: "dev" })];
+    await page.reload();
+    await done("embed");
+
+    // Once a version is in prod the card has done its job and leaves Home.
+    const promoted = await request.post(`/v1/agents/${agent.id}/promote`, { data: { environment: "prod", version: 1, note: "first" } });
+    expect(promoted.ok()).toBeTruthy();
+    await page.reload();
+    await expect(page.getByTestId("stat-agents")).toBeVisible();
+    await expect(page.getByTestId("setup-checklist")).toHaveCount(0);
+  } finally {
+    await deleteAgent(request, agent.id);
+  }
+});

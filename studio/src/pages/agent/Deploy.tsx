@@ -153,7 +153,7 @@ export const DeployTab: React.FC = () => {
             data={history}
             columnPicker={false}
             initialSorting={[{ id: "at", desc: true }]}
-            empty={<EmptyState icon={<Rocket />} title="No deployments yet" description="Promote a version to dev to start the release history." />}
+            empty={<EmptyState icon={<Rocket />} title="No promotions yet" description="Publishing moves dev by itself. Promotions and rollbacks are listed here." />}
           />
         </section>
 
