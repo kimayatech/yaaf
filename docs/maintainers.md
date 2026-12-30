@@ -51,7 +51,7 @@ When a lab releases a model:
 
 1. Test it. Start **Live model tests** from the Actions tab with the model's id, or run `gh workflow run live-tests.yml -f claude_model=<id>` (or `openai_model`, `gemini_model`). If the model needs the new SDK, add `--ref sdk-update/claude`.
 2. Merge the SDK's pull request, if there is one and the tests pass.
-3. Add the model's list price to `prices` in `catalog.json`, and its id to `models` if yaaf should suggest it. Deployments that set `YAAF_MODEL_CATALOG` to that file on `main` have it within the hour.
+3. Add the model's list price to `prices` in `catalog.json`, and its id to `models` if yaaf should suggest it. Deployments that set `YAAF_MODEL_CATALOG` to that file on `main` have it within the hour. When a provider sends requests for a retired model to a newer one and charges for that one, as [Google does with Gemini 2.5 Pro](https://aistudio.google.com/docs/deprecations), list the price of the newer model.
 4. If the SDK changed, [release](#releases). Until then, people who host yaaf themselves can [update the SDK themselves](self-hosting.md#new-models).
 
 ## Live model tests
