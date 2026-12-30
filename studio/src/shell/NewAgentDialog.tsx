@@ -2,7 +2,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { useNavigate } from "@tanstack/react-router";
 import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyAction, ToolPolicyRule } from "@yaaf-ai/react";
 import { Bot, Github, Headphones, Plug, Shield } from "lucide-react";
-import { useCreateAgent, useGrantMCPServerAccess, useMCPServers, useToolGovernance, useWorkspace } from "../api/hooks";
+import { useCreateAgent, useCreateMCPServer, useGrantMCPServerAccess, useMCPServers, useTestMCPServer, useToolGovernance, useWorkspace } from "../api/hooks";
+import { friendlyMessage } from "../lib/errors";
 import { useCan } from "../auth";
 import { PolicyActionBadge, ToolPolicyEditor } from "../components/app/ToolPolicyEditor";
 import { Badge, Button, Card, CardBody, CardHeader, Checkbox, Combobox, Field, Input, KeyValue, Select, Textarea, Wizard, cn, useToast } from "../ui";
@@ -97,7 +98,7 @@ const STEPS = [
 
 const DESCRIPTIONS: Record<string, string> = {
   template: "Templates fill in instructions and starter rules. You can change everything later.",
-  basics: "The harness is the agent runtime; the model is what it calls. Both can change per version.",
+  basics: "The harness is the agent runtime; the model is what it calls. Both can change per version. The steps after this one are optional, so you can create the agent from here.",
   tools: "New agents reach no MCP server until you opt them in here or in the agent's settings.",
   policies: "Rules run on every tool call. Workspace rules apply first, then these.",
   review: "Version 1 deploys to dev. End users and channels use prod, so promote it when it's ready.",
@@ -194,6 +195,50 @@ export const NewAgentPage: React.FC = () => {
     }
   };
 
+  // Connect a server that needs no sign-in without leaving the wizard.
+  const createMCP = useCreateMCPServer();
+  const testMCP = useTestMCPServer();
+  const [addingServer, setAddingServer] = useState(false);
+  const [serverName, setServerName] = useState("");
+  const [serverUrl, setServerUrl] = useState("");
+  const [serverError, setServerError] = useState("");
+  const serverNameOk = /^[a-z0-9][a-z0-9-_]*$/i.test(serverName.trim());
+  const serverUrlOk = /^https?:\/\/\S+$/.test(serverUrl.trim());
+  const serverBusy = testMCP.isPending || createMCP.isPending;
+  const addServer = async () => {
+    if (!serverNameOk || !serverUrlOk || serverBusy) return;
+    setServerError("");
+    const auth: MCPServerSpec["auth"] = { type: "none" };
+    try {
+      const test = await testMCP.mutateAsync({ url: serverUrl.trim(), auth });
+      if (!test.ok) {
+        setServerError(test.error || "The server didn't answer.");
+        return;
+      }
+      const rec = await createMCP.mutateAsync({
+        name: serverName.trim(),
+        url: serverUrl.trim(),
+        transport: "streamable-http",
+        auth,
+        accessMode: "opt-in",
+        allowedAgentIds: [],
+        enabled: true,
+        discover: true,
+      });
+      setSelectedMcpIds((prev) => Array.from(new Set([...prev, rec.id])));
+      setServerName("");
+      setServerUrl("");
+      setAddingServer(false);
+      toast({
+        title: `Connected ${rec.name}`,
+        description: `${test.tools.length} tool${test.tools.length === 1 ? "" : "s"} found. It is ticked for this agent.`,
+        tone: "success",
+      });
+    } catch (err) {
+      setServerError(friendlyMessage(err));
+    }
+  };
+
   const toggleMcp = (id: string, checked: boolean) => {
     setSelectedMcpIds((prev) => (checked ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)));
   };
@@ -273,6 +318,19 @@ export const NewAgentPage: React.FC = () => {
       finishLabel="Create agent"
       onFinish={() => void finish()}
       finishing={create.isPending || grantMCP.isPending}
+      actions={
+        step >= 1 && step < STEPS.length - 1 ? (
+          <Button
+            variant="secondary"
+            onClick={() => void finish()}
+            disabled={!nameValid || !can("developer")}
+            loading={create.isPending || grantMCP.isPending}
+            data-testid="create-agent-quick"
+          >
+            Create agent
+          </Button>
+        ) : undefined
+      }
       finishTestId="create-agent-confirm"
       description={DESCRIPTIONS[STEPS[step].id]}
       data-testid="new-agent-wizard"
@@ -415,16 +473,9 @@ export const NewAgentPage: React.FC = () => {
               >
                 <span>
                   {isAdmin
-                    ? "This workspace has no MCP servers yet. Connect one in a new tab, or skip this step and add tools later."
+                    ? "This workspace has no MCP servers yet. Add one below, or skip this step and add tools later."
                     : "This workspace has no MCP servers yet. Ask an admin to connect one, or skip this step and add tools later."}
                 </span>
-                {isAdmin && (
-                  <Button asChild size="sm" variant="secondary">
-                    <a href="/integrations/mcp/new" target="_blank" rel="noreferrer" data-testid="new-agent-connect-mcp">
-                      Connect an MCP server
-                    </a>
-                  </Button>
-                )}
               </div>
             ) : (
               <ul className="flex flex-col divide-y divide-line-subtle rounded-sm border border-line bg-surface">
@@ -460,6 +511,85 @@ export const NewAgentPage: React.FC = () => {
                   );
                 })}
               </ul>
+            )}
+            {isAdmin && !addingServer && (
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <Button size="sm" variant="secondary" onClick={() => setAddingServer(true)} data-testid="new-agent-add-mcp">
+                  Add an MCP server
+                </Button>
+                <a
+                  href="/integrations/mcp/new"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-accent hover:underline"
+                  data-testid="new-agent-connect-mcp"
+                >
+                  Full setup in a new tab
+                </a>
+              </div>
+            )}
+            {isAdmin && addingServer && (
+              <div
+                className="flex flex-col gap-3 rounded-sm border border-line bg-surface p-3"
+                data-testid="new-agent-add-mcp-form"
+                onKeyDown={(e) => {
+                  // Enter adds the server instead of moving the wizard on.
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void addServer();
+                  }
+                }}
+              >
+                <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+                  <Field label="Name" htmlFor="new-agent-mcp-name" hint="Tools appear as name:tool.">
+                    <Input
+                      id="new-agent-mcp-name"
+                      data-testid="new-agent-mcp-name"
+                      value={serverName}
+                      onChange={(e) => setServerName(e.target.value)}
+                      placeholder="orders"
+                      className="font-mono"
+                    />
+                  </Field>
+                  <Field label="URL" htmlFor="new-agent-mcp-url" hint="A remote MCP server that speaks Streamable HTTP.">
+                    <Input
+                      id="new-agent-mcp-url"
+                      data-testid="new-agent-mcp-url"
+                      value={serverUrl}
+                      onChange={(e) => setServerUrl(e.target.value)}
+                      placeholder="https://api.example.com/mcp"
+                      className="font-mono"
+                    />
+                  </Field>
+                </div>
+                {serverError && (
+                  <p role="alert" className="text-xs text-danger" data-testid="new-agent-mcp-error">
+                    Couldn't reach the server: {serverError}
+                  </p>
+                )}
+                <p className="text-[11px] text-fg-muted">
+                  This works for a server that needs no sign-in. For OAuth or a shared token, use the{" "}
+                  <a href="/integrations/mcp/new" target="_blank" rel="noreferrer" className="text-accent hover:underline" data-testid="new-agent-connect-mcp">
+                    full setup
+                  </a>
+                  . The server is saved to the workspace and stays off for other agents.
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void addServer()}
+                    disabled={!serverNameOk || !serverUrlOk}
+                    loading={serverBusy}
+                    data-testid="new-agent-mcp-add"
+                  >
+                    Test and add
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setAddingServer(false)} disabled={serverBusy}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
             )}
           </section>
       )}
