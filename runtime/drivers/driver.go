@@ -182,6 +182,15 @@ type DockerDriver struct {
 	AntigravityImage string
 	RepoRoot         string
 	Entrypoints      HarnessEntrypointResolver
+
+	relay dockerRelay
+}
+
+func (d *DockerDriver) nodeWorkerImage() string {
+	if d.Image != "" {
+		return d.Image
+	}
+	return nodeImage
 }
 
 func (d *DockerDriver) Name() string { return "local-docker" }
@@ -213,14 +222,8 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	if !ok {
 		return fmt.Errorf("no worker entrypoint registered for harness %q", startCmd.Agent.Runtime.Harness)
 	}
-	dockerBin := d.DockerBin
-	if dockerBin == "" {
-		dockerBin = "docker"
-	}
-	image, interpreter := d.Image, "node"
-	if image == "" {
-		image = "node:22-slim"
-	}
+	dockerBin := d.bin()
+	image, interpreter := d.nodeWorkerImage(), "node"
 	if strings.HasSuffix(entry, ".py") {
 		image, interpreter = d.PythonImage, "python3"
 		if image == "" {
@@ -238,11 +241,28 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		return err
 	}
 
+	var closed []string // arguments for a sandbox with an environment
+	var closedEnv map[string]string
+	if e := startCmd.Environment; e != nil {
+		if e.Image != "" {
+			image = e.Image
+		}
+		if startCmd, closed, closedEnv, err = d.environment(ctx, startCmd); err != nil {
+			return fmt.Errorf("prepare the sandbox's environment: %w", err)
+		}
+		interpreter = closedEnv["YAAF_NODE"]
+	}
+
 	// Translate localhost MCP proxy URL for container access on Docker Desktop/Linux.
 	containerCmd := startCmd
+	containerCmd.Environment = nil // the worker has no use for it
 	containerCmd.WorkspaceDir = "/workspace"
-	containerCmd.MCPProxyURL = strings.Replace(startCmd.MCPProxyURL, "127.0.0.1", "host.docker.internal", 1)
-	containerCmd.MessagesURL = strings.Replace(startCmd.MessagesURL, "127.0.0.1", "host.docker.internal", 1)
+	reach := func(s string) string { return strings.Replace(s, "127.0.0.1", "host.docker.internal", 1) }
+	if closed != nil {
+		reach = func(s string) string { return s } // they are on its own 127.0.0.1
+	}
+	containerCmd.MCPProxyURL = reach(startCmd.MCPProxyURL)
+	containerCmd.MessagesURL = reach(startCmd.MessagesURL)
 
 	name := "yaaf-turn-" + strings.ToLower(rand.Text())
 	if startCmd.Agent.Runtime.LongRunning {
@@ -255,15 +275,20 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	}
 	args := []string{
 		"run", "--rm", "-i", "--name", name,
-		"--add-host=host.docker.internal:host-gateway",
 		"-v", d.RepoRoot + ":/yaaf:ro",
 		"-v", startCmd.WorkspaceDir + ":/workspace:rw",
 		"-w", "/workspace",
+	}
+	if closed != nil {
+		args = append(args, closed...)
+	} else {
+		args = append(args, "--add-host=host.docker.internal:host-gateway")
 	}
 	env := maps.Clone(startCmd.ProviderEnv)
 	if env == nil {
 		env = map[string]string{}
 	}
+	maps.Copy(env, closedEnv)
 	if startCmd.NativeStatePath != "" {
 		// The harness's session state and Claude's config, so the next turn goes on with
 		// the same session. They stay outside the workspace.
@@ -282,12 +307,16 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 			args = append(args, "-v", v+":"+mounted+":ro")
 			v = mounted
 		}
-		v = strings.Replace(v, "127.0.0.1", "host.docker.internal", 1)
+		v = reach(v)
 		args = append(args, "-e", k)
 		cliEnv = append(cliEnv, k+"="+v)
 	}
 	// Same user and entrypoint for every image: the worker images set their own.
-	args = append(args, "--user", "0:0", "--entrypoint", "sh", image, "-c", containerScript)
+	script := containerScript
+	if closed != nil {
+		script = environmentScript + script
+	}
+	args = append(args, "--user", "0:0", "--entrypoint", "sh", image, "-c", script)
 	if runtime.GOOS == "linux" && os.Getuid() > 0 {
 		args = append(args, "chown")
 	} else {
@@ -305,6 +334,9 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	err = streamWorker(ctx, proc, containerCmd, func(<-chan struct{}) error { return stop("stop", "-t", "30", name) }, 40*time.Second, onEvent)
 	if ctx.Err() != nil {
 		_ = stop("rm", "-f", name) // usually gone already
+	}
+	if closed != nil {
+		err = imageError(err, image)
 	}
 	if err != nil {
 		return fmt.Errorf("docker worker failed: %w", err)

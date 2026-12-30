@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/egress"
 	"github.com/kimayatech/yaaf/runtime/netguard"
 	"github.com/kimayatech/yaaf/runtime/workspace"
 	"github.com/kimayatech/yaaf/spec"
@@ -161,6 +162,9 @@ type Proxy struct {
 	server       *http.Server
 	ln           net.Listener
 	addr         string
+	// Egress and Archive, if set before Start, serve sandboxes that have an environment: the
+	// way out, and what its setup made.
+	Egress, Archive http.Handler
 }
 
 func New(memory MemoryStore, auth AuthBroker, approval ApprovalBroker) *Proxy {
@@ -275,6 +279,9 @@ const MessagesPath = "/messages"
 // progress.
 func (p *Proxy) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if p.Archive != nil {
+		mux.Handle(ArchivePath, p.Archive)
+	}
 	mux.HandleFunc("/mcp", p.handleMCP)
 	mux.HandleFunc(FilesPath, func(w http.ResponseWriter, r *http.Request) {
 		sc, ok := p.getSession(r)
@@ -288,8 +295,20 @@ func (p *Proxy) Handler() http.Handler {
 		}
 	})
 	mux.HandleFunc(MessagesPath, p.handleMessages)
-	return mux
+	if p.Egress == nil {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if egress.Wants(r) {
+			p.Egress.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
+
+// ArchivePath is where a sandbox gets what the setup of its environment made.
+const ArchivePath = "/environment"
 
 // handleMessages answers GET ?after=n with the messages after the nth. A POST says that the
 // run would end now.

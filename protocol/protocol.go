@@ -41,8 +41,10 @@ const (
 	// The user sent a message to a long-running run while it was working.
 	EventUserMessage  = "message.user"
 	EventRunCompleted = "run.completed"
-	EventRunFailed    = "run.failed"
-	EventRunCancelled = "run.cancelled"
+	// The packages and setup script of the agent's sandbox environment are being installed.
+	EventEnvironmentSetup = "environment.setup"
+	EventRunFailed        = "run.failed"
+	EventRunCancelled     = "run.cancelled"
 )
 
 // WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.
@@ -91,7 +93,28 @@ type StartRunCommand struct {
 	CheckpointSec int  `json:"checkpointSec,omitempty"`
 	// MessagesURL is where a long-running run gets the messages that the user sends it.
 	MessagesURL string `json:"messagesUrl,omitempty"`
+	// Environment is set for a sandbox with an environment.
+	Environment *SandboxSetup `json:"environment,omitempty"`
 }
+
+// SandboxSetup is what the driver and yaaf-sandbox have to know about the sandbox's
+// environment. yaaf's worker doesn't use it.
+type SandboxSetup struct {
+	Image     string                `json:"image,omitempty"`
+	Resources spec.SandboxResources `json:"resources,omitzero"`
+	// Token unlocks the way out, and the environment's archive. It gives no access to
+	// models or tools.
+	Token string `json:"token"`
+	// Script, if set, is the setup to run in place of the worker.
+	Script string `json:"script,omitempty"`
+	// Dir is the folder on the agent plane with the result of the setup. A sandbox with a
+	// disk of its own gets it from ArchiveURL, and sends it there after the setup.
+	Dir        string `json:"dir,omitempty"`
+	ArchiveURL string `json:"archiveUrl,omitempty"`
+}
+
+// EnvironmentDir is where a sandbox has the result of its environment's setup.
+const EnvironmentDir = "/env"
 
 // KeepAlive is how often the sandbox of a long-running run sends at least an empty line.
 const KeepAlive = 30 * time.Second
@@ -135,4 +158,9 @@ type CanonicalEvent struct {
 	Type      string         `json:"type"`
 	Timestamp time.Time      `json:"timestamp"`
 	Payload   map[string]any `json:"payload,omitempty"`
+}
+
+// CannotRunIn is the error for an image that yaaf's worker doesn't start in.
+func CannotRunIn(image string) string {
+	return "yaaf can't run in the image " + image + ". It has to be a Linux image with a shell and glibc, such as Debian or Ubuntu, for this machine's processor. Alpine doesn't work"
 }

@@ -65,6 +65,27 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer end()
 		go out.keepAlive(alive)
 	}
+	if env := s.cmd.Environment; env != nil {
+		if err := checkClosed(ctx); err != nil {
+			if ctx.Err() == nil {
+				s.emit(protocol.EventRunFailed, map[string]any{"error": err.Error()})
+			}
+			return 1
+		}
+		_ = os.Setenv("PATH", environmentDir+"/bin:"+environmentDir+"/.local/bin:"+os.Getenv("PATH"))
+		if env.Script != "" {
+			return s.setUp(ctx, stderr)
+		}
+		if env.ArchiveURL != "" {
+			if err := s.fetchEnvironment(ctx); err != nil {
+				fmt.Fprintf(stderr, "yaaf-sandbox: load what the environment's setup installed: %v\n", err)
+				if ctx.Err() == nil && !long { // a long-running run gets another sandbox
+					s.emit(protocol.EventRunFailed, map[string]any{"error": "could not load what the setup of the sandbox environment installed: " + err.Error()})
+				}
+				return 1
+			}
+		}
+	}
 	if s.cmd.FilesURL != "" {
 		if err := s.fetchFiles(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -97,7 +118,11 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	proc.Stderr = struct{ io.Writer }{stderr}
 	proc.Stdout = out
 	if err := proc.Start(); err != nil {
-		s.emit(protocol.EventRunFailed, map[string]any{"error": "could not start the worker: " + err.Error()})
+		msg := "could not start the worker: " + err.Error()
+		if s.cmd.Environment != nil && s.cmd.Environment.Image != "" {
+			msg = protocol.CannotRunIn(s.cmd.Environment.Image)
+		}
+		s.emit(protocol.EventRunFailed, map[string]any{"error": msg})
 		return 1
 	}
 	background, endBackground := context.WithCancel(ctx)
@@ -317,16 +342,20 @@ type refusedError struct{ msg string }
 func (e *refusedError) Error() string { return e.msg }
 
 func (s *session) request(ctx context.Context, method string, body io.Reader) (*http.Response, error) {
+	return s.requestTo(ctx, method, s.cmd.FilesURL, s.cmd.SessionToken, body)
+}
+
+func (s *session) requestTo(ctx context.Context, method, url, token string, body io.Reader) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(transferIdle, cancel)
 	if body != nil {
 		body = watched{body, timer}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, s.cmd.FilesURL, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+s.cmd.SessionToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := planeClient.Do(req)
 	if err != nil {
 		return nil, err

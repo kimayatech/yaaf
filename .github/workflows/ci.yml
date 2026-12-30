@@ -82,8 +82,8 @@ jobs:
           YAAF_TEST_DATABASE_URL: postgres://postgres:yaaf@127.0.0.1:5432/postgres?sslmode=disable
           YAAF_TEST_REDIS_ADDR: 127.0.0.1:6379
         run: go test -race -count=1 ./...
-      - name: Threads and long-running runs with the docker driver
-        run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run 'TestE2E_(DockerDriverKeeps|LongRunOnDocker|LongHaulOnDocker)' ./e2e
+      - name: Threads, long-running runs and environments with the docker driver
+        run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run 'TestE2E_(DockerDriverKeeps|LongRunOnDocker|LongHaulOnDocker|SandboxEnvironmentOnDocker)' ./e2e
 
   browser:
     name: Browser end-to-end (Playwright)
@@ -273,7 +273,7 @@ jobs:
   worker-images:
     name: Sandbox worker images build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -309,7 +309,7 @@ jobs:
           YAAF_DOCKER_E2E: "1"
           YAAF_SANDBOX_IMAGE_ANTIGRAVITY: yaaf-worker-antigravity:ci
         run: go test -count=1 -v -run TestE2E_DockerDriverPython ./e2e
-      - name: Threads and long-running runs in Kubernetes pods
+      - name: Threads, long-running runs and environments in Kubernetes pods
         env:
           YAAF_K8S_E2E: "1"
           YAAF_KUBECTL_CONTEXT: kind-sandboxes
@@ -318,4 +318,14 @@ jobs:
           kind create cluster --name sandboxes --wait 120s
           kind load docker-image yaaf-worker-claude:ci --name sandboxes
           gateway=$(docker network inspect kind | jq -r '[.[0].IPAM.Config[].Gateway | select(. != null and (contains(":") | not))][0]')
-          YAAF_PROXY_ADVERTISE_HOST=$gateway go test -count=1 -v -run 'TestE2E_(KubernetesKeeps|LongRunOnKubernetes|LongHaulOnKubernetes)' ./e2e
+          echo "YAAF_PROXY_ADVERTISE_HOST=$gateway" >> "$GITHUB_ENV"
+          YAAF_PROXY_ADVERTISE_HOST=$gateway go test -count=1 -v -run 'TestE2E_(KubernetesKeeps|LongRunOnKubernetes|LongHaulOnKubernetes|SandboxEnvironmentOnKubernetes)' ./e2e
+      - name: Files and environments in gVisor sandboxes
+        env:
+          YAAF_K8S_E2E: "1"
+          YAAF_KUBECTL_CONTEXT: kind-sandboxes
+          YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
+          YAAF_SANDBOX_RUNTIME_CLASS: gvisor
+        run: |
+          e2e/kind-gvisor.sh sandboxes
+          go test -count=1 -v -run 'TestE2E_(KubernetesKeeps|SandboxEnvironmentOnKubernetes)' ./e2e

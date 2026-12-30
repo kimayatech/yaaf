@@ -136,6 +136,7 @@ func (d *GKEgVisorDriver) BuildSandboxPodSpec(cmd protocol.StartRunCommand) (map
 	if !ok {
 		return nil, fmt.Errorf("no gke-gvisor container image registered for harness %q", cmd.Agent.Runtime.Harness)
 	}
+	image, custom := d.sandboxImage(cmd, image)
 	podName := "yaaf-sbx-" + strings.ToLower(strings.ReplaceAll(cmd.RunID, "_", "-"))
 	if len(podName) > 63 {
 		podName = podName[:63]
@@ -157,6 +158,9 @@ func (d *GKEgVisorDriver) BuildSandboxPodSpec(cmd protocol.StartRunCommand) (map
 		// kubectl's command line (--overrides) and in the Pod object. Workers
 		// read it from the start_run command on stdin instead.
 		if cmd.SessionToken != "" && strings.Contains(v, cmd.SessionToken) {
+			continue
+		}
+		if cmd.Environment != nil && strings.Contains(v, cmd.Environment.Token) {
 			continue
 		}
 		envList = append(envList, map[string]any{"name": k, "value": v})
@@ -225,18 +229,23 @@ func (d *GKEgVisorDriver) BuildSandboxPodSpec(cmd protocol.StartRunCommand) (map
 		podSpecObj["serviceAccountName"] = d.Cfg.ServiceAccount
 	}
 
+	labels := map[string]string{
+		"app.kubernetes.io/part-of":   "yaaf",
+		"app.kubernetes.io/component": "agent-sandbox",
+		"yaaf.dev/harness":            cmd.Agent.Runtime.Harness,
+		"yaaf.dev/run-id":             cmd.RunID,
+	}
+	if cmd.Environment != nil {
+		labels[closedLabel] = closedValue
+		d.addEnvironment(cmd, podSpecObj, container, custom)
+	}
 	return map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
 		"metadata": map[string]any{
 			"name":      podName,
 			"namespace": d.Cfg.Namespace,
-			"labels": map[string]string{
-				"app.kubernetes.io/part-of":   "yaaf",
-				"app.kubernetes.io/component": "agent-sandbox",
-				"yaaf.dev/harness":            cmd.Agent.Runtime.Harness,
-				"yaaf.dev/run-id":             cmd.RunID,
-			},
+			"labels":    labels,
 		},
 		"spec": podSpecObj,
 	}, nil
@@ -287,6 +296,9 @@ func (d *GKEgVisorDriver) BuildSandboxNetworkPolicy() map[string]any {
 			"podSelector": map[string]any{
 				"matchLabels": map[string]string{
 					"app.kubernetes.io/component": "agent-sandbox",
+				},
+				"matchExpressions": []map[string]any{
+					{"key": closedLabel, "operator": "NotIn", "values": []string{closedValue}},
 				},
 			},
 			"policyTypes": []string{"Ingress", "Egress"},
@@ -364,6 +376,13 @@ func (d *GKEgVisorDriver) sandboxCommand(cmd protocol.StartRunCommand) protocol.
 		env[k] = v
 	}
 	cmd.WorkspaceDir = "/workspace"
+	if cmd.Environment != nil {
+		e := *cmd.Environment
+		if e.ArchiveURL != "" {
+			e.ArchiveURL = strings.TrimSuffix(cmd.MCPProxyURL, "/mcp") + e.ArchiveURL[strings.LastIndex(e.ArchiveURL, "/"):]
+		}
+		cmd.Environment = &e
+	}
 	if cmd.NativeStatePath != "" {
 		cmd.NativeStatePath = podNativeDir + "/session.json"
 		env["CLAUDE_CONFIG_DIR"] = podNativeDir + "/home/.claude"
@@ -495,9 +514,15 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 	// Rewrite URLs before building the pod spec or exec payload, so the worker
 	// receives the addresses the sandbox can actually reach.
 	cmd = d.sandboxCommand(cmd)
+	if cmd.Environment != nil {
+		var err error
+		if cmd, err = closedCommand(ctx, cmd); err != nil {
+			return err
+		}
+	}
 
-	// A warm pod lives for an hour at most.
-	if d.WarmPool != nil && !cmd.Agent.Runtime.LongRunning {
+	// A warm pod lives for an hour at most, and has no environment.
+	if d.WarmPool != nil && !cmd.Agent.Runtime.LongRunning && cmd.Environment == nil {
 		if ep := d.Cfg.HarnessEntrypoints[cmd.Agent.Runtime.Harness]; len(ep) > 0 {
 			if pod, _, err := d.WarmPool.Claim(ctx, cmd.Agent.Runtime.Harness); err == nil {
 				emitted := false
@@ -526,7 +551,7 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 	}
 	meta := podSpec["metadata"].(map[string]any)
 	podName := meta["name"].(string)
-	image := d.Cfg.HarnessImages[cmd.Agent.Runtime.Harness]
+	image, _ := d.sandboxImage(cmd, d.Cfg.HarnessImages[cmd.Agent.Runtime.Harness])
 
 	args := append(d.kubectlArgs(),
 		"run", podName,
@@ -536,7 +561,14 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 		"--image="+image,
 		"--overrides="+string(overrides),
 	)
-	proc := exec.CommandContext(ctx, d.Cfg.KubectlBin, args...)
+	sctx := ctx
+	if cmd.Environment != nil {
+		var watched func()
+		sctx, watched = d.watchImage(ctx, podName)
+		defer watched()
+		args = append(args, "--pod-running-timeout="+maxStart.String()) // its image may be large
+	}
+	proc := exec.CommandContext(sctx, d.Cfg.KubectlBin, args...)
 	deletePod := func(args ...string) error {
 		return d.kubectl(append([]string{"delete", "pod", podName, "-n", d.Cfg.Namespace, "--wait=false"}, args...)...)
 	}
@@ -562,7 +594,11 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 			}
 		}
 	}
-	err = streamWorker(ctx, proc, cmd, stop, stopGrace, onEvent)
+	err = streamWorker(sctx, proc, cmd, stop, stopGrace, onEvent)
+	if cause := context.Cause(sctx); ctx.Err() == nil && cause != nil {
+		_ = deletePod("--ignore-not-found=true", "--grace-period=0", "--force")
+		return cause
+	}
 	if ctx.Err() != nil {
 		_ = deletePod("--ignore-not-found=true", "--grace-period=0", "--force")
 	}
