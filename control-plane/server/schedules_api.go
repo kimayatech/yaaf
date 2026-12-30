@@ -222,6 +222,9 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	}
 	agentSpec := rec.ActiveSpec()
 	if job.Environment != "" {
+		if !store.ValidEnvironment(job.Environment) { // from before schedules were checked
+			return fmt.Errorf("unknown environment %q. Delete this schedule and create it again for %s", job.Environment, strings.Join(store.Environments, " or "))
+		}
 		// Never another version instead: in prod that would be a draft.
 		if agentSpec, ok = rec.SpecFor(job.Environment); !ok {
 			return fmt.Errorf("agent %q has no version in %s. Promote one to %s first", job.AgentID, job.Environment, job.Environment)
