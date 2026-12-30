@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Acme Shop</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 0; color: #1c1917; background: #fafaf9; }
+      header { display: flex; align-items: center; gap: 12px; max-width: 980px; margin: 24px auto 0; padding: 0 16px; }
+      header h1 { font-size: 20px; margin: 0; flex: 1; }
+      main { display: grid; grid-template-columns: 1fr 380px; gap: 24px; max-width: 980px; margin: 16px auto; padding: 0 16px; }
+      @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e7e5e4; }
+      tr[aria-current] { background: #fef3c7; }
+      aside { display: flex; flex-direction: column; height: 560px; background: #fff; border: 1px solid #e7e5e4; border-radius: 8px; }
+      #messages { flex: 1; overflow: auto; padding: 16px; }
+      #messages p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 12px; }
+      .user { font-weight: 600; }
+      .note { color: #57534e; font-size: 13px; }
+      .failed { color: #b91c1c; }
+      form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #e7e5e4; }
+      input { flex: 1; font: inherit; padding: 8px; min-width: 0; }
+      button, select { font: inherit; }
+    </style>
+    <script type="importmap">
+      { "imports": { "@yaaf-ai/client": "/yaaf-client/index.js" } }
+    </script>
+  </head>
+  <body>
+    <header>
+      <h1>Acme Shop</h1>
+      <label for="user">Signed in as</label>
+      <select id="user">
+        <option value="ada">Ada</option>
+        <option value="grace">Grace</option>
+      </select>
+    </header>
+    <main data-agent-id="%AGENT_ID%">
+      <section>
+        <h2>Your orders</h2>
+        <table>
+          <thead><tr><th>Order</th><th>Item</th><th>Total</th><th>Status</th></tr></thead>
+          <tbody id="orders"></tbody>
+        </table>
+      </section>
+      <aside aria-label="Assistant">
+        <div id="messages" role="log"></div>
+        <p id="status" class="note" style="padding: 0 16px" role="status"></p>
+        <form id="composer">
+          <input id="text" aria-label="Message" placeholder="Ask about your orders" autocomplete="off" />
+          <button>Send</button>
+          <button type="button" id="stop" hidden>Stop</button>
+        </form>
+      </aside>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

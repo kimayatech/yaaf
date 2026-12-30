@@ -123,6 +123,8 @@ type plannedAction struct {
 
 var codePattern = regexp.MustCompile(`(?i)secret code(?: is)?[:\s]+([A-Z0-9_-]{3,})`)
 
+var callToolPattern = regexp.MustCompile(`call tool: (\S+) (\{.*\})`)
+
 // planTurn inspects the latest user message, any tool results already present,
 // and full context text (including Portable Handoff Context) to decide the deterministic response.
 func planTurn(harnessTag, allContextText, lastUserText string, toolResults []string) plannedAction {
@@ -188,6 +190,12 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 			ToolName: "app__open_record",
 			ToolArgs: map[string]any{"id": "ACME-7"},
 		}
+	}
+	// "call tool: orders__get_order {"id":"A-1"}" calls any tool an agent has, by name.
+	if m := callToolPattern.FindStringSubmatch(lastUserText); m != nil {
+		args := map[string]any{}
+		_ = json.Unmarshal([]byte(m[2]), &args)
+		return plannedAction{Thinking: "Calling the tool that was asked for.", ToolName: m[1], ToolArgs: args}
 	}
 	if strings.Contains(lowerUser, "create issue") {
 		return plannedAction{

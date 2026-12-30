@@ -1,0 +1,72 @@
+// Sets yaaf up for this app, through the same API you can call from your own scripts:
+// a secret, a tool server that uses it, an agent with that tool server, and a rule that makes
+// refunds wait for the customer. Safe to run again: it updates what it made.
+//
+//   npm run setup                                   a local yaaf at http://127.0.0.1:8080
+//   YAAF_URL=... YAAF_API_KEY=... TOOLS_URL=https://your-app.example.com/mcp npm run setup
+import { randomBytes } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { agentSpec } from "./agent.mjs";
+
+const envFile = join(dirname(fileURLToPath(import.meta.url)), ".env");
+if (existsSync(envFile)) process.loadEnvFile(envFile);
+
+const YAAF_URL = (process.env.YAAF_URL ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
+// Where yaaf reaches this app's tool server. yaaf Cloud needs a public https address.
+const TOOLS_URL = process.env.TOOLS_URL ?? `http://127.0.0.1:${process.env.PORT ?? 3003}/mcp`;
+
+async function api(method, path, body) {
+  const res = await fetch(YAAF_URL + path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(process.env.YAAF_API_KEY ? { "X-Yaaf-API-Key": process.env.YAAF_API_KEY } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+  return text ? JSON.parse(text) : undefined;
+}
+
+// 1. A secret that only yaaf and this app know. yaaf sends it with every tool call.
+const secret = process.env.ORDERS_TOOLS_SECRET ?? randomBytes(24).toString("base64url");
+await api("POST", "/v1/secrets", { name: "orders-tools", value: secret, description: "Sent to the orders tool server" });
+
+// 2. The tool server, in the workspace's catalog. sendIdentity adds the user's id to each call.
+const server = {
+  name: "orders",
+  description: "This shop's orders",
+  url: TOOLS_URL,
+  transport: "streamable-http",
+  auth: { type: "workspace-secret", secretRef: "orders-tools", sendIdentity: true },
+  accessMode: "opt-in",
+  enabled: true,
+};
+const { servers } = await api("GET", "/v1/mcp-servers");
+const existing = servers.find((s) => s.name === server.name);
+const toolServer = existing ? await api("PUT", `/v1/mcp-servers/${existing.id}`, server) : await api("POST", "/v1/mcp-servers", server);
+
+// 3. A harness that has a model key. The demo harness answers with scripted text and calls no tools.
+const { harnesses } = await api("GET", "/v1/models");
+const ready = harnesses.find((h) => h.harness === process.env.YAAF_HARNESS) ?? harnesses.find((h) => h.ready && !h.keyless && h.harness !== "demo");
+if (!ready) {
+  console.error("No model key is set up. Add one in Studio under Integrations, Model providers, then run this again.");
+  process.exit(1);
+}
+const spec = agentSpec({ harness: ready.harness, model: process.env.YAAF_MODEL ?? ready.defaultModel, toolServer });
+
+// 4. The agent. A new version goes to dev; prod changes only when you promote it.
+let agentId = process.env.YAAF_AGENT_ID;
+if (agentId) {
+  await api("PUT", `/v1/agents/${agentId}`, spec);
+} else {
+  agentId = (await api("POST", "/v1/agents", spec)).id;
+}
+await api("POST", `/v1/mcp-servers/${toolServer.id}/grant`, { agentId });
+
+writeFileSync(envFile, `YAAF_AGENT_ID=${agentId}\nORDERS_TOOLS_SECRET=${secret}\n`, { mode: 0o600 });
+console.log(`Agent ${agentId} runs on ${ready.harness} (${spec.runtime.model}) and calls ${TOOLS_URL}.`);
+console.log("Wrote .env. Start the app with `npm start`.");

@@ -205,6 +205,8 @@ export const NewAgentPage: React.FC = () => {
   const serverNameOk = /^[a-z0-9][a-z0-9-_]*$/i.test(serverName.trim());
   const serverUrlOk = /^https?:\/\/\S+$/.test(serverUrl.trim());
   const serverBusy = testMCP.isPending || createMCP.isPending;
+  // A server that was typed in but not added would be left out of the agent without a word.
+  const serverTyped = addingServer && Boolean(serverName.trim() || serverUrl.trim());
   const addServer = async () => {
     if (!serverNameOk || !serverUrlOk || serverBusy) return;
     setServerError("");
@@ -257,6 +259,8 @@ export const NewAgentPage: React.FC = () => {
   // Once it has a valid name every step is optional, so any step (Review included) can be opened.
   const reachable = nameValid ? STEPS.length - 1 : Math.min(Math.max(...visited, step), 1);
   const goTo = (i: number) => {
+    // The form to add a server lives on one step. Opening another step closes it.
+    if (!serverBusy) setAddingServer(false);
     setStep(i);
     setVisited((v) => (v.includes(i) ? v : [...v, i]));
   };
@@ -315,7 +319,7 @@ export const NewAgentPage: React.FC = () => {
       completed={visited.filter((i) => i !== 1 || nameValid)}
       allowed={can("developer")}
       deniedMessage="Creating agents needs the Developer role."
-      canContinue={canContinue && !serverBusy}
+      canContinue={canContinue && !serverBusy && !serverTyped}
       onClose={close}
       dirty={dirty}
       finishLabel="Create agent"
@@ -326,7 +330,7 @@ export const NewAgentPage: React.FC = () => {
           <Button
             variant="secondary"
             onClick={() => void finish()}
-            disabled={!nameValid || !can("developer") || serverBusy}
+            disabled={!nameValid || !can("developer") || serverBusy || serverTyped}
             loading={create.isPending || grantMCP.isPending}
             data-testid="create-agent-quick"
           >
@@ -578,6 +582,11 @@ export const NewAgentPage: React.FC = () => {
                   </a>
                   . The server is saved to the workspace and stays off for other agents.
                 </p>
+                {serverTyped && !serverBusy && (
+                  <p className="text-[11px] text-fg-muted" data-testid="new-agent-mcp-pending">
+                    This server isn't added yet. Add it or cancel before you create the agent.
+                  </p>
+                )}
                 <div className="flex items-center gap-2">
                   <Button
                     size="sm"

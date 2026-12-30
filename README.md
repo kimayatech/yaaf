@@ -64,7 +64,7 @@ Then open http://127.0.0.1:8080. [Getting started](docs/getting-started.md) take
 - The [agent spec reference](docs/agent-spec.md) lists every field.
 - The [OpenAPI spec](docs/openapi.yaml) and [events and webhooks](docs/events.md) cover the API.
 
-Clients: [JavaScript](clients/js/README.md) for any web app, TypeScript for the whole API (`YaafClient` in [`@yaaf-ai/react`](ui-kit/README.md)), [Python](clients/python), and the `yaaf` CLI (`yaaf init`, `push`, `chat`, `promote`, `logs`).
+Clients: [JavaScript](clients/js/README.md) for any web app and, from `@yaaf-ai/client/server`, your backend, TypeScript for the whole API (`YaafClient` in [`@yaaf-ai/react`](ui-kit/README.md)), [Python](clients/python), and the `yaaf` CLI (`yaaf init`, `push`, `chat`, `promote`, `logs`).
 
 ### Develop yaaf
 
@@ -121,6 +121,7 @@ Run `yaaf-dataplane` (Apache 2.0) inside your own VPC or cluster. It dials out t
 - Control plane Helm chart, with an egress-isolation `NetworkPolicy` for GKE + gVisor sandboxes: [deploy/helm/yaaf/](deploy/helm/yaaf/)
 - Helm chart for an agent plane that joins an existing control plane: [deploy/helm/yaaf-dataplane/](deploy/helm/yaaf-dataplane/)
 - Embed an agent in your app, end to end: [examples/embed-quickstart](examples/embed-quickstart)
+- An agent on your own API, with each user's data kept apart: [examples/starter](examples/starter)
 
 ## Studio sign-in and roles
 

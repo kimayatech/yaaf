@@ -1,0 +1,239 @@
+# Connect an agent to your product's API
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+This tutorial puts an agent in a product that already has users and an API. The agent reads and changes a signed-in user's own data through that API, and asks the user before it changes anything important.
+
+The example is a small shop. Its assistant answers a customer about their orders and can refund one after the customer confirms. All the code is in [`examples/starter`](../../examples/starter), which you can copy.
+
+## How it fits together
+
+You write four things. yaaf runs the agent between them.
+
+1. **A tool server** over your API. It tells the agent which operations exist and runs them.
+2. **An agent** that lists the tool server and has a rule for the operations a user must confirm.
+3. **A session endpoint** on your backend, which tells yaaf who the signed-in user is.
+4. **The chat** in your page.
+
+When the agent calls a tool, yaaf sends the request to your tool server with a secret only the two of you know and the id of the user the conversation belongs to. Your tool server uses that id the way your web API uses a session: it decides whose data the call may touch.
+
+## Before you start
+
+You need Node 20.12 or later and a key for a model. The demo harness doesn't call tools, so it can't run this tutorial.
+
+<Tabs syncKey="hosting">
+<TabItem label="Self-hosted">
+
+Start yaaf as in [Get started](../../docs/getting-started.md), then save a model key in Studio under **Integrations → Model providers**.
+
+A local yaaf without sign-in needs no API key, and it can reach a tool server on `127.0.0.1`. If yaaf runs in a container, `127.0.0.1` is the container: start the app with `HOST=0.0.0.0` and pass an address the container can reach as `TOOLS_URL`, such as `http://host.docker.internal:3003/mcp`.
+
+</TabItem>
+<TabItem label="yaaf Cloud">
+
+Sign in at [app.yaaf.ai](https://app.yaaf.ai), save a model key under **Integrations → Model providers**, and create an API key under **Developers** with the `admin` role.
+
+yaaf Cloud calls your tool server from the internet, so the app needs a public https address. Deploy it, or open a tunnel to port 3003 while you try it. Set these before the commands below:
+
+```bash
+export YAAF_URL=https://app.yaaf.ai
+export YAAF_API_KEY=...
+export TOOLS_URL=https://your-app.example.com/mcp
+export HOST=0.0.0.0
+```
+
+</TabItem>
+</Tabs>
+
+## Run the starter
+
+```bash
+git clone https://github.com/kimayatech/yaaf && cd yaaf
+npm install && npm run build -w clients/js
+cd examples/starter
+npm run setup
+npm start
+```
+
+`npm run setup` stores a secret, adds the tool server and creates the agent, all through yaaf's API. It writes the agent's id and the secret to `.env`. `npm start` runs the shop on http://127.0.0.1:3003.
+
+Open it and ask "What did I order?". Then ask for a refund of the standing desk. The assistant asks first, and the order changes when you press **Refund it**. Switch to Grace at the top of the page: she has her own orders and her own conversation.
+
+The rest of this page goes through the parts, so you can build the same thing on your own API.
+
+## 1. Put a tool server over your API
+
+A tool server speaks [MCP](https://modelcontextprotocol.io) over HTTP: yaaf posts a JSON-RPC message, and the server answers with JSON. It needs three methods. `initialize` says what the server is, `tools/list` describes the tools, and `tools/call` runs one. The starter writes them by hand in [`tools.mjs`](../../examples/starter/tools.mjs), in about 80 lines. An MCP SDK for your language does the same job.
+
+Each tool has a name, a description the model reads, and a JSON Schema for its arguments:
+
+```js
+{
+  name: "refund_order",
+  description: "Refund a delivered order in full. The customer confirms before it happens.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "Order id, for example A-1001" },
+      reason: { type: "string", description: "Why the customer wants a refund" },
+    },
+    required: ["id", "reason"],
+  },
+  run: (user, args) => refundOrder(user, String(args.id), args.reason),
+}
+```
+
+Two checks matter more than the rest of the file.
+
+**Check that the request comes from yaaf.** yaaf sends the secret you stored as `Authorization: Bearer <secret>`. Refuse everything else before you read anything from the request:
+
+```js
+function fromYaaf(req, secret) {
+  const sent = Buffer.from(req.headers.authorization ?? "");
+  const want = Buffer.from(`Bearer ${secret}`);
+  return sent.length === want.length && timingSafeEqual(sent, want);
+}
+```
+
+**Take the user from the header, never from the arguments.** yaaf adds `X-Yaaf-End-User-Id`, percent-encoded, with the id your backend gave it for this conversation. The model writes the arguments, so it could put any order id there. It can't see or change the header.
+
+```js
+const user = decodeURIComponent(req.headers["x-yaaf-end-user-id"] ?? "");
+```
+
+Pass that user to the same functions your web API calls, so a tool can't do anything the user couldn't do by clicking. In the starter, `getOrder(user, id)` answers "There is no order A-1001" when the order belongs to someone else.
+
+When a tool fails, return the reason as text with `isError: true`. The agent reads it and can tell the user.
+
+## 2. Add the tool server to yaaf
+
+Two things go into yaaf: the secret, and the server's address. You can add both in Studio under **Integrations**, or over the API as [`setup.mjs`](../../examples/starter/setup.mjs) does:
+
+```bash
+curl -X POST "$YAAF_URL/v1/secrets" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "orders-tools", "value": "'"$ORDERS_TOOLS_SECRET"'"}'
+
+curl -X POST "$YAAF_URL/v1/mcp-servers" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "orders",
+    "url": "https://your-app.example.com/mcp",
+    "transport": "streamable-http",
+    "auth": { "type": "workspace-secret", "secretRef": "orders-tools", "sendIdentity": true },
+    "accessMode": "opt-in",
+    "enabled": true
+  }'
+```
+
+`sendIdentity` is what adds the user's id to each call. With `opt-in`, only the agents you grant the server to can use it: `POST /v1/mcp-servers/{id}/grant` with `{"agentId": "agt_..."}`.
+
+yaaf adds the secret after the call has left the model's worker, so neither the model nor the harness ever holds it.
+
+## 3. Create the agent
+
+The agent's spec is in [`agent.mjs`](../../examples/starter/agent.mjs). Three parts of it are specific to this setup:
+
+```json
+{
+  "tools": {
+    "mcpServers": [{ "id": "mcp_...", "name": "orders", "transport": "streamable-http", "url": "https://your-app.example.com/mcp",
+                     "auth": { "type": "workspace-secret", "secretRef": "orders-tools", "sendIdentity": true } }],
+    "appActions": [{ "name": "show_order", "description": "Highlight an order in the list the customer is looking at.",
+                     "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] } }]
+  },
+  "policies": {
+    "toolRules": [{ "pattern": "orders:refund_order", "action": "approve", "reason": "Refunds move money" }],
+    "budgets": { "sandboxTimeoutSec": 600 }
+  }
+}
+```
+
+- `mcpServers` points at the server you added. The `id` is the one yaaf returned for it. The agent sees its tools as `orders__list_orders`, `orders__get_order` and `orders__refund_order`.
+- The [tool rule](tool-rules.mdx) makes every refund wait until the user in the chat approves it. Put a rule like it on each tool that changes something a user would want to confirm. yaaf enforces the rule, so it holds whatever the model decides.
+- The time a user takes to answer counts toward the run's time limit, which is 120 seconds unless you set `sandboxTimeoutSec`. Ten minutes gives them room to read.
+
+`appActions` is optional. It lets the agent call a function in your page, here to highlight an order. See [in-app actions](tools.md#in-app-actions).
+
+In your instructions, tell the agent to look things up with the tools and never to guess. [The agent spec](../../docs/agent-spec.md) lists every field.
+
+## 4. Give the signed-in user a session
+
+Your backend holds the yaaf API key. Add an endpoint behind your own sign-in that returns a session for the user:
+
+```ts
+import { createYaafServer } from "@yaaf-ai/client/server";
+
+const yaaf = createYaafServer({ baseUrl: process.env.YAAF_URL, apiKey: process.env.YAAF_API_KEY });
+
+// POST /api/yaaf-session
+const user = currentUser(req); // from your own session
+if (!user) return json(res, 401, { error: "sign in first" });
+const session = await yaaf.createSession({ endUserId: user, agentIds: [AGENT_ID] });
+return json(res, 200, session);
+```
+
+The `endUserId` you pass here is the id your tool server gets back in the header. Take it from your own session and never from the request body. The endpoint uses cookies, so also check the request's `Origin`, as [`server.mjs`](../../examples/starter/server.mjs) does.
+
+A session lasts an hour and reaches only this user's conversations with the agents you list. It runs the agent's `prod` version. A new agent only has a `dev` version, so the starter passes `environment: "dev"` until you promote one.
+
+A `developer` key is enough for this endpoint. Only setup needs `admin`.
+
+If your customers are companies, also pass `accountId`. yaaf then sends `X-Yaaf-Account-Id` to your tool server as well. See [customer accounts](customer-accounts.md).
+
+## 5. Show the chat
+
+The starter draws its own chat with [`@yaaf-ai/client`](../../clients/js/README.md), in [`public/app.js`](../../examples/starter/public/app.js):
+
+```js
+import { createYaaf } from "@yaaf-ai/client";
+
+const yaaf = createYaaf({
+  getSession: async () => {
+    const res = await fetch("/api/yaaf-session", { method: "POST" });
+    if (!res.ok) throw new Error("Sign in again to use the assistant");
+    return res.json();
+  },
+});
+
+const chat = yaaf.chat({
+  agentId,
+  actions: {
+    show_order({ id }) {
+      const row = [...table.rows].find((r) => r.dataset.id === id);
+      if (!row) throw new Error(`There is no order ${id} on the page`);
+      row.setAttribute("aria-current", "true");
+      return `Order ${id} is highlighted`;
+    },
+  },
+});
+
+chat.subscribe(render);
+```
+
+`render` draws from the chat's state. The refund that waits for the user is in `state.pending.approvals`, with the tool's arguments:
+
+```js
+for (const a of state.pending.approvals) {
+  // "The assistant wants to refund order A-1001."  [Refund it] [Don't]
+  refundButton.onclick = () => chat.approve(a.callId);
+  dontButton.onclick = () => chat.reject(a.callId, "The customer said no");
+}
+```
+
+After each finished turn the starter loads the orders again, so the page shows what the agent changed.
+
+In a React app, `<YaafChat>` from [`@yaaf-ai/react`](../../ui-kit/README.md) draws the conversation and the approval for you. [Embed an agent](embed.mdx) covers that and the script tag.
+
+## What keeps users apart
+
+- The page never sees your API key. It gets a session for one user, from your backend, after your own sign-in.
+- yaaf keeps each user's conversations and memory separate by the `endUserId` in the session.
+- Your tool server gets that same id in a header the model can't write, and only on requests that carry your secret.
+
+## Before real users
+
+- Promote a version to `prod` on the agent's **Deploy** tab or with `yaaf promote`, then stop passing `environment: "dev"`.
+- Set [per-user limits](../../docs/getting-started.md#6-work-from-the-terminal-or-your-backend) so one user can't run up your model bill.
+- Serve the tool server over https, and keep its secret out of your repository.
+- Try the agent on a set of questions before each change with [evals](evals.md).
