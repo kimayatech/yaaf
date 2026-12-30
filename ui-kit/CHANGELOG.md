@@ -7,6 +7,13 @@
   Pass `showRunDetails` to `<YaafChat>` to show them again.
 - The default composer placeholder is "Message" and the `agentName`, or "Write a
   message" without one.
+- `YaafClient` manages customer accounts: `listAccounts()`, `getAccount()`,
+  `updateAccount()`, `deleteAccount()` and `deleteEndUser()`. New types
+  `CustomerAccount` and `AccountLimits`.
+- `accountId` on `ThreadRecord` and `RunRecord`, and as a filter for
+  `queryThreads()`, `queryRuns()` and `getUsageTimeseries()`, which can also
+  group by `account`. `Workspace` has `accountLimits`.
+- `MCPServerSpec.auth.sendIdentity`.
 - `YaafClient.getOAuthProviders()` returns the workspace's OAuth apps and the
   redirect URL to register them with. `registerOAuthProvider()` takes
   `tokenAuth`, and listed apps have `tokenAuth` and `shared`.

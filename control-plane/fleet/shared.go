@@ -62,6 +62,9 @@ var (
 type streamInfo struct {
 	Instance    string    `json:"instance"`
 	ConnectedAt time.Time `json:"connectedAt"`
+	// Accounts: the agent plane knows customer accounts. Older ones don't, and would ask
+	// for the memory of someone else with the same user id.
+	Accounts bool `json:"accounts,omitempty"`
 }
 
 // runInfo says who runs what where. It holds ids only.
@@ -70,6 +73,7 @@ type runInfo struct {
 	ClusterID string `json:"clusterId"`
 	TenantID  string `json:"tenantId"`
 	EndUserID string `json:"endUserId"`
+	AccountID string `json:"accountId,omitempty"`
 	ThreadID  string `json:"threadId"`
 	AgentID   string `json:"agentId"`
 }
@@ -342,6 +346,7 @@ func (m *Manager) allDeployments() map[string]DeploymentJob {
 type clusterStream struct {
 	id          string
 	connectedAt time.Time
+	accounts    bool // see streamInfo
 	cmds        chan streamCommand
 	gone        chan struct{} // closed when the connection ends
 }
@@ -435,7 +440,8 @@ type dispatchAnswer struct {
 	Error        string `json:"error,omitempty"`
 }
 
-// deliver sends a command over the cluster's newest connection, wherever that is.
+// deliver sends a command over the cluster's newest connection, wherever that is. A run for
+// a customer account's user goes only to an agent plane that knows accounts.
 func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRunCommand) error {
 	_, peers := m.shared()
 	deadline := time.Now()
@@ -445,15 +451,19 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 	offline := fmt.Errorf("byoc cluster %q is not connected", clusterID)
 	tried := map[string]bool{} // connections that turned out to be gone
 	for {
+		tooOld := false
 		m.mu.RLock()
 		var local *clusterStream
 		if rc := m.clusters[clusterID]; rc != nil && rc.stream != nil && rc.stream.open() {
 			local = rc.stream
 		}
 		m.mu.RUnlock()
+		if local != nil && cmd.AccountID != "" && !local.accounts {
+			local, tooOld = nil, true
+		}
 		var best announcedStream
 		if local != nil {
-			best = announcedStream{streamInfo{ConnectedAt: local.connectedAt}, clusterID, local.id}
+			best = announcedStream{streamInfo{ConnectedAt: local.connectedAt, Accounts: local.accounts}, clusterID, local.id}
 		}
 		if peers != nil {
 			streams, err := m.announcedStreams(ctx, peers, clusterID)
@@ -461,10 +471,17 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 				return fmt.Errorf("find the connection of cluster %q: %w", clusterID, err)
 			}
 			for _, s := range streams {
+				if cmd.AccountID != "" && !s.Accounts {
+					tooOld = true
+					continue
+				}
 				if !tried[s.id] && s.ConnectedAt.After(best.ConnectedAt) {
 					best = s
 				}
 			}
+		}
+		if best.id == "" && tooOld {
+			return fmt.Errorf("cluster %q runs a yaaf version from before customer accounts; upgrade it to run agents for an account's users", clusterID)
 		}
 		err := errNotConnected
 		switch {

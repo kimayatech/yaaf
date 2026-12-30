@@ -473,6 +473,11 @@ func (g *Governance) PurgeTenant(tenantID string) error {
 	if err := g.deleteApps(tenantID); err != nil {
 		return err
 	}
+	for _, kind := range []string{StateAccount, StateUserDeletion} {
+		if err := DeleteStateWhere(g.appStore(), kind, "tenantId", tenantID); err != nil {
+			return err
+		}
+	}
 	g.mu.Lock()
 	delete(g.toolPolicies, tenantID)
 	delete(g.tenantModelProviders, tenantID)

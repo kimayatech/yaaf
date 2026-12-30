@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"net/http"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/store"
 )
 
 // distributedCounter abstracts atomic cross-replica rate-limit counters (Redis RESP2).
@@ -16,8 +17,8 @@ type distributedCounter interface {
 	Decr(ctx context.Context, key string) error
 }
 
-// endUserLimiter counts runs per end user against the workspace's
-// EndUserLimits. When a distributedCounter (Redis) is attached via Broker,
+// endUserLimiter counts runs per end user and per customer account against their
+// limits. When a distributedCounter (Redis) is attached via Broker,
 // counts are shared across all Control Plane replicas; otherwise kept in memory.
 type endUserLimiter struct {
 	mu      sync.Mutex
@@ -40,14 +41,24 @@ func newEndUserLimiter() *endUserLimiter {
 // allow records a run for key if it fits both limits. When it doesn't, it
 // returns how long until the caller may retry.
 func (l *endUserLimiter) allow(key string, perMinute, perDay int) (bool, time.Duration) {
+	ok, wait, _ := l.take(key, perMinute, perDay)
+	return ok, wait
+}
+
+// take is allow with a way to take the run back, for one that another limit then refuses.
+func (l *endUserLimiter) take(key string, perMinute, perDay int) (ok bool, wait time.Duration, giveBack func()) {
+	giveBack = func() {}
 	if perMinute <= 0 && perDay <= 0 {
-		return true, 0
+		return true, 0, giveBack
 	}
 	now := l.now().UTC()
 	if l.counter != nil {
 		if rc := l.counter(); rc != nil {
 			if ok, wait, handled := l.allowDistributed(rc, key, now, perMinute, perDay); handled {
-				return ok, wait
+				if ok {
+					giveBack = func() { giveBackDistributed(rc, key, now, perMinute, perDay) }
+				}
+				return ok, wait, giveBack
 			}
 		}
 	}
@@ -68,22 +79,28 @@ func (l *endUserLimiter) allow(key string, perMinute, perDay int) (bool, time.Du
 	if perDay > 0 && dc.count >= perDay {
 		l.minute[key] = recent
 		midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
-		return false, midnight.Sub(now)
+		return false, midnight.Sub(now), giveBack
 	}
 	if perMinute > 0 && len(recent) >= perMinute {
 		l.minute[key] = recent
-		return false, time.Minute - now.Sub(recent[0])
+		return false, time.Minute - now.Sub(recent[0]), giveBack
 	}
 	l.minute[key] = append(recent, now)
 	dc.count++
 	l.day[key] = dc
 	l.gcLocked(now, today)
-	return true, 0
+	return true, 0, func() { l.giveBack(key) }
+}
+
+// counterKeys are the shared counters of a key's day and minute.
+func counterKeys(key string, now time.Time) (day, minute string) {
+	sum := sha256.Sum256([]byte(key))
+	h := hex.EncodeToString(sum[:12])
+	return "yaaf:rl:day:" + h + ":" + now.Format("2006-01-02"), "yaaf:rl:min:" + h + ":" + strconv.FormatInt(now.Unix()/60, 10)
 }
 
 func (l *endUserLimiter) allowDistributed(rc distributedCounter, key string, now time.Time, perMinute, perDay int) (bool, time.Duration, bool) {
-	sum := sha256.Sum256([]byte(key))
-	h := hex.EncodeToString(sum[:12])
+	dayCounter, minKey := counterKeys(key, now)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -92,7 +109,7 @@ func (l *endUserLimiter) allowDistributed(rc distributedCounter, key string, now
 	// after a 429 does not burn its daily quota.
 	dayKey := ""
 	if perDay > 0 {
-		dayKey = "yaaf:rl:day:" + h + ":" + now.Format("2006-01-02")
+		dayKey = dayCounter
 		n, err := rc.IncrWithTTL(ctx, dayKey, 25*time.Hour)
 		if err != nil {
 			return false, 0, false // fall back to local limiter if Redis is transiently unreachable
@@ -105,7 +122,6 @@ func (l *endUserLimiter) allowDistributed(rc distributedCounter, key string, now
 	}
 	if perMinute > 0 {
 		minBucket := now.Unix() / 60
-		minKey := "yaaf:rl:min:" + h + ":" + strconv.FormatInt(minBucket, 10)
 		n, err := rc.IncrWithTTL(ctx, minKey, 65*time.Second)
 		if err != nil {
 			if dayKey != "" {
@@ -143,12 +159,36 @@ func (l *endUserLimiter) gcLocked(now time.Time, today string) {
 	}
 }
 
-// endUserRunAllowed charges one run to the end user against the workspace's
-// per-end-user limits. When the user is over a limit it returns false and how
-// long until a run would be allowed.
-func (s *Server) endUserRunAllowed(tenant, endUser string) (bool, time.Duration) {
-	if endUser == "" {
-		return true, 0
+func giveBackDistributed(rc distributedCounter, key string, at time.Time, perMinute, perDay int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	day, minute := counterKeys(key, at)
+	if perDay > 0 {
+		_ = rc.Decr(ctx, day)
+	}
+	if perMinute > 0 {
+		_ = rc.Decr(ctx, minute)
+	}
+}
+
+// giveBack takes back a run that was counted in memory.
+func (l *endUserLimiter) giveBack(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n := len(l.minute[key]); n > 0 {
+		l.minute[key] = l.minute[key][:n-1]
+	}
+	if dc := l.day[key]; dc.count > 0 {
+		dc.count--
+		l.day[key] = dc
+	}
+}
+
+// endUserRunAllowed counts one run toward the workspace's per-end-user limits. When the
+// user is over a limit it returns false and how long until a run would be allowed.
+func (s *Server) endUserRunAllowed(tenant string, u store.EndUser) (ok bool, wait time.Duration, giveBack func()) {
+	if u.ID == "" {
+		return true, 0, func() {}
 	}
 	if tenant == "" {
 		tenant = defaultTenant
@@ -160,22 +200,13 @@ func (s *Server) endUserRunAllowed(tenant, endUser string) (bool, time.Duration)
 		lim = ws.EndUserLimits
 	}
 	if lim == nil {
-		return true, 0
+		return true, 0, func() {}
 	}
-	return s.limiter.allow(tenant+"\x00"+endUser, lim.RunsPerMinute, lim.RunsPerDay)
-}
-
-// allowEndUserRun enforces the workspace's per-end-user run limits. It writes
-// a 429 with Retry-After and returns false when the end user is over a limit.
-func (s *Server) allowEndUserRun(w http.ResponseWriter, tenant, endUser string) bool {
-	ok, wait := s.endUserRunAllowed(tenant, endUser)
-	if ok {
-		return true
+	key := tenant + "\x00" + u.ID
+	if u.AccountID != "" {
+		key = tenant + "\x00" + u.AccountID + "\x00" + u.ID
 	}
-	secs := retryAfterSeconds(wait)
-	w.Header().Set("Retry-After", strconv.Itoa(secs))
-	writeErrCode(w, http.StatusTooManyRequests, codeRunLimit, "run limit reached for this user; retry in "+strconv.Itoa(secs)+"s")
-	return false
+	return s.limiter.take(key, lim.RunsPerMinute, lim.RunsPerDay)
 }
 
 func retryAfterSeconds(wait time.Duration) int {

@@ -205,6 +205,7 @@ paths:
                 prompt: { type: string }
                 threadId: { type: string, description: Continue this thread instead of starting one }
                 endUserId: { type: string, description: Ignored with an end-user JWT (the token's subject is used) }
+                accountId: { type: string, description: "Your id for the customer the end user belongs to. Needs endUserId. Ignored with an end-user JWT." }
                 environment: { $ref: "#/components/schemas/Environment" }
                 webhookUrl: { type: string, format: uri, description: "Deprecated: one-off unsigned callback. Prefer /v1/webhooks." }
       responses:
@@ -221,6 +222,7 @@ paths:
       summary: List runs
       parameters:
         - { name: agentId, in: query, schema: { type: string } }
+        - { name: accountId, in: query, schema: { type: string }, description: Runs for one customer account }
         - { name: status, in: query, schema: { type: string, enum: [running, completed, failed] } }
         - { name: threadId, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 1000 } }
@@ -304,6 +306,7 @@ paths:
         `firstMessage`, `createdAt` and `updatedAt`.
       parameters:
         - { name: agentId, in: query, schema: { type: string } }
+        - { name: accountId, in: query, schema: { type: string }, description: Threads of one customer account. Ignored with an end-user JWT. }
         - { name: limit, in: query, description: "With an end-user JWT: 20 by default, at most 100", schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer } }
       responses:
@@ -323,6 +326,7 @@ paths:
               properties:
                 agentId: { type: string }
                 endUserId: { type: string, description: Ignored with an end-user JWT }
+                accountId: { type: string, description: "Your id for the customer the end user belongs to. Needs endUserId. Ignored with an end-user JWT." }
       responses:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Thread" } } } }
   /v1/threads/{threadId}:
@@ -460,6 +464,7 @@ paths:
               required: [endUserId]
               properties:
                 endUserId: { type: string, description: Your application's user id }
+                accountId: { type: string, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$", description: "Your id for the customer the user belongs to. The same user id in two accounts, or in one and in none, is two people." }
                 agentIds: { type: array, items: { type: string }, description: Agents the token may use (empty means all) }
                 environment: { $ref: "#/components/schemas/Environment" }
       responses:
@@ -473,6 +478,63 @@ paths:
                   token: { type: string }
                   expiresIn: { type: integer }
                   environment: { $ref: "#/components/schemas/Environment" }
+  /v1/accounts:
+    get:
+      operationId: listAccounts
+      tags: [End users]
+      summary: List customer accounts with this month's usage
+      description: An account is recorded the first time a token, thread, run or schedule names it. Those that spent most come first.
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Part of the id or name }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 500 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: Accounts, content: { application/json: { schema: { type: object, properties: { accounts: { type: array, items: { $ref: "#/components/schemas/Account" } }, total: { type: integer } } } } } }
+  /v1/accounts/{accountId}:
+    parameters: [{ name: accountId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getAccount
+      tags: [End users]
+      summary: Get a customer account
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateAccount
+      tags: [End users]
+      summary: Set an account's name or limits
+      description: Needs the developer role. Creates the account if there is none. A field left out stays as it is; `limits` replaces all of the account's own limits.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { name: { type: string, maxLength: 200 }, limits: { $ref: "#/components/schemas/AccountLimits" } } } } }
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteAccount
+      tags: [End users]
+      summary: Delete an account and the data of all its users
+      description: |
+        Needs the admin role. Deletes conversations with their files and runs, memories,
+        connected accounts, jobs and schedules, and refuses tokens issued before. Usage
+        and the audit log stay.
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Deletion" } } } }
+        "503": { description: "Some data is left. The deletion goes on by itself, and the audit log has an entry when it is done. Sending the request again also deletes what was created since.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/users/{endUserId}:
+    parameters: [{ name: endUserId, in: path, required: true, schema: { type: string } }]
+    delete:
+      operationId: deleteEndUser
+      tags: [End users]
+      summary: Delete one end user's data
+      description: Needs the developer role. Deletes the same as `DELETE /v1/accounts/{accountId}`, for one user.
+      parameters:
+        - { name: accountId, in: query, schema: { type: string }, description: The user's customer account. Leave it out for a user without one. }
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Deletion" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "503": { description: "Some data is left. The deletion goes on by itself, and the audit log has an entry when it is done. Sending the request again also deletes what was created since.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/connected-apps:
     get:
       operationId: listConnectedApps
@@ -989,6 +1051,7 @@ paths:
                 cronExpr: { type: string, description: Standard 5-field UTC cron expression }
                 prompt: { type: string }
                 endUserId: { type: string }
+                accountId: { type: string, description: The end user's customer account }
                 environment: { $ref: "#/components/schemas/Environment" }
                 webhookUrl: { type: string, format: uri }
                 enabled: { type: boolean }
@@ -1118,10 +1181,10 @@ components:
       description: Error
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     BudgetReached:
-      description: The workspace's monthly budget is spent
+      description: The monthly budget of the workspace or of the user's customer account is spent. `scope` says which.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     RateLimited:
-      description: The end user is over a workspace run limit, or a customer workspace has too many turns waiting on the shared cluster; retry after the Retry-After header's seconds
+      description: The end user or their customer account is over a run limit, or a customer workspace has too many turns waiting on the shared cluster; retry after the Retry-After header's seconds
       headers:
         Retry-After: { schema: { type: integer } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -1192,9 +1255,44 @@ components:
           type: string
           description: |
             Present when a client may want to act on the cause: `token_invalid`,
-            `run_limit` (the end user's own limit), `budget_reached`, `busy` (a queue is full
+            `run_limit`, `budget_reached`, `busy` (a queue is full
             or the server restarts), `not_deployed`, `agent_archived`, `not_found`,
             `action_answered` or `organization_limit`. New codes may be added.
+        scope:
+          type: string
+          enum: [user, account, workspace]
+          description: Whose limit or budget it is, with `run_limit` and `budget_reached`
+    AccountLimits:
+      type: object
+      description: What the users of one customer account can use together. A limit left out is inherited from the workspace. 0 means no limit.
+      properties:
+        runsPerMinute: { type: integer, minimum: 0 }
+        runsPerDay: { type: integer, minimum: 0, description: Resets at midnight UTC }
+        monthlyBudgetUsd: { type: number, minimum: 0, description: "Stops new runs once the account's estimated spend this calendar month (UTC) reaches it" }
+    Account:
+      type: object
+      properties:
+        id: { type: string, description: Your own id for the customer }
+        tenantId: { type: string }
+        name: { type: string, maxLength: 200 }
+        limits: { $ref: "#/components/schemas/AccountLimits" }
+        effectiveLimits: { allOf: [{ $ref: "#/components/schemas/AccountLimits" }], description: Its limits with the workspace's filled in }
+        usage:
+          type: object
+          description: Since monthStart
+          properties:
+            runs: { type: integer }
+            inputTokens: { type: integer }
+            outputTokens: { type: integer }
+            estimatedCostUsd: { type: number }
+        monthStart: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    Deletion:
+      type: object
+      properties:
+        deleted: { type: boolean }
+        id: { type: string }
+        threads: { type: integer, description: "How many threads were deleted, also by earlier attempts that did not finish" }
     Role:
       type: string
       enum: [viewer, developer, admin, metering]
@@ -1254,6 +1352,7 @@ components:
         version: { type: integer }
         environment: { type: string, enum: [dev, prod], description: The environment the run was started in. Left out when the caller named none. }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         harness: { type: string }
         model: { type: string }
         status: { type: string, enum: [running, completed, failed] }
@@ -1271,6 +1370,7 @@ components:
         id: { type: string }
         agentId: { type: string }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         messages:
           type: array
           items: { type: object, properties: { role: { type: string, enum: [user, assistant, tool] }, content: { type: string }, harness: { type: string }, model: { type: string } } }
@@ -1349,6 +1449,9 @@ components:
           properties:
             runsPerMinute: { type: integer, minimum: 0 }
             runsPerDay: { type: integer, minimum: 0 }
+        accountLimits:
+          allOf: [{ $ref: "#/components/schemas/AccountLimits" }]
+          description: For each customer account that has no limit of its own. Replaces all three.
         monthlyBudgetUsd:
           type: number
           minimum: 0
@@ -1433,6 +1536,7 @@ components:
         cronExpr: { type: string }
         prompt: { type: string }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         environment: { type: string }
         webhookUrl: { type: string }
         enabled: { type: boolean }
@@ -1448,6 +1552,7 @@ components:
         agentId: { type: string }
         threadId: { type: string }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         environment: { type: string }
         webhookUrl: { type: string }
         scheduleId: { type: string }

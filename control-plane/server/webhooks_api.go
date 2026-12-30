@@ -259,6 +259,7 @@ func runWebhookData(rec RunRecord) map[string]any {
 		"agentId":      rec.AgentID,
 		"version":      rec.Version,
 		"endUserId":    rec.EndUserID,
+		"accountId":    rec.AccountID,
 		"harness":      rec.Harness,
 		"model":        rec.Model,
 		"status":       rec.Status,

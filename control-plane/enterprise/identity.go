@@ -111,6 +111,8 @@ type Workspace struct {
 	// this calendar month (UTC) reaches it. Nil or 0 means no budget. Send 0
 	// to clear it.
 	MonthlyBudgetUSD *float64 `json:"monthlyBudgetUsd,omitempty"`
+	// AccountLimits apply to each customer account that has none of its own.
+	AccountLimits *AccountLimits `json:"accountLimits,omitempty"`
 }
 
 // DefaultRetentionDays applies to workspaces that never set retention.
@@ -376,6 +378,9 @@ func (g *Governance) CreateWorkspaceWithLimit(w Workspace, maxPerOrg int) (Works
 	if err := validateRetention(w.RetentionDays); err != nil {
 		return Workspace{}, err
 	}
+	if err := w.AccountLimits.Validate(); err != nil {
+		return Workspace{}, err
+	}
 
 	g.mu.Lock()
 	if id == g.workspace.ID {
@@ -431,6 +436,7 @@ func (g *Governance) CreateWorkspaceWithLimit(w Workspace, maxPerOrg int) (Works
 		// first run, not only after a later update.
 		EndUserLimits:    normalizeLimits(w.EndUserLimits),
 		MonthlyBudgetUSD: normalizeBudget(w.MonthlyBudgetUSD),
+		AccountLimits:    w.AccountLimits,
 	}
 	if w.RetentionDays != nil {
 		ws.RetentionDays = intPtr(*w.RetentionDays)
@@ -495,6 +501,9 @@ func (g *Governance) UpdateWorkspaceByID(id string, w Workspace) (Workspace, err
 	if err := validateRetention(w.RetentionDays); err != nil {
 		return Workspace{}, err
 	}
+	if err := w.AccountLimits.Validate(); err != nil {
+		return Workspace{}, err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if id == "" || id == g.workspace.ID {
@@ -519,6 +528,9 @@ func (g *Governance) UpdateWorkspaceByID(id string, w Workspace) (Workspace, err
 		}
 		if w.MonthlyBudgetUSD != nil {
 			g.workspace.MonthlyBudgetUSD = normalizeBudget(w.MonthlyBudgetUSD)
+		}
+		if w.AccountLimits != nil {
+			g.workspace.AccountLimits = w.AccountLimits
 		}
 		if g.workspaces == nil {
 			g.workspaces = make(map[string]Workspace)
@@ -555,6 +567,9 @@ func (g *Governance) UpdateWorkspaceByID(id string, w Workspace) (Workspace, err
 	}
 	if w.MonthlyBudgetUSD != nil {
 		cur.MonthlyBudgetUSD = normalizeBudget(w.MonthlyBudgetUSD)
+	}
+	if w.AccountLimits != nil {
+		cur.AccountLimits = w.AccountLimits
 	}
 	if g.workspaces == nil {
 		g.workspaces = make(map[string]Workspace)

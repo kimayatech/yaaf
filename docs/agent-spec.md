@@ -105,6 +105,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `tools.mcpServers.auth.provider` | string |  | OAuth provider name, for `end-user-oauth`. |
 | `tools.mcpServers.auth.scopes` | string[] |  | OAuth scopes to request. |
 | `tools.mcpServers.auth.secretRef` | string |  | Vault secret name, for `workspace-secret`. Names starting with `__` are reserved. |
+| `tools.mcpServers.auth.sendIdentity` | boolean |  | Name the end user, and their customer account if they have one, in the headers of each call. Needs `workspace-secret`. |
 | `tools.mcpServers.allowedTools` | string[] |  | Only these of the server's tools are exposed (patterns allowed). |
 | `tools.mcpServers.blockedTools` | string[] |  | These of the server's tools are never exposed. |
 | `tools.builtIn` | object |  | yaaf's built-in tools. |

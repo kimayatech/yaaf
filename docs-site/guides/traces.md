@@ -31,11 +31,11 @@ yaaf sends one trace when a run finishes, whether it completed or failed. Its `s
 
 | Span | What it covers | Attributes |
 | --- | --- | --- |
-| `invoke_agent <agent name>` | The whole run | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` (the thread), `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `yaaf.run.id`, `yaaf.run.status`, `yaaf.run.eval` (true for runs started by an eval), `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id` (the workspace), `yaaf.end_user.id`, `yaaf.cost_usd` |
+| `invoke_agent <agent name>` | The whole run | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` (the thread), `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `yaaf.run.id`, `yaaf.run.status`, `yaaf.run.eval` (true for runs started by an eval), `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id` (the workspace), `yaaf.end_user.id`, `yaaf.account.id` (their [customer account](customer-accounts.md)), `yaaf.cost_usd` |
 | `execute_tool <tool>` | One tool call | `gen_ai.tool.name`, `gen_ai.tool.call.id` |
 | `approval <tool>` | The wait for a person to approve a call | `gen_ai.tool.name`, `yaaf.approval.approved` |
 
-Prompts, answers, tool arguments and tool results are never sent. A failed run's error message is. Turn on **Leave out user ids and error messages** to send neither the message nor `yaaf.end_user.id`.
+Prompts, answers, tool arguments and tool results are never sent. A failed run's error message is. Turn on **Leave out user ids and error messages** to leave out the message, `yaaf.end_user.id` and `yaaf.account.id`.
 
 ## When traces don't arrive
 

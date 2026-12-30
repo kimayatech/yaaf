@@ -992,6 +992,7 @@ const MCPServerWizard: React.FC<{
   const [provider, setProvider] = useState("");
   const [scopes, setScopes] = useState("");
   const [secretRef, setSecretRef] = useState("");
+  const [sendIdentity, setSendIdentity] = useState(false);
   const [accessMode, setAccessMode] = useState<"opt-in" | "all">("opt-in");
   const [allowedAgentIds, setAllowedAgentIds] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; latencyMs: number; tools: DiscoveredMCPTool[]; error?: string } | null>(null);
@@ -1008,6 +1009,7 @@ const MCPServerWizard: React.FC<{
       setProvider(s.auth.provider ?? "");
       setScopes((s.auth.scopes ?? []).join(", "));
       setSecretRef(s.auth.secretRef ?? "");
+      setSendIdentity(s.auth.sendIdentity ?? false);
       setAccessMode(s.accessMode === "all" ? "all" : "opt-in");
       setAllowedAgentIds(s.allowedAgentIds ?? []);
     } else {
@@ -1018,6 +1020,7 @@ const MCPServerWizard: React.FC<{
       setProvider("");
       setScopes("");
       setSecretRef("");
+      setSendIdentity(false);
       setAccessMode("opt-in");
       setAllowedAgentIds([]);
     }
@@ -1039,7 +1042,7 @@ const MCPServerWizard: React.FC<{
       };
     }
     if (authType === "workspace-secret") {
-      return { type: "workspace-secret", secretRef: secretRef.trim() };
+      return { type: "workspace-secret", secretRef: secretRef.trim(), ...(sendIdentity ? { sendIdentity } : {}) };
     }
     return { type: "none" };
   };
@@ -1124,6 +1127,7 @@ const MCPServerWizard: React.FC<{
       provider !== (orig.auth.provider ?? "") ||
       scopes !== (orig.auth.scopes ?? []).join(", ") ||
       secretRef !== (orig.auth.secretRef ?? "") ||
+      sendIdentity !== (orig.auth.sendIdentity ?? false) ||
       accessMode !== (orig.accessMode === "all" ? "all" : "opt-in") ||
       allowedAgentIds.join() !== (orig.allowedAgentIds ?? []).join()
     : Boolean(name || url || description);
@@ -1235,6 +1239,15 @@ const MCPServerWizard: React.FC<{
                 ))}
               </datalist>
             </Field>
+          )}
+          {authType === "workspace-secret" && (
+            <SwitchRow
+              label="Send the user's identity"
+              description="Adds the end user's id and their customer account to each call, as X-Yaaf-End-User-Id and X-Yaaf-Account-Id. For your own tool servers that check who may see what."
+              checked={sendIdentity}
+              onCheckedChange={setSendIdentity}
+              id="cat-mcp-send-identity"
+            />
           )}
         </>
       )}

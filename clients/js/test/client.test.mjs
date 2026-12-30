@@ -60,13 +60,13 @@ test("a lost answer is retried with the same message id", async (t) => {
 
 test("a refused message stays as failed and can be sent again", async (t) => {
   const y = await fakeYaaf(t);
-  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 429, body: { error: "slow down", code: "run_limit" }, headers: { "Retry-After": "42" } });
+  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 429, body: { error: "slow down", code: "run_limit", scope: "account" }, headers: { "Retry-After": "42" } });
   const { chat, state } = open(t, y);
   const file = new File(["x"], "a.txt", { type: "text/plain" });
   const options = { files: [file] };
   const r = await chat.send("hi", options);
   assert.equal(r.ok, false);
-  assert.deepEqual(state().error, { code: "run_limit", message: "slow down", status: 429, retryAfter: 42 });
+  assert.deepEqual(state().error, { code: "run_limit", message: "slow down", scope: "account", status: 429, retryAfter: 42 });
   const [m] = state().outgoing;
   assert.equal(m.status, "failed");
   assert.equal(state().status, "idle");
@@ -309,6 +309,9 @@ test("the server entry makes a session with the API key", async (t) => {
   assert.equal(s.baseUrl, "https://yaaf.example");
   assert.ok(Math.abs(Date.parse(s.expiresAt) - Date.now() - 3600_000) < 5000);
   assert.deepEqual(y.requests[0].body, { endUserId: "ann", agentIds: ["agt_1"] });
+  await server.createSession({ endUserId: "ann", accountId: "globex", agentIds: ["agt_1"] });
+  assert.deepEqual(y.requests[1].body, { endUserId: "ann", accountId: "globex", agentIds: ["agt_1"] });
+  await assert.rejects(server.createSession({ endUserId: "ann", accountId: "", agentIds: ["a"] }));
   await assert.rejects(server.createSession({ endUserId: "", agentIds: ["a"] }));
   await assert.rejects(server.createSession({ endUserId: "ann", agentIds: [] }));
   y.replies.push({ match: "POST /v1/auth/end-user-token", status: 403, body: { error: "no" } });

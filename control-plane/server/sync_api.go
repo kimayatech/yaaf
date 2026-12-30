@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 )
@@ -363,7 +364,7 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 			return fmt.Errorf("secrets and connections: %w", err)
 		}
 	}
-	if err := s.Store.DeleteMemories("tenant:" + id + ":"); err != nil {
+	if err := s.Store.DeleteMemories("tenant:"+id+":", time.Time{}); err != nil {
 		return fmt.Errorf("memories: %w", err)
 	}
 	if err := s.Fleet.PurgeTenant(id); err != nil {

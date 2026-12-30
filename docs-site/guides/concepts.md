@@ -36,6 +36,8 @@ A run is one turn: a message comes in, and the agent works until it answers. A r
 
 An end user is a person using your product. You choose the id, and it ties together that person's threads, memory and connected accounts. End users never sign in to yaaf: your server [mints a token](embed.mdx) for them.
 
+If your users belong to companies or teams, name that [customer account](customer-accounts.md) as well. The same user id in two accounts is two people.
+
 ## Control plane and agent plane
 
 The **control plane** serves the API and Studio, and stores agents, threads and credentials. The **agent plane** runs the harnesses. They're one process by default. You can run agent planes in other networks and connect them to the same control plane. See [Architecture](../../docs/architecture.md).

@@ -118,6 +118,11 @@ type Vault struct {
 	guardedClient *http.Client               // those of other workspaces' apps: public addresses only
 	allowPrivate  bool                       // see SetAllowPrivateEndpoints
 	devKey        bool                       // encrypting with the built-in development key
+
+	// DeletedSince, if set, reports whether an end user's data was deleted at or after a
+	// time. A sign-in or refresh from before that must not store a token any more. Set it
+	// before use.
+	DeletedSince func(scopedUser string, since time.Time) (bool, error)
 }
 
 // devMasterSecret is the well-known key used when no secret is configured.
@@ -568,15 +573,36 @@ func (v *Vault) PurgeTenant(tenantID string) error {
 		}
 	}
 
-	userPrefix := "tenant:" + tenantID + ":user:"
-	if err := v.purgeStates(userPrefix); err != nil {
+	return v.DeleteUsers("tenant:"+tenantID+":", time.Time{})
+}
+
+// DeleteUser deletes an end user's connections, those made up to until if it is set. scoped
+// is an mcpproxy.ScopedEndUser.
+func (v *Vault) DeleteUser(scoped string, until time.Time) error {
+	return v.deleteUsers(scoped, false, until)
+}
+
+// DeleteUsers is DeleteUser for all end users whose scoped id starts with prefix.
+func (v *Vault) DeleteUsers(prefix string, until time.Time) error {
+	return v.deleteUsers(prefix, true, until)
+}
+
+func (v *Vault) deleteUsers(id string, prefix bool, until time.Time) error {
+	if id == "" {
+		return errors.New("name an end user")
+	}
+	match := func(user string, at time.Time) bool {
+		return (user == id || (prefix && strings.HasPrefix(user, id))) && (until.IsZero() || !at.After(until))
+	}
+	if err := v.purgeStates(match); err != nil {
 		return fmt.Errorf("deleting pending sign-ins: %w", err)
 	}
 	v.mu.RLock()
 	db := v.db
 	v.mu.RUnlock()
 	if db != nil {
-		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE left(end_user_id, length($1::text)) = $1::text`, userPrefix); err != nil {
+		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE (end_user_id = $1::text OR ($2 AND left(end_user_id, length($1::text)) = $1::text))
+			AND ($3::timestamptz IS NULL OR updated_at <= $3)`, id, prefix, sql.NullTime{Time: until, Valid: !until.IsZero()}); err != nil {
 			return fmt.Errorf("deleting connections: %w", err)
 		}
 	}
@@ -584,7 +610,7 @@ func (v *Vault) PurgeTenant(tenantID string) error {
 	defer v.mu.Unlock()
 	removed := map[string]encryptedRecord{}
 	for k, rec := range v.tokens {
-		if strings.HasPrefix(k, userPrefix) {
+		if match(k[:max(strings.LastIndex(k, "|"), 0)], rec.ConnectedAt) { // see tokenKey
 			removed[k] = rec
 			delete(v.tokens, k)
 		}
@@ -602,6 +628,39 @@ func (v *Vault) PurgeTenant(tenantID string) error {
 		log.Printf("vault: connections deleted from postgres; rewriting the local file copy failed: %v", err)
 	}
 	return nil
+}
+
+var errUserDeleted = errors.New("this user's data was deleted; connect again")
+
+// storeTokenFrom is StoreToken for a token that was asked for at since, unless the user's
+// data was deleted in the meantime.
+func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec TokenRecord) error {
+	deleted := func() (bool, error) {
+		if v.DeletedSince == nil {
+			return false, nil
+		}
+		return v.DeletedSince(endUserID, since)
+	}
+	if gone, err := deleted(); err != nil {
+		// Go on: the provider may take the old refresh token only once, so without the new
+		// one the connection would be lost. It is asked again below.
+		log.Printf("vault: was the user of a new token deleted: %v", err)
+	} else if gone {
+		return errUserDeleted
+	}
+	if err := v.StoreToken(endUserID, provider, rec); err != nil {
+		return err
+	}
+	// A deletion that began after the first look may have been past the connections already.
+	gone, err := deleted()
+	if err != nil {
+		log.Printf("vault: was the user of a new connection deleted: %v", err)
+	}
+	if !gone {
+		return nil
+	}
+	v.DeleteConnection(endUserID, provider)
+	return errUserDeleted
 }
 
 // StoreToken encrypts the token record with AES-256-GCM/KMS, persists to Postgres if attached,
@@ -713,7 +772,7 @@ func (v *Vault) refreshConnection(ctx context.Context, endUserID, provider strin
 	// Finish even if the turn is cancelled: the old refresh token may be used up by now.
 	refreshed, err := v.refreshToken(context.WithoutCancel(ctx), prov, rec)
 	if err == nil {
-		return refreshed.AccessToken, false, v.StoreToken(endUserID, provider, refreshed)
+		return refreshed.AccessToken, false, v.storeTokenFrom(enc.ConnectedAt, endUserID, provider, refreshed)
 	}
 	if !errors.Is(err, errGrantEnded) {
 		return "", false, err
@@ -972,7 +1031,7 @@ func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code str
 	if tokenResp.ExpiresIn > 0 {
 		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
 	}
-	if err := v.StoreToken(st.EndUserID, st.Provider, rec); err != nil {
+	if err := v.storeTokenFrom(st.CreatedAt, st.EndUserID, st.Provider, rec); err != nil {
 		return "", "", err
 	}
 	return st.Provider, st.EndUserID, nil

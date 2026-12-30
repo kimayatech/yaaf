@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -154,6 +155,19 @@ type MCPAuthSpec struct {
 	Provider  string   `json:"provider,omitempty"`
 	Scopes    []string `json:"scopes,omitempty"`
 	SecretRef string   `json:"secretRef,omitempty"`
+	// SendIdentity names the end user and their account in the headers of each call.
+	SendIdentity bool `json:"sendIdentity,omitempty"`
+}
+
+// ErrSendIdentity is why sendIdentity is refused with other kinds of auth.
+var ErrSendIdentity = errors.New("auth.sendIdentity needs auth.type workspace-secret: without the secret, the server can't tell yaaf's calls from anyone else's")
+
+// CheckIdentity refuses sendIdentity where the server couldn't trust it.
+func (a MCPAuthSpec) CheckIdentity() error {
+	if a.SendIdentity && a.Type != "workspace-secret" {
+		return ErrSendIdentity
+	}
+	return nil
 }
 
 type BuiltInToolsSpec struct {
@@ -284,6 +298,9 @@ func (a *AgentSpec) Validate() error {
 			}
 		default:
 			return fmt.Errorf("mcpServers[%s].auth.type %q is invalid", srv.Name, srv.Auth.Type)
+		}
+		if err := srv.Auth.CheckIdentity(); err != nil {
+			return fmt.Errorf("mcpServers[%s]: %w", srv.Name, err)
 		}
 	}
 	if err := validateAppActions(a.Tools); err != nil {

@@ -75,6 +75,8 @@ type UsageRecord struct {
 	Timestamp        time.Time `json:"timestamp"`
 	// OrgID is the organization of the workspace at the time, "" for a tenant without one.
 	OrgID string `json:"orgId,omitempty"`
+	// AccountID is the customer account of the workspace that the run was for.
+	AccountID string `json:"accountId,omitempty"`
 	// IdleMs is the part of DurationMs in which the run waited for a person's approval, or
 	// ran inside another run's turn, whose time is already counted.
 	IdleMs int64 `json:"idleMs,omitempty"`
@@ -111,6 +113,7 @@ type Governance struct {
 	costMu         sync.Mutex
 	costCache      map[string]costCacheEntry // tenant -> shared-store spend total
 	orgUsage       map[string]orgUsageEntry  // organization -> shared-store usage; guarded by costMu
+	accountCost    map[string]costCacheEntry // customer account -> shared-store spend total; guarded by costMu
 	audit          []AuditEntry
 	usage          []UsageRecord
 
@@ -402,6 +405,7 @@ func (g *Governance) RecordUsage(rec UsageRecord) {
 	g.costMu.Lock()
 	delete(g.costCache, rec.TenantID)
 	delete(g.orgUsage, rec.OrgID)
+	delete(g.accountCost, accountKey(rec.TenantID, rec.AccountID))
 	g.costMu.Unlock()
 }
 
@@ -476,6 +480,12 @@ func (g *Governance) MeteringSummary() MeteringSummary {
 
 // MeteringSummaryFor summarises one tenant's usage ("" = all tenants).
 func (g *Governance) MeteringSummaryFor(tenant string) MeteringSummary {
+	return g.MeteringSummaryOf(tenant, "")
+}
+
+// MeteringSummaryOf summarises the usage of one of a tenant's customer accounts ("" = all
+// of the tenant's usage).
+func (g *Governance) MeteringSummaryOf(tenant, account string) MeteringSummary {
 	g.refreshLedger()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -494,10 +504,10 @@ func (g *Governance) MeteringSummaryFor(tenant string) MeteringSummary {
 		m[key] = hu
 	}
 	usage := g.usage
-	if tenant != "" {
+	if tenant != "" || account != "" {
 		usage = make([]UsageRecord, 0)
 		for _, u := range g.usage {
-			if u.TenantID == tenant {
+			if (tenant == "" || u.TenantID == tenant) && (account == "" || u.AccountID == account) {
 				usage = append(usage, u)
 			}
 		}
@@ -535,10 +545,11 @@ type UsagePoint struct {
 
 // UsageQuery selects a usage time series.
 type UsageQuery struct {
-	GroupBy string        // agent | harness | model | cluster | "" (total)
+	GroupBy string        // agent | harness | model | cluster | account | "" (total)
 	Bucket  time.Duration // bucket width; defaults to 1h
 	Since   time.Time
 	AgentID string
+	Account string // customer account; "" = all, with the runs that have none
 	Tenant  string // "" = all tenants
 }
 
@@ -562,7 +573,7 @@ func (g *Governance) UsageTimeseries(q UsageQuery) []UsagePoint {
 		if q.AgentID != "" && u.AgentID != q.AgentID {
 			continue
 		}
-		if q.Tenant != "" && u.TenantID != q.Tenant {
+		if (q.Tenant != "" && u.TenantID != q.Tenant) || (q.Account != "" && u.AccountID != q.Account) {
 			continue
 		}
 		key := "total"
@@ -575,6 +586,8 @@ func (g *Governance) UsageTimeseries(q UsageQuery) []UsagePoint {
 			key = u.Model
 		case "cluster":
 			key = u.ClusterID
+		case "account":
+			key = u.AccountID
 		}
 		b := u.Timestamp.Truncate(q.Bucket)
 		id := k{b.Unix(), key}

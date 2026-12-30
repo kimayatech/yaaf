@@ -102,7 +102,7 @@ yaaf can't delete what it doesn't hold:
 - files that agents left on a cluster the customer connected with a token
 - an agent engine in the customer's Google Cloud project, if yaaf no longer has access to it. The answer names it in `leftEngines`.
 
-Deleting a single agent in Studio also deletes its threads, files, runs, evals and schedules. Its usage and audit entries stay with the workspace.
+Deleting a single agent in Studio also deletes its threads, files, runs, evals and schedules. Its usage and audit entries stay with the workspace. A workspace can also delete [one of its customers or one end user](../docs-site/guides/customer-accounts.md#delete-a-customer-or-a-user).
 
 ### Your own account page
 
@@ -285,7 +285,7 @@ OTEL_SERVICE_NAME=yaaf-controlplane                           # optional
 
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` overrides the full URL. Only the `http/json` protocol is supported; gRPC and protobuf aren't.
 
-This sends the traces of every workspace to one place. [Send traces to OpenTelemetry](../docs-site/guides/traces.md#what-a-trace-contains) lists the spans and attributes. Set `YAAF_OTEL_REDACT=1` to leave end-user ids and error text out of all exported traces.
+This sends the traces of every workspace to one place. [Send traces to OpenTelemetry](../docs-site/guides/traces.md#what-a-trace-contains) lists the spans and attributes. Set `YAAF_OTEL_REDACT=1` to leave end-user ids, account ids and error text out of all exported traces.
 
 Workspace admins can also send their own workspace's traces to [an endpoint they choose](../docs-site/guides/traces.md), under **Developers → Trace export** in Studio. The two work independently, so a run's trace goes to both if both are set. Workspace endpoints must be public `https` addresses. `YAAF_ALLOW_PRIVATE_WEBHOOKS=1` allows private addresses and plain `http`, for webhooks as well, so leave it off if people you don't trust can be workspace admins.
 
@@ -313,8 +313,9 @@ Studio then reports page views, clicks and page speed, and stores a PostHog cook
 
 - **Monthly budget:** `PUT /v1/workspace` with `{"monthlyBudgetUsd": 500}` stops new runs once the month's estimated model spend (UTC calendar month) reaches it. API calls get a 402 and Slack/Teams users get a message. A budget on the operator workspace applies to each tenant separately (it is not a shared pool); set one tenant's own budget with `X-Yaaf-Workspace: <tenant>`. Sending `0` removes a budget, and a tenant without its own falls back to the operator's. Failed runs count too. A model yaaf has no price for yet is [estimated from similar models](#new-models).
 - **Per-user limits:** `{"endUserLimits": {"runsPerMinute": 10, "runsPerDay": 200}}` caps each end user (429 with `Retry-After`).
+- **Per-account limits:** if your customers are companies, `{"accountLimits": {"runsPerDay": 1000, "monthlyBudgetUsd": 100}}` caps each [customer account](../docs-site/guides/customer-accounts.md#limits). An account can have its own limits.
 
-With `YAAF_REDIS_ADDR` set, per-user limits are enforced atomically across all control-plane replicas. Without Redis, each replica counts on its own, in memory. Spend is estimated from list prices, so use budgets as a guard rail and not for billing.
+With `YAAF_REDIS_ADDR` set, per-user and per-account limits are enforced atomically across all control-plane replicas. Without Redis, each replica counts on its own, in memory. Spend is estimated from list prices, so use budgets as a guard rail and not for billing.
 
 ## New models
 

@@ -57,6 +57,8 @@ return {"baseUrl": YAAF_URL, "token": token, "threadId": thread["id"]}
 
 Take `user.id` from your own session, never from the request body. It decides whose threads, memory and connected accounts the agent can use.
 
+If your customers are companies, also pass `accountId`. Each [customer account](customer-accounts.md) then has its own data, limits and usage.
+
 The token lasts an hour and works only for the agents in `agentIds`. To let a user pick up where they left off, save the thread id and reuse it.
 
 ## 2. Show the chat
@@ -151,8 +153,8 @@ Add `"environment": "dev"` when you mint the token, and that session runs your `
 | --- | --- |
 | 409 when sending a message | Nothing is promoted to `prod`, or the agent is archived. |
 | 401 | The token expired, or it was signed before a restart. Set `YAAF_JWT_SECRET` so tokens survive restarts. |
-| 402 | The workspace reached its monthly budget. |
-| 429 | The user reached a run limit. Wait for the seconds in `Retry-After`. |
+| 402 | The workspace or the user's [account](customer-accounts.md#limits) reached its monthly budget. |
+| 429 | The user or their account reached a run limit. Wait for the seconds in `Retry-After`. |
 | Requests refused from your site while authentication is off | List your site's origin in `YAAF_ALLOWED_ORIGINS`. |
 
 For complete apps to copy from, see the examples in [React](../../examples/embed-quickstart), [plain JavaScript](../../examples/embed-javascript) and [Vue](../../examples/embed-vue).

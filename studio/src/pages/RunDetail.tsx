@@ -5,6 +5,7 @@ import { useRun, useRunEvents } from "../api/hooks";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import { Button, Card, CardBody, CardHeader, CopyButton, HarnessBadge, KeyValue, Segmented, Skeleton, StatTile } from "../ui";
 import { dateTime, duration, num, shortId, usd } from "../lib/format";
+import { AccountLink } from "../components/app/accounts";
 import { AgentLink, RunStatusBadge, useAgentNames } from "../components/app/common";
 import { TraceList } from "../components/app/Trace";
 import { Waterfall } from "../components/app/Waterfall";
@@ -118,6 +119,7 @@ export const RunDetailPage: React.FC = () => {
                         ["Model", <span className="font-mono text-xs">{r.model}</span>],
                         ["Cluster", <span className="font-mono text-xs">{r.clusterId || "—"}</span>],
                         ["End user", <span className="font-mono text-xs">{r.endUserId || "—"}</span>],
+                        ...(r.accountId ? [["Account", <AccountLink id={r.accountId} />] as [string, React.ReactNode]] : []),
                         ["Started", dateTime(r.createdAt)],
                         ["Finished", r.status === "running" ? "—" : dateTime(r.updatedAt)],
                       ]}

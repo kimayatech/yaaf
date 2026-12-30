@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import type {
+  AccountLimits,
   AgentRecord,
   AgentSpec,
   ChannelRoute,
@@ -32,6 +33,8 @@ export const qk = {
   runs: (f: object) => ["runs", f] as const,
   run: (id: string) => ["run", id] as const,
   runEvents: (id: string) => ["run-events", id] as const,
+  accounts: (f: object) => ["accounts", f] as const,
+  account: (id: string) => ["account", id] as const,
   audit: (f: object) => ["audit", f] as const,
   usage: ["usage"] as const,
   usageSeries: (f: object) => ["usage-series", f] as const,
@@ -90,6 +93,7 @@ export const useAgent = (id: string) =>
 
 export interface ThreadFilter {
   agentId?: string;
+  accountId?: string;
   channel?: string;
   q?: string;
   limit?: number;
@@ -104,6 +108,7 @@ export const useThreadEvents = (id: string) =>
 
 export interface RunFilter {
   agentId?: string;
+  accountId?: string;
   threadId?: string;
   status?: string;
   harness?: string;
@@ -170,7 +175,7 @@ export const useAudit = (f: AuditFilter, enabled = true) =>
 
 export const useUsageSummary = () =>
   useQuery({ queryKey: qk.usage, queryFn: () => client.getMeteringSummary(), refetchInterval: 15_000 });
-export const useUsageSeries = (f: { groupBy?: "agent" | "harness" | "model" | "cluster"; bucket?: "minute" | "hour" | "day"; since?: string; agentId?: string }) =>
+export const useUsageSeries = (f: { groupBy?: "agent" | "harness" | "model" | "cluster" | "account"; bucket?: "minute" | "hour" | "day"; since?: string; agentId?: string; accountId?: string }) =>
   useQuery({ queryKey: qk.usageSeries(f), queryFn: () => client.getUsageTimeseries(f), refetchInterval: 15_000 });
 
 export const useClusters = (enabled = true) =>
@@ -205,6 +210,15 @@ export const useApiKeys = (enabled: boolean) => useQuery({ queryKey: qk.apiKeys,
 export const useWorkspace = () => useQuery({ queryKey: qk.workspace, queryFn: () => client.getWorkspace() });
 export const useWorkspaces = () => useQuery({ queryKey: qk.workspaces, queryFn: () => client.listWorkspaces(), staleTime: 60_000 });
 export const useSSOConfig = () => useQuery({ queryKey: qk.sso, queryFn: () => client.getSSOConfig() });
+
+export const useAccounts = (f: { q?: string; limit?: number; offset?: number } = {}) =>
+  useQuery({ queryKey: qk.accounts(f), queryFn: () => client.listAccounts(f), refetchInterval: 30_000, placeholderData: keepPreviousData });
+/** Every account, to choose one from. It changes rarely, so it is read rarely. */
+export const useAccountChoices = () => {
+  const f = { limit: 500 };
+  return useQuery({ queryKey: qk.accounts(f), queryFn: () => client.listAccounts(f), staleTime: 5 * 60_000 });
+};
+export const useAccount = (id: string) => useQuery({ queryKey: qk.account(id), queryFn: () => client.getAccount(id), refetchInterval: 30_000 });
 
 // ------------------------------------------------------------------ writes
 
@@ -329,7 +343,32 @@ export function useUpdateWorkspace() {
   const inv = useInvalidate();
   return useMutation({
     mutationFn: (ws: Partial<Workspace>) => client.updateWorkspace(ws),
-    onSuccess: () => inv(["workspace"], ["workspaces"], ["me"], ["audit"], ["spend"]),
+    onSuccess: () => inv(["workspace"], ["workspaces"], ["me"], ["audit"], ["spend"], ["accounts"], ["account"]),
+  });
+}
+
+export function useUpdateAccount() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, ...patch }: { id: string; name?: string; limits?: AccountLimits }) => client.updateAccount(id, patch),
+    onSuccess: (a) => inv(["accounts"], ["account", a.id], ["audit"]),
+  });
+}
+
+/** The deleted account's own query is left alone, or its page would show "not found" before it closes. */
+export function useDeleteAccount() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.deleteAccount(id),
+    onSuccess: () => inv(["accounts"], ["threads"], ["runs"], ["audit"]),
+  });
+}
+
+export function useDeleteEndUser() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, accountId }: { id: string; accountId?: string }) => client.deleteEndUser(id, accountId),
+    onSuccess: () => inv(["threads"], ["runs"], ["audit"]),
   });
 }
 

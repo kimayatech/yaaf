@@ -101,13 +101,13 @@ func (v *Vault) takeState(ctx context.Context, state string) (pendingOAuthState,
 	return st, err
 }
 
-// purgeStates ends the pending sign-ins of end users whose scoped id has the prefix.
-func (v *Vault) purgeStates(userPrefix string) error {
+// purgeStates ends the pending sign-ins of the end users whose scoped id matches.
+func (v *Vault) purgeStates(match func(scopedUser string, startedAt time.Time) bool) error {
 	if v.database() == nil {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		for state, st := range v.pendingStates {
-			if strings.HasPrefix(st.EndUserID, userPrefix) {
+			if match(st.EndUserID, st.CreatedAt) {
 				delete(v.pendingStates, state)
 			}
 		}
@@ -122,7 +122,7 @@ func (v *Vault) purgeStates(userPrefix string) error {
 		if err != nil && !errors.Is(err, errUnknownState) {
 			return err
 		}
-		if err == nil && !strings.HasPrefix(st.EndUserID, userPrefix) {
+		if err == nil && !match(st.EndUserID, st.CreatedAt) {
 			continue
 		}
 		// Expired ones go too, whoever they were for.

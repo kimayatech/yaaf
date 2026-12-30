@@ -17,6 +17,11 @@ export interface YaafServerOptions {
 export interface CreateSessionOptions {
   /** Your own id for the signed-in user. Take it from your session, never from the request's body. */
   endUserId: string;
+  /**
+   * Your own id for the customer this user belongs to, if your customers are companies or
+   * teams. Users of different accounts share nothing, even when their endUserId is the same.
+   */
+  accountId?: string;
   /** The agents this user may talk to. */
   agentIds: string[];
   /** Which deployment of the agents to run. Default "prod". */
@@ -33,9 +38,10 @@ export function createYaafServer(options: YaafServerOptions): YaafServer {
   if (typeof document !== "undefined") throw new Error("createYaafServer holds an API key: use it on your server only");
   const base = options.baseUrl.replace(/\/+$/, "");
   return {
-    async createSession({ endUserId, agentIds, environment }) {
+    async createSession({ endUserId, accountId, agentIds, environment }) {
       if (!endUserId) throw new Error("createSession needs an endUserId");
       if (!agentIds?.length) throw new Error("createSession needs agentIds: a token without them reaches every agent");
+      if (accountId === "") throw new Error("createSession got an empty accountId: leave it out for a user without an account");
       const asked = Date.now();
       let res: Response;
       try {
@@ -45,7 +51,7 @@ export function createYaafServer(options: YaafServerOptions): YaafServer {
             "Content-Type": "application/json",
             ...(options.apiKey ? { "X-Yaaf-API-Key": options.apiKey } : {}),
           },
-          body: JSON.stringify({ endUserId, agentIds, ...(environment ? { environment } : {}) }),
+          body: JSON.stringify({ endUserId, ...(accountId !== undefined ? { accountId } : {}), agentIds, ...(environment ? { environment } : {}) }),
           signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
         });
       } catch (err) {
