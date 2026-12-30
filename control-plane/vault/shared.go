@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-var errUnknownState = errors.New("unknown or expired oauth state")
+// ErrUnknownState means that a sign-in never existed, has expired or is finished.
+var ErrUnknownState = errors.New("unknown or expired oauth state")
 
 // With Postgres attached, several control-plane instances share the vault: one starts a
 // sign-in, another gets the user's browser, and the run that waits for it may be on a
@@ -65,7 +66,7 @@ func (v *Vault) loadState(ctx context.Context, state string) (pendingOAuthState,
 		defer v.mu.RUnlock()
 		st, ok := v.pendingStates[state]
 		if !ok {
-			return st, errUnknownState
+			return st, ErrUnknownState
 		}
 		return st, nil
 	}
@@ -75,7 +76,7 @@ func (v *Vault) loadState(ctx context.Context, state string) (pendingOAuthState,
 		return st, err
 	}
 	if !ok || json.Unmarshal([]byte(raw), &st) != nil || time.Since(st.CreatedAt) > oauthStateTTL {
-		return st, errUnknownState
+		return st, ErrUnknownState
 	}
 	return st, nil
 }
@@ -90,14 +91,14 @@ func (v *Vault) takeState(ctx context.Context, state string) (pendingOAuthState,
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if _, ok := v.pendingStates[state]; !ok {
-			return st, errUnknownState
+			return st, ErrUnknownState
 		}
 		delete(v.pendingStates, state)
 		return st, nil
 	}
 	ok, err := v.RemoveWorkspaceSecret(oauthStatePrefix + state)
 	if err == nil && !ok {
-		err = errUnknownState
+		err = ErrUnknownState
 	}
 	return st, err
 }
@@ -120,7 +121,7 @@ func (v *Vault) purgeStates(userPrefix string) error {
 	}
 	for _, name := range names {
 		st, err := v.loadState(context.Background(), strings.TrimPrefix(name, oauthStatePrefix))
-		if err != nil && !errors.Is(err, errUnknownState) {
+		if err != nil && !errors.Is(err, ErrUnknownState) {
 			return err
 		}
 		if err == nil && !strings.HasPrefix(st.EndUserID, userPrefix) {

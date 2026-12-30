@@ -237,13 +237,8 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 
 	// A's turn waits for a sign-in, which the user finishes on B.
 	run = send(a, thread, "check github")
-	resp, err := http.Get(waitFor(events, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sign-in on B: %d", resp.StatusCode)
+	if err := connectAccount(waitFor(events, run, protocol.EventAuthRequired).Payload["connectUrl"].(string)); err != nil {
+		t.Fatalf("sign-in on B: %v", err)
 	}
 	if got := finalTextOf(waitForRunCompletion(t, events, run, nil)); !strings.Contains(got, "yaaf-dev/yaaf") {
 		t.Fatalf("after the sign-in: %s", got)
@@ -543,11 +538,9 @@ func TestE2E_SeveralInstancesWithAConnectedCluster(t *testing.T) {
 	// On B, which gets the plane's requests but doesn't have its stream, and then on A,
 	// which has the stream but doesn't get the requests.
 	run := send(b, "check github")
-	resp, err := http.Get(waitFor(run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
-	if err != nil {
+	if err := connectAccount(waitFor(run, protocol.EventAuthRequired).Payload["connectUrl"].(string)); err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
 	finish(run, "yaaf-dev/yaaf")
 	finish(send(a, "write file"), "Tool completed")
 	finish(send(b, "read file"), "Project Phoenix")

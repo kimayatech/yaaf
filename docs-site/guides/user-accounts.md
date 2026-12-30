@@ -6,7 +6,7 @@ Some tools should act as the person in the conversation: their inbox, their repo
 
 1. The agent calls a tool that needs the user's account.
 2. The run pauses, and the chat shows a prompt to connect.
-3. The user signs in with the provider in a new window.
+3. A new window opens on a yaaf page that names the end-user id the account will be linked to. The user continues, and signs in with the provider.
 4. The window closes, and the same run continues.
 
 The next time, the call goes straight through.
@@ -41,8 +41,10 @@ The control plane has to know its public address to build the callback URL. Set 
 
 yaaf encrypts each user's tokens and ties them to the end-user id your server supplied. The tool proxy adds the token to the outgoing request. It never enters the worker, the prompt or the trace.
 
-Because tokens are tied to that id, use a stable one from your own user table, and mint tokens only after you've checked who is signed in.
+Because tokens are tied to that id, use a stable one from your own user table, and mint tokens only after you've checked who is signed in. Users see the id when they connect an account, so pick one they can recognize if you can.
+
+A connect link is only for the user whose chat showed it. Don't post it where others can open it: whoever continues on yaaf's page links their own account to that user. The sign-in has to finish in the browser where it was confirmed, and that browser has to accept cookies from your yaaf address.
 
 ## If you build your own chat
 
-Listen for `interrupt.auth_required` on the [event stream](../../docs/events.md) and open its `connectUrl`. The run continues by itself once the user finishes, and you'll see `interrupt.auth_resolved`.
+Listen for `interrupt.auth_required` on the [event stream](../../docs/events.md) and open its `connectUrl` in a browser window. It can't be shown in an iframe. The run continues by itself once the user finishes, and you'll see `interrupt.auth_resolved`.

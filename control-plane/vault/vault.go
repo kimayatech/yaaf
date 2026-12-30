@@ -6,9 +6,11 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -78,7 +80,12 @@ type pendingOAuthState struct {
 	Provider  string
 	Scopes    []string
 	CreatedAt time.Time
+	// Browser is the SHA-256 of the secret held by the browser that confirmed the sign-in.
+	Browser []byte
 }
+
+// ErrOtherBrowser means that a sign-in wasn't confirmed in the browser that finishes it.
+var ErrOtherBrowser = errors.New("this sign-in wasn't confirmed in this browser")
 
 // Vault provides AES-256-GCM (or Cloud KMS) encrypted end-user OAuth token storage,
 // automatic refresh on expiry, optional Postgres persistence, and OAuth2 flow orchestration.
@@ -789,13 +796,24 @@ func (v *Vault) BeginConnectAuth(ctx context.Context, runID, endUserID, provider
 	return connectURL, ch, nil
 }
 
-// BuildAuthorizeRedirect resolves a state token into the provider's OAuth2 authorization URL.
-func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
-	st, err := v.loadState(context.Background(), state)
+// PendingSignIn returns the provider and the scoped end user of a sign-in that hasn't
+// finished.
+func (v *Vault) PendingSignIn(ctx context.Context, state string) (provider, endUserID string, err error) {
+	st, err := v.loadState(ctx, state)
+	return st.Provider, st.EndUserID, err
+}
+
+// ConfirmSignIn ties a sign-in to the browser that holds the secret, and returns the
+// provider's OAuth2 authorization URL. Only that browser can finish it.
+func (v *Vault) ConfirmSignIn(ctx context.Context, state, browser string) (string, error) {
+	if browser == "" {
+		return "", ErrOtherBrowser
+	}
+	st, err := v.loadState(ctx, state)
 	if err != nil {
 		return "", err
 	}
-	prov, ok := v.provider(context.Background(), st.Provider)
+	prov, ok := v.provider(ctx, st.Provider)
 	base := v.PublicBaseURL()
 	if !ok {
 		return "", fmt.Errorf("unknown oauth provider %q", st.Provider)
@@ -804,6 +822,11 @@ func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
 	scopes := st.Scopes
 	if len(scopes) == 0 {
 		scopes = prov.Scopes
+	}
+	sum := sha256.Sum256([]byte(browser))
+	st.Browser = sum[:]
+	if err := v.saveState(st); err != nil {
+		return "", fmt.Errorf("saving the sign-in: %w", err)
 	}
 	redirectURI := base + "/v1/oauth/callback"
 	q := url.Values{}
@@ -822,9 +845,19 @@ func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
 }
 
 // ExchangeCallback exchanges the OAuth2 authorization code at the provider's TokenURL,
-// encrypts the resulting token into the Vault, and wakes any waiting agent runs.
-func (v *Vault) ExchangeCallback(ctx context.Context, state, code string) (provider string, endUserID string, err error) {
-	st, err := v.takeState(ctx, state)
+// encrypts the resulting token into the Vault, and wakes any waiting agent runs. browser is
+// the secret given to ConfirmSignIn.
+func (v *Vault) ExchangeCallback(ctx context.Context, state, code, browser string) (provider string, endUserID string, err error) {
+	st, err := v.loadState(ctx, state)
+	if err != nil {
+		return "", "", err
+	}
+	// Checked before the sign-in is used up, so another browser can't end it.
+	sum := sha256.Sum256([]byte(browser))
+	if browser == "" || subtle.ConstantTimeCompare(sum[:], st.Browser) != 1 {
+		return "", "", ErrOtherBrowser
+	}
+	st, err = v.takeState(ctx, state)
 	if err != nil {
 		return "", "", err
 	}

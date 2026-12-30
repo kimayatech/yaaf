@@ -1936,24 +1936,19 @@ func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
-	state := r.URL.Query().Get("state")
-	redirectURL, err := s.Vault.BuildAuthorizeRedirect(state)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	http.Redirect(w, r, redirectURL, http.StatusFound)
-}
-
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
-	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), state, code)
+	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), state, code, s.connectSecret(r, state))
+	if errors.Is(err, vault.ErrOtherBrowser) {
+		authorizeError(w, http.StatusForbidden, "This sign-in wasn't started in this browser, so no account was connected. Go back to your chat and connect from there.")
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.setConnectCookie(w, r, state, "", -1)
 	_, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = fmt.Fprintf(w, `<!doctype html>
