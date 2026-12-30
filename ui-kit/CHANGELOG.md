@@ -9,6 +9,9 @@
   `queryThreads()`, `queryRuns()` and `getUsageTimeseries()`, which can also
   group by `account`. `Workspace` has `accountLimits`.
 - `MCPServerSpec.auth.sendIdentity`.
+- `YaafClient.getOAuthProviders()` returns the workspace's OAuth apps and the
+  redirect URL to register them with. `registerOAuthProvider()` takes
+  `tokenAuth`, and listed apps have `tokenAuth` and `shared`.
 
 ## 0.2.0-alpha.3
 

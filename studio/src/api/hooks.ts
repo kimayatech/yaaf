@@ -199,7 +199,7 @@ export const useModelCatalog = () => useQuery({ queryKey: qk.models, queryFn: ()
 export const useModelProviders = () =>
   useQuery({ queryKey: qk.modelProviders, queryFn: () => client.listModelProviders() });
 export const useChannels = () => useQuery({ queryKey: qk.channels, queryFn: () => client.listChannels() });
-export const useOAuthProviders = () => useQuery({ queryKey: qk.providers, queryFn: () => client.listOAuthProviders() });
+export const useOAuthProviders = () => useQuery({ queryKey: qk.providers, queryFn: () => client.getOAuthProviders() });
 export const useConnections = (enabled = true) =>
   useQuery({ queryKey: qk.connections, queryFn: () => client.listUserConnections(STUDIO_END_USER), enabled });
 export const useMemory = () => useQuery({ queryKey: qk.memory, queryFn: () => client.listMemory() });

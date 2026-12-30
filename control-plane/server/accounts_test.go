@@ -740,7 +740,7 @@ func TestConnectionOfADeletedUserIsNotStored(t *testing.T) {
 			}
 			state := link[strings.LastIndex(link, "=")+1:]
 			return func() error {
-				_, _, err := e.srv.Vault.ExchangeCallback(t.Context(), state, "code")
+				_, _, err := e.srv.Vault.ExchangeCallback(t.Context(), "", state, "code")
 				return err
 			}
 		}

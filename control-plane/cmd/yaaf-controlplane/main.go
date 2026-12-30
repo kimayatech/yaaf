@@ -244,6 +244,7 @@ func main() {
 	}
 	srv.AllowPrivateWebhooks = os.Getenv("YAAF_ALLOW_PRIVATE_WEBHOOKS") == "1" || os.Getenv("YAAF_ALLOW_PRIVATE_WEBHOOKS") == "true"
 	srv.AllowPrivateProbes = os.Getenv("YAAF_ALLOW_PRIVATE_PROBES") == "1" || os.Getenv("YAAF_ALLOW_PRIVATE_PROBES") == "true"
+	v.SetAllowPrivateEndpoints(srv.AllowPrivateProbes)
 
 	// Members, sessions, keys, SSO settings, audit, usage and runs survive restarts:
 	// in Postgres when configured (shared by replicas), otherwise in the data dir.
@@ -402,7 +403,7 @@ func shutdownGrace() time.Duration {
 //	                              other origins that may use the API while authentication is off
 //	YAAF_ENVIRONMENT=production   name shown in Studio's header (production, staging, ...)
 //	YAAF_ALLOW_PRIVATE_WEBHOOKS=1 let run webhooks target private addresses (dev only)
-//	YAAF_ALLOW_PRIVATE_PROBES=1   let MCP server and model provider connection tests reach private addresses (dev only)
+//	YAAF_ALLOW_PRIVATE_PROBES=1   let connection tests, and OAuth apps of workspaces, reach private addresses (dev only)
 func configureIdentity(srv *server.Server) {
 	g := srv.Governance
 	enforce := authEnforcedByEnv()

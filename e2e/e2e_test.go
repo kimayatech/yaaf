@@ -97,6 +97,7 @@ func setupTestEnvWith(t *testing.T, workerEnv map[string]string) *testEnv {
 	})
 	srv.AllowPrivateWebhooks = true // webhook receivers in these tests listen on 127.0.0.1
 	srv.AllowPrivateProbes = true   // so do the MCP and model provider simulators
+	v.SetAllowPrivateEndpoints(true)
 	cpSrv := httptest.NewServer(srv.Handler())
 	v.SetPublicBaseURL(cpSrv.URL)
 

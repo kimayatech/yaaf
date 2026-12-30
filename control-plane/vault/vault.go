@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -11,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -34,7 +34,16 @@ type ProviderConfig struct {
 	AuthURL      string   `json:"authUrl"`
 	TokenURL     string   `json:"tokenUrl"`
 	Scopes       []string `json:"scopes,omitempty"`
+	// TokenAuth is how the client signs in at TokenURL: "" sends its id and secret in
+	// the body, TokenAuthBasic in an HTTP Basic header.
+	TokenAuth string `json:"tokenAuth,omitempty"`
+	// Workspace is the workspace the app belongs to; empty for one of the default
+	// workspace, which every workspace may use. Set when read from the vault.
+	Workspace string `json:"-"`
 }
+
+// TokenAuthBasic is ProviderConfig.TokenAuth for HTTP Basic authentication.
+const TokenAuthBasic = "basic"
 
 // TokenRecord is encrypted with AES-256-GCM before storage in the Vault.
 type TokenRecord struct {
@@ -43,6 +52,11 @@ type TokenRecord struct {
 	TokenType    string    `json:"tokenType,omitempty"`
 	Scopes       []string  `json:"scopes,omitempty"`
 	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
+	// ClientID, TokenURL and Workspace name the OAuth app that issued the token. Only that
+	// app can refresh it. Tokens stored before these existed came from a shared app.
+	ClientID  string `json:"clientId,omitempty"`
+	TokenURL  string `json:"tokenUrl,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // ConnectionSummary is the safe, non-secret metadata returned by APIs and Studio UI.
@@ -84,6 +98,10 @@ type pendingOAuthState struct {
 // Vault provides AES-256-GCM (or Cloud KMS) encrypted end-user OAuth token storage,
 // automatic refresh on expiry, optional Postgres persistence, and OAuth2 flow orchestration.
 type Vault struct {
+	// RefreshGrace is how long another instance gets to save a token it is refreshing,
+	// before a refused refresh token ends the connection. Longer than a token request may take.
+	RefreshGrace time.Duration
+
 	mu            sync.RWMutex
 	masterKey     [32]byte
 	customCipher  EnvelopeCipher
@@ -91,13 +109,15 @@ type Vault struct {
 	db            *sql.DB
 	filePath      string // encrypted single-node persistence (AttachFile)
 	publicBaseURL string
-	providers     map[string]ProviderConfig
 	tokens        map[string]encryptedRecord // key: endUserID + "|" + provider
 	secrets       map[string]encryptedSecret // key: secretRef name
 	pendingStates map[string]pendingOAuthState
 	waiters       map[string][]chan struct{} // key: endUserID + "|" + provider
-	httpClient    *http.Client
-	devKey        bool // encrypting with the built-in development key
+	refreshing    map[string]chan struct{}   // refreshes under way, same key; closed when done
+	httpClient    *http.Client               // token endpoints of the default workspace's OAuth apps
+	guardedClient *http.Client               // those of other workspaces' apps: public addresses only
+	allowPrivate  bool                       // see SetAllowPrivateEndpoints
+	devKey        bool                       // encrypting with the built-in development key
 
 	// DeletedSince, if set, reports whether an end user's data was deleted at or after a
 	// time. A sign-in or refresh from before that must not store a token any more. Set it
@@ -118,12 +138,14 @@ func New(masterSecret, publicBaseURL string) *Vault {
 		devKey:        devKey,
 		masterKey:     key,
 		publicBaseURL: strings.TrimRight(publicBaseURL, "/"),
-		providers:     make(map[string]ProviderConfig),
 		tokens:        make(map[string]encryptedRecord),
 		secrets:       make(map[string]encryptedSecret),
 		pendingStates: make(map[string]pendingOAuthState),
 		waiters:       make(map[string][]chan struct{}),
-		httpClient:    &http.Client{Timeout: 15 * time.Second},
+		refreshing:    make(map[string]chan struct{}),
+		httpClient:    &http.Client{Timeout: tokenTimeout},
+		RefreshGrace:  tokenTimeout + 2*time.Second,
+		guardedClient: newProviderClient(),
 	}
 }
 
@@ -169,34 +191,6 @@ func (v *Vault) AttachPostgres(db *sql.DB) error {
 		}
 	}
 	return v.loadSecretsFromPostgresLocked()
-}
-
-// RegisterProvider saves an OAuth provider, for every instance when Postgres is attached.
-func (v *Vault) RegisterProvider(cfg ProviderConfig) {
-	if v.database() != nil {
-		b, err := json.Marshal(cfg)
-		if err == nil {
-			err = v.StoreWorkspaceSecret(oauthProviderPrefix+cfg.Name, string(b), "OAuth provider "+cfg.Name)
-		}
-		if err == nil {
-			return
-		}
-		log.Printf("vault: OAuth provider %s is known to this instance only: %v", cfg.Name, err)
-	}
-	v.mu.Lock()
-	v.providers[cfg.Name] = cfg
-	v.mu.Unlock()
-}
-
-func (v *Vault) DeleteProvider(name string) bool {
-	stored := v.database() != nil && v.DeleteWorkspaceSecret(oauthProviderPrefix+name)
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if _, ok := v.providers[name]; !ok {
-		return stored
-	}
-	delete(v.providers, name)
-	return true
 }
 
 // TenantSecretName namespaces a user-facing secret name for a tenant.
@@ -636,35 +630,6 @@ func (v *Vault) deleteUsers(id string, prefix bool, until time.Time) error {
 	return nil
 }
 
-func (v *Vault) ListProviders() []ProviderConfig {
-	names := map[string]bool{}
-	if v.database() != nil {
-		stored, err := v.WorkspaceSecretNames(oauthProviderPrefix)
-		if err != nil {
-			log.Printf("vault: listing OAuth providers: %v", err)
-		}
-		for _, n := range stored {
-			names[strings.TrimPrefix(n, oauthProviderPrefix)] = true
-		}
-	}
-	v.mu.RLock()
-	for n := range v.providers {
-		names[n] = true
-	}
-	v.mu.RUnlock()
-	out := make([]ProviderConfig, 0, len(names))
-	for n := range names {
-		p, ok := v.provider(context.Background(), n)
-		if !ok {
-			continue
-		}
-		redacted := p
-		redacted.ClientSecret = ""
-		out = append(out, redacted)
-	}
-	return out
-}
-
 var errUserDeleted = errors.New("this user's data was deleted; connect again")
 
 // storeTokenFrom is StoreToken for a token that was asked for at since, unless the user's
@@ -735,58 +700,169 @@ func (v *Vault) StoreToken(endUserID, provider string, rec TokenRecord) error {
 }
 
 // GetAccessToken implements mcpproxy.AuthBroker and automatically refreshes expired tokens
-// using the stored encrypted refresh_token when available.
+// using the stored encrypted refresh_token when available. It reports false when the user
+// has to connect, or connect again.
 func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) (string, bool, error) {
-	enc, ok, err := v.connection(ctx, endUserID, provider)
-	if err != nil || !ok {
-		return "", false, err
-	}
-	prov, hasProv := v.provider(ctx, provider)
-	plain, err := v.decrypt(enc.Ciphertext)
-	if err != nil {
-		return "", false, err
-	}
-	var rec TokenRecord
-	if err := json.Unmarshal(plain, &rec); err != nil {
-		return "", false, err
-	}
+	for ctx.Err() == nil {
+		enc, ok, err := v.connection(ctx, endUserID, provider)
+		if err != nil || !ok {
+			return "", false, err
+		}
+		plain, err := v.decrypt(enc.Ciphertext)
+		if err != nil {
+			return "", false, err
+		}
+		var rec TokenRecord
+		if err := json.Unmarshal(plain, &rec); err != nil {
+			return "", false, err
+		}
+		prov, hasProv, err := v.provider(ctx, endUserID, provider)
+		if err != nil {
+			return "", false, err
+		}
 
-	// Automatic OAuth2 token refresh if expired or within 60s of expiry!
-	if !rec.ExpiresAt.IsZero() && time.Now().UTC().After(rec.ExpiresAt.Add(-60*time.Second)) && rec.RefreshToken != "" && hasProv && prov.TokenURL != "" {
-		refreshed, err := v.refreshToken(ctx, prov, rec)
+		if rec.Workspace != prov.Workspace || (hasProv && !rec.issuedBy(prov)) {
+			// Another app issued this token, so the user has to connect to the current one.
+			if replaced, err := v.endConnection(ctx, endUserID, provider, enc); err != nil || !replaced {
+				return "", false, err
+			}
+			continue
+		}
+		// Refresh within 60s of expiry.
+		if rec.ExpiresAt.IsZero() || time.Now().UTC().Before(rec.ExpiresAt.Add(-60*time.Second)) || rec.RefreshToken == "" || !hasProv {
+			return rec.AccessToken, true, nil
+		}
+		tok, replaced, err := v.refreshConnection(ctx, endUserID, provider, enc, rec, prov)
 		if err != nil {
 			return "", false, fmt.Errorf("oauth refresh failed for %s: %w", provider, err)
 		}
-		if err := v.storeTokenFrom(enc.ConnectedAt, endUserID, provider, refreshed); err != nil {
-			return "", false, err
+		if !replaced {
+			return tok, tok != "", nil
 		}
-		return refreshed.AccessToken, true, nil
+	}
+	return "", false, ctx.Err()
+}
+
+// issuedBy reports whether prov is the app that issued the token. Tokens stored before
+// this was recorded are taken to be.
+func (r TokenRecord) issuedBy(prov ProviderConfig) bool {
+	return (r.ClientID == "" || r.ClientID == prov.ClientID) && (r.TokenURL == "" || r.TokenURL == prov.TokenURL)
+}
+
+// refreshConnection refreshes a connection last read as enc and rec, and returns its new
+// token, or "" if the grant has ended. replaced reports that the connection isn't enc
+// anymore and has to be read again.
+func (v *Vault) refreshConnection(ctx context.Context, endUserID, provider string, enc encryptedRecord, rec TokenRecord, prov ProviderConfig) (tok string, replaced bool, err error) {
+	// Providers may accept a refresh token only once, so calls on this instance take turns.
+	unlock, err := v.lockRefresh(ctx, tokenKey(endUserID, provider))
+	if err != nil {
+		return "", false, err
+	}
+	defer unlock()
+	changed := func() (bool, error) {
+		cur, ok, err := v.connection(ctx, endUserID, provider)
+		return err == nil && (!ok || !bytes.Equal(cur.Ciphertext, enc.Ciphertext)), err
+	}
+	if replaced, err := changed(); err != nil || replaced {
+		return "", replaced, err
 	}
 
-	return rec.AccessToken, true, nil
+	// Finish even if the turn is cancelled: the old refresh token may be used up by now.
+	refreshed, err := v.refreshToken(context.WithoutCancel(ctx), prov, rec)
+	if err == nil {
+		return refreshed.AccessToken, false, v.storeTokenFrom(enc.ConnectedAt, endUserID, provider, refreshed)
+	}
+	if !errors.Is(err, errGrantEnded) {
+		return "", false, err
+	}
+	if v.database() != nil {
+		// Another instance may have just used the refresh token, and be about to save its
+		// new one.
+		for deadline := time.Now().Add(v.RefreshGrace); time.Now().Before(deadline); {
+			if replaced, err := changed(); err != nil || replaced {
+				return "", replaced, err
+			}
+			select {
+			case <-ctx.Done():
+				return "", false, ctx.Err()
+			case <-time.After(min(v.RefreshGrace/10, 500*time.Millisecond)):
+			}
+		}
+	}
+	replaced, err = v.endConnection(ctx, endUserID, provider, enc)
+	return "", replaced, err
+}
+
+// lockRefresh waits for its turn to refresh the connection with the given key.
+func (v *Vault) lockRefresh(ctx context.Context, key string) (unlock func(), err error) {
+	for {
+		v.mu.Lock()
+		busy := v.refreshing[key]
+		if busy == nil {
+			done := make(chan struct{})
+			v.refreshing[key] = done
+			v.mu.Unlock()
+			return func() {
+				v.mu.Lock()
+				delete(v.refreshing, key)
+				v.mu.Unlock()
+				close(done)
+			}, nil
+		}
+		v.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// endConnection removes a connection that no longer works, so that the user is asked to
+// connect again. It keeps, and reports, one that has replaced dead since.
+func (v *Vault) endConnection(ctx context.Context, endUserID, provider string, dead encryptedRecord) (replaced bool, err error) {
+	if db := v.database(); db != nil {
+		res, err := db.ExecContext(ctx, `DELETE FROM oauth_connections WHERE end_user_id=$1 AND provider=$2 AND ciphertext=$3`, endUserID, provider, dead.Ciphertext)
+		if err != nil {
+			return false, fmt.Errorf("removing an ended connection: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return true, nil
+		}
+	}
+	k := tokenKey(endUserID, provider)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if cur, ok := v.tokens[k]; ok && !bytes.Equal(cur.Ciphertext, dead.Ciphertext) {
+		return true, nil
+	}
+	delete(v.tokens, k)
+	if err := v.persistFileLocked(); err != nil {
+		log.Printf("vault: persisting connection delete: %v", err)
+	}
+	return false, nil
 }
 
 func (v *Vault) refreshToken(ctx context.Context, prov ProviderConfig, cur TokenRecord) (TokenRecord, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", cur.RefreshToken)
-	form.Set("client_id", prov.ClientID)
-	form.Set("client_secret", prov.ClientSecret)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.TokenURL, strings.NewReader(form.Encode()))
+	body, status, err := v.postToken(ctx, prov, form)
 	if err != nil {
 		return TokenRecord{}, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	resp, err := v.httpClient.Do(req)
-	if err != nil {
-		return TokenRecord{}, err
+	// Some providers report an error with status 200.
+	var e struct {
+		Error string `json:"error"`
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return TokenRecord{}, fmt.Errorf("refresh endpoint returned %d: %s", resp.StatusCode, string(body))
+	_ = json.Unmarshal(body, &e)
+	switch e.Error {
+	case "invalid_grant", "bad_refresh_token", "invalid_refresh_token", "token_revoked": // the last three are GitHub's and Slack's
+		return TokenRecord{}, errGrantEnded
+	}
+	if status >= 300 || e.Error != "" {
+		return TokenRecord{}, fmt.Errorf("refresh endpoint returned %d: %s", status, string(body))
 	}
 	var tr struct {
 		AccessToken  string `json:"access_token"`
@@ -801,6 +877,7 @@ func (v *Vault) refreshToken(ctx context.Context, prov ProviderConfig, cur Token
 		return TokenRecord{}, fmt.Errorf("empty refreshed access_token")
 	}
 	next := cur
+	next.ClientID, next.TokenURL = prov.ClientID, prov.TokenURL
 	next.AccessToken = tr.AccessToken
 	if tr.RefreshToken != "" {
 		next.RefreshToken = tr.RefreshToken
@@ -819,8 +896,10 @@ func (v *Vault) refreshToken(ctx context.Context, prov ProviderConfig, cur Token
 // BeginConnectAuth implements mcpproxy.AuthBroker: creates a signed OAuth start URL
 // and returns a channel that closes as soon as the user finishes OAuth consent.
 func (v *Vault) BeginConnectAuth(ctx context.Context, runID, endUserID, provider string, scopes []string) (string, <-chan struct{}, error) {
-	if _, ok := v.provider(ctx, provider); !ok {
-		return "", nil, fmt.Errorf("oauth provider %q is not registered in Control Plane", provider)
+	if _, ok, err := v.provider(ctx, endUserID, provider); err != nil {
+		return "", nil, err
+	} else if !ok {
+		return "", nil, fmt.Errorf("oauth provider %q is not registered: an admin adds it in Studio under Integrations", provider)
 	}
 	state := randomHex(16)
 	if err := v.saveState(pendingOAuthState{
@@ -839,7 +918,9 @@ func (v *Vault) BeginConnectAuth(ctx context.Context, runID, endUserID, provider
 	v.waiters[k] = append(v.waiters[k], ch)
 	base, shared := v.publicBaseURL, v.db != nil
 	v.mu.Unlock()
-	if shared {
+	if _, ok, err := v.connection(ctx, endUserID, provider); err == nil && ok {
+		v.wakeWaiters(k) // connected since the caller looked
+	} else if shared {
 		go v.awaitConnection(ctx, endUserID, provider, ch)
 	}
 
@@ -847,27 +928,30 @@ func (v *Vault) BeginConnectAuth(ctx context.Context, runID, endUserID, provider
 	return connectURL, ch, nil
 }
 
-// BuildAuthorizeRedirect resolves a state token into the provider's OAuth2 authorization URL.
-func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
+// BuildAuthorizeRedirect resolves a state token into the provider's OAuth2 authorization
+// URL. confirm is set when a workspace chose that address and it isn't a provider yaaf
+// knows: the workspace to name when asking the user whether to go there.
+func (v *Vault) BuildAuthorizeRedirect(state string) (redirect, confirm string, err error) {
 	st, err := v.loadState(context.Background(), state)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	prov, ok := v.provider(context.Background(), st.Provider)
-	base := v.PublicBaseURL()
+	prov, ok, err := v.provider(context.Background(), st.EndUserID, st.Provider)
+	if err != nil {
+		return "", "", err
+	}
 	if !ok {
-		return "", fmt.Errorf("unknown oauth provider %q", st.Provider)
+		return "", "", fmt.Errorf("unknown oauth provider %q", st.Provider)
 	}
 
 	scopes := st.Scopes
 	if len(scopes) == 0 {
 		scopes = prov.Scopes
 	}
-	redirectURI := base + "/v1/oauth/callback"
 	q := url.Values{}
 	q.Set("response_type", "code")
 	q.Set("client_id", prov.ClientID)
-	q.Set("redirect_uri", redirectURI)
+	q.Set("redirect_uri", v.CallbackURL(prov.Workspace))
 	q.Set("state", state)
 	if len(scopes) > 0 {
 		q.Set("scope", strings.Join(scopes, " "))
@@ -876,44 +960,47 @@ func (v *Vault) BuildAuthorizeRedirect(state string) (string, error) {
 	if strings.Contains(prov.AuthURL, "?") {
 		sep = "&"
 	}
-	return prov.AuthURL + sep + q.Encode(), nil
+	if !knownAuthURL(prov.AuthURL) {
+		confirm = prov.Workspace
+	}
+	return prov.AuthURL + sep + q.Encode(), confirm, nil
 }
 
 // ExchangeCallback exchanges the OAuth2 authorization code at the provider's TokenURL,
 // encrypts the resulting token into the Vault, and wakes any waiting agent runs.
-func (v *Vault) ExchangeCallback(ctx context.Context, state, code string) (provider string, endUserID string, err error) {
-	st, err := v.takeState(ctx, state)
+// workspace is the one named in the callback's path, empty for a shared app. It must be
+// the app's own: otherwise one workspace could have the codes of another's app sent to a
+// token endpoint it controls.
+func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code string) (provider string, endUserID string, err error) {
+	st, err := v.loadState(ctx, state)
 	if err != nil {
 		return "", "", err
 	}
-	prov, ok := v.provider(ctx, st.Provider)
-	base := v.PublicBaseURL()
+	prov, ok, err := v.provider(ctx, st.EndUserID, st.Provider)
+	if err != nil {
+		return "", "", err
+	}
 	if !ok {
 		return "", "", fmt.Errorf("unknown oauth provider %q", st.Provider)
+	}
+	if prov.Workspace != workspace {
+		return "", "", errors.New("this sign-in was started with a different OAuth app; start it again")
+	}
+	if st, err = v.takeState(ctx, state); err != nil {
+		return "", "", err
 	}
 
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
-	form.Set("client_id", prov.ClientID)
-	form.Set("client_secret", prov.ClientSecret)
-	form.Set("redirect_uri", base+"/v1/oauth/callback")
+	form.Set("redirect_uri", v.CallbackURL(prov.Workspace))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.TokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := v.httpClient.Do(req)
+	body, status, err := v.postToken(ctx, prov, form)
 	if err != nil {
 		return "", "", fmt.Errorf("oauth token exchange failed: %w", err)
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("oauth token endpoint returned %d: %s", resp.StatusCode, string(body))
+	if status >= 300 {
+		return "", "", fmt.Errorf("oauth token endpoint returned %d: %s", status, string(body))
 	}
 
 	var tokenResp struct {
@@ -935,6 +1022,9 @@ func (v *Vault) ExchangeCallback(ctx context.Context, state, code string) (provi
 		RefreshToken: tokenResp.RefreshToken,
 		TokenType:    tokenResp.TokenType,
 		Scopes:       st.Scopes,
+		ClientID:     prov.ClientID,
+		TokenURL:     prov.TokenURL,
+		Workspace:    prov.Workspace,
 	}
 	if tokenResp.ExpiresIn > 0 {
 		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)

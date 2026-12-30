@@ -245,6 +245,9 @@ func (st storage) customer(t *testing.T, name string) customer {
 		if err := s.Vault.StoreWorkspaceSecretForTenant(ws, "TOKEN_"+strings.ToUpper(name), "s3cret", ""); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.Vault.RegisterProviderFor(ws, vault.ProviderConfig{Name: "crm", ClientID: name, AuthURL: "https://crm.example.com/a", TokenURL: "https://crm.example.com/t"}); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.Vault.StoreToken("tenant:"+ws+":user:u", "github", vault.TokenRecord{AccessToken: "x"}); err != nil {
 			t.Fatal(err)
 		}
