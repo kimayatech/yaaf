@@ -1,0 +1,60 @@
+# Production checklist
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+What to check before real users reach an agent. The first three parts apply wherever yaaf runs. The last depends on who hosts it.
+
+## The agent
+
+- **Promote a version to `prod`.** End users and channels run `prod`, and it changes only when you promote. Do it on the agent's **Deploy** tab or with `yaaf promote`.
+- **Promote the agents it delegates to.** A `prod` run only calls the `prod` version of another agent. See [other agents](tools.md#other-agents).
+- **Put a rule on every tool that changes something.** `approve` makes the call wait for a person, and `block` refuses it. A workspace rule covers every agent, and an agent can't lift it. See [tool rules](tool-rules.mdx).
+- **Give runs that wait for people enough time.** A wait for an approval counts toward `sandboxTimeoutSec`, which is 120 seconds by default.
+- **Run an eval before each promotion.** Keep a test set of questions with the answers you expect. See [evals](evals.md).
+- **Pin your versions.** yaaf is in alpha, and the API, the agent spec and stored data may change between releases.
+
+## Your backend and tool servers
+
+- **Keep the API key on your server.** The browser gets a session for one user, from an endpoint behind your own sign-in. Use a key with the `developer` role there.
+- **Take the user's id from your own session,** never from the request body. If the endpoint uses cookies, also check the request's `Origin`.
+- **Check the secret on every request to a tool server** before you read anything else, and take the user from `X-Yaaf-End-User-Id`, not from the tool's arguments. [Connect an agent to your product's API](your-api.mdx) shows both.
+- **Give tools the same checks as your web API.** A tool shouldn't do anything the user couldn't do by clicking.
+- **Serve tool servers over https,** at an address yaaf can reach.
+- **Verify webhook signatures** over the raw body, and expect a delivery more than once. See [webhooks](../../docs/events.md#webhooks).
+
+## Limits and spend
+
+- **Set runs per minute and per day for each end user,** so one user can't run up your model bill.
+- **Set a monthly budget** for the workspace, and for each [customer account](customer-accounts.md#limits) if your customers are companies.
+- **Handle 429 and 402 in your app.** Show users when they can try again. [Limits](limits.md) lists every limit and its error.
+- **Plan for deletion.** When a customer or a user leaves, [delete their data](customer-accounts.md#delete-a-customer-or-a-user) with one request.
+
+## Hosting
+
+<Tabs syncKey="hosting">
+<TabItem label="yaaf Cloud">
+
+The control plane, storage and upgrades are run for you. What's left:
+
+- **Save a model key** for each provider you use, under **Integrations → Model providers**.
+- **Give tool servers a public https address.** yaaf Cloud calls them from the internet.
+- **Decide where agents run.** They run on the shared cluster unless you [connect your own](../../docs/self-hosting.md#byoc-clusters). On the shared cluster a turn is stopped after 30 minutes, and a workspace runs a set number of turns at once.
+- **Invite your team with the right roles.** Only admins manage keys, secrets and tool servers. An organization that owns its email domain can require [single sign-on](single-sign-on.md).
+- **Send traces to your own tools** if you want runs next to the rest of your monitoring. See [traces](traces.md).
+
+</TabItem>
+<TabItem label="Self-hosted">
+
+[Self-hosting](../../docs/self-hosting.md) has the details for each of these.
+
+- **Turn on authentication:** `YAAF_ENFORCE_AUTH=1`, with `YAAF_ADMIN_API_KEY` to get in the first time. Without it, anyone who reaches the port is an admin.
+- **Set `YAAF_VAULT_SECRET` and `YAAF_JWT_SECRET`, and keep them stable.** The first encrypts stored keys and tokens. The second signs end users' sessions, which otherwise stop working at each restart.
+- **Set `YAAF_PUBLIC_URL`** to the address users reach.
+- **Use Postgres** (`YAAF_DATABASE_URL`). Add Redis (`YAAF_REDIS_ADDR`) when you run more than one instance, so limits count across all of them.
+- **Pick a driver that isolates runs.** The default, `process`, has no sandbox. Use `docker`, `gke-gvisor` or a managed runtime for agents you don't fully trust, and for `Bash`.
+- **Set up sign-in for your team** with OIDC under **Settings → Authentication**.
+- **Send traces somewhere** with the OpenTelemetry variables.
+- **Pin the container tag.** Postgres migrations run on start, so read the release notes before you move to a new one.
+
+</TabItem>
+</Tabs>

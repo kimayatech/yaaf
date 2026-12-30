@@ -233,6 +233,8 @@ In a React app, `<YaafChat>` from [`@yaaf-ai/react`](../../ui-kit/README.md) dra
 
 ## Before real users
 
+The [production checklist](production.mdx) has the full list. For this app:
+
 - Promote a version to `prod` on the agent's **Deploy** tab or with `yaaf promote`, then stop passing `environment: "dev"`.
 - Set [per-user limits](../../docs/getting-started.md#6-work-from-the-terminal-or-your-backend) so one user can't run up your model bill.
 - Serve the tool server over https, and keep its secret out of your repository.
