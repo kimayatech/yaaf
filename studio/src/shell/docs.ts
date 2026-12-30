@@ -8,6 +8,7 @@ export const DOCS = {
   openapi: `${SITE}/api/`,
   events: `${SITE}/reference/events/`,
   webhooks: `${SITE}/reference/events/#webhooks`,
+  traces: `${SITE}/guides/traces/`,
   agentSpec: `${SITE}/reference/agent-spec/`,
   selfHosting: `${SITE}/self-hosting/`,
   clusterKeys: `${SITE}/self-hosting/#byoc-clusters`,

@@ -1,5 +1,11 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `YaafClient` manages where a workspace sends its traces: `getTraceExport()`,
+  `updateTraceExport()`, `deleteTraceExport()` and `testTraceExport()`. New type
+  `TraceExport`.
+
 ## 0.2.0-alpha.3
 
 - `useYaafChat`, `<YaafChat>` and the widget now run on the new package

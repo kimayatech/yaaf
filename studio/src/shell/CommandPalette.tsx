@@ -16,6 +16,7 @@ const PAGE_TABS: { label: string; to: string; tab?: string; keywords: string; mi
   { label: "Developers › API keys", to: "/developers", tab: "keys", keywords: "api key create token", minRole: "admin" },
   { label: "Developers › Embed", to: "/developers", tab: "embed", keywords: "embed react snippet end-user token" },
   { label: "Developers › Webhooks", to: "/developers", tab: "webhooks", keywords: "webhook events signing", minRole: "admin" },
+  { label: "Developers › Trace export", to: "/developers", tab: "traces", keywords: "opentelemetry otel otlp traces observability collector", minRole: "admin" },
   { label: "Developers › Docs & clients", to: "/developers", tab: "docs", keywords: "docs openapi cli python sdk" },
   { label: "Integrations › Model providers", to: "/integrations", tab: "models", keywords: "model key anthropic openai gemini provider" },
   { label: "Integrations › MCP servers", to: "/integrations", tab: "mcp", keywords: "mcp tools server" },

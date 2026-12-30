@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -29,6 +30,7 @@ type webhookJob struct {
 	hook    enterprise.Webhook
 	ev      WebhookEvent
 	attempt int
+	run     *RunRecord // for trace exports, whose pool works the same way
 }
 
 type hookQueue struct {
@@ -38,6 +40,7 @@ type hookQueue struct {
 }
 
 type webhookPool struct {
+	what    string // for the log
 	deliver func(context.Context, webhookJob) (int, error)
 
 	ctx    context.Context // cancelled by Close once its deadline passes
@@ -57,6 +60,7 @@ type webhookPool struct {
 func newWebhookPool(deliver func(context.Context, webhookJob) (int, error)) *webhookPool {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &webhookPool{
+		what:    "webhook",
 		deliver: deliver,
 		ctx:     ctx,
 		cancel:  cancel,
@@ -110,7 +114,7 @@ func (p *webhookPool) enqueueLocked(j webhookJob, fromRetry bool) {
 		p.hooks[j.hook.ID] = q
 	}
 	if p.total >= webhookQueueLen || len(q.pending)+q.waiting >= webhookPerHookQueue {
-		log.Printf("webhook %s: delivery queue full, dropping %s (%s)", j.hook.ID, j.ev.ID, j.ev.Type)
+		log.Printf("%s %s: delivery queue full, dropping %s (%s)", p.what, j.hook.ID, j.ev.ID, j.ev.Type)
 		p.gcLocked(j.hook.ID)
 		return
 	}
@@ -171,11 +175,11 @@ func (p *webhookPool) run(j webhookJob) {
 		retryable := status == 0 || status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
 		switch {
 		case p.closed:
-			log.Printf("webhook %s: shutting down, dropping %s (%s): %v", j.hook.ID, j.ev.ID, j.ev.Type, err)
+			log.Printf("%s %s: shutting down, dropping %s (%s): %v", p.what, j.hook.ID, j.ev.ID, j.ev.Type, err)
 		case !retryable || j.attempt >= len(webhookRetryDelays):
-			log.Printf("webhook %s: giving up on %s (%s): %v", j.hook.ID, j.ev.ID, j.ev.Type, err)
+			log.Printf("%s %s: giving up on %s (%s): %v", p.what, j.hook.ID, j.ev.ID, j.ev.Type, err)
 		case p.total >= webhookQueueLen || len(q.pending)+q.waiting >= webhookPerHookQueue:
-			log.Printf("webhook %s: retry queue full, dropping %s (%s): %v", j.hook.ID, j.ev.ID, j.ev.Type, err)
+			log.Printf("%s %s: retry queue full, dropping %s (%s): %v", p.what, j.hook.ID, j.ev.ID, j.ev.Type, err)
 		default:
 			next := j
 			next.attempt++
@@ -258,9 +262,11 @@ func (p *webhookPool) Close(ctx context.Context) error {
 	return err
 }
 
-// Close stops the server's background work: the webhook delivery pool and
-// its retry timers. Deliveries still running when ctx is done are cancelled.
-// It is safe to call more than once.
+// Close stops the server's background work: the delivery of webhooks and of workspaces'
+// traces, and their retry timers. Deliveries still running when ctx is done are
+// cancelled. It is safe to call more than once.
 func (s *Server) Close(ctx context.Context) error {
-	return s.pool().Close(ctx)
+	traces := make(chan error, 1)
+	go func() { traces <- s.tracePool().Close(ctx) }()
+	return errors.Join(s.pool().Close(ctx), <-traces)
 }

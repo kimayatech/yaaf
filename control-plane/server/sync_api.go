@@ -378,6 +378,9 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 	if err := s.deleteRuns("tenantId", id); err != nil {
 		return fmt.Errorf("runs: %w", err)
 	}
+	if err := s.forgetTraceExportTry(id); err != nil {
+		return fmt.Errorf("trace export: %w", err)
+	}
 	return s.Governance.PurgeTenant(id)
 }
 

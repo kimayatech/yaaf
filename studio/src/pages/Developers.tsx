@@ -34,8 +34,9 @@ import { friendlyMessage } from "../lib/errors";
 import { relativeTime } from "../lib/format";
 import { ConnectedApps } from "./ConnectedApps";
 import { ApiKeys } from "./Settings";
+import { TraceExportSettings } from "./TraceExport";
 
-const TABS = ["keys", "apps", "embed", "webhooks", "docs"] as const;
+const TABS = ["keys", "apps", "embed", "webhooks", "traces", "docs"] as const;
 type DevTab = (typeof TABS)[number];
 
 const WEBHOOK_EVENTS: { value: WebhookEventType; label: string; hint: string }[] = [
@@ -52,7 +53,7 @@ export const DevelopersPage: React.FC = () => {
   const tab: DevTab = (TABS as readonly string[]).includes(search.tab ?? "") ? (search.tab as DevTab) : "keys";
   return (
     <Page>
-      <PageHeader title="Developers" description="API keys, connected AI apps, embedding, webhooks and docs." />
+      <PageHeader title="Developers" description="API keys, connected AI apps, embedding, webhooks, trace export and docs." />
       <PageBody>
         <Tabs value={tab} onValueChange={(v) => void navigate({ search: { tab: v === "keys" ? undefined : v }, replace: true })}>
           <TabsList>
@@ -67,6 +68,9 @@ export const DevelopersPage: React.FC = () => {
             </TabsTrigger>
             <TabsTrigger value="webhooks" data-testid="developers-tab-webhooks">
               Webhooks
+            </TabsTrigger>
+            <TabsTrigger value="traces" data-testid="developers-tab-traces">
+              Trace export
             </TabsTrigger>
             <TabsTrigger value="docs" data-testid="developers-tab-docs">
               Docs & clients
@@ -83,6 +87,9 @@ export const DevelopersPage: React.FC = () => {
           </TabsContent>
           <TabsContent value="webhooks" className="pt-6">
             {can("admin") ? <Webhooks /> : <ReadOnlyNotice min="admin" what="that webhooks are managed by admins" />}
+          </TabsContent>
+          <TabsContent value="traces" className="pt-6">
+            {can("admin") ? <TraceExportSettings /> : <ReadOnlyNotice min="admin" what="that trace export is managed by admins" />}
           </TabsContent>
           <TabsContent value="docs" className="pt-6">
             <DocsLinks />

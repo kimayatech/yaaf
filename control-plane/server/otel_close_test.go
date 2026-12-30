@@ -65,7 +65,7 @@ func TestOTelChildSpansNeverEndBeforeStart(t *testing.T) {
 		{Seq: 5, Type: protocol.EventApprovalRequired, Timestamp: start, Payload: map[string]any{"callId": "c2", "toolName": "t"}},
 		{Seq: 6, Type: protocol.EventApprovalResolved, Timestamp: start, Payload: map[string]any{"callId": "c2", "approved": false}},
 	}
-	spans := runSpans(rec, "a", events)
+	spans := runSpans(rec, "a", events, false)
 	ids := map[string]bool{}
 	for _, sp := range spans {
 		s, _ := strconv.ParseInt(sp.Start, 10, 64)

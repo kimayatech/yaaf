@@ -115,7 +115,7 @@ func (s *Server) EnableWake(cfg WakeConfig) error {
 // busyInBackground reports whether this instance has work that no request waits for.
 func (s *Server) busyInBackground() bool {
 	return s.life.liveRuns() > 0 || s.background.Load() > 0 || s.Jobs.Busy() || s.Channels.Relaying() ||
-		s.pool().delivering() || s.Fleet.Deploying()
+		s.pool().delivering() || s.tracePool().delivering() || s.Fleet.Deploying()
 }
 
 // inBackground runs f, which no request waits for.

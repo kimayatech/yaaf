@@ -203,10 +203,16 @@ func (e *OTelExporter) Flush(ctx context.Context) {
 }
 
 func (e *OTelExporter) post(ctx context.Context, spans []otlpSpan) error {
+	_, err := postSpans(ctx, e.client, e.endpoint, e.headers, e.service, spans)
+	return err
+}
+
+// postSpans sends spans to an OTLP/HTTP endpoint and reports the HTTP status.
+func postSpans(ctx context.Context, client *http.Client, endpoint string, headers map[string]string, service string, spans []otlpSpan) (int, error) {
 	body := map[string]any{
 		"resourceSpans": []any{map[string]any{
 			"resource": map[string]any{"attributes": []otlpAttr{
-				strAttr("service.name", e.service),
+				strAttr("service.name", service),
 				strAttr("telemetry.sdk.name", "yaaf"),
 				strAttr("telemetry.sdk.language", "go"),
 			}},
@@ -218,26 +224,38 @@ func (e *OTelExporter) post(ctx context.Context, spans []otlpSpan) error {
 	}
 	b, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	for k, v := range e.headers {
+	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := e.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("collector answered %d", resp.StatusCode)
+		return resp.StatusCode, fmt.Errorf("collector answered %d", resp.StatusCode)
 	}
-	return nil
+	// A collector may accept the request and still refuse spans in it.
+	var partial struct {
+		PartialSuccess struct {
+			RejectedSpans json.RawMessage `json:"rejectedSpans"` // a number, or a string holding one
+			ErrorMessage  string          `json:"errorMessage"`
+		} `json:"partialSuccess"`
+	}
+	if json.Unmarshal(answer, &partial) == nil {
+		if n := strings.Trim(string(partial.PartialSuccess.RejectedSpans), `"`); n != "" && n != "0" && n != "null" {
+			return resp.StatusCode, fmt.Errorf("collector refused %s of %d spans: %s", n, len(spans), truncate(partial.PartialSuccess.ErrorMessage, 200))
+		}
+	}
+	return resp.StatusCode, nil
 }
 
 // OTLP JSON shapes.
@@ -315,7 +333,7 @@ func genAIProvider(harness string) string {
 
 // runSpans builds a trace for a finished run: an invoke_agent span with an
 // execute_tool child per tool call and a child per approval wait.
-func runSpans(rec RunRecord, agentName string, events []protocol.CanonicalEvent) []otlpSpan {
+func runSpans(rec RunRecord, agentName string, events []protocol.CanonicalEvent, redact bool) []otlpSpan {
 	traceID := otelID(16, "trace", rec.ID)
 	rootID := otelID(8, "span", rec.ID)
 	end := rec.UpdatedAt
@@ -325,7 +343,7 @@ func runSpans(rec RunRecord, agentName string, events []protocol.CanonicalEvent)
 	status := otlpStatus{Code: 1}
 	if rec.Status == "failed" {
 		status = otlpStatus{Code: 2, Message: truncate(rec.Error, 512)}
-		if otelRedact() {
+		if redact {
 			status.Message = "run failed"
 		}
 	}
@@ -346,7 +364,7 @@ func runSpans(rec RunRecord, agentName string, events []protocol.CanonicalEvent)
 		strAttr("yaaf.run.status", rec.Status),
 		floatAttr("yaaf.cost_usd", rec.CostUSD),
 	}
-	if rec.EndUserID != "" && !otelRedact() {
+	if rec.EndUserID != "" && !redact {
 		attrs = append(attrs, strAttr("yaaf.end_user.id", rec.EndUserID))
 	}
 	if status.Code == 2 {
@@ -415,6 +433,11 @@ func (s *Server) exportRunTrace(rec RunRecord) {
 	if s.OTel == nil {
 		return
 	}
+	s.OTel.enqueue(s.runTrace(rec, otelRedact()))
+}
+
+// runTrace is the trace of a finished run.
+func (s *Server) runTrace(rec RunRecord, redact bool) []otlpSpan {
 	name := ""
 	if a, ok := s.Store.GetAgent(rec.AgentID); ok {
 		if sp, ok := a.Versions[rec.Version]; ok {
@@ -423,5 +446,5 @@ func (s *Server) exportRunTrace(rec RunRecord) {
 			name = a.ActiveSpec().Metadata.Name
 		}
 	}
-	s.OTel.enqueue(runSpans(rec, name, s.Store.ListRunEvents(rec.ThreadID, rec.ID)))
+	return runSpans(rec, name, s.Store.ListRunEvents(rec.ThreadID, rec.ID), redact)
 }
