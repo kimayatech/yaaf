@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -142,6 +143,46 @@ func TestFailsWithoutTheFiles(t *testing.T) {
 }
 
 // Without a FilesURL, as on Docker, it only runs the worker.
+// The agent plane was killed: the input ends, and the files are there for the next sandbox.
+func TestALongRunSavesMeanwhileAndEndsWithItsInput(t *testing.T) {
+	b := newBox(t, nil)
+	b.cmd.Agent.Runtime.LongRunning, b.cmd.CheckpointSec = true, 1
+	line, err := json.Marshal(protocol.WorkerCommand{Type: "start_run", StartRun: &b.cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BOX", b.cmd.WorkspaceDir)
+	in, input := io.Pipe()
+	var out, errs bytes.Buffer
+	code := make(chan int, 1)
+	go func() {
+		code <- Run([]string{"sh", "-c", `read -r x; echo 1 > "$BOX/early"; trap 'echo 2 > "$BOX/late"; exit 3' TERM; while :; do sleep 0.1; done`}, in, &out, &errs)
+	}()
+	if _, err := input.Write(append(line, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(b.plane, "early")); err == nil {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("nothing was saved while the worker ran")
+		}
+	}
+	input.Close()
+	select {
+	case c := <-code:
+		if c == 0 {
+			t.Error("exit 0")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still running without its input")
+	}
+	if _, err := os.Stat(filepath.Join(b.plane, "late")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestRunsTheWorkerAlone(t *testing.T) {
 	b := newBox(t, nil)
 	b.cmd.FilesURL = ""

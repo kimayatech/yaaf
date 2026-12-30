@@ -53,6 +53,8 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      # Turns that are stopped by a restart save their threads' files in this time.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

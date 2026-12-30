@@ -112,6 +112,28 @@ type SessionContext struct {
 	Emit         EventSink
 	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
 	Files http.Handler
+	// Messages, if set, gives a long-running run the messages sent to it meanwhile.
+	Messages Mailbox
+	// Waiting, if set, is called when the run starts to wait for a person or the app, and
+	// what it returns when that is over.
+	Waiting func() (over func())
+}
+
+// waiting marks a wait for a person or the app. It returns what ends it.
+func (sc *SessionContext) waiting() func() {
+	if sc.Waiting == nil {
+		return func() {}
+	}
+	return sc.Waiting()
+}
+
+// Mailbox holds the messages that a user sent to a run in progress.
+type Mailbox interface {
+	// After returns the messages after the nth.
+	After(n int) []protocol.UserMessage
+	// Finish is After for a run that has nothing left to do: if there are no more
+	// messages, none are accepted from then on.
+	Finish(n int) []protocol.UserMessage
 }
 
 // Proxy is the Zero-Secret Credential & MCP Proxy at the Agent Plane boundary.
@@ -242,6 +264,9 @@ func (p *Proxy) Start(listenAddr string) (string, error) {
 // FilesPath is where a sandbox exchanges the thread's files.
 const FilesPath = "/files"
 
+// MessagesPath is where a long-running run gets its messages.
+const MessagesPath = "/messages"
+
 // Handler serves the proxy's routes. Every request needs the session token of a run in
 // progress.
 func (p *Proxy) Handler() http.Handler {
@@ -258,7 +283,41 @@ func (p *Proxy) Handler() http.Handler {
 			sc.Files.ServeHTTP(w, r)
 		}
 	})
+	mux.HandleFunc(MessagesPath, p.handleMessages)
 	return mux
+}
+
+// handleMessages answers GET ?after=n with the messages after the nth. A POST says that the
+// run would end now.
+func (p *Proxy) handleMessages(w http.ResponseWriter, r *http.Request) {
+	sc, ok := p.getSession(r)
+	n, err := strconv.Atoi(r.URL.Query().Get("after"))
+	switch {
+	case !ok:
+		http.Error(w, "invalid session token", http.StatusUnauthorized)
+		return
+	case sc.Messages == nil:
+		http.NotFound(w, r)
+		return
+	case err != nil || n < 0:
+		http.Error(w, "after must be a number", http.StatusBadRequest)
+		return
+	}
+	var msgs []protocol.UserMessage
+	switch r.Method {
+	case http.MethodGet:
+		msgs = sc.Messages.After(n)
+	case http.MethodPost:
+		msgs = sc.Messages.Finish(n)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if msgs == nil {
+		msgs = []protocol.UserMessage{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"messages": msgs})
 }
 
 func (p *Proxy) URL() string {
@@ -626,11 +685,13 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 				editedArgs map[string]any
 				err        error
 			)
+			over := sc.waiting()
 			if eb, ok := p.approvalBroker.(EditedApprovalBroker); ok {
 				approved, reason, editedArgs, err = eb.RequestApprovalWithEdits(ctx, sc.RunID, callID, policyName, args)
 			} else {
 				approved, reason, err = p.approvalBroker.RequestApproval(ctx, sc.RunID, callID, policyName, args)
 			}
+			over()
 			if err != nil {
 				return nil, err
 			}
@@ -890,8 +951,11 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 					},
 				})
 			}
+			over := sc.waiting()
+			defer over()
 			select {
 			case <-waitCh:
+				over()
 				tok, ok, err = p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider)
 				if err != nil || !ok {
 					return mcpTextResult("OAuth completed but token unavailable", true), nil

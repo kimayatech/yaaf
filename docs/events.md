@@ -50,7 +50,9 @@ nothing.
 | `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
 | `policy.blocked` | Policy stopped a tool call | `toolName`, `action`, `reason`, `source`, `pattern`, `args` |
 | `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
-| `usage.metrics` | Token counts for the run | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
+| `usage.metrics` | Token counts. A run can send several, and its total is their sum | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
+| `run.resumed` | A [long-running](agent-spec.md) run goes on in a new sandbox because its last one stopped. A tool call that was in progress gets no result, and the agent may make it again | `sandbox`, how many the run has had |
+| `message.user` | The user sent a message to a long-running run while it was working | `messageId`, `text` |
 | `run.completed` | The run finished | `finalText` |
 | `run.failed` | The run failed | `error` |
 

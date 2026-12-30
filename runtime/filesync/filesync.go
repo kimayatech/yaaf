@@ -23,10 +23,12 @@ import (
 	"time"
 )
 
-// What a thread can hold, and so an archive. A sandbox pod's workspace holds 2 GiB. They
-// are variables for the tests.
+// What a thread can hold. They are variables for the tests.
 var (
-	MaxBytes   int64 = 2 << 30
+	MaxBytes int64 = 2 << 30
+	// Headroom is how much more an archive can have. A thread can get over the limit through
+	// uploads, and its next sandbox must load it to delete something.
+	Headroom   int64 = 512 << 20
 	MaxEntries       = 500_000
 )
 
@@ -271,8 +273,8 @@ func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
 	}
 	in := &incoming{}
 	// Headers take room too, and can be made to take a lot.
-	tr := tar.NewReader(&limited{r: gz, left: MaxBytes + 1<<30})
-	left, names := MaxBytes, 0
+	tr := tar.NewReader(&limited{r: gz, left: MaxBytes + Headroom + 1<<30})
+	left, names := MaxBytes+Headroom, 0
 	for n := 0; ; n++ {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -285,7 +287,7 @@ func (t Tree) receive(r io.Reader, dirs map[string]string) (*incoming, error) {
 			return nil, fmt.Errorf("%w: more than %d", ErrTooBig, MaxEntries)
 		}
 		if left -= hdr.Size; left < 0 || hdr.Size < 0 {
-			return nil, fmt.Errorf("%w: more than %d MiB", ErrTooBig, MaxBytes>>20)
+			return nil, fmt.Errorf("%w: more than %d MiB", ErrTooBig, (MaxBytes+Headroom)>>20)
 		}
 		if hdr.Name == manifestName {
 			if names += int(min(hdr.Size, maxNames)); names >= maxNames {
@@ -468,10 +470,12 @@ func tooLong(name string, err error) bool {
 // sandbox couldn't load it.
 func (t Tree) checkLimits(in *incoming, changed func(name string) bool) error {
 	sizes := map[string]int64{}
+	var before int64
 	err := t.walk(func(name, _ string, fi fs.FileInfo) error {
 		sizes[name] = 0
 		if !fi.IsDir() {
 			sizes[name] = fi.Size()
+			before += fi.Size()
 		}
 		return nil
 	}, nil)
@@ -502,7 +506,8 @@ func (t Tree) checkLimits(in *incoming, changed func(name string) bool) error {
 	if names > maxNames {
 		return fmt.Errorf("%w: their names are too long", ErrTooBig)
 	}
-	if total > MaxBytes || len(sizes) > MaxEntries {
+	// If the thread was over the limit already, this must not be a reason to refuse deletions.
+	if total > max(MaxBytes, before) || len(sizes) > MaxEntries {
 		return fmt.Errorf("%w: a thread can keep %d MiB in %d files, and this would be %d MiB in %d",
 			ErrTooBig, MaxBytes>>20, MaxEntries, total>>20, len(sizes))
 	}

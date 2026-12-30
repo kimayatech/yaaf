@@ -36,8 +36,12 @@ const (
 	EventSubagentSpawned = "subagent.spawned"
 	EventSubagentEvent   = "subagent.event"
 	EventUsageMetrics    = "usage.metrics"
-	EventRunCompleted    = "run.completed"
-	EventRunFailed       = "run.failed"
+	// A long-running run goes on in a new sandbox after its last one stopped.
+	EventRunResumed = "run.resumed"
+	// The user sent a message to a long-running run while it was working.
+	EventUserMessage  = "message.user"
+	EventRunCompleted = "run.completed"
+	EventRunFailed    = "run.failed"
 )
 
 // WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.
@@ -80,6 +84,20 @@ type StartRunCommand struct {
 	// FilesURL is where a sandbox that doesn't share a disk with the agent plane gets the
 	// thread's files, and sends back what changed. yaaf-sandbox does that, not the worker.
 	FilesURL string `json:"filesUrl,omitempty"`
+	// CheckpointSec, if set, is how often a long-running run's files are saved meanwhile.
+	CheckpointSec int `json:"checkpointSec,omitempty"`
+	// MessagesURL is where a long-running run gets the messages that the user sends it.
+	MessagesURL string `json:"messagesUrl,omitempty"`
+}
+
+// KeepAlive is how often the sandbox of a long-running run sends at least an empty line.
+const KeepAlive = 30 * time.Second
+
+// UserMessage is one that the user sent to a run while it was working.
+type UserMessage struct {
+	N    int    `json:"n"` // 1 for the run's first
+	ID   string `json:"id"`
+	Text string `json:"text"`
 }
 
 type ApprovalDecisionCmd struct {
