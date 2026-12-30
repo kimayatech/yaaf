@@ -45,6 +45,7 @@ var fieldDocs = map[string]fieldDoc{
 	"runtime.providerBaseUrl":          {Desc: "Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key."},
 	"runtime.clusterId":                {Desc: "Run on a connected BYOC cluster instead of the control plane's embedded agent plane."},
 	"runtime.longRunning":              {Desc: "For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. `claude-agent-sdk` only, on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers.", Default: false},
+	"runtime.sandboxEnvironment":       {Desc: "Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers."},
 	"runtime.fallback":                 {Desc: "A second harness and model to use when the first fails.", Reserved: true},
 	"runtime.fallback.harness":         {Desc: "Fallback harness.", Enum: []string{HarnessClaudeAgentSDK, HarnessOpenAIAgents, HarnessPi, HarnessAntigravitySDK, HarnessGoogleADK, HarnessDemo}, Required: true},
 	"runtime.fallback.model":           {Desc: "Fallback model.", Required: true},

@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   Bot,
+  Box,
   Building2,
   Code2,
   FlaskConical,
@@ -43,6 +44,7 @@ export const NAV: NavSection[] = [
       { to: "/agents", label: "Agents", icon: Bot, key: "a", testId: "nav-agents" },
       { to: "/evals", label: "Evals", icon: FlaskConical, key: "v", testId: "nav-evals" },
       { to: "/integrations", label: "Integrations", icon: Plug, key: "i", testId: "nav-integrations" },
+      { to: "/sandboxes", label: "Sandboxes", icon: Box, key: "b", testId: "nav-sandboxes" },
     ],
   },
   {

@@ -33,6 +33,7 @@ tags:
   - name: Threads
   - name: End users
   - name: Webhooks
+  - name: Sandbox environments
   - name: Trace export
   - name: Connected apps
   - name: Evals
@@ -669,6 +670,76 @@ paths:
       summary: Send a signed webhook.test event now
       responses:
         "200": { description: Delivery result, content: { application/json: { schema: { type: object, properties: { delivered: { type: boolean }, status: { type: integer }, error: { type: string } } } } } }
+  /v1/sandbox-environments:
+    get:
+      operationId: listSandboxEnvironments
+      tags: [Sandbox environments]
+      summary: List the workspace's sandbox environments
+      responses:
+        "200":
+          description: Environments, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sandboxEnvironments: { type: array, items: { $ref: "#/components/schemas/SandboxEnvironment" } }
+                  packageRegistryHosts: { type: array, items: { type: string }, description: The hosts that network.packageRegistries allows }
+    post:
+      operationId: createSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Create a sandbox environment
+      description: |
+        Needs an admin key. Agents use the environment by naming it in
+        `runtime.sandboxEnvironment`.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironmentInput" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { description: The name is taken or the workspace has 100 environments, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/sandbox-environments/{sandboxEnvironmentId}:
+    parameters: [{ name: sandboxEnvironmentId, in: path, required: true, description: Its id or its name, schema: { type: string } }]
+    get:
+      operationId: getSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Get a sandbox environment and the agents that use it
+      responses:
+        "200": { description: Environment, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Replace a sandbox environment
+      description: |
+        Needs an admin key. Settings you leave out go back to their defaults. The
+        next run of each agent that uses the environment gets the change.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironmentInput" } } } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "The new name is taken, or agents use the environment by its old name", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    delete:
+      operationId: deleteSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Delete a sandbox environment
+      description: Needs an admin key.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: Agents still use it, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/sandbox-environments/{sandboxEnvironmentId}/rebuild:
+    parameters: [{ name: sandboxEnvironmentId, in: path, required: true, description: Its id or its name, schema: { type: string } }]
+    post:
+      operationId: rebuildSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Run the setup again
+      description: |
+        Needs an admin key. The next run installs the packages and runs the setup
+        script from scratch, for example to get newer versions.
+      responses:
+        "200": { description: Environment, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/trace-export:
     get:
       operationId: getTraceExport
@@ -1373,8 +1444,46 @@ components:
               type: string
               enum: [claude-agent-sdk, openai-agents-sdk, pi, antigravity-sdk, google-adk, demo]
             model: { type: string }
+            sandboxEnvironment: { type: string, description: The id or name of a sandbox environment of the workspace }
         tools: { type: object }
         policies: { type: object }
+    SandboxEnvironmentInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 100, description: Unique in the workspace }
+        description: { type: string }
+        image: { type: string, description: "A container image based on glibc, such as python:3.12-slim. Leave it out for yaaf's own." }
+        packages:
+          type: object
+          properties:
+            npm: { type: array, items: { type: string }, description: "Such as typescript@5.9.2" }
+            pip: { type: array, items: { type: string }, description: "Such as requests==2.32.5" }
+        setupScript: { type: string, description: Runs once, after the packages. Runs get what it puts in /env. }
+        resources:
+          type: object
+          properties:
+            cpu: { type: number }
+            memoryMb: { type: integer, minimum: 256 }
+            diskGb: { type: integer, description: Applies on Kubernetes }
+        network:
+          type: object
+          properties:
+            access: { type: string, enum: [limited, open], default: limited, description: "limited: only the hosts below. open: every public host." }
+            allowedHosts: { type: array, items: { type: string }, description: "Such as api.example.com, *.example.com or db.example.com:5432. Without a port, 80 and 443." }
+            packageRegistries: { type: boolean, description: "Also allow the public registries for npm, Python, Go, Rust, Ruby and Maven" }
+    SandboxEnvironment:
+      allOf:
+        - $ref: "#/components/schemas/SandboxEnvironmentInput"
+        - type: object
+          properties:
+            id: { type: string }
+            tenantId: { type: string }
+            revision: { type: integer, description: How often its setup was asked to run again }
+            agents: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string } } }, description: The agents that use it }
+            createdBy: { type: string }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
     AgentRecord:
       type: object
       properties:

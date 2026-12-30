@@ -131,8 +131,9 @@ type Governance struct {
 	toolPolicies         map[string]WorkspaceToolGovernance
 	modelProviders       map[string]*ModelProviderConfig
 	tenantModelProviders map[string]map[string]*ModelProviderConfig
-	webhooks             map[string]Webhook // memory-only fallback; Persistence is read through
-	evals                map[string]Eval    // memory copy; Persistence is read through
+	webhooks             map[string]Webhook            // memory-only fallback; Persistence is read through
+	sandboxEnvs          map[string]SandboxEnvironment // the same
+	evals                map[string]Eval               // memory copy; Persistence is read through
 
 	deletedWorkspaces map[string]DeletedWorkspace
 	onForget          func(workspaces []string)

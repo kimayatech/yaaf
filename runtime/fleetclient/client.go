@@ -46,13 +46,15 @@ type Config struct {
 }
 
 type dispatchRunPayload struct {
-	RunID     string                   `json:"runId"`
-	ThreadID  string                   `json:"threadId"`
-	EndUserID string                   `json:"endUserId"`
-	AccountID string                   `json:"accountId,omitempty"`
-	Agent     spec.AgentSpec           `json:"agent"`
-	Prompt    string                   `json:"prompt"`
-	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
+	RunID     string         `json:"runId"`
+	ThreadID  string         `json:"threadId"`
+	EndUserID string         `json:"endUserId"`
+	AccountID string         `json:"accountId,omitempty"`
+	Agent     spec.AgentSpec `json:"agent"`
+	// SandboxEnvironment is the machine that the agent works in, if it has one.
+	SandboxEnvironment *spec.SandboxEnvironment `json:"sandboxEnvironment,omitempty"`
+	Prompt             string                   `json:"prompt"`
+	Handoff            *protocol.HandoffContext `json:"handoff,omitempty"`
 	// Cancel is set on the cancel_run event, which ends the run with this id.
 	Cancel bool `json:"cancel,omitempty"`
 	// Message is set on the run_message event: something the user says to a run under way.
@@ -175,8 +177,9 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("region", c.cfg.Region)
 	q.Set("driver", c.dp.DriverName())
 	q.Set("version", version.Version)
-	q.Set("accounts", "1") // runs may be for a customer account's user
-	q.Set("long", "1")     // long-running runs survive a restart on either side
+	q.Set("accounts", "1")     // runs may be for a customer account's user
+	q.Set("long", "1")         // long-running runs survive a restart on either side
+	q.Set("environments", "1") // agents may have a sandbox environment
 	q.Set("plane", c.id)
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.
@@ -352,6 +355,9 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 	var unsent atomic.Bool
 	var failure, final atomic.Value // what the worker said when it failed, or completed
 	turnCtx := dataplane.WithAccount(runCtx, cmd.AccountID)
+	if cmd.SandboxEnvironment != nil {
+		turnCtx = dataplane.WithSandboxEnvironment(turnCtx, cmd.SandboxEnvironment)
+	}
 	if cmd.Resume {
 		turnCtx = dataplane.WithEarlier(turnCtx, cmd.Earlier)
 	}

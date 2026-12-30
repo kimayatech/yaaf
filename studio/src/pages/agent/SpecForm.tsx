@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyRule } from "@yaaf-ai/react";
 import { Plug, Plus, Shield, Trash2, X } from "lucide-react";
-import { activeSpecOf, useAgents, useClusters, useGrantMCPServerAccess, useMCPServers, useToolGovernance } from "../../api/hooks";
+import { activeSpecOf, useAgents, useClusters, useGrantMCPServerAccess, useMCPServers, useSandboxEnvironments, useToolGovernance } from "../../api/hooks";
 import { useCan } from "../../auth";
 import { PolicyActionBadge, ToolPolicyEditor } from "../../components/app/ToolPolicyEditor";
 import {
@@ -41,6 +41,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
   const can = useCan();
   const ro = !can("developer");
   const clusters = useClusters();
+  const sandboxes = useSandboxEnvironments();
   const mcpCatalog = useMCPServers();
   const wsGov = useToolGovernance();
   const allAgents = useAgents();
@@ -64,6 +65,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
       d.tools.builtIn.delegateAgents = next.length > 0 ? next : undefined;
     });
   };
+  const sandbox = spec.runtime.sandboxEnvironment ?? "";
+  const sandboxKnown = sandboxes.data?.sandboxEnvironments.find((e) => e.id === sandbox || e.name.toLowerCase() === sandbox.toLowerCase());
   const harness = spec.runtime.harness;
   const harnessOpts = useHarnessOptions(spec.runtime.clusterId);
   const modelOptions = harnessOpts
@@ -123,7 +126,10 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                   const h = e.target.value as HarnessName;
                   d.runtime.harness = h;
                   d.runtime.model = harnessOpts.defaultModel(h);
-                  if (h !== "claude-agent-sdk") delete d.runtime.longRunning;
+                  if (h !== "claude-agent-sdk") {
+                    delete d.runtime.longRunning;
+                    delete d.runtime.sandboxEnvironment;
+                  }
                   d.runtime.providerBaseUrl = "";
                 })
               }
@@ -156,6 +162,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               d.runtime.harness = "demo";
               d.runtime.model = "demo";
               delete d.runtime.longRunning;
+              delete d.runtime.sandboxEnvironment;
               d.runtime.providerBaseUrl = "";
             })}
           />
@@ -183,6 +190,28 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(e) => set((d) => void (d.runtime.providerBaseUrl = e.target.value))}
             />
           </Field>
+          {harness === "claude-agent-sdk" && (sandboxes.data?.sandboxEnvironments.length || sandbox) && (
+            <Field
+              label="Sandbox environment"
+              htmlFor="sandbox-select"
+              hint="The image, packages, size and network of the machine the agent works in. It needs your own cluster or server."
+            >
+              <Select
+                id="sandbox-select"
+                data-testid="sandbox-select"
+                value={sandboxKnown?.id ?? sandbox}
+                onChange={(e) => set((d) => void (d.runtime.sandboxEnvironment = e.target.value || undefined))}
+              >
+                <option value="">None</option>
+                {(sandboxes.data?.sandboxEnvironments ?? []).map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+                {sandbox && !sandboxKnown && <option value={sandbox}>{sandbox} (not found)</option>}
+              </Select>
+            </Field>
+          )}
           {harness === "claude-agent-sdk" && (
             <div className="md:col-span-2">
               <SwitchRow

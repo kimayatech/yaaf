@@ -25,6 +25,7 @@ function summary(ev: CanonicalEvent): string {
     return tool && reason ? `${tool} — ${reason}` : tool || reason;
   }
   if (ev.type === "usage.metrics") return `${p.inputTokens ?? 0} in / ${p.outputTokens ?? 0} out`;
+  if (ev.type === "environment.setup") return `${p.environment ?? "Sandbox"}: setup ${p.status ?? ""}`;
   if (ev.type === "run.resumed") return "Goes on in a new sandbox";
   if (ev.type === "message.user" || ev.type === "message.delta" || ev.type === "message.completed") {
     const t = String(p.text ?? p.delta ?? p.content ?? "");
