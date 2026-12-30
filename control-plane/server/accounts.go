@@ -56,16 +56,22 @@ func (s *Server) userError(tenant string, u store.EndUser) error {
 	} else if gone {
 		return errUserDeleted
 	}
-	if u.AccountID == "" {
+	return s.accountBudgetError(tenant, u.AccountID, 0)
+}
+
+// accountBudgetError reports whether an account has spent its budget. more is a cost that
+// isn't recorded yet.
+func (s *Server) accountBudgetError(tenant, accountID string, more float64) error {
+	if accountID == "" {
 		return nil
 	}
-	a, _, err := s.Governance.Account(tenant, u.AccountID)
+	a, _, err := s.Governance.Account(tenant, accountID)
 	if err != nil {
-		log.Printf("accounts: reading %s of %s: %v", u.AccountID, tenant, err)
+		log.Printf("accounts: reading %s of %s: %v", accountID, tenant, err)
 		return errors.New("could not read the account; try again")
 	}
 	budget := s.accountLimits(tenant, a).MonthlyBudgetUSD
-	if budget == nil || *budget <= 0 || s.Governance.AccountCostSince(tenant, u.AccountID, monthStart(time.Now())) < *budget {
+	if budget == nil || *budget <= 0 || s.Governance.AccountCostSince(tenant, accountID, monthStart(time.Now()))+more < *budget {
 		return nil
 	}
 	return errAccountBudget

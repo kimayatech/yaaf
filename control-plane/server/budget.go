@@ -39,12 +39,15 @@ func (s *Server) budgetFor(tenant string) float64 {
 // it. With Postgres persistence the total covers every replica (cached for a
 // few seconds); with file or no persistence each replica counts only the
 // usage it holds, so N replicas can together spend up to N times the budget.
-func (s *Server) budgetError(tenant string) error {
+func (s *Server) budgetError(tenant string) error { return s.budgetErrorWith(tenant, 0) }
+
+// budgetErrorWith is budgetError with costs that aren't recorded yet.
+func (s *Server) budgetErrorWith(tenant string, more float64) error {
 	budget := s.budgetFor(tenant)
 	if budget <= 0 {
 		return nil
 	}
-	spent := s.Governance.CostSince(tenant, monthStart(time.Now()))
+	spent := s.Governance.CostSince(tenant, monthStart(time.Now())) + more
 	if spent < budget {
 		return nil
 	}

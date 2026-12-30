@@ -30,7 +30,6 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
-	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/protocol"
@@ -43,8 +42,10 @@ type RunRecord struct {
 	ID       string `json:"id"`
 	ThreadID string `json:"threadId"`
 	AgentID  string `json:"agentId"`
-	TenantID string `json:"tenantId,omitempty"`
-	Version  int    `json:"version,omitempty"`
+	// LongRunning runs take messages while they work.
+	LongRunning bool   `json:"longRunning,omitempty"`
+	TenantID    string `json:"tenantId,omitempty"`
+	Version     int    `json:"version,omitempty"`
 	// Environment is the one whose deployed version this run was started on, dev or prod.
 	// Empty when the caller named none, which runs the latest version.
 	Environment  string  `json:"environment,omitempty"`
@@ -153,6 +154,8 @@ type Server struct {
 	// shows it in its header.
 	Environment string
 
+	longRuns      sync.Map // run id -> *longRun, for those on this instance
+	threadQueues  sync.Map // thread id -> chan struct{}, held by the next run of the thread here
 	childMu       sync.Mutex
 	children      map[string]map[string]bool // run id -> the runs that work for it
 	stops         sync.Map                   // run id -> true, while someone has asked to stop it
@@ -224,6 +227,8 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		MaxSchedulesPerWorkspace: 10,
 		MinScheduleInterval:      15 * time.Minute,
 	}
+	fl.RunPending = s.runPending
+	fl.PendingRuns = s.pendingRuns
 	if br != nil {
 		br.OnApprovalWait = s.clock.approval
 	}
@@ -281,6 +286,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		fl.AttachPeers(peers)
 		peers.Handle(forwardedFiles, s.answerFiles)
 		peers.Handle(recheckRuns, s.answerRecheck)
+		peers.Handle(forwardedRunMessage, s.answerRunMessage)
 	}
 	if br != nil {
 		br.OnApprovalRequested = s.onApprovalRequested
@@ -1465,6 +1471,11 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	if runID == "" {
 		runID = newRandID("run")
 	}
+	if _, helper := ctx.Value(parentRunKey{}).(string); agentSpec.Runtime.LongRunning && (isEval || helper) {
+		// Someone waits for these, and they mean nothing without the one who does.
+		agentSpec.Runtime.LongRunning = false
+		agentSpec.Policies.Budgets.SandboxTimeoutSec = min(agentSpec.Policies.Budgets.SandboxTimeoutSec, int(maxCustomerTurn/time.Second))
+	}
 	limitCustomerTurn(&agentSpec)
 	offerAppActions(ctx, &agentSpec)
 	var user store.EndUser
@@ -1476,17 +1487,49 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	}
 	r := newRunRecord(runID, threadID, user, agentSpec, recorded)
 	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
+	r.LongRunning = agentSpec.Runtime.LongRunning
 	rec := &r
 	s.putRun(rec)
 
+	var lr *longRun
+	if r.LongRunning {
+		lr = newLongRun(longRunRecord{
+			RunID: runID, ThreadID: threadID, Agent: agentSpec, Prompt: prompt, WebhookURL: webhookURL,
+			MessageID: chatMessageOf(ctx).ID, Environment: r.Environment,
+		})
+	}
+	s.startRun(ctx, runID, threadID, agentSpec, prompt, webhookURL, lr)
+	return rec
+}
+
+// askFor is how long a run that goes on tries to read what it needs.
+var askFor = 15 * time.Minute
+
+// startRun executes a run in the background. lr is set for a long-running one.
+func (s *Server) startRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, lr *longRun) {
 	free := s.reserveTurn(ctx, agentSpec)
-	ctx, done := s.beginRun(ctx, runID, rec.TenantID, agentSpec.Metadata.ID)
+	if lr != nil {
+		ctx, lr.end = context.WithCancelCause(ctx)
+		s.longRuns.Store(runID, lr)
+	}
+	ctx, done := s.beginRun(ctx, runID, runTenant(agentSpec), agentSpec.Metadata.ID)
+	if lr != nil {
+		if err := s.saveLongRun(lr); err != nil {
+			log.Printf("run %s: it would not survive a restart: %v", runID, err)
+		}
+		if s.life.isDraining() && s.runPersistence() != nil {
+			lr.end(errRunMoved) // it came too late for moveLongRuns
+		}
+	}
 	go func() {
 		defer done()
 		defer free()
-		s.executeRun(ctx, runID, threadID, agentSpec, prompt, webhookURL)
+		if lr != nil {
+			defer lr.begin()
+		}
+		defer s.longRuns.Delete(runID)
+		s.executeRun(ctx, runID, threadID, agentSpec, prompt, webhookURL, lr)
 	}()
-	return rec
 }
 
 // genericRunFailure is the error of a run whose worker reported run.failed
@@ -1517,23 +1560,60 @@ func recentMessages(all []protocol.CanonicalMessage) (recent []protocol.Canonica
 	return slices.Clone(all[from:]), from
 }
 
-func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string) {
-	unlock, err := s.Broker.LockThread(ctx, threadID)
-	if err != nil {
-		if s.claimOutcome(runID) {
-			if s.stopped(ctx, runID) {
-				// Stopped while it waited for the thread's earlier run.
-				rec, _ := s.finishRunRecord(runID, "cancelled", "", "", webhookURL)
-				s.emitCancelled(rec, "")
-				return
-			}
-			err = context.Cause(ctx)
-			rec, _ := s.finishRunRecord(runID, "failed", "", err.Error(), webhookURL)
-			s.emitFailed(rec, err)
+func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, lr *longRun) {
+	// What an earlier instance did of this run is in its events.
+	resumed := lr != nil && lr.rec.Begun
+	endEarly := func() {
+		if s.moved(ctx, runID) || !s.claimOutcome(runID) {
+			return
 		}
+		said := ""
+		if rec, ok := s.getRun(runID); ok && resumed {
+			said = s.countEarlier(rec)
+		}
+		if s.stopped(ctx, runID) {
+			// Stopped while it waited for the thread's earlier run.
+			if said != "" {
+				if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+					Role: "assistant", Content: said, Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model,
+				}); err != nil {
+					log.Printf("run %s: saving the reply so far: %v", runID, err)
+				}
+			}
+			rec, _ := s.finishRunRecord(runID, "cancelled", said, "", webhookURL)
+			s.emitCancelled(rec, said)
+			return
+		}
+		err := context.Cause(ctx)
+		rec, _ := s.finishRunRecord(runID, "failed", "", err.Error(), webhookURL)
+		s.emitFailed(rec, err)
+	}
+	if lr != nil && lr.after != nil {
+		select {
+		case <-lr.after:
+		case <-ctx.Done():
+		}
+	}
+	// It may have had the thread on an earlier instance, which didn't get to note the rest.
+	goesOn := resumed || (lr != nil && lr.rec.Takeovers > 0 && s.hasThread(threadID, runID))
+	unlock, err := s.lockThread(ctx, threadID, runID, goesOn)
+	if err != nil {
+		endEarly()
 		return
 	}
 	defer unlock()
+	var before []protocol.CanonicalEvent
+	if lr != nil {
+		s.takeThread(threadID, runID)
+		lr.begin()
+		if goesOn {
+			if before, err = s.earlierEvents(ctx, threadID, runID); err != nil {
+				endEarly()
+				return
+			}
+			resumed = resumed || len(before) > 0
+		}
+	}
 
 	tr, ok := s.Store.GetThread(threadID)
 	if !ok {
@@ -1581,46 +1661,70 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 	}
 
-	// Persist user message in canonical thread log.
-	if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
-		Role:    "user",
-		Content: prompt,
-	}); err != nil {
-		log.Printf("run %s: saving the user's message: %v", runID, err)
+	if lr != nil {
+		if lr.rec.Begun {
+			handoff, historyErr = lr.rec.Handoff, nil
+		} else if historyErr == nil {
+			lr.mu.Lock()
+			lr.rec.Begun, lr.rec.Handoff = true, handoff
+			lr.mu.Unlock()
+			if err := s.saveLongRun(lr); err != nil {
+				log.Printf("run %s: it would not survive a restart: %v", runID, err)
+			}
+		}
 	}
-
-	started := map[string]any{
-		"prompt":      prompt,
-		"harness":     agentSpec.Runtime.Harness,
-		"model":       agentSpec.Runtime.Model,
-		"fromHarness": tr.LastHarness,
-		"switched":    tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness,
-	}
-	if id := chatMessageOf(ctx).ID; id != "" {
-		started["messageId"] = id
-	}
-	emit(protocol.CanonicalEvent{Type: protocol.EventRunStarted, Payload: started})
-
-	if handoff != nil && tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness {
-		emit(protocol.CanonicalEvent{
-			Type: protocol.EventHandoffApplied,
-			Payload: map[string]any{
-				"fromHarness":  tr.LastHarness,
-				"toHarness":    agentSpec.Runtime.Harness,
-				"messageCount": carried,
-			},
-		})
+	if len(before) == 0 {
+		s.beginTurn(ctx, runID, threadID, agentSpec, prompt, tr.LastHarness, handoff, carried, emit)
 	}
 
 	runTenantID := runTenant(agentSpec)
 	ctx = dataplane.WithAccount(dataplane.WithTenant(ctx, runTenantID), tr.AccountID)
 
-	var finalText strings.Builder
-	var completedFinal string
+	var tally runTally // what the run said and used
 	var deferredCompleted *protocol.CanonicalEvent
-	var inTokens, cacheRead, cacheWrite, outTokens int64
 	var workerErr string
 	startedAt := time.Now()
+
+	// The last events may come again: their cluster didn't learn that we have them.
+	again := map[string]bool{}
+	for i, ev := range before {
+		if i >= len(before)-20 {
+			again[eventPrint(ev)] = true
+		}
+		tally.add(ev)
+		if ev.Type == protocol.EventUserMessage {
+			id, _ := ev.Payload["messageId"].(string)
+			text, _ := ev.Payload["text"].(string)
+			lr.heard(id, text)
+		}
+	}
+	began := time.Now() // also on an earlier instance
+	if len(before) > 0 {
+		began = before[0].Timestamp
+	}
+	// The work itself began before: what is asked of a new run doesn't apply any more.
+	underway := slices.ContainsFunc(before, func(ev protocol.CanonicalEvent) bool {
+		return ev.Type != protocol.EventRunStarted && ev.Type != protocol.EventHandoffApplied
+	})
+	// ask reads something that the run needs. One that is under way doesn't end because the
+	// database is away for a moment.
+	ask := func(read func() error, answers ...error) error {
+		since := time.Now()
+		for {
+			err := read()
+			if err == nil || !underway || time.Since(since) > askFor || ctx.Err() != nil ||
+				slices.ContainsFunc(answers, func(a error) bool { return errors.Is(err, a) }) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	userError := func() error {
+		return ask(func() error { return s.userError(runTenantID, tr.User()) }, errUserDeleted, errAccountBudget)
+	}
 
 	// Remote (BYOC) planes deliver events on HTTP handler goroutines, which
 	// can outlive DispatchRun; guard the run's accumulated state.
@@ -1633,13 +1737,23 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	onWorkerEvent := func(ev protocol.CanonicalEvent) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
-		if finished {
+		if finished || again[eventPrint(ev)] {
 			return
 		}
 		heard = true
 		// A customer's own cluster can send anything, and what it says goes into this
 		// run's thread only, under an ID of ours.
 		ev.ID, ev.Seq, ev.RunID, ev.ThreadID, ev.AgentID = "", 0, runID, threadID, agentSpec.Metadata.ID
+		if ev.Type == protocol.EventUserMessage && lr != nil {
+			id, _ := ev.Payload["messageId"].(string)
+			text, _ := ev.Payload["text"].(string)
+			if !lr.heard(id, text) {
+				return // repeated
+			}
+			if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{Role: "user", Content: text}); err != nil {
+				log.Printf("run %s: saving the user's message: %v", runID, err)
+			}
+		}
 		// The worker's own failure message says what went wrong (missing key,
 		// refused flag, provider error). Keep it and report one run.failed with
 		// it, instead of a second, generic "exited with error" event. A
@@ -1654,33 +1768,10 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			}
 			return
 		}
-		if ev.Type == protocol.EventMessageDelta {
-			if d, ok := ev.Payload["delta"].(string); ok {
-				finalText.WriteString(d)
-			}
-		}
-		if ev.Type == protocol.EventMessageCompleted {
-			if t, ok := ev.Payload["text"].(string); ok && t != "" {
-				completedFinal = t
-			}
-		}
-		if ev.Type == protocol.EventUsageMetrics && ev.Payload != nil {
-			if v, ok := ev.Payload["inputTokens"].(float64); ok {
-				inTokens += int64(v)
-			}
-			if v, ok := ev.Payload["outputTokens"].(float64); ok {
-				outTokens += int64(v)
-			}
-			if v, ok := ev.Payload["cacheReadTokens"].(float64); ok {
-				cacheRead += int64(v)
-			}
-			if v, ok := ev.Payload["cacheWriteTokens"].(float64); ok {
-				cacheWrite += int64(v)
-			}
-		}
+		tally.add(ev)
 		if ev.Type == protocol.EventRunCompleted {
 			if t, ok := ev.Payload["finalText"].(string); ok && t != "" {
-				completedFinal = t
+				tally.final = t
 			}
 			cp := ev
 			deferredCompleted = &cp
@@ -1704,7 +1795,8 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 
 	targetCluster := effectiveSpec.Runtime.ClusterID
 	if targetCluster != "" && targetCluster != "local" {
-		if _, visible := s.Fleet.GetClusterForTenant(runTenantID, targetCluster); !visible {
+		// One that is under way there passed this, and is waited for when it is dispatched.
+		if _, visible := s.Fleet.GetClusterForTenant(runTenantID, targetCluster); !visible && !underway {
 			err = fmt.Errorf("cluster %q not found", targetCluster)
 		}
 	} else {
@@ -1716,23 +1808,37 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		err = errors.New("could not read the thread's earlier messages; try again")
 	}
 	if err == nil {
-		// Checked here too for schedules, delegated runs and evals.
-		err = s.usageLimitError(runTenantID, targetCluster)
+		err = s.longRunError(effectiveSpec, targetCluster == "" || targetCluster == "local")
 	}
 	if err == nil {
-		err = s.userError(runTenantID, tr.User())
+		// Checked here too for schedules, delegated runs and evals.
+		if !underway {
+			err = s.usageLimitError(runTenantID, targetCluster)
+		} else if s.Governance.TenantClosed(runTenantID) {
+			err = errOwnerDeleted
+		}
+	}
+	if err == nil {
+		err = userError()
 	}
 	// Read before the run waits or works: its workspace may be deleted meanwhile.
 	runOrgID, _ := s.tenantLimits(runTenantID)
 	if err == nil {
-		var release func()
-		if release, err = s.acquireTurn(ctx, runID, effectiveSpec); err == nil {
+		release, slotErr := s.acquireTurn(ctx, runID, effectiveSpec)
+		for underway && errors.Is(slotErr, errTurnSlotTimeout) && ctx.Err() == nil {
+			release, slotErr = s.acquireTurn(ctx, runID, effectiveSpec)
+		}
+		if err = slotErr; err == nil {
 			defer release()
-			// Others may have used up the month while this one waited for its turn.
-			var done func()
-			if done, err = s.admitRun(ctx, runTenantID, runOrgID, targetCluster); err == nil {
-				defer done()
-				err = s.userError(runTenantID, tr.User())
+			if !underway {
+				// Others may have used up the month while this one waited for its turn.
+				var done func()
+				if done, err = s.admitRun(ctx, runTenantID, runOrgID, targetCluster); err == nil {
+					defer done()
+				}
+			}
+			if err == nil {
+				err = userError()
 			}
 		}
 	}
@@ -1741,23 +1847,51 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	stopClock := func() (total, idle time.Duration) { return time.Since(startedAt), 0 }
 	if ran {
 		startedAt = time.Now()
+		if len(before) == 0 {
+			began = startedAt
+		}
 		parentRunID, _ := ctx.Value(parentRunKey{}).(string)
 		stopClock = s.clock.start(runID, parentRunID, !onBuiltIn)
 	}
 	if err == nil {
 		var closeFiles func()
-		if closeFiles, err = s.openThreadFiles(ctx, threadID); err == nil {
+		if err = ask(func() (err error) { closeFiles, err = s.openThreadFiles(ctx, threadID); return err }); err == nil {
 			defer closeFiles()
 		}
 	}
 	if err == nil {
+		if lr != nil {
+			if onBuiltIn {
+				closeOpenRequests(before, emit) // its sandbox is gone; the next one asks again
+			}
+			bctx, over := context.WithCancel(ctx)
+			defer over()
+			lr.mu.Lock()
+			lr.account = tr.AccountID
+			lr.cost = func() float64 {
+				stateMu.Lock()
+				defer stateMu.Unlock()
+				if finished {
+					return 0 // it is recorded, or another instance counts it
+				}
+				return tally.cost(agentSpec.Runtime.Model)
+			}
+			lr.send = func(ctx context.Context, m protocol.UserMessage) error {
+				if onBuiltIn {
+					return s.DataPlane.SendMessage(runID, m.ID, m.Text)
+				}
+				return s.Fleet.SendMessage(ctx, targetCluster, runID, m)
+			}
+			lr.mu.Unlock()
+			go s.watchBudget(bctx, lr, runTenantID, tr.AccountID)
+		}
 		engine, workerProxyURL, onVertex, vertexErr := s.Fleet.VertexDriver(targetCluster)
 		if onVertex && vertexErr != nil {
 			err = vertexErr
 		} else if onVertex && s.DataPlane != nil {
 			err = s.DataPlane.WithDriver(engine, workerProxyURL).RunTurn(ctx, runID, threadID, tr.EndUserID, effectiveSpec, prompt, handoff, onWorkerEvent)
 		} else if (targetCluster != "" && targetCluster != "local") || s.DataPlane == nil {
-			err = s.Fleet.DispatchRun(ctx, targetCluster, fleet.DispatchRunCommand{
+			cmd := fleet.DispatchRunCommand{
 				RunID:     runID,
 				ThreadID:  threadID,
 				EndUserID: tr.EndUserID,
@@ -1765,17 +1899,37 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 				Agent:     effectiveSpec,
 				Prompt:    prompt,
 				Handoff:   handoff,
-			}, onWorkerEvent)
+				Resume:    len(before) > 0,
+			}
+			if lr != nil {
+				cmd.Said, cmd.Plane = lr.messages, lr.rec.Plane
+				cmd.Owns = func() bool { return s.ownsRun(runID) }
+				cmd.Held = func(plane string) { s.setPlane(lr, plane) }
+			}
+			err = s.Fleet.DispatchRun(ctx, targetCluster, cmd, onWorkerEvent)
 		} else {
+			if len(before) > 0 {
+				ctx = dataplane.WithEarlier(ctx, lr.messages())
+			}
 			err = s.DataPlane.RunTurn(ctx, runID, threadID, tr.EndUserID, effectiveSpec, prompt, handoff, onWorkerEvent)
 		}
 	}
 
 	duration, idle := stopClock()
+	if len(before) > 0 {
+		took, waited := timesOf(before) // on earlier instances
+		duration, idle = duration+took, idle+waited
+	}
 
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	finished = true
+	if (err != nil || workerErr != "") && s.moved(ctx, runID) {
+		return
+	}
+	if cause := context.Cause(ctx); err != nil && errors.Is(cause, errOverBudget) {
+		err, workerErr = cause, ""
+	}
 	if !s.claimOutcome(runID) {
 		return // another instance took this one for dead and recorded the turn as failed
 	}
@@ -1785,16 +1939,11 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	if (err != nil || workerErr != "") && errors.Is(context.Cause(ctx), errOwnerDeleted) {
 		err, workerErr = errOwnerDeleted, ""
 	}
-	cost := enterprise.EstimateCostUSD(agentSpec.Runtime.Model, models.Tokens{
-		Input: inTokens, CacheRead: cacheRead, CacheWrite: cacheWrite, Output: outTokens,
-	})
+	cost := tally.cost(agentSpec.Runtime.Model)
 	if (err != nil || workerErr != "") && s.stopped(ctx, runID) {
 		// Someone stopped the run. What the agent had written stays in the thread, so the
 		// next message continues from what the person saw.
-		partial := completedFinal
-		if partial == "" {
-			partial = finalText.String()
-		}
+		partial := tally.reply()
 		if partial != "" {
 			if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
 				Role: "assistant", Content: partial, Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model,
@@ -1802,15 +1951,15 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 				log.Printf("run %s: saving the reply so far: %v", runID, err)
 			}
 		}
-		if inTokens > 0 || outTokens > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
+		if tally.in > 0 || tally.out > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
 			s.Governance.RecordUsage(enterprise.UsageRecord{
 				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
 				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
-				InputTokens: inTokens, OutputTokens: outTokens, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				InputTokens: tally.in, OutputTokens: tally.out, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
 				OrgID: runOrgID, AccountID: tr.AccountID,
 			})
 		}
-		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
+		s.setRunUsage(runID, tally.in, tally.out, time.Since(began).Milliseconds(), cost)
 		s.finishRunRecord(runID, "cancelled", partial, "", webhookURL)
 		emit(protocol.CanonicalEvent{Type: protocol.EventRunCancelled, Payload: map[string]any{"finalText": partial}})
 		return
@@ -1828,18 +1977,18 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		if hint := runFailureHint(agentSpec.Runtime.Harness, hintSrc); hint != "" {
 			payload["hint"] = hint
 		}
-		if inTokens > 0 || outTokens > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
+		if tally.in > 0 || tally.out > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
 			// Failed runs still spent tokens: count them toward usage and budgets. A
 			// customer's counts without any too: it used the shared cluster's time, or
 			// their own cluster ran it and said nothing of tokens.
 			s.Governance.RecordUsage(enterprise.UsageRecord{
 				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
 				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
-				InputTokens: inTokens, OutputTokens: outTokens, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				InputTokens: tally.in, OutputTokens: tally.out, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
 				OrgID: runOrgID, AccountID: tr.AccountID,
 			})
 		}
-		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
+		s.setRunUsage(runID, tally.in, tally.out, time.Since(began).Milliseconds(), cost)
 		s.finishRunRecord(runID, "failed", "", msg, webhookURL)
 		emit(protocol.CanonicalEvent{
 			Type:    protocol.EventRunFailed,
@@ -1848,10 +1997,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		return
 	}
 
-	assistantText := completedFinal
-	if assistantText == "" {
-		assistantText = finalText.String()
-	}
+	assistantText := tally.reply()
 	if assistantText != "" {
 		if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
 			Role:    "assistant",
@@ -1873,15 +2019,15 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		Harness:          agentSpec.Runtime.Harness,
 		Model:            agentSpec.Runtime.Model,
 		ClusterID:        targetCluster,
-		InputTokens:      inTokens,
-		OutputTokens:     outTokens,
+		InputTokens:      tally.in,
+		OutputTokens:     tally.out,
 		EstimatedCostUSD: cost,
 		DurationMs:       duration.Milliseconds(),
 		IdleMs:           idle.Milliseconds(),
 		OrgID:            runOrgID,
 		AccountID:        tr.AccountID,
 	})
-	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
+	s.setRunUsage(runID, tally.in, tally.out, time.Since(began).Milliseconds(), cost)
 	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)
 	// The reply is kept in this event, so there always is one and it always has the text.
 	completed := protocol.CanonicalEvent{Type: protocol.EventRunCompleted}
@@ -1895,6 +2041,40 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 	completed.Payload["finalText"] = assistantText
 	emit(completed)
+}
+
+// beginTurn records the user's message and tells the thread that the turn started.
+func (s *Server) beginTurn(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, lastHarness string, handoff *protocol.HandoffContext, carried int, emit func(protocol.CanonicalEvent)) {
+	// Persist user message in canonical thread log.
+	if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+		Role:    "user",
+		Content: prompt,
+	}); err != nil {
+		log.Printf("run %s: saving the user's message: %v", runID, err)
+	}
+
+	started := map[string]any{
+		"prompt":      prompt,
+		"harness":     agentSpec.Runtime.Harness,
+		"model":       agentSpec.Runtime.Model,
+		"fromHarness": lastHarness,
+		"switched":    lastHarness != "" && lastHarness != agentSpec.Runtime.Harness,
+	}
+	if id := chatMessageOf(ctx).ID; id != "" {
+		started["messageId"] = id
+	}
+	emit(protocol.CanonicalEvent{Type: protocol.EventRunStarted, Payload: started})
+
+	if handoff != nil && lastHarness != "" && lastHarness != agentSpec.Runtime.Harness {
+		emit(protocol.CanonicalEvent{
+			Type: protocol.EventHandoffApplied,
+			Payload: map[string]any{
+				"fromHarness":  lastHarness,
+				"toHarness":    agentSpec.Runtime.Harness,
+				"messageCount": carried,
+			},
+		})
+	}
 }
 
 func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, costUSD float64) {
@@ -2019,6 +2199,11 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 	// POST /v1/runs/{runId}/cancel
 	if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost {
 		s.handleRunCancel(w, r, parts[0])
+		return
+	}
+	// POST /v1/runs/{runId}/messages
+	if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodPost {
+		s.handleRunMessage(w, r, parts[0])
 		return
 	}
 	// POST /v1/runs/{runId}/actions/{callId}
@@ -2449,14 +2634,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // Codes of the errors an app that embeds an agent may want to tell apart. They are part
 // of the API: see docs/openapi.yaml.
 const (
-	codeTokenInvalid   = "token_invalid"   // expired, or not signed by this server
-	codeRunLimit       = "run_limit"       // the end user's or their account's limit, by "scope"; see Retry-After
-	codeBudgetReached  = "budget_reached"  // the workspace's or the account's monthly budget, by "scope"
-	codeBusy           = "busy"            // too many turns wait, or a restart; see Retry-After
-	codeNotDeployed    = "not_deployed"    // no version in this environment
-	codeAgentArchived  = "agent_archived"  // the agent takes no messages
-	codeNotFound       = "not_found"       // no such thread, or not this user's
-	codeActionAnswered = "action_answered" // the app action no longer waits
+	codeTokenInvalid   = "token_invalid"    // expired, or not signed by this server
+	codeRunLimit       = "run_limit"        // the end user's or their account's limit, by "scope"; see Retry-After
+	codeBudgetReached  = "budget_reached"   // the workspace's or the account's monthly budget, by "scope"
+	codeBusy           = "busy"             // too many turns wait, or a restart; see Retry-After
+	codeNotDeployed    = "not_deployed"     // no version in this environment
+	codeAgentArchived  = "agent_archived"   // the agent takes no messages
+	codeNotFound       = "not_found"        // no such thread, or not this user's
+	codeActionAnswered = "action_answered"  // the app action no longer waits
+	codeRunEnded       = "run_ended"        // the run takes no more messages
+	codeNotLongRunning = "not_long_running" // the agent can't take messages while it works
 )
 
 func writeErrCode(w http.ResponseWriter, status int, code, msg string) {

@@ -72,7 +72,30 @@ type DispatchRunCommand struct {
 	// Cancel tells the agent plane to end a run it was sent before. It goes out as the
 	// stream event cancel_run, which an agent plane from before it ignores.
 	Cancel bool `json:"cancel,omitempty"`
+	// Message is something the user says to a long-running run that was sent before. It
+	// goes out as run_message.
+	Message *protocol.UserMessage `json:"message,omitempty"`
+	// Resume says that another server instance sent this long-running run before, so the
+	// cluster may have it already.
+	Resume bool `json:"resume,omitempty"`
+	// Earlier is what the user sent the run so far, in case the cluster lost it. Said
+	// returns that at any time.
+	Earlier []protocol.UserMessage        `json:"earlier,omitempty"`
+	Said    func() []protocol.UserMessage `json:"-"`
+	// Plane is the agent plane that has the run, if it was sent before. Held is called when
+	// one gets it.
+	Plane string             `json:"-"`
+	Held  func(plane string) `json:"-"`
+	// Owns reports whether the run is still this instance's.
+	Owns func() bool `json:"-"`
+
+	toPlane string             // only this agent plane may get the command
+	sending func(plane string) // called before it is sent
 }
+
+// ErrRunMoved is the cause of a run's context that ends because another server instance
+// goes on with the run. The cluster must keep it.
+var ErrRunMoved = errors.New("another server instance goes on with the run")
 
 type remoteCluster struct {
 	info    ClusterInfo
@@ -127,6 +150,13 @@ type Manager struct {
 	vertexSynced time.Time
 	vertexBusy   map[string]bool // deployments this instance is working on
 	kubeBusy     int             // same, on Kubernetes
+
+	// RunPending, when set, reports whether a cluster has a long-running run that no server
+	// instance looks after at the moment, because one just stopped.
+	RunPending func(runID, clusterID string) bool
+	// PendingRuns, when set, lists a cluster's long-running runs in progress, also those
+	// that no server instance looks after.
+	PendingRuns func(clusterID string) ([]PendingRun, error)
 
 	state          StateStore    // see shared.go
 	peers          *broker.Peers // nil when this is the only instance
@@ -794,8 +824,19 @@ func (m *Manager) clusterIdentityErr(r *http.Request) (string, bool, error) {
 	secret := m.clusterSecret
 	m.mu.RUnlock()
 	if tok != "" {
+		if secret != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(secret)) == 1 {
+			return anyCluster, true, nil
+		}
 		gotHash := sha256.Sum256([]byte(tok))
-		if id, ok := m.matchCachedToken(gotHash); ok {
+		id, ok := m.matchCachedToken(gotHash)
+		if claimed := r.Header.Get("X-Yaaf-Cluster"); !ok && claimed != "" {
+			// This instance may not have heard of the cluster since it started.
+			if _, _, err := m.tokenHash(claimed); err != nil {
+				return "", false, err
+			}
+			id, ok = m.matchCachedToken(gotHash)
+		}
+		if ok {
 			// Confirm against the store so a token revoked or rotated on
 			// another replica stops working here once the cache expires.
 			want, ok, err := m.tokenHash(id)
@@ -805,9 +846,6 @@ func (m *Manager) clusterIdentityErr(r *http.Request) (string, bool, error) {
 			if ok && subtle.ConstantTimeCompare(gotHash[:], want[:]) == 1 {
 				return id, true, nil
 			}
-		}
-		if secret != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(secret)) == 1 {
-			return anyCluster, true, nil
 		}
 		if secret != "" {
 			return "", false, nil
@@ -866,18 +904,47 @@ func (m *Manager) checkClusterForID(r *http.Request, clusterID string) (bool, er
 	return !scoped || secret != "", nil
 }
 
+// identifyCaller returns the calling cluster, or answers the request.
+func (m *Manager) identifyCaller(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, ok, err := m.clusterIdentityErr(r)
+	if err != nil {
+		log.Printf("fleet: %v", err)
+		http.Error(w, "the cluster token store is unavailable; try again", http.StatusServiceUnavailable)
+		return "", false
+	}
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}
+	return id, ok
+}
+
+// refuseCaller answers a cluster that asks for someone it has no run for. serves looks for
+// one among the runs that no instance looks after right now, which are still going on there.
+func (m *Manager) refuseCaller(w http.ResponseWriter, id string, serves func([]runInfo) bool, why string) {
+	if id != anyCluster && m.PendingRuns != nil {
+		if runs, err := m.PendingRuns(id); err != nil || serves(runs) {
+			http.Error(w, "the server is restarting; try again", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	http.Error(w, why, http.StatusForbidden)
+}
+
 // runForCaller returns the run in progress if the calling cluster has it. Otherwise it
 // answers the request.
 func (m *Manager) runForCaller(w http.ResponseWriter, r *http.Request, runID string) (runInfo, bool) {
-	id, ok := m.clusterIdentity(r)
+	id, ok := m.identifyCaller(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return runInfo{}, false
 	}
 	info, _, found, err := m.findRun(r.Context(), runID)
 	if err != nil {
 		log.Printf("fleet: find run %s: %v", runID, err)
 		http.Error(w, "can't look up the run right now; try again", http.StatusServiceUnavailable)
+		return runInfo{}, false
+	}
+	if !found && m.runPending(runID, id) {
+		http.Error(w, "the server is restarting; try again", http.StatusServiceUnavailable)
 		return runInfo{}, false
 	}
 	if !found || (id != anyCluster && info.ClusterID != id) {
@@ -891,9 +958,10 @@ func (m *Manager) runForCaller(w http.ResponseWriter, r *http.Request, runID str
 // owns a memory scope ("user:<id>", "thread:<id>" or "agent:<id>").
 func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 	id, ok := m.clusterIdentity(r)
-	if !ok {
-		return false
-	}
+	return ok && servesScope(id, scope, m.remoteRuns(r.Context()))
+}
+
+func servesScope(id, scope string, runs []runInfo) bool {
 	// A missing or malformed scope never matches, not even for the shared
 	// secret: an empty scope would otherwise search every memory.
 	// Supported forms: "user:<id>", "thread:<id>", "agent:<id>",
@@ -912,6 +980,7 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 	}
 	account := ""
 	if rest, has := strings.CutPrefix(rawScope, "account:"); has {
+		var ok bool
 		if account, rawScope, ok = strings.Cut(rest, ":"); !ok || account == "" {
 			return false
 		}
@@ -921,7 +990,7 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 		return false
 	}
 	otherAccount := false
-	for _, ar := range m.remoteRuns(r.Context()) {
+	for _, ar := range runs {
 		if id != anyCluster && ar.ClusterID != id {
 			continue
 		}
@@ -958,15 +1027,16 @@ func (m *Manager) callerServesScope(r *http.Request, scope string) bool {
 // the default workspace's end user, who is someone else.
 func (m *Manager) callerServesEndUser(r *http.Request, scopedUser string) bool {
 	id, ok := m.clusterIdentity(r)
-	if !ok {
-		return false
-	}
+	return ok && servesEndUser(id, scopedUser, m.remoteRuns(r.Context()))
+}
+
+func servesEndUser(id, scopedUser string, runs []runInfo) bool {
 	tenant, account, endUserID, ok := mcpproxy.SplitScopedEndUser(scopedUser)
 	if !ok {
 		return false
 	}
 	someoneElse := false
-	for _, ar := range m.remoteRuns(r.Context()) {
+	for _, ar := range runs {
 		if (id != anyCluster && ar.ClusterID != id) || ar.EndUserID != endUserID {
 			continue
 		}
@@ -981,15 +1051,31 @@ func (m *Manager) callerServesEndUser(r *http.Request, scopedUser string) bool {
 	return id == anyCluster && !someoneElse
 }
 
+func pause(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
 // DispatchRun sends a run to a connected remote BYOC cluster and blocks until it finishes,
 // streaming every CanonicalEvent through onEvent.
 func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd DispatchRunCommand, onEvent func(protocol.CanonicalEvent)) error {
 	m.syncClusters(true)
 	info, ok := m.knownCluster(clusterID)
+	// The cluster is working on a run that goes on. Not finding it can mean that the
+	// database or Redis is away for a moment.
+	giveUp := time.Now().Add(lostCluster)
+	for cmd.Resume && !ok && ctx.Err() == nil && time.Now().Before(giveUp) {
+		pause(ctx, followEvery)
+		m.syncClusters(true)
+		info, ok = m.knownCluster(clusterID)
+	}
 	_, peers := m.shared()
 	switch {
 	case !ok:
 		return fmt.Errorf("byoc cluster %q is not connected", clusterID)
+	case info.Mode == "byoc" && cmd.Resume: // it connects again after a restart, as we do
 	case info.Draining:
 		return fmt.Errorf("cluster %q is draining and not accepting new runs", clusterID)
 	case info.Mode != "byoc", info.Status != "online" && (peers == nil || info.Status != "offline"):
@@ -1013,6 +1099,7 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		onEvent:   onEvent,
 		doneCh:    make(chan error, 1),
 		ctx:       runCtx,
+		owns:      cmd.Owns,
 		seen:      map[string]bool{},
 		approvals: map[string]*sharedApproval{},
 	}
@@ -1021,6 +1108,10 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		b, _ := json.Marshal(ar.runInfo)
 		// Without it, the other instances would turn the agent plane away.
 		release, err := peers.Announce(ctx, runList, cmd.RunID, string(b))
+		for cmd.Resume && err != nil && ctx.Err() == nil && time.Now().Before(giveUp) {
+			pause(ctx, followEvery)
+			release, err = peers.Announce(ctx, runList, cmd.RunID, string(b))
+		}
 		if err != nil {
 			return fmt.Errorf("announce the run to the other server instances: %w", err)
 		}
@@ -1036,20 +1127,55 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 		m.mu.Unlock()
 	}()
 
-	if err := m.deliver(ctx, clusterID, cmd); err != nil {
+	var lost chan error // nil for normal runs
+	if cmd.Agent.Runtime.LongRunning {
+		lost = make(chan error, 1)
+		ar.setHolder(cmd.Plane)
+		cmd.sending = func(plane string) {
+			ar.setHolder(plane)
+			if cmd.Held != nil {
+				cmd.Held(plane)
+			}
+		}
+		if !cmd.Resume {
+			if err := m.deliver(ctx, clusterID, cmd); err != nil {
+				return err
+			}
+		}
+		var follow sync.WaitGroup
+		follow.Go(func() { lost <- m.followRun(runCtx, clusterID, ar, cmd) })
+		defer follow.Wait()
+		defer end()
+	} else if err := m.deliver(ctx, clusterID, cmd); err != nil {
 		return err
 	}
 
 	select {
 	case err := <-ar.doneCh:
 		return err
+	case err := <-lost:
+		if ctx.Err() == nil {
+			return err
+		}
+		return ctx.Err()
 	case <-ctx.Done():
+		if errors.Is(context.Cause(ctx), ErrRunMoved) {
+			ar.handing.Lock()
+			ar.moved = true
+			ar.handing.Unlock()
+			select {
+			case err := <-ar.doneCh: // it ended just now
+				return err
+			default:
+				return ctx.Err()
+			}
+		}
 		// The run was stopped or given up. The agent plane would notice with the next
 		// event it reports, which a long tool call can delay, so tell it now.
 		go func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := m.deliver(cctx, clusterID, DispatchRunCommand{RunID: cmd.RunID, AccountID: cmd.AccountID, Cancel: true}); err != nil {
+			if err := m.deliver(cctx, clusterID, DispatchRunCommand{RunID: cmd.RunID, AccountID: cmd.AccountID, Cancel: true, toPlane: ar.holder()}); err != nil {
 				log.Printf("fleet: telling cluster %s to end run %s: %v", clusterID, cmd.RunID, err)
 			}
 		}()
@@ -1084,7 +1210,11 @@ func upgradeTo(c ClusterInfo) string {
 // HandleClusterStream serves GET /v1/fleet/clusters/{clusterId}/stream.
 // A remote BYOC yaaf-dataplane dials OUT to this endpoint (zero inbound ports needed in customer VPC).
 func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, clusterID string) {
-	if !m.authorizeClusterForID(r, clusterID) {
+	if ok, err := m.checkClusterForID(r, clusterID); err != nil {
+		log.Printf("fleet: %v", err)
+		http.Error(w, "the cluster token store is unavailable; try again", http.StatusServiceUnavailable)
+		return
+	} else if !ok {
 		http.Error(w, "invalid cluster token", http.StatusUnauthorized)
 		return
 	}
@@ -1166,7 +1296,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		http.Error(w, "the cluster store is unavailable; try again", http.StatusServiceUnavailable)
 		return
 	}
-	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", cmds: make(chan streamCommand), gone: make(chan struct{})}
+	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
 	rc := &remoteCluster{info: info, stream: stream, changed: time.Now()}
 	m.mu.Lock()
 	m.clusters[clusterID] = rc
@@ -1177,7 +1307,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		if peers == nil || unannounce != nil {
 			return
 		}
-		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts})
+		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Plane: stream.plane})
 		var err error
 		if unannounce, err = peers.Announce(r.Context(), streamList, clusterID+"|"+stream.id, string(b)); err != nil {
 			unannounce = nil // tried again on the next heartbeat
@@ -1256,6 +1386,8 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 			event := "dispatch_run"
 			if c.cmd.Cancel {
 				event = "cancel_run"
+			} else if c.cmd.Message != nil {
+				event = "run_message"
 			}
 			_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(b))
 			flusher.Flush()
@@ -1280,7 +1412,7 @@ func (m *Manager) HandleRunEvent(w http.ResponseWriter, r *http.Request, runID s
 		return
 	}
 	call := runCall{RunID: runID, EventID: r.Header.Get("X-Yaaf-Event-Id"), Event: &ev}
-	if _, ok := m.callRun(w, r, run.Instance, call); !ok {
+	if _, ok := m.callRun(w, r, run, call); !ok {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -1299,7 +1431,7 @@ func (m *Manager) HandleRunDone(w http.ResponseWriter, r *http.Request, runID st
 		writeDecodeError(w, err)
 		return
 	}
-	if _, ok := m.callRun(w, r, run.Instance, runCall{RunID: runID, Done: &body}); !ok {
+	if _, ok := m.callRun(w, r, run, runCall{RunID: runID, Done: &body}); !ok {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -1330,8 +1462,8 @@ func writeDecodeError(w http.ResponseWriter, err error) {
 // HandleBroker exposes Control Plane Memory, Zero-Secret OAuth Vault, and HITL Approval
 // over outbound-authenticated HTTP endpoints for remote BYOC Data Planes.
 func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action string) {
-	if _, ok := m.clusterIdentity(r); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	cluster, ok := m.identifyCaller(w, r)
+	if !ok {
 		return
 	}
 	// Every broker call acts for a run's end user; the cluster must be running
@@ -1346,7 +1478,8 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		if !m.callerServesScope(r, entry.Scope) {
-			http.Error(w, "no active run for this memory scope on this cluster", http.StatusForbidden)
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool { return servesScope(cluster, entry.Scope, runs) },
+				"no active run for this memory scope on this cluster")
 			return
 		}
 		entry.UpdatedAt = time.Now().UTC() // by this clock, which deletions go by
@@ -1365,7 +1498,8 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		if !m.callerServesScope(r, req.Scope) {
-			http.Error(w, "no active run for this memory scope on this cluster", http.StatusForbidden)
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool { return servesScope(cluster, req.Scope, runs) },
+				"no active run for this memory scope on this cluster")
 			return
 		}
 		entries, err := m.memoryStore.SearchMemory(req.Scope, req.Query)
@@ -1384,7 +1518,8 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		if !m.callerServesEndUser(r, req.EndUserID) {
-			http.Error(w, "no active run for this end user on this cluster", http.StatusForbidden)
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool { return servesEndUser(cluster, req.EndUserID, runs) },
+				"no active run for this end user on this cluster")
 			return
 		}
 		tok, ok, err := m.authBroker.GetAccessToken(r.Context(), req.EndUserID, req.Provider)
@@ -1446,7 +1581,7 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 		if !ok {
 			return
 		}
-		out, ok := m.callRun(w, r, run.Instance, runCall{RunID: req.RunID, Approval: &req})
+		out, ok := m.callRun(w, r, run, runCall{RunID: req.RunID, Approval: &req})
 		if !ok {
 			return
 		}

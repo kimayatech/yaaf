@@ -100,13 +100,19 @@ func buildBinary(t *testing.T, pkg string) string {
 
 func startInstance(t *testing.T, bin, addr string, sims *simulators.Bundle, extra ...string) *instance {
 	t.Helper()
+	return startInstanceOn(t, bin, addr, tempDataDir(t), sims, extra...)
+}
+
+// startInstanceOn starts an instance on a data directory that another may have used before.
+func startInstanceOn(t *testing.T, bin, addr, dataDir string, sims *simulators.Bundle, extra ...string) *instance {
+	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer logFile.Close()
-	cmd := exec.Command(bin, "-addr", addr, "-data-dir", tempDataDir(t), "-repo-root", "..")
+	cmd := exec.Command(bin, "-addr", addr, "-data-dir", dataDir, "-repo-root", "..")
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),

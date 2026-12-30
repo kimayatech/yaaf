@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http/httptest"
@@ -30,9 +31,11 @@ type heldDriver struct {
 	during func(ctx context.Context, cmd protocol.StartRunCommand)
 	// say, when set, is written as the start of the reply before the turn waits.
 	say string
+	// name, when set, is that of a real driver, for what only some can do.
+	name string
 }
 
-func (d *heldDriver) Name() string { return "held" }
+func (d *heldDriver) Name() string { return cmp.Or(d.name, "held") }
 
 func (d *heldDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRunCommand, onEvent func(protocol.CanonicalEvent)) error {
 	if d.say != "" {
@@ -92,7 +95,7 @@ func heldEnv(t *testing.T) (*testEnv, *heldDriver) {
 // heldInstance is heldEnv for one of several instances.
 func heldInstance(t *testing.T, st store.Repository, br *broker.Broker, objects workspace.ObjectStore) (*testEnv, *heldDriver) {
 	t.Helper()
-	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: objects})
+	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: objects, ProviderEnv: map[string]string{"ANTHROPIC_API_KEY": "k"}})
 	if err != nil {
 		t.Fatal(err)
 	}
