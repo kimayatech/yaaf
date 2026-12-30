@@ -2001,6 +2001,20 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
+	if refused := r.URL.Query().Get("error"); refused != "" && code == "" {
+		// Usually the user said no. The sign-in stays open, so its link works again.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><title>Not connected</title></head>
+<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+  <h2>Your account wasn't connected</h2>
+  <p>The provider answered <code>%s</code>. To try again, close this window and choose Connect in the chat.</p>
+</body>
+</html>`, html.EscapeString(refused))
+		return
+	}
 	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), r.PathValue("workspace"), state, code)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

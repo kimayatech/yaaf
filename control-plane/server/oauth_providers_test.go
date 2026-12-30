@@ -62,7 +62,7 @@ func TestWorkspaceAdminsManageTheirOAuthApps(t *testing.T) {
 	alice.must(200, "DELETE", path+"/github", nil, "")
 }
 
-func TestOAuthCallbackPageEscapesTheProvider(t *testing.T) {
+func TestOAuthCallbackPages(t *testing.T) {
 	e := newTestEnv(t)
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"access_token":"x"}`) }))
 	defer idp.Close()
@@ -75,6 +75,16 @@ func TestOAuthCallbackPageEscapesTheProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, _ := url.Parse(connect)
+	// Saying no at the provider doesn't use up the sign-in.
+	declined, err := http.Get(e.ts.URL + "/v1/oauth/callback?error=access_denied%3Cb%3E&" + u.RawQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, _ := io.ReadAll(declined.Body)
+	declined.Body.Close()
+	if declined.StatusCode != 400 || !strings.Contains(string(said), "<code>access_denied&lt;b&gt;</code>") {
+		t.Errorf("declined: %d %s", declined.StatusCode, said)
+	}
 	resp, err := http.Get(e.ts.URL + "/v1/oauth/callback?code=c&" + u.RawQuery)
 	if err != nil {
 		t.Fatal(err)
