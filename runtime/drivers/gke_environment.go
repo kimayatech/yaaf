@@ -40,6 +40,8 @@ func (d *GKEgVisorDriver) addEnvironment(cmd protocol.StartRunCommand, pod, cont
 	if env.Resources.DiskGB > 0 {
 		volumes[0]["emptyDir"] = map[string]any{"sizeLimit": strconv.Itoa(env.Resources.DiskGB) + "Gi"}
 	}
+	// pip and npm download to /tmp, and put there what the agent installs itself.
+	volumes[1]["emptyDir"] = map[string]any{"sizeLimit": "10Gi"}
 	mounts = append(mounts, map[string]any{"name": "environment", "mountPath": protocol.EnvironmentDir})
 	volumes = append(volumes, map[string]any{"name": "environment", "emptyDir": map[string]any{"sizeLimit": "10Gi"}})
 	if custom {

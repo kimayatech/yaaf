@@ -34,7 +34,7 @@ type SandboxPackages struct {
 type SandboxResources struct {
 	CPU      float64 `json:"cpu,omitempty"`
 	MemoryMB int     `json:"memoryMb,omitempty"`
-	DiskGB   int     `json:"diskGb,omitempty"`
+	DiskGB   int     `json:"diskGb,omitempty"` // Kubernetes only: Docker's containers share the host's disk
 }
 
 const (
@@ -42,8 +42,8 @@ const (
 	NetworkOpen    = "open"
 )
 
-// SandboxNetwork says which hosts the sandbox may reach. Private addresses are out of reach
-// in any case.
+// SandboxNetwork says which hosts the sandbox may reach. Private addresses are out of reach,
+// unless the agent plane's operator allows them and allowedHosts names the host.
 type SandboxNetwork struct {
 	Access            string   `json:"access,omitempty"`            // limited (default) | open
 	AllowedHosts      []string `json:"allowedHosts,omitempty"`      // example.com, *.example.com, example.com:8443
@@ -62,9 +62,21 @@ var RegistryHosts = []string{
 
 // Allows reports whether the sandbox may connect to a host, given in lower case.
 func (n SandboxNetwork) Allows(host string, port int) bool {
-	if n.Access == NetworkOpen {
+	if n.Access == NetworkOpen || n.Names(host, port) {
 		return true
 	}
+	if n.PackageRegistries && (port == 80 || port == 443) {
+		for _, h := range RegistryHosts {
+			if h == host {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Names reports whether allowedHosts has a host, given in lower case.
+func (n SandboxNetwork) Names(host string, port int) bool {
 	for _, pattern := range n.AllowedHosts {
 		want, ports, err := splitHostPattern(pattern)
 		if err != nil || (ports == 0 && port != 80 && port != 443) || (ports != 0 && port != ports) {
@@ -72,13 +84,6 @@ func (n SandboxNetwork) Allows(host string, port int) bool {
 		}
 		if suffix, ok := strings.CutPrefix(want, "*"); ok && strings.HasSuffix(host, suffix) && len(host) > len(suffix) || host == want {
 			return true
-		}
-	}
-	if n.PackageRegistries && (port == 80 || port == 443) {
-		for _, h := range RegistryHosts {
-			if h == host {
-				return true
-			}
 		}
 	}
 	return false

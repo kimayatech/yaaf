@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,12 +51,20 @@ func environmentOf(ctx context.Context) *spec.SandboxEnvironment {
 // environments keeps what the setups of environments installed, and lets their sandboxes
 // out through the egress proxy.
 type environments struct {
-	dir    string
-	egress *egress.Proxy
+	dir        string
+	listenHost string
+	egress     *egress.Proxy
 
 	mu     sync.Mutex
-	setups map[string]chan struct{} // in progress, by key
-	grants map[string]grant         // by token
+	setups map[string]*setup // in progress, by key
+	grants map[string]grant  // by token
+	closed net.Listener      // see closedPort
+}
+
+// setup is one in progress. err is set before done is closed.
+type setup struct {
+	done chan struct{}
+	err  error
 }
 
 // grant lets a sandbox read or write one archive.
@@ -64,14 +73,14 @@ type grant struct {
 	write bool
 }
 
-func newEnvironments(dataDir string) (*environments, error) {
+func newEnvironments(dataDir, listenHost string) (*environments, error) {
 	dir, err := filepath.Abs(filepath.Join(dataDir, "environments"))
 	if err != nil {
 		return nil, err
 	}
 	return &environments{
-		dir: dir, egress: egress.New(envTrue("YAAF_ALLOW_PRIVATE_EGRESS")),
-		setups: map[string]chan struct{}{}, grants: map[string]grant{},
+		dir: dir, listenHost: listenHost, egress: egress.New(envTrue("YAAF_ALLOW_PRIVATE_EGRESS")),
+		setups: map[string]*setup{}, grants: map[string]grant{},
 	}, nil
 }
 
@@ -146,19 +155,23 @@ func (ap *AgentPlane) setUpEnvironment(ctx context.Context, t turn, env *spec.Sa
 		}
 		e.mu.Unlock()
 		select {
-		case <-other: // then look again: it may have failed
+		case <-other.done:
+			// If its run was stopped, one of those that wait takes over.
+			if other.err != nil && !errors.Is(other.err, context.Canceled) && !errors.Is(other.err, context.DeadlineExceeded) {
+				return "", other.err
+			}
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
 	}
-	done := make(chan struct{})
-	e.setups[key] = done
+	mine := &setup{done: make(chan struct{})}
+	e.setups[key] = mine
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
 		delete(e.setups, key)
 		e.mu.Unlock()
-		close(done)
+		close(mine.done)
 	}()
 	e.removeOld()
 
@@ -174,6 +187,7 @@ func (ap *AgentPlane) setUpEnvironment(ctx context.Context, t turn, env *spec.Sa
 	err := ap.runSetup(ctx, t, env, path)
 	took := map[string]any{"durationMs": time.Since(began).Milliseconds()}
 	if err != nil {
+		mine.err = err
 		say("failed", took)
 		return "", err
 	}
@@ -200,7 +214,11 @@ func (ap *AgentPlane) runSetup(ctx context.Context, t turn, env *spec.SandboxEnv
 	cmd.Agent.Runtime.LongRunning = false // a setup starts over when it is interrupted
 	cmd.Agent.Policies.Budgets.SandboxTimeoutSec = int(setupLimit / time.Second)
 	if ap.remoteFiles() {
-		cmd.Environment.ArchiveURL = ap.archiveURL()
+		port, err := ap.closedPort()
+		if err != nil {
+			return err
+		}
+		cmd.Environment.ArchiveURL, cmd.Environment.ClosedPort = ap.archiveURL(), port
 		defer e.grant(token, grant{path: tmp, write: true})()
 	} else {
 		if err := os.Mkdir(tmp, 0o755); err != nil {
@@ -256,27 +274,66 @@ func (ap *AgentPlane) remoteFiles() bool {
 	return ok && r.RemoteFiles()
 }
 
+// closedPort opens a port that sandboxes with an environment must not reach. They try it, to
+// see whether the cluster enforces their network policy.
+func (ap *AgentPlane) closedPort() (int, error) {
+	e := ap.envs
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed == nil {
+		ln, err := net.Listen("tcp", net.JoinHostPort(e.listenHost, "0"))
+		if err != nil {
+			return 0, fmt.Errorf("open the port that shows whether sandboxes are closed: %w", err)
+		}
+		e.closed = ln
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				conn.Close()
+			}
+		}()
+	}
+	return e.closed.Addr().(*net.TCPAddr).Port, nil
+}
+
+func (e *environments) close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed != nil {
+		e.closed.Close()
+	}
+}
+
 func (ap *AgentPlane) archiveURL() string {
 	return strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.ArchivePath
 }
 
 // sandboxSetup gives a run's sandbox its environment, until end is called.
-func (ap *AgentPlane) sandboxSetup(t turn) (setup *protocol.SandboxSetup, end func()) {
+func (ap *AgentPlane) sandboxSetup(t turn) (setup *protocol.SandboxSetup, end func(), err error) {
 	if t.env == nil {
-		return nil, func() {}
+		return nil, func() {}, nil
+	}
+	port := 0
+	if ap.remoteFiles() {
+		if port, err = ap.closedPort(); err != nil {
+			return nil, nil, err
+		}
 	}
 	token, closeEgress := ap.envs.egress.Register(t.env.Network, t.refusedHost(t.env))
-	setup = &protocol.SandboxSetup{Image: t.env.Image, Resources: t.env.Resources, Token: token}
+	setup = &protocol.SandboxSetup{Image: t.env.Image, Resources: t.env.Resources, Token: token, ClosedPort: port}
 	if t.envResult == "" {
-		return setup, closeEgress
+		return setup, closeEgress, nil
 	}
 	if !ap.remoteFiles() {
 		setup.Dir = t.envResult
-		return setup, closeEgress
+		return setup, closeEgress, nil
 	}
 	setup.ArchiveURL = ap.archiveURL()
 	revoke := ap.envs.grant(token, grant{path: t.envResult})
-	return setup, func() { revoke(); closeEgress() }
+	return setup, func() { revoke(); closeEgress() }, nil
 }
 
 // refusedHost reports a host that the environment doesn't allow.

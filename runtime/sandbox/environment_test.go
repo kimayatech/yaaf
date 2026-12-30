@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,14 @@ func TestSandboxMustBeClosed(t *testing.T) {
 	b := &box{cmd: protocol.StartRunCommand{RunID: "s", Environment: &protocol.SandboxSetup{Token: "net"}}}
 	if code, out := b.run(t, "echo the worker ran"); code == 0 || !strings.Contains(out, "NetworkPolicy") || strings.Contains(out, "the worker ran") {
 		t.Errorf("open: %d %s", code, out)
+	}
+	// Without internet access, the agent plane's own port shows it.
+	outside = nil
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	b.cmd.MCPProxyURL = "http://127.0.0.1:1/mcp"
+	b.cmd.Environment.ClosedPort, _ = strconv.Atoi(port)
+	if code, out := b.run(t, "echo the worker ran"); code == 0 || !strings.Contains(out, "NetworkPolicy") {
+		t.Errorf("open to the agent plane: %d %s", code, out)
 	}
 	// A cluster may need a moment.
 	closeWithin = 10 * time.Second

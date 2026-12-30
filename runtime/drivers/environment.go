@@ -66,7 +66,7 @@ need() { command -v "$1" >/dev/null 2>&1 || { echo "This image has no $1, which 
 		b.WriteString("need npm npm\nnpm install --global --no-audit --no-fund --" + quoteAll(env.Packages.NPM) + "\n")
 	}
 	if len(env.Packages.Pip) > 0 {
-		b.WriteString("need python3 pip\npython3 -m pip install --user --break-system-packages --no-cache-dir --" + quoteAll(env.Packages.Pip) + "\n")
+		b.WriteString("need python3 pip\npython3 -m pip install --user --no-cache-dir --" + quoteAll(env.Packages.Pip) + "\n")
 	}
 	if script := strings.ReplaceAll(env.SetupScript, "\r\n", "\n"); strings.TrimSpace(script) != "" {
 		// A script with a line of its own for the interpreter gets that one.

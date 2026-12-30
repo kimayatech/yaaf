@@ -111,6 +111,9 @@ type SandboxSetup struct {
 	// disk of its own gets it from ArchiveURL, and sends it there after the setup.
 	Dir        string `json:"dir,omitempty"`
 	ArchiveURL string `json:"archiveUrl,omitempty"`
+	// ClosedPort is one on the agent plane, beside its proxies, that the sandbox can only
+	// reach if the cluster doesn't enforce the network policy.
+	ClosedPort int `json:"closedPort,omitempty"`
 }
 
 // EnvironmentDir is where a sandbox has the result of its environment's setup.

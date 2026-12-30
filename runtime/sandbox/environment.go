@@ -11,9 +11,12 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,7 +35,12 @@ var (
 )
 
 // checkClosed makes sure that the cluster enforces the network policy for this sandbox.
-func checkClosed(ctx context.Context) error {
+func checkClosed(ctx context.Context, cmd protocol.StartRunCommand) error {
+	outside := outside
+	// A cluster without internet access closes the others for a different reason.
+	if u, err := url.Parse(cmd.MCPProxyURL); err == nil && u.Host != "" && cmd.Environment.ClosedPort > 0 {
+		outside = append(slices.Clone(outside), net.JoinHostPort(u.Hostname(), strconv.Itoa(cmd.Environment.ClosedPort)))
+	}
 	for deadline := time.Now().Add(closeWithin); ; {
 		open := make(chan string, len(outside))
 		for _, addr := range outside {
@@ -238,6 +246,9 @@ func unpackAll(r io.Reader, dir string) error {
 			if f, err = root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode); err == nil {
 				_, err = io.Copy(f, tr)
 				err = errors.Join(err, f.Close())
+			}
+			if err == nil { // or Python would compile it again
+				err = root.Chtimes(name, hdr.ModTime, hdr.ModTime)
 			}
 		}
 		if err != nil {

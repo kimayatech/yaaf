@@ -30,18 +30,25 @@ const (
 )
 
 var (
-	errPrivate = errors.New("it has a private address")
+	errPrivate = errors.New("it has a private address, or is the machine that yaaf runs on")
 	// idleTunnel ends a tunnel on which nothing moves.
 	idleTunnel = 10 * time.Minute
 )
 
 // Proxy serves the sandboxes that are registered with it.
 type Proxy struct {
-	transport *http.Transport
-	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
+	public way // to public addresses only
+	named  way // to hosts that an environment names
 
 	mu       sync.RWMutex
 	sessions map[string]*session
+}
+
+// way is a way out. Each has connections of its own, so that one that was made for an
+// environment which names a private host isn't used for another.
+type way struct {
+	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
+	transport *http.Transport
 }
 
 type session struct {
@@ -58,20 +65,23 @@ type session struct {
 // New returns a proxy. With private, environments may name hosts with a private address,
 // such as a company's own package registry. This machine and cloud metadata stay out of reach.
 func New(private bool) *Proxy {
+	return &Proxy{public: newWay(false), named: newWay(private), sessions: map[string]*session{}}
+}
+
+func newWay(private bool) way {
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	d.Control = func(_, address string, _ syscall.RawConn) error {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil {
 			return err
 		}
-		if !reachable(net.ParseIP(host), private) {
+		if ip := net.ParseIP(host); !reachable(ip, private) || ownAddress(ip) {
 			return errPrivate
 		}
 		return nil
 	}
-	return &Proxy{
-		dial:     d.DialContext,
-		sessions: map[string]*session{},
+	return way{
+		dial: d.DialContext,
 		transport: &http.Transport{
 			DialContext:           d.DialContext,
 			ResponseHeaderTimeout: 2 * time.Minute,
@@ -92,6 +102,18 @@ func reachable(ip net.IP, private bool) bool {
 		}
 	}
 	return netguard.IsPublicIP(ip) || (private && ip.IsPrivate())
+}
+
+// ownAddress reports whether an address is one of this machine, which would get past a
+// firewall in front of it.
+func ownAddress(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return err != nil
 }
 
 // Register lets a sandbox out with the token it returns, until end is called. That also
@@ -155,12 +177,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "yaaf: this sandbox has too many connections open", http.StatusTooManyRequests)
 		return
 	}
+	out := p.public
+	if s.rules.Names(host, port) {
+		out = p.named
+	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	if r.Method == http.MethodConnect {
-		p.tunnel(w, r, s, addr)
+		out.tunnel(w, r, s, addr)
 		return
 	}
-	p.forward(w, r, s, addr)
+	out.forward(w, r, s, addr)
 }
 
 func (p *Proxy) session(r *http.Request) *session {
@@ -212,11 +238,11 @@ func (s *session) fail(w http.ResponseWriter, addr string, err error) {
 	http.Error(w, fmt.Sprintf("yaaf: %s can't be reached: %v", addr, err), http.StatusBadGateway)
 }
 
-func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, s *session, addr string) {
+func (o way) tunnel(w http.ResponseWriter, r *http.Request, s *session, addr string) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
-	up, err := p.dial(ctx, "tcp", addr)
+	up, err := o.dial(ctx, "tcp", addr)
 	if err != nil {
 		s.fail(w, addr, err)
 		return
@@ -278,7 +304,7 @@ func dropHopHeaders(h http.Header) {
 	}
 }
 
-func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, s *session, addr string) {
+func (o way) forward(w http.ResponseWriter, r *http.Request, s *session, addr string) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
@@ -287,7 +313,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, s *session, addr
 	// The server that was checked, whatever the Host header says.
 	out.URL.Host, out.Host = addr, r.URL.Host
 	dropHopHeaders(out.Header)
-	resp, err := p.transport.RoundTrip(out)
+	resp, err := o.transport.RoundTrip(out)
 	if err != nil {
 		s.fail(w, addr, err)
 		return

@@ -152,12 +152,12 @@ func New(cfg Config) (*AgentPlane, error) {
 	if cfg.DelegationBroker != nil {
 		proxy.SetDelegationBroker(cfg.DelegationBroker)
 	}
-	envs, err := newEnvironments(cfg.DataDir)
+	listenHost := proxyListenHost(cfg)
+	envs, err := newEnvironments(cfg.DataDir, listenHost)
 	if err != nil {
 		return nil, err
 	}
 	proxy.Egress, proxy.Archive = envs.egress, envs
-	listenHost := proxyListenHost(cfg)
 	llmPort, mcpPort, err := proxyPorts(cfg)
 	if err != nil {
 		return nil, err
@@ -382,6 +382,7 @@ func (ap *AgentPlane) Close(ctx context.Context) error {
 	if d, ok := ap.driver.(interface{ Close() }); ok {
 		d.Close()
 	}
+	ap.envs.close()
 	var firstErr error
 	if ap.llmProxy != nil {
 		if err := ap.llmProxy.Close(ctx); err != nil && firstErr == nil {
@@ -681,7 +682,10 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		}
 	}
 
-	setup, endSetup := ap.sandboxSetup(t)
+	setup, endSetup, err := ap.sandboxSetup(t)
+	if err != nil {
+		return endedEarly, err
+	}
 	defer endSetup()
 	startCmd := protocol.StartRunCommand{
 		RunID:             runID,
@@ -707,7 +711,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 
 	var completedEvent *protocol.CanonicalEvent
 	how := endedEarly
-	err := ap.driver.ExecuteTurn(ctx, startCmd, func(ev protocol.CanonicalEvent) {
+	err = ap.driver.ExecuteTurn(ctx, startCmd, func(ev protocol.CanonicalEvent) {
 		if t.long != nil {
 			t.long.heard()
 		}

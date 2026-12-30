@@ -53,7 +53,7 @@ func TestProxy(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, to)
 	}
-	p.dial, p.transport.DialContext = at, at
+	p.named.dial, p.named.transport.DialContext = at, at
 	proxy := httptest.NewServer(p)
 	defer proxy.Close()
 
@@ -140,9 +140,53 @@ func TestPrivateAddressesStayOutOfReach(t *testing.T) {
 		end()
 		proxy.Close()
 	}
+	// The machine's own address in its network, which here is the only private host there is.
+	own := ""
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+			own = n.IP.String()
+		}
+	}
+	if own != "" {
+		p := New(true)
+		proxy := httptest.NewServer(p)
+		defer proxy.Close()
+		token, end := p.Register(spec.SandboxNetwork{AllowedHosts: []string{own + ":" + port}}, nil)
+		defer end()
+		if code, body := get(t, client(t, proxy, token), "http://"+own+":"+port+"/"); code != 403 || !strings.Contains(body, "the machine that yaaf runs on") {
+			t.Errorf("this machine at %s: %d %s", own, code, body)
+		}
+	}
 	for ip, want := range map[string][2]bool{"10.1.2.3": {false, true}, "192.168.1.1": {false, true}, "8.8.8.8": {true, true}, "::1": {false, false}, "fd00:ec2::254": {false, false}, "fd00::1": {false, true}, "100.100.100.200": {false, false}} {
 		if got := [2]bool{reachable(net.ParseIP(ip), false), reachable(net.ParseIP(ip), true)}; got != want {
 			t.Errorf("%s: %v", ip, got)
 		}
+	}
+}
+
+// The operator allows private hosts, but only those that an environment names.
+func TestPrivateHostsMustBeNamed(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "intranet") }))
+	defer site.Close()
+	p := New(true)
+	at := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, site.Listener.Addr().String())
+	}
+	p.named.dial, p.named.transport.DialContext = at, at
+	proxy := httptest.NewServer(p)
+	defer proxy.Close()
+	for _, c := range []struct {
+		rules spec.SandboxNetwork
+		want  int
+	}{
+		{spec.SandboxNetwork{Access: spec.NetworkOpen, AllowedHosts: []string{"192.0.2.1", "10.255.255.1"}}, 200},
+		{spec.SandboxNetwork{Access: spec.NetworkOpen}, 403}, // also after the other has a connection
+	} {
+		token, end := p.Register(c.rules, nil)
+		if code, body := get(t, client(t, proxy, token), "http://10.255.255.1/"); code != c.want {
+			t.Errorf("%v: %d %s", c.rules, code, body)
+		}
+		end()
 	}
 }

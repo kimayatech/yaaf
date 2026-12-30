@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,18 +56,7 @@ func newEnvironmentLab(t *testing.T, cfg dataplane.Config) *environmentLab {
 	}
 	t.Cleanup(func() { _ = dp.Close(context.Background()) })
 
-	ln, err := net.Listen("tcp", "0.0.0.0:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "hello from the site")
-	}))
-	site.Listener.Close()
-	site.Listener = ln
-	site.Start()
-	t.Cleanup(site.Close)
-	return &environmentLab{t: t, dp: dp, site: net.JoinHostPort(privateAddress(t), fmt.Sprint(ln.Addr().(*net.TCPAddr).Port)), agent: spec.AgentSpec{
+	return &environmentLab{t: t, dp: dp, site: startSite(t), agent: spec.AgentSpec{
 		Metadata:     spec.AgentMetadata{ID: "agt_env", Name: "environment-test"},
 		Instructions: spec.InstructionsSpec{System: "You are a test agent."},
 		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-sonnet-4-6"},
@@ -82,6 +69,37 @@ func (l *environmentLab) on(t *testing.T) *environmentLab {
 	sub := *l
 	sub.t = t
 	return &sub
+}
+
+// startSite runs a web server in a container, because sandboxes can't reach this machine. It
+// returns the server's private address and port.
+func startSite(t *testing.T) string {
+	t.Helper()
+	image := os.Getenv("YAAF_SANDBOX_IMAGE_CLAUDE") // which the machine has, and which has Node
+	if image == "" {
+		image = "node:22-slim"
+	}
+	out, err := exec.Command("docker", "run", "-d", "--rm", "--entrypoint", "node", image, "-e",
+		`require("node:http").createServer((q, r) => r.end("hello from the site")).listen(8000)`).Output()
+	if err != nil {
+		t.Fatalf("start the site: %v", err)
+	}
+	id := strings.TrimSpace(string(out))
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", id).Run() })
+	out, err = exec.Command("docker", "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", id).Output()
+	site := net.JoinHostPort(strings.TrimSpace(string(out)), "8000")
+	for start := time.Now(); err == nil; time.Sleep(100 * time.Millisecond) {
+		var conn net.Conn
+		if conn, err = net.DialTimeout("tcp", site, time.Second); err == nil {
+			conn.Close()
+			return site
+		}
+		if time.Since(start) < 15*time.Second {
+			err = nil
+		}
+	}
+	t.Fatalf("the site at %s: %v", site, err)
+	return ""
 }
 
 func privateAddress(t *testing.T) string {
@@ -145,6 +163,16 @@ func setupStatuses(events []protocol.CanonicalEvent) string {
 		}
 	}
 	return strings.Join(all, " ")
+}
+
+func refusedHosts(events []protocol.CanonicalEvent) map[any]bool {
+	hosts := map[any]bool{}
+	for _, ev := range events {
+		if ev.Type == protocol.EventPolicyBlocked {
+			hosts[ev.Payload["host"]] = true
+		}
+	}
+	return hosts
 }
 
 // fetchCommand asks for URLs with Node's fetch, through the proxy that the sandbox has set.
@@ -236,12 +264,7 @@ func (l *environmentLab) checks(custom string) {
 				t.Errorf("no %q in %s", want, final)
 			}
 		}
-		hosts := map[any]bool{}
-		for _, ev := range events {
-			if ev.Type == protocol.EventPolicyBlocked {
-				hosts[ev.Payload["host"]] = true
-			}
-		}
+		hosts := refusedHosts(events)
 		if !hosts["169.254.169.254"] || !hosts["example.com"] || !hosts[siteHost+":8099"] {
 			t.Errorf("reported hosts: %v", hosts)
 		}
@@ -249,8 +272,18 @@ func (l *environmentLab) checks(custom string) {
 	t.Run("open network", func(t *testing.T) {
 		l := l.on(t)
 		open := spec.SandboxEnvironment{Name: "open", Network: spec.SandboxNetwork{Access: spec.NetworkOpen}}
-		l.want("open", open, fetchCommand([]string{l.site}, "http://"+l.site+"/", "http://169.254.169.254/", "http://127.0.0.1:1/"),
-			"direct "+l.site+" closed", l.site+"/ 200", "169.254.169.254/ failed")
+		urls, want := []string{"http://" + l.site + "/", "http://169.254.169.254/"}, []string{"direct " + l.site + " closed", l.site + "/ failed", "169.254.169.254/ failed"}
+		if os.Getenv("YAAF_E2E_OFFLINE") != "1" {
+			urls, want = append(urls, "https://registry.npmjs.org/"), append(want, "https://registry.npmjs.org/ 200")
+		}
+		l.want("open", open, fetchCommand([]string{l.site}, urls...), want...)
+		// Private hosts must be named, and this machine can't be reached even then.
+		here := net.JoinHostPort(privateAddress(t), "8099")
+		open.Network.AllowedHosts = []string{l.site, here}
+		events := l.want("named", open, fetchCommand([]string{}, "http://"+l.site+"/", "http://"+here+"/"), l.site+"/ 200 hello", here+"/ failed")
+		if hosts := refusedHosts(events); len(hosts) != 1 || !hosts[here] {
+			t.Errorf("reported hosts: %v", hosts)
+		}
 	})
 	t.Run("image without Node", func(t *testing.T) {
 		l := l.on(t)
@@ -269,6 +302,10 @@ func (l *environmentLab) checks(custom string) {
 		_, events, err := l.run("broken", bad, "true")
 		if err == nil || !strings.Contains(err.Error(), "before it broke") || !strings.Contains(err.Error(), `"tools" failed`) || setupStatuses(events) != "started failed" {
 			t.Errorf("a script that fails: %v (%s)", err, setupStatuses(events))
+		}
+		bad.SetupScript = "no-such-tool --version"
+		if _, _, err = l.run("notool", bad, "true"); err == nil || !strings.Contains(err.Error(), "no-such-tool") || strings.Contains(err.Error(), "glibc") {
+			t.Errorf("a script that needs what the image doesn't have: %v", err)
 		}
 		start := time.Now()
 		_, _, err = l.run("noimage", spec.SandboxEnvironment{Name: "x", Image: "registry.invalid/no/such:image"}, "true")
@@ -349,9 +386,6 @@ func TestE2E_SandboxEnvironmentOnKubernetes(t *testing.T) {
 
 	l := newEnvironmentLab(t, cfg)
 	t.Run("without the policy", func(t *testing.T) {
-		if os.Getenv("YAAF_E2E_OFFLINE") == "1" {
-			t.Skip("YAAF_E2E_OFFLINE is set")
-		}
 		_, _, err := l.on(t).run("nopolicy", spec.SandboxEnvironment{Name: "x"}, "echo ran")
 		if err == nil || !strings.Contains(err.Error(), "NetworkPolicy") {
 			t.Errorf("a cluster that doesn't close the sandbox: %v", err)

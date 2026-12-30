@@ -26,7 +26,7 @@ func TestPodWithAnEnvironment(t *testing.T) {
 	}
 	b, _ := json.Marshal(pod)
 	for _, want := range []string{
-		`"yaaf.dev/network":"proxy-only"`, `"dnsPolicy":"None"`, `"enableServiceLinks":false`, `"image":"python:3.12"`, `"cpu":"1500m"`, `"memory":"2048Mi"`, `"sizeLimit":"7Gi"`,
+		`"yaaf.dev/network":"proxy-only"`, `"dnsPolicy":"None"`, `"enableServiceLinks":false`, `"image":"python:3.12"`, `"cpu":"1500m"`, `"memory":"2048Mi"`, `"sizeLimit":"7Gi"`, `{"emptyDir":{"sizeLimit":"10Gi"},"name":"tmp"}`,
 		`"initContainers":[{`, `"command":["/yaaf/bin/yaaf-sandbox","/yaaf/node/node"`, `"readOnlyRootFilesystem":true`,
 	} {
 		if !strings.Contains(string(b), want) {

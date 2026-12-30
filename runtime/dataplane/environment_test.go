@@ -124,6 +124,28 @@ func TestSetupRunsOnce(t *testing.T) {
 		}
 	}
 
+	// Runs that waited for it fail with it, and don't each try again.
+	entered = make(chan struct{}, 10)
+	d.setup = func(context.Context, protocol.StartRunCommand, func(string)) error {
+		entered <- struct{}{}
+		time.Sleep(300 * time.Millisecond)
+		return errors.New("exit status 1")
+	}
+	before := d.setups.Load()
+	all.Go(func() { _, _ = run(bad, "w0") })
+	<-entered
+	for _, id := range []string{"w1", "w2", "w3"} {
+		all.Go(func() {
+			if _, err := run(bad, id); err == nil || !strings.Contains(err.Error(), "exit status 1") {
+				t.Errorf("%s: %v", id, err)
+			}
+		})
+	}
+	all.Wait()
+	if n := d.setups.Load() - before; n != 1 {
+		t.Errorf("a failing setup ran %d times for four runs", n)
+	}
+
 	// Results that no run used for long go away.
 	entries, _ := os.ReadDir(ap.envs.dir)
 	if len(entries) != 2 {
@@ -140,7 +162,7 @@ func TestSetupRunsOnce(t *testing.T) {
 }
 
 func TestArchives(t *testing.T) {
-	e, err := newEnvironments(t.TempDir())
+	e, err := newEnvironments(t.TempDir(), "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}

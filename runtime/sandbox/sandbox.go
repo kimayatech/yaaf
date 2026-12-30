@@ -66,7 +66,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		go out.keepAlive(alive)
 	}
 	if env := s.cmd.Environment; env != nil {
-		if err := checkClosed(ctx); err != nil {
+		if err := checkClosed(ctx, s.cmd); err != nil {
 			if ctx.Err() == nil {
 				s.emit(protocol.EventRunFailed, map[string]any{"error": err.Error()})
 			}

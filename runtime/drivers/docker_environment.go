@@ -266,6 +266,7 @@ func (d *DockerDriver) SetupEnvironment(ctx context.Context, cmd protocol.StartR
 cat > /tmp/yaaf-setup
 sh /tmp/yaaf-setup </dev/null 2>&1
 code=$?
+case $code in 78|127) code=1 ;; esac # which imageError has another meaning for
 chown -Rh "$(stat -c %u:%g `+protocol.EnvironmentDir+`)" `+protocol.EnvironmentDir+`
 exit $code`)
 	proc := exec.CommandContext(ctx, d.bin(), args...)
