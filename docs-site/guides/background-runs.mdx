@@ -120,6 +120,8 @@ await yaaf.createSchedule({
 
 `cronExpr` is a five-field cron expression **in UTC**, or a shortcut such as `@hourly`, `@daily` or `@every 15m`. You can also add schedules on an agent's **Deploy** tab.
 
+A schedule with `"environment": "prod"` runs the version in `prod`. If the agent has none, the job fails and says so. Leave `environment` out to run the latest version.
+
 `PATCH /v1/schedules/{scheduleId}` with `{"enabled": false}` pauses one. `GET /v1/jobs` shows the jobs that schedules started, including failed attempts.
 
 ## Plan for approvals
