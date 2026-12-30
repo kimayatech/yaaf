@@ -160,7 +160,8 @@ func (s *Server) Drain(ctx context.Context) {
 	if !l.waitIdle(ctx) {
 		log.Printf("shutting down: stopping %d turn(s) that didn't finish in time", l.liveRuns())
 		l.stop(errTurnInterrupted)
-		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		// Sandboxes save their threads' files first.
+		sctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		if !l.waitIdle(sctx) {
 			log.Printf("shutting down: %d turn(s) didn't stop; they are recorded as failed later", l.liveRuns())

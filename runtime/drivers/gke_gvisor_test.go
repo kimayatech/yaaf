@@ -73,7 +73,7 @@ func TestGKEPodSpecUsesAdvertiseHost(t *testing.T) {
 		if cmd.WorkspaceDir != "/workspace" || cmd.MCPProxyURL != tc.mcp {
 			t.Errorf("host %s: start_run workspace=%q mcp=%q", tc.host, cmd.WorkspaceDir, cmd.MCPProxyURL)
 		}
-		if cmd.NativeStatePath != "" && cmd.NativeStatePath != "/tmp/yaaf-native-state.json" {
+		if cmd.NativeStatePath != "" && cmd.NativeStatePath != "/tmp/yaaf-native/session.json" {
 			t.Errorf("host %s: native state path leaked host path: %q", tc.host, cmd.NativeStatePath)
 		}
 		// The worker still gets every value, rewritten, on stdin.

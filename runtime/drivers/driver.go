@@ -2,15 +2,17 @@ package drivers
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -29,9 +31,6 @@ type RuntimeDriver interface {
 type HarnessEntrypointResolver map[string]string
 
 // WorkerEntrypoints locates every harness worker in a yaaf checkout or image.
-// containerNamePart matches what a container name may not contain.
-var containerNamePart = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
-
 func WorkerEntrypoints(repoRoot string) HarnessEntrypointResolver {
 	return HarnessEntrypointResolver{
 		spec.HarnessClaudeAgentSDK: filepath.Join(repoRoot, "workers", "worker-claude", "dist", "index.js"),
@@ -181,6 +180,25 @@ type DockerDriver struct {
 
 func (d *DockerDriver) Name() string { return "local-docker" }
 
+// containerNativeDir is where a container has the harness's session state.
+const containerNativeDir = "/yaaf-native"
+
+// containerScript runs the worker, passes docker stop on to it, and then, if $0 is "chown",
+// gives what the container's root wrote to the owner of the workspace. The agent plane can
+// then read, change and delete the thread's files. Asking for the owner in there is right
+// for a rootless Docker too.
+const containerScript = `exec 3<&0
+"$@" <&3 &
+pid=$!
+trap 'kill -TERM $pid; { sleep 5; kill -KILL $pid; } 2>/dev/null &' TERM
+wait $pid; code=$?
+while kill -0 $pid 2>/dev/null; do wait $pid; code=$?; done
+trap '' TERM
+if [ "$0" = chown ]; then
+  for d in /workspace ` + containerNativeDir + `; do [ -d "$d" ] && chown -Rh "$(stat -c %u:%g "$d")" "$d"; done
+fi
+exit $code`
+
 func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartRunCommand, onEvent func(protocol.CanonicalEvent)) error {
 	entry, ok := d.Entrypoints[startCmd.Agent.Runtime.Harness]
 	if !ok {
@@ -216,22 +234,30 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	containerCmd.WorkspaceDir = "/workspace"
 	containerCmd.MCPProxyURL = strings.Replace(startCmd.MCPProxyURL, "127.0.0.1", "host.docker.internal", 1)
 
-	// Named, so that the container can be ended with the turn: killing the docker CLI
-	// leaves it running.
-	container := "yaaf-" + containerNamePart.ReplaceAllString(startCmd.RunID, "-")
+	name := "yaaf-turn-" + strings.ToLower(rand.Text())
 	args := []string{
-		"run", "--rm", "-i",
-		"--name", container,
+		"run", "--rm", "-i", "--name", name,
 		"--add-host=host.docker.internal:host-gateway",
 		"-v", d.RepoRoot + ":/yaaf:ro",
 		"-v", startCmd.WorkspaceDir + ":/workspace:rw",
 		"-w", "/workspace",
 	}
+	env := maps.Clone(startCmd.ProviderEnv)
+	if env == nil {
+		env = map[string]string{}
+	}
+	if startCmd.NativeStatePath != "" {
+		// The harness's session state and Claude's config, so the next turn goes on with
+		// the same session. They stay outside the workspace.
+		args = append(args, "-v", filepath.Dir(startCmd.NativeStatePath)+":"+containerNativeDir+":rw")
+		containerCmd.NativeStatePath = containerNativeDir + "/" + filepath.Base(startCmd.NativeStatePath)
+		env["CLAUDE_CONFIG_DIR"] = containerNativeDir + "/home/.claude"
+	}
 	// Values go through the docker CLI's environment ("-e NAME"), not its
 	// argv: argv is world-readable in /proc/<pid>/cmdline and holds the run's
 	// session token otherwise.
 	cliEnv := os.Environ()
-	for k, v := range startCmd.ProviderEnv {
+	for k, v := range env {
 		if k == "GOOGLE_APPLICATION_CREDENTIALS" {
 			// A path on this host: the container needs the file itself.
 			const mounted = "/run/yaaf/google-credentials.json"
@@ -243,18 +269,47 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		cliEnv = append(cliEnv, k+"="+v)
 	}
 	// Same user and entrypoint for every image: the worker images set their own.
-	args = append(args, "--user", "0:0", "--entrypoint", interpreter, image, "/yaaf/"+filepath.ToSlash(relEntry))
+	args = append(args, "--user", "0:0", "--entrypoint", "sh", image, "-c", containerScript)
+	if runtime.GOOS == "linux" && os.Getuid() > 0 {
+		args = append(args, "chown")
+	} else {
+		args = append(args, "keep")
+	}
+	args = append(args, interpreter, "/yaaf/"+filepath.ToSlash(relEntry))
 
 	proc := exec.CommandContext(ctx, dockerBin, args...)
 	proc.Env = cliEnv
-	proc.Cancel = func() error {
-		kctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	stop := func(args ...string) error {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 		defer cancel()
-		if out, err := exec.CommandContext(kctx, dockerBin, "kill", container).CombinedOutput(); err != nil {
-			log.Printf("run %s: stopping its container: %v: %s", startCmd.RunID, err, strings.TrimSpace(string(out)))
-		}
-		return proc.Process.Kill()
+		return exec.CommandContext(sctx, dockerBin, args...).Run()
 	}
+	err = streamWorker(ctx, proc, containerCmd, func(<-chan struct{}) error { return stop("stop", "-t", "30", name) }, 40*time.Second, onEvent)
+	if ctx.Err() != nil {
+		_ = stop("rm", "-f", name) // usually gone already
+	}
+	if err != nil {
+		return fmt.Errorf("docker worker failed: %w", err)
+	}
+	return nil
+}
+
+// streamWorker runs a command that ends in a worker inside a sandbox, and passes on the
+// worker's events. When ctx ends it calls stop, which asks the sandbox to end, and lets the
+// worker's last events and files come through for up to grace. ended is closed when the
+// command's output ends. A turn that completed in
+// that time counts as completed.
+func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunCommand, stop func(ended <-chan struct{}) error, grace time.Duration, onEvent func(protocol.CanonicalEvent)) error {
+	ended := make(chan struct{})
+	proc.Cancel = func() error {
+		if err := stop(ended); err != nil {
+			return proc.Process.Kill()
+		}
+		return nil
+	}
+	proc.WaitDelay = grace
+	var stderr strings.Builder
+	proc.Stderr = &stderr
 	stdin, err := proc.StdinPipe()
 	if err != nil {
 		return err
@@ -263,44 +318,35 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	if err != nil {
 		return err
 	}
-	stderr, err := proc.StderrPipe()
-	if err != nil {
+	if err := proc.Start(); err != nil {
 		return err
 	}
-	if err := proc.Start(); err != nil {
-		return fmt.Errorf("start docker worker: %w", err)
-	}
-
-	var stderrBuf strings.Builder
-	stderrDone := make(chan struct{})
-	go func() {
-		defer close(stderrDone)
-		_, _ = io.Copy(&stderrBuf, stderr)
-	}()
-
-	payload, _ := json.Marshal(protocol.WorkerCommand{Type: protocol.CmdStartRun, StartRun: &containerCmd})
+	payload, _ := json.Marshal(protocol.WorkerCommand{Type: protocol.CmdStartRun, StartRun: &cmd})
 	_, _ = stdin.Write(append(payload, '\n'))
 	_ = stdin.Close()
 
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
+	completed := false
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
 		var ev protocol.CanonicalEvent
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			continue
+		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &ev) == nil {
+			completed = completed || ev.Type == protocol.EventRunCompleted
+			onEvent(ev)
 		}
-		onEvent(ev)
 	}
-	waitErr := proc.Wait()
-	<-stderrDone
-	if waitErr != nil {
-		return fmt.Errorf("docker worker failed: %w (stderr: %s)", waitErr, strings.TrimSpace(stderrBuf.String()))
+	close(ended)
+	err = proc.Wait()
+	if err == nil || (completed && ctx.Err() != nil) {
+		return nil
 	}
-	return nil
+	if ctx.Err() != nil {
+		err = fmt.Errorf("stopped: %w (%v)", ctx.Err(), err)
+	}
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return fmt.Errorf("%w (stderr: %s)", err, msg)
+	}
+	return err
 }
 
 func buildScrubbedEnv(providerEnv map[string]string) []string {

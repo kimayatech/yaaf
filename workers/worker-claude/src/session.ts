@@ -5,6 +5,8 @@ type Handoff = StartRunCommand["handoff"];
 export interface ClaudeNativeState {
   sessionId?: string;
   lastModel?: string;
+  /** The folder the session worked in. Claude Code finds a session only from there. */
+  cwd?: string;
   /** What the session was told of the thread when it began, null for nothing. */
   startedWith?: Handoff | null;
   /** How many of the thread's messages the session holds or was told. */
@@ -25,12 +27,15 @@ export interface SessionPlan {
  * Otherwise, for example after a turn that failed or that another harness answered, a new
  * session is told the thread's messages, so none are missed and none come twice.
  */
-export function planSession(state: ClaudeNativeState | null, handoff: Handoff, canResume: boolean): SessionPlan {
+export function planSession(state: ClaudeNativeState | null, handoff: Handoff, canResume: boolean, cwd?: string): SessionPlan {
   const total = handoff?.total ?? handoff?.messages?.length ?? 0;
   // Older control planes on Postgres never sent a thread's messages. All that is known then
   // is that the session is the thread's, not what it has missed.
   const unknown = !handoff && Boolean(state?.sessionId);
-  const resuming = canResume && Boolean(state?.sessionId) && (unknown || state?.seen === total);
+  // Another folder means another driver. States without one are from the process driver,
+  // the only one that kept them, and containers all work in /workspace.
+  const sameFolder = state?.cwd === undefined ? cwd !== "/workspace" : state.cwd === cwd;
+  const resuming = canResume && sameFolder && Boolean(state?.sessionId) && (unknown || state?.seen === total);
   // Repeated as it was: depending on the SDK's settings, a session doesn't keep its system prompt.
   const startedWith = resuming ? state?.startedWith : (handoff ?? null);
   return {
@@ -39,6 +44,7 @@ export function planSession(state: ClaudeNativeState | null, handoff: Handoff, c
     next: (sessionId, lastModel, replied) => ({
       sessionId,
       lastModel,
+      cwd,
       startedWith,
       seen: unknown ? undefined : total + (replied ? 2 : 1),
     }),

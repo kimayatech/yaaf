@@ -126,7 +126,7 @@ func TestE2E_DockerDriverStopsTheContainer(t *testing.T) {
 		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessGoogleADK, Model: "gemini-2.5-flash"},
 	}
 	running := func() string {
-		out, err := exec.Command("docker", "ps", "-q", "--filter", "name=yaaf-run_docker_stop").Output()
+		out, err := exec.Command("docker", "ps", "-q", "--filter", "name=yaaf-turn-").Output()
 		if err != nil {
 			t.Fatalf("docker ps: %v", err)
 		}
@@ -162,7 +162,7 @@ func TestE2E_DockerDriverStopsTheContainer(t *testing.T) {
 		if err == nil {
 			t.Fatal("a stopped turn reported no error")
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("the turn did not end")
 	}
 	for deadline := time.Now().Add(20 * time.Second); running() != ""; time.Sleep(200 * time.Millisecond) {

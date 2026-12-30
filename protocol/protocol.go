@@ -78,6 +78,9 @@ type StartRunCommand struct {
 	SessionToken      string            `json:"sessionToken"`
 	RequiredApprovals []string          `json:"requiredApprovals,omitempty"`
 	ProviderEnv       map[string]string `json:"providerEnv,omitempty"`
+	// FilesURL is where a sandbox that doesn't share a disk with the agent plane gets the
+	// thread's files, and sends back what changed. yaaf-sandbox does that, not the worker.
+	FilesURL string `json:"filesUrl,omitempty"`
 }
 
 type ApprovalDecisionCmd struct {

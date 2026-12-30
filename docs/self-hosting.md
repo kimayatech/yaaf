@@ -159,7 +159,7 @@ Several control-plane instances can serve the same install, so one can stop, fai
 
 A turn runs on the instance that started it. Everything else works through any instance: approvals, sign-ins, live events, a thread's files, Slack and Teams messages, and the calls of agents on [Vertex AI](vertex-ai.md) or on [clusters that joined with a token](#the-agent-plane-chart). Settings changed on one instance reach the others within a few seconds.
 
-**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process.
+**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process. With the `docker` and Kubernetes drivers, make it 60 seconds longer: the sandboxes then have time to save their threads' files. The Helm chart does.
 
 **When an instance dies,** another one records its turns as failed after `YAAF_INSTANCE_TIMEOUT_SECONDS` (60) without a sign of life. An install without Postgres does this when it starts again.
 
@@ -198,6 +198,15 @@ Slack's Socket Mode and connected agent planes need a connection that is always 
 - `kubernetes`: the same sandbox pods as `gke-gvisor`, for clusters without gVisor. They use the cluster's default runtime unless you set `YAAF_SANDBOX_RUNTIME_CLASS`.
 - `vertex-agent-engine`: Google's managed agent runtime. See [Vertex AI Agent Engine](#vertex-ai-agent-engine-vertex-agent-engine).
 - `bedrock-agentcore`, `azure-foundry`: the AWS and Azure equivalents.
+
+A thread keeps its files and its Claude session from one turn to the next on `process`, `docker`, `gke-gvisor` and `kubernetes`, also after a turn that failed, ran out of time or was stopped.
+
+On Kubernetes, each pod copies them from the agent plane when it starts, through the MCP proxy's port, and sends back what changed when the turn ends. What to know:
+
+- A thread can keep 2 GiB. The copying counts towards `sandboxTimeoutSec`. A turn that is stopped has 30 seconds to save.
+- The Claude session is in `/tmp`, which holds 512 MiB. Everything else in `/tmp`, and programs installed outside `/workspace`, are gone after the turn. Symbolic links aren't copied.
+- During a turn, yaaf's own file tools (`workspace_read_file` and the like) work on the agent plane's copy, and the agent's shell and built-in file tools on the pod's. If both change a file, the newer version keeps the name and the other is saved next to it, as `notes.older.txt`.
+- The sandbox images must have the agent plane's version. With older ones turns run, but nothing is kept and the agent plane logs a warning. If you build your own, start from `deploy/Dockerfile.worker` and keep its entrypoint, `/yaaf/bin/yaaf-sandbox`.
 
 The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` and `kubernetes`, where they bind 8091 (LLM) and 8092 (MCP) so the sandbox `NetworkPolicy` can admit only those. Set `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT` to pin other ports with any driver, and keep the `NetworkPolicy` in step.
 
