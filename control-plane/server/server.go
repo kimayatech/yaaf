@@ -170,7 +170,7 @@ type Server struct {
 	webhookClients  map[bool]*http.Client
 	tracePoolOnce   sync.Once
 	traces          *webhookPool // see tracePool
-	traceTries      sync.Map     // workspace id -> savedTraceExportTry; without a Persistence
+	traceTries      sync.Map     // kind:workspace id -> savedTraceExportTry; without a Persistence
 	probeClients    map[bool]*http.Client
 	channelsMu      sync.Mutex        // one RestoreChannels at a time
 	channelsApplied map[string]string // stored channel configs now in use, by state id

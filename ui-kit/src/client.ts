@@ -353,6 +353,8 @@ export interface TraceExport {
   updatedBy?: string;
   /** How the latest delivery went. */
   lastAttempt?: { ok: boolean; error?: string; at: string };
+  /** When a trace was last dropped because too many were waiting for the endpoint. */
+  droppedAt?: string;
 }
 
 export interface SSOSummary {

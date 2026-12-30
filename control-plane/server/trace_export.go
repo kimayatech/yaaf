@@ -42,6 +42,8 @@ type traceExportView struct {
 	UpdatedAt   time.Time       `json:"updatedAt"`
 	UpdatedBy   string          `json:"updatedBy,omitempty"`
 	LastAttempt *traceExportTry `json:"lastAttempt,omitempty"`
+	// DroppedAt is when a trace was last dropped because too many were waiting.
+	DroppedAt *time.Time `json:"droppedAt,omitempty"`
 }
 
 // traceExportTry is the outcome of a delivery, so that admins who can't read the
@@ -64,10 +66,11 @@ type savedTraceExportTry struct {
 // sent, and it takes this many more hanging endpoints to delay the other workspaces.
 var traceExportLimits = poolLimits{workers: 32, perHookWorkers: 2, queue: 8192, perHookQueue: 128}
 
-var errTracesDropped = errors.New("too many traces were waiting for the endpoint, so some were dropped")
-
 const (
-	stateTraceExportTry = "trace_export_try" // workspace id -> savedTraceExportTry
+	// workspace id -> savedTraceExportTry. Drops have their own entry: they happen while
+	// other traces are still going out, whose outcomes would replace them.
+	stateTraceExportTry  = "trace_export_try"
+	stateTraceExportDrop = "trace_export_drop"
 
 	// traceExportService is the service.name of exported traces.
 	traceExportService = "yaaf"
@@ -220,7 +223,7 @@ func (s *Server) handleTraceExportTest(w http.ResponseWriter, r *http.Request) {
 		Status:     otlpStatus{Code: 1},
 	}
 	status, err := s.sendSpans(r.Context(), c, []otlpSpan{span})
-	s.noteTraceExport(tenant, c, err, true)
+	s.noteTraceExport(stateTraceExportTry, tenant, c, err, true)
 	res := map[string]any{"delivered": err == nil, "status": status, "traceId": span.TraceID}
 	if err != nil {
 		res["error"] = err.Error()
@@ -237,8 +240,11 @@ func (s *Server) viewTraceExport(tenant string, c traceExport) traceExportView {
 		v.HeaderNames = append(v.HeaderNames, name)
 	}
 	sort.Strings(v.HeaderNames)
-	if t, ok := s.lastTraceExportTry(tenant); ok && t.Settings.Equal(c.UpdatedAt) {
+	if t, ok := s.lastTraceExportTry(stateTraceExportTry, tenant); ok && t.Settings.Equal(c.UpdatedAt) {
 		v.LastAttempt = &t.traceExportTry
+	}
+	if t, ok := s.lastTraceExportTry(stateTraceExportDrop, tenant); ok && t.Settings.Equal(c.UpdatedAt) {
+		v.DroppedAt = &t.At
 	}
 	return v
 }
@@ -352,7 +358,7 @@ func (s *Server) queueRunTrace(rec RunRecord) {
 		run:  &rec,
 	}, false)
 	if !queued {
-		s.noteTraceExport(tenant, c, errTracesDropped, false)
+		s.noteTraceExport(stateTraceExportDrop, tenant, c, nil, false)
 	}
 	s.stayAwake()
 }
@@ -367,7 +373,7 @@ func (s *Server) deliverRunTrace(ctx context.Context, tenant string, rec RunReco
 		return 0, nil
 	}
 	status, err := s.sendSpans(ctx, c, s.runTrace(rec, c.Redact || otelRedact()))
-	s.noteTraceExport(tenant, c, err, false)
+	s.noteTraceExport(stateTraceExportTry, tenant, c, err, false)
 	return status, err
 }
 
@@ -403,15 +409,15 @@ func (s *Server) sendSpans(ctx context.Context, c traceExport, spans []otlpSpan)
 	return status, nil
 }
 
-// noteTraceExport saves the outcome of a delivery with settings c for the workspace's
-// admins. Unless always is set, it skips an outcome like the one saved a moment ago.
-func (s *Server) noteTraceExport(tenant string, c traceExport, sendErr error, always bool) {
+// noteTraceExport saves the outcome of a delivery with settings c, or a drop, for the
+// workspace's admins. Unless always is set, it skips an outcome like the one saved a moment ago.
+func (s *Server) noteTraceExport(kind, tenant string, c traceExport, sendErr error, always bool) {
 	t := savedTraceExportTry{TenantID: tenant, Settings: c.UpdatedAt}
 	t.OK, t.At = sendErr == nil, time.Now().UTC()
 	if sendErr != nil {
 		t.Error = truncate(sendErr.Error(), 300)
 	}
-	if prev, ok := s.lastTraceExportTry(tenant); ok {
+	if prev, ok := s.lastTraceExportTry(kind, tenant); ok {
 		same := prev.Settings.Equal(t.Settings) && prev.OK == t.OK && prev.Error == t.Error
 		if prev.Settings.After(t.Settings) || (same && !always && t.At.Sub(prev.At) < traceExportTryEvery) {
 			return
@@ -422,26 +428,26 @@ func (s *Server) noteTraceExport(tenant string, c traceExport, sendErr error, al
 	}
 	p := s.runPersistence()
 	if p == nil {
-		s.traceTries.Store(tenant, t)
+		s.traceTries.Store(kind+":"+tenant, t)
 		return
 	}
 	b, err := json.Marshal(t)
 	if err == nil {
-		err = p.SaveState(stateTraceExportTry, tenant, b)
+		err = p.SaveState(kind, tenant, b)
 	}
 	if err != nil {
 		log.Printf("trace export of %s: saving the outcome: %v", tenant, err)
 	}
 }
 
-func (s *Server) lastTraceExportTry(tenant string) (savedTraceExportTry, bool) {
+func (s *Server) lastTraceExportTry(kind, tenant string) (savedTraceExportTry, bool) {
 	var t savedTraceExportTry
 	if p := s.runPersistence(); p != nil { // other instances deliver too
-		raw, ok, err := p.GetState(stateTraceExportTry, tenant)
+		raw, ok, err := p.GetState(kind, tenant)
 		ok = err == nil && ok && json.Unmarshal(raw, &t) == nil
 		return t, ok
 	}
-	v, ok := s.traceTries.Load(tenant)
+	v, ok := s.traceTries.Load(kind + ":" + tenant)
 	if ok {
 		t = v.(savedTraceExportTry)
 	}
@@ -449,9 +455,13 @@ func (s *Server) lastTraceExportTry(tenant string) (savedTraceExportTry, bool) {
 }
 
 func (s *Server) forgetTraceExportTry(tenant string) error {
-	s.traceTries.Delete(tenant)
-	if p := s.runPersistence(); p != nil {
-		return p.DeleteState(stateTraceExportTry, tenant)
+	for _, kind := range []string{stateTraceExportTry, stateTraceExportDrop} {
+		s.traceTries.Delete(kind + ":" + tenant)
+		if p := s.runPersistence(); p != nil {
+			if err := p.DeleteState(kind, tenant); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -325,28 +326,42 @@ func TestTraceExportOutcome(t *testing.T) {
 	old := traceExport{UpdatedAt: time.Now().Add(-time.Hour)}
 	cur := traceExport{UpdatedAt: time.Now()}
 
-	e.srv.noteTraceExport("acme", old, errTracesDropped, false)
-	if got := view(old); got == nil || got.OK || got.Error != errTracesDropped.Error() {
-		t.Errorf("dropped: %+v", got)
+	e.srv.noteTraceExport(stateTraceExportTry, "acme", old, errors.New("refused"), false)
+	if got := view(old); got == nil || got.OK || got.Error != "refused" {
+		t.Errorf("failed: %+v", got)
 	}
 	if got := view(cur); got != nil {
 		t.Errorf("an outcome of the old settings shows for the new ones: %+v", got)
 	}
-	e.srv.noteTraceExport("acme", cur, nil, false)
-	e.srv.noteTraceExport("acme", old, errTracesDropped, false) // was still under way
+	e.srv.noteTraceExport(stateTraceExportTry, "acme", cur, nil, false)
+	e.srv.noteTraceExport(stateTraceExportTry, "acme", old, errors.New("refused"), false) // was still under way
 	first := view(cur)
 	if first == nil || !first.OK {
 		t.Fatalf("the late outcome of the old settings won: %+v", first)
 	}
 	// The same again is saved at most once a minute, a test always.
 	time.Sleep(2 * time.Millisecond)
-	e.srv.noteTraceExport("acme", cur, nil, false)
+	e.srv.noteTraceExport(stateTraceExportTry, "acme", cur, nil, false)
 	if got := view(cur); !got.At.Equal(first.At) {
 		t.Error("saved again")
 	}
-	e.srv.noteTraceExport("acme", cur, nil, true)
+	e.srv.noteTraceExport(stateTraceExportTry, "acme", cur, nil, true)
 	if got := view(cur); !got.At.After(first.At) {
 		t.Error("a test wasn't saved")
+	}
+
+	// A drop stays visible while deliveries go on.
+	e.srv.noteTraceExport(stateTraceExportDrop, "acme", cur, nil, false)
+	e.srv.noteTraceExport(stateTraceExportTry, "acme", cur, nil, true)
+	v := e.srv.viewTraceExport("acme", cur)
+	if v.DroppedAt == nil || v.LastAttempt == nil || !v.LastAttempt.OK {
+		t.Errorf("after a drop and a delivery: %+v", v)
+	}
+	if e.srv.viewTraceExport("acme", old).DroppedAt != nil {
+		t.Error("the drop shows for other settings")
+	}
+	if err := e.srv.forgetTraceExportTry("acme"); err != nil || view(cur) != nil || e.srv.viewTraceExport("acme", cur).DroppedAt != nil {
+		t.Errorf("not forgotten: %v", err)
 	}
 }
 

@@ -160,6 +160,12 @@ const TraceExportForm: React.FC<{ saved: TraceExport | null }> = ({ saved }) => 
             </p>
           )}
 
+          {saved?.droppedAt && (
+            <p className="text-[13px] text-danger" data-testid="trace-export-dropped">
+              Traces were dropped {relativeTime(saved.droppedAt)} because too many were waiting for your endpoint.
+            </p>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" variant="primary" disabled={!valid || !dirty} loading={update.isPending} data-testid="trace-export-save">
               Save

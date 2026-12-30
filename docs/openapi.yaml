@@ -1270,6 +1270,7 @@ components:
             redact: { type: boolean }
             updatedAt: { type: string, format: date-time }
             updatedBy: { type: string }
+            droppedAt: { type: string, format: date-time, description: When a trace was last dropped because too many were waiting for the endpoint }
             lastAttempt:
               type: object
               description: How the latest delivery went
