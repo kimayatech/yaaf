@@ -31,7 +31,7 @@ Open Studio at http://127.0.0.1:8080. Locally, with authentication off, everyone
 ## 2. Create an agent and get a first reply
 
 1. On **Home**, the *Get started* card walks you through setup: name your workspace, choose where agents run, connect a model, then create an agent. The first two take one click each: keep the starting name and use the built-in cluster. You can change both later under **Settings**.
-2. Click **New agent**. With no model key saved yet, the agent starts on the **Demo** harness: it replies with scripted text so you can try threads, traces and the embedded chat first.
+2. Click **New agent**. With no model key saved yet, the agent starts on the **Demo** harness: it replies with scripted text so you can try threads, traces and the embedded chat first. Only the name is required: once it has one, **Create agent** is available on every step, and the MCP servers step can add a server that needs no sign-in.
 3. Open the agent's **Test** tab and send a message. You'll see the reply stream in, with a trace of every tool call.
 
 ![The New agent page in Studio: start from a blank agent, a support assistant or a GitHub agent.](../docs-site/src/assets/new-agent.webp)
