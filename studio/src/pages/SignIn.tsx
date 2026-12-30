@@ -5,7 +5,9 @@ import { YaafApiError, type SSOSummary } from "@yaaf-ai/react";
 import { client } from "../api/client";
 import { useMe } from "../api/hooks";
 import { Button, Field, Input } from "../ui";
+import { Logo } from "../ui/Logo";
 import { friendlyError } from "../lib/errors";
+import { studioConfig, type StudioConfig } from "../lib/studioConfig";
 import { ErrorDetails } from "../components/app/ErrorState";
 
 export const SignInPage: React.FC = () => {
@@ -49,12 +51,7 @@ export const SignInPage: React.FC = () => {
   return (
     <div className="flex min-h-full items-center justify-center bg-canvas px-4 py-12">
       <div className="w-full max-w-sm">
-        <div className="mb-6 flex items-center gap-2.5">
-          <span className="flex size-9 items-center justify-center rounded-sm bg-accent font-mono text-base font-semibold text-on-accent">
-            y
-          </span>
-          <span className="text-lg font-semibold tracking-tight text-fg">yaaf Studio</span>
-        </div>
+        <Logo className="mx-auto mb-6 h-9" />
         <div className="rounded-md border border-line bg-surface p-6 shadow-sm" data-testid="signin-card">
           <h1 className="text-lg font-semibold text-fg">{sso?.openSignup ? "Sign in or sign up" : "Sign in"}</h1>
           <p className="mt-1 text-[13px] text-fg-secondary">
@@ -100,9 +97,35 @@ export const SignInPage: React.FC = () => {
             {!checking && !unreachable && sso?.orgSso && <CompanySignIn returnTo={returnTo} alone={!sso.enabled} />}
           </div>
         </div>
-        <p className="mt-4 text-center text-xs text-fg-muted">Your workspace role decides what you can do. The audit log records access.</p>
+        <LegalLinks />
       </div>
     </div>
+  );
+};
+
+/** Links to the terms and privacy policy of whoever runs this server, when they set them. */
+const LegalLinks: React.FC = () => {
+  const [config, setConfig] = useState<StudioConfig>({});
+  useEffect(() => {
+    let current = true;
+    void studioConfig().then((c) => current && setConfig(c));
+    return () => {
+      current = false;
+    };
+  }, []);
+  const links = [
+    { href: config.termsUrl, label: "Terms of service" },
+    { href: config.privacyUrl, label: "Privacy policy" },
+  ].filter((l) => l.href);
+  if (links.length === 0) return null;
+  return (
+    <nav aria-label="Legal" className="mt-4 flex justify-center gap-4 text-xs text-fg-muted" data-testid="signin-legal">
+      {links.map((l) => (
+        <a key={l.label} href={l.href} target="_blank" rel="noopener noreferrer" className="hover:text-fg hover:underline">
+          {l.label}
+        </a>
+      ))}
+    </nav>
   );
 };
 
