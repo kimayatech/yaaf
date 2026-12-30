@@ -679,6 +679,9 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 	var completedEvent *protocol.CanonicalEvent
 	how := endedEarly
 	err := ap.driver.ExecuteTurn(ctx, startCmd, func(ev protocol.CanonicalEvent) {
+		if t.long != nil {
+			t.long.heard()
+		}
 		if ev.Type == protocol.EventRunCompleted {
 			cp := ev
 			completedEvent = &cp

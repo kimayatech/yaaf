@@ -10,6 +10,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 func (e *testEnv) send(t *testing.T, thread, auth string) string {
@@ -263,4 +264,27 @@ func TestAStopThatCannotBeRecordedSaysSo(t *testing.T) {
 	if resp, out := e.do(http.MethodPost, "/v1/runs/"+run+"/cancel", "", nil, "Authorization", auth); resp.StatusCode != http.StatusOK || out["status"] != "cancelled" {
 		t.Fatalf("stop once the store is back: %d %v", resp.StatusCode, out)
 	}
+}
+
+// A long-running run can outlast any wait for it, and a job that failed is tried again.
+func TestAJobOnlyStartsALongRunningRun(t *testing.T) {
+	e, _ := heldEnv(t)
+	rec, err := e.srv.Store.CreateAgent(spec.AgentSpec{
+		Metadata:     spec.AgentMetadata{ID: "agt_1", Name: "a", Labels: map[string]string{"tenantId": defaultTenant}},
+		Instructions: spec.InstructionsSpec{System: "hi"},
+		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "m", LongRunning: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &jobs.Job{AgentID: rec.ID, Prompt: "p"}
+	if err := e.srv.executeBackgroundJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	runs := e.srv.listRuns()
+	if len(runs) != 1 || runs[0].ThreadID != job.ThreadID {
+		t.Fatalf("%+v", runs)
+	}
+	// This driver refuses it, and that is the run's failure, not the job's.
+	e.waitStatus(runs[0].ID, "failed")
 }

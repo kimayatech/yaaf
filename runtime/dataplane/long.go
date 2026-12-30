@@ -114,6 +114,13 @@ func (l *longRun) adjust() {
 	}
 }
 
+// heard notes that the worker in the sandbox sent something.
+func (l *longRun) heard() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.started = true
+}
+
 func (l *longRun) setInside(v bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -297,7 +304,6 @@ func (ap *AgentPlane) runLong(ctx context.Context, t turn) error {
 	onEvent := t.onEvent
 	t.onEvent = func(ev protocol.CanonicalEvent) {
 		l.mu.Lock()
-		l.started = true
 		if ev.Type == protocol.EventToolCallResult || ev.Type == protocol.EventMessageCompleted {
 			l.progress, l.st.GotOn = true, true
 		}

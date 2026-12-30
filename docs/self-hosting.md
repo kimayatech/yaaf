@@ -213,7 +213,7 @@ On Kubernetes, each pod copies them from the agent plane when it starts, through
 - `YAAF_MAX_WORKING_TIME` (default `8h`): the most any run may work, whatever its agent says. The clock stands still while a tool call waits for a person or the app and the agent makes no model calls. A run ends 7 days after it started in any case.
 - `YAAF_CHECKPOINT_INTERVAL` (default `1m`): on Kubernetes, how often a pod sends its changed files to the agent plane while the agent works. What the agent did after the last time is lost with the pod. On `process` and `docker` the files are on the agent plane's disk already.
 
-With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there every 2 minutes. Long-running runs don't use the warm pool.
+With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there every 2 minutes. Long-running runs don't use the warm pool. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
 
 The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` and `kubernetes`, where they bind 8091 (LLM) and 8092 (MCP) so the sandbox `NetworkPolicy` can admit only those. Set `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT` to pin other ports with any driver, and keep the `NetworkPolicy` in step.
 

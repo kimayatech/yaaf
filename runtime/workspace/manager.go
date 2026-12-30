@@ -163,6 +163,9 @@ func (m *Manager) Snapshot(threadID string) (string, error) {
 			}
 			return nil
 		}
+		if errors.Is(walkErr, os.ErrNotExist) && path != threadRoot {
+			return nil // a long-running agent works meanwhile, and removed it
+		}
 		if walkErr != nil {
 			return walkErr
 		}

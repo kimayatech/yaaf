@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/runtime/workspace"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -34,12 +36,16 @@ func (d *scriptedDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRunC
 	})
 }
 
-func longPlane(t *testing.T, d *scriptedDriver) (*AgentPlane, func(ctx context.Context, runID string) ([]string, error)) {
+func longPlane(t *testing.T, d *scriptedDriver, objects ...workspace.ObjectStore) (*AgentPlane, func(ctx context.Context, runID string) ([]string, error)) {
 	t.Helper()
 	old := restartWait
 	restartWait = time.Millisecond
 	t.Cleanup(func() { restartWait = old })
-	ap, err := New(Config{DataDir: t.TempDir(), RepoRoot: "../..", DriverMode: "process", ProviderEnv: map[string]string{"ANTHROPIC_API_KEY": "k"}})
+	cfg := Config{DataDir: t.TempDir(), RepoRoot: "../..", DriverMode: "process", ProviderEnv: map[string]string{"ANTHROPIC_API_KEY": "k"}}
+	if len(objects) > 0 {
+		cfg.ObjectStore = objects[0]
+	}
+	ap, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +114,12 @@ func TestLongRunWaitsForNewSandboxes(t *testing.T) {
 	if _, err := run(context.Background(), "r1"); err != nil {
 		t.Error(err)
 	}
+	// Also if the store refuses the files meanwhile, which is reported each time.
+	d.cmds = nil
+	_, refused := longPlane(t, d, fullStore{})
+	if types, err := refused(context.Background(), "r1"); err != nil || !slices.Contains(types, protocol.EventPolicyWarning) {
+		t.Error(types, err)
+	}
 	// But not forever.
 	old := maxOutage
 	maxOutage = 20 * time.Millisecond
@@ -129,6 +141,14 @@ func TestLongRunWaitsForNewSandboxes(t *testing.T) {
 		t.Errorf("%v after %d", err, len(d.cmds))
 	}
 }
+
+type fullStore struct{}
+
+func (fullStore) PutObject(context.Context, string, []byte) (string, error) {
+	return "", errors.New("full")
+}
+func (fullStore) GetObject(context.Context, string) ([]byte, error) { return nil, os.ErrNotExist }
+func (fullStore) DeleteObject(context.Context, string) error        { return nil }
 
 func TestLongRunFailsWhenItsWorkerSaysSo(t *testing.T) {
 	d := &scriptedDriver{steps: []func(context.Context, protocol.StartRunCommand, func(string)) error{
