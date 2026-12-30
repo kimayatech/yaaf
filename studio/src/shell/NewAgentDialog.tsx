@@ -131,40 +131,31 @@ export const NewAgentPage: React.FC = () => {
     if (seeded.current || !ws.data) return;
     seeded.current = true;
     if (!clusterTouched.current) setClusterId(ws.data.defaultClusterId || "local");
-    if (harnessTouched.current) return;
-    const h = (ws.data.defaultHarness as HarnessName) || "claude-agent-sdk";
-    setHarness(h);
-    setModel(ws.data.defaultModel || HARNESS_DEFAULT_MODEL[h]);
   }, [ws.data]);
-  // Without a key for the starting harness the first message would fail. So start on a
-  // harness that has a key, or on the demo harness, which needs none. A choice made by
-  // hand stays.
+  // The agent starts on the workspace's harness and model. Without a key for that harness
+  // the first message would fail, so it starts on a harness that has a key instead, or on
+  // the demo harness, which needs none. This chooses again whenever the workspace, the
+  // cluster or the keys change, until a harness or model is picked by hand.
   const [startedOnDemo, setStartedOnDemo] = useState(false);
-  const autoPicked = useRef(false);
-  const startingReady = harnessOpts.loaded ? harnessOpts.ready(harness) : undefined;
+  const readiness = harnessOpts.harnesses.map((h) => `${h}:${harnessOpts.ready(h)}`).join(",");
   useEffect(() => {
-    if (harnessTouched.current || !harnessOpts.loaded) return;
-    if (harnessOpts.remote) {
-      // On a cluster of their own the keys are set there, and the notice below says so:
-      // go back to the workspace's harness if another was picked for the built-in cluster.
-      if (!autoPicked.current) return;
-      autoPicked.current = false;
-      const h = (ws.data?.defaultHarness as HarnessName) || "claude-agent-sdk";
-      setHarness(h);
-      setModel(ws.data?.defaultModel || HARNESS_DEFAULT_MODEL[h]);
-      setStartedOnDemo(false);
-      return;
+    if (harnessTouched.current || ws.isPending || !harnessOpts.loaded) return;
+    let pick = (ws.data?.defaultHarness as HarnessName) || "claude-agent-sdk";
+    let pickModel = ws.data?.defaultModel || HARNESS_DEFAULT_MODEL[pick];
+    // On a cluster of their own the keys are set there, and the notice below says so.
+    if (!harnessOpts.remote && pick !== "demo" && harnessOpts.ready(pick) === false) {
+      const withKey = harnessOpts.harnesses.find((h) => !harnessOpts.entry(h)?.keyless && harnessOpts.ready(h));
+      const other = withKey ?? (harnessOpts.harnesses.includes("demo") ? "demo" : undefined);
+      if (other) {
+        pick = other as HarnessName;
+        pickModel = harnessOpts.defaultModel(other) || other;
+      }
     }
-    if (harness === "demo" || startingReady !== false) return;
-    const withKey = harnessOpts.harnesses.find((h) => !harnessOpts.entry(h)?.keyless && harnessOpts.ready(h));
-    const next = withKey ?? (harnessOpts.harnesses.includes("demo") ? "demo" : undefined);
-    if (!next) return;
-    autoPicked.current = true;
-    setHarness(next as HarnessName);
-    setModel(harnessOpts.defaultModel(next) || next);
-    setStartedOnDemo(next === "demo");
+    setHarness(pick);
+    setModel(pickModel);
+    setStartedOnDemo(pick === "demo" && ws.data?.defaultHarness !== "demo");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [harnessOpts.loaded, startingReady, harness, harnessOpts.remote]);
+  }, [ws.isPending, ws.data?.defaultHarness, ws.data?.defaultModel, harnessOpts.loaded, harnessOpts.remote, readiness]);
   // A server connected in another tab shows up when this one is looked at again.
   useEffect(() => {
     const refresh = () => void mcpCatalog.refetch();

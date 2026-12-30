@@ -98,6 +98,69 @@ test("with a key for another provider only, the wizard starts on that provider's
   await expect(page.getByTestId("provider-setup-notice")).toHaveCount(0);
 });
 
+test("a direct visit keeps the workspace's harness and model when that harness has a key", async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === "/v1/models",
+    async (route) => {
+      const body = (await (await route.fetch()).json()) as { harnesses: Array<{ harness: string; ready: boolean; keyless?: boolean }> };
+      for (const h of body.harnesses) {
+        if (!h.keyless) h.ready = h.harness !== "claude-agent-sdk";
+      }
+      await route.fulfill({ status: 200, json: body });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === "/v1/workspace",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const ws = (await (await route.fetch()).json()) as Record<string, unknown>;
+      await route.fulfill({ status: 200, json: { ...ws, defaultHarness: "google-adk", defaultModel: "gemini-3.1-pro-preview" } });
+    },
+  );
+  // The workspace and the model list can arrive in either order, so try a few loads.
+  for (let i = 0; i < 5; i++) {
+    await page.goto("/agents/new");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.locator("#new-agent-harness")).toHaveValue("google-adk");
+    await page.waitForTimeout(300);
+    await expect(page.locator("#new-agent-harness")).toHaveValue("google-adk");
+    const model = () =>
+      page.locator("#new-agent-model").evaluate((el) => (el as HTMLInputElement).value || el.getAttribute("data-value") || el.textContent);
+    await expect.poll(model).toContain("gemini-3.1-pro-preview");
+  }
+});
+
+test("a key that turns up after the page opened moves the agent off the demo harness", async ({ page }) => {
+  let keySaved = false;
+  await page.clock.install();
+  await page.route(
+    (url) => url.pathname === "/v1/models",
+    async (route) => {
+      const body = (await (await route.fetch()).json()) as { harnesses: Array<{ harness: string; ready: boolean; keyless?: boolean }> };
+      for (const h of body.harnesses) {
+        if (!h.keyless) h.ready = keySaved && h.harness === "claude-agent-sdk";
+      }
+      await route.fulfill({ status: 200, json: body });
+    },
+  );
+  await page.goto("/agents/new");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator("#new-agent-harness")).toHaveValue("demo");
+  await expect(page.getByTestId("new-agent-demo-note")).toBeVisible();
+
+  // The list the page opened with is old by now, and looking at the tab again reads it anew.
+  keySaved = true;
+  const fresh = page.waitForResponse((r) => new URL(r.url()).pathname === "/v1/models");
+  await page.clock.fastForward(60_000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("visibilitychange"));
+  });
+  await fresh;
+  await expect(page.locator("#new-agent-harness")).toHaveValue("claude-agent-sdk");
+  await expect(page.getByTestId("new-agent-demo-note")).toHaveCount(0);
+  await expect(page.getByTestId("provider-setup-notice")).toHaveCount(0);
+});
+
 test("the demo start is undone when the agent moves to a cluster with its own keys", async ({ page }) => {
   await withoutModelKeys(page);
   const now = new Date().toISOString();
