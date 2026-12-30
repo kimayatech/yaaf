@@ -240,7 +240,7 @@ export interface RunRecord {
   model: string;
   clusterId?: string;
   prompt?: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "cancelled";
   finalText?: string;
   error?: string;
   inputTokens: number;
@@ -356,7 +356,7 @@ export interface EvalRecord {
   completedAt?: string;
 }
 
-export type WebhookEventType = "run.completed" | "run.failed" | "approval.required" | "approval.resolved" | "member.signed_up" | "member.invited" | "*";
+export type WebhookEventType = "run.completed" | "run.failed" | "run.cancelled" | "approval.required" | "approval.resolved" | "member.signed_up" | "member.invited" | "*";
 
 export interface Webhook {
   id: string;
@@ -1409,6 +1409,15 @@ export class YaafClient {
     return this.json("/v1/trace-export/test", "POST");
   }
 
+  /**
+   * Stops a run. What the agent has written so far stays in the thread. Returns the run:
+   * "cancelled" once it has stopped, its own status if it had already finished, and
+   * "running" if yaaf is still stopping it.
+   */
+  async cancelRun(runId: string): Promise<RunRecord> {
+    return this.json(`/v1/runs/${encodeURIComponent(runId)}/cancel`, "POST");
+  }
+
   async resolveApproval(
     runId: string,
     callId: string,
@@ -1847,6 +1856,7 @@ const STREAM_EVENT_TYPES = new Set([
   "usage.metrics",
   "run.completed",
   "run.failed",
+  "run.cancelled",
 ]);
 
 function isJwt(v: string): boolean {

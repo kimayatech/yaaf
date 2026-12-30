@@ -28,6 +28,8 @@ const chat = yaaf.chat({
 
 const messages = document.getElementById("messages");
 const status = document.getElementById("status");
+const stop = document.getElementById("stop");
+stop.addEventListener("click", () => void chat.stop());
 
 // textContent, never innerHTML: what a model writes is not trusted markup.
 function el(tag, className, text, children = []) {
@@ -52,6 +54,7 @@ function render(s) {
     out.push(el("p", "user", t.userText));
     if (t.assistantText) out.push(el("p", "agent", t.assistantText));
     if (t.error) out.push(el("p", "failed", t.errorHint ?? t.error));
+    if (t.status === "cancelled") out.push(el("p", "note", "Stopped"));
   }
   for (const m of s.outgoing) {
     out.push(el("p", "user", m.text));
@@ -73,6 +76,9 @@ function render(s) {
   }
   messages.replaceChildren(...out);
   messages.scrollTop = messages.scrollHeight;
+
+  // Something to stop: the agent works, or waits for an answer.
+  stop.hidden = s.status === "idle";
 
   status.textContent =
     s.connection === "reconnecting" ? "Reconnecting…"

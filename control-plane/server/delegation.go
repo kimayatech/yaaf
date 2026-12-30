@@ -127,6 +127,8 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 	defer cancel()
 
 	childRun := s.launchRunCtx(withEnvironment(withParentRun(childCtx, req.ParentRunID), childEnv), childThread.ID, childSpec, req.Prompt, "", false)
+	forget := s.noteChild(req.ParentRunID, childRun.ID)
+	defer forget()
 
 	var finalText strings.Builder
 	for {
@@ -156,6 +158,8 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 			case protocol.EventRunFailed:
 				errMsg, _ := ev.Payload["error"].(string)
 				return mcpproxy.DelegationResult{}, fmt.Errorf("delegated agent %q failed: %s", req.TargetAgentID, errMsg)
+			case protocol.EventRunCancelled:
+				return mcpproxy.DelegationResult{}, fmt.Errorf("delegated agent %q was stopped before it finished", req.TargetAgentID)
 			}
 		}
 	}

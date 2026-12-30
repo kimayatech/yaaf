@@ -139,11 +139,12 @@ export const NewAgentPage: React.FC = () => {
   const [startedOnDemo, setStartedOnDemo] = useState(false);
   const readiness = harnessOpts.harnesses.map((h) => `${h}:${harnessOpts.ready(h)}`).join(",");
   useEffect(() => {
-    if (harnessTouched.current || ws.isPending || !harnessOpts.loaded) return;
+    if (harnessTouched.current || ws.isPending) return;
     let pick = (ws.data?.defaultHarness as HarnessName) || "claude-agent-sdk";
     let pickModel = ws.data?.defaultModel || HARNESS_DEFAULT_MODEL[pick];
-    // On a cluster of their own the keys are set there, and the notice below says so.
-    if (!harnessOpts.remote && pick !== "demo" && harnessOpts.ready(pick) === false) {
+    // The workspace's own choice applies even if the list of harnesses never loads. On a
+    // cluster of their own the keys are set there, and the notice below says so.
+    if (harnessOpts.loaded && !harnessOpts.remote && pick !== "demo" && harnessOpts.ready(pick) === false) {
       const withKey = harnessOpts.harnesses.find((h) => !harnessOpts.entry(h)?.keyless && harnessOpts.ready(h));
       const other = withKey ?? (harnessOpts.harnesses.includes("demo") ? "demo" : undefined);
       if (other) {

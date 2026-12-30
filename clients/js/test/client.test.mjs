@@ -180,6 +180,24 @@ test("approvals are answered on the right run", async (t) => {
   assert.equal((await chat.reject("nope")).ok, false);
 });
 
+test("stop ends the runs that are under way and keeps what was written", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  assert.ok((await chat.stop()).ok, "nothing to stop is fine");
+  assert.equal(y.to("/v1/runs/run_7/cancel").length, 0);
+  y.send("run.started", { prompt: "x" }, "run_7");
+  y.send("message.delta", { delta: "So far" }, "run_7");
+  await until(() => state().status === "working");
+  assert.ok((await chat.stop()).ok);
+  assert.equal(y.to("/v1/runs/run_7/cancel").length, 1);
+  y.send("run.cancelled", { finalText: "So far" }, "run_7");
+  await until(() => state().status === "idle");
+  const [turn] = state().turns;
+  assert.deepEqual([turn.status, turn.assistantText, turn.error], ["cancelled", "So far", undefined]);
+  await chat.stop();
+  assert.equal(y.to("/v1/runs/run_7/cancel").length, 1, "a stopped run is not stopped again");
+});
+
 async function startRun(y, chat, text = "go") {
   const { value } = await chat.send(text);
   const { messageId } = y.to("/v1/threads/thr_1/messages").at(-1).body;

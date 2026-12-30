@@ -148,6 +148,14 @@ export function useYaafChat(
     [client],
   );
 
+  const stop = useCallback(async () => {
+    setErrorBanner(null);
+    const here = await chatHere();
+    if (!here) return;
+    const r = await here.stop();
+    if (!r.ok) setErrorBanner(r.error.message);
+  }, [chatHere]);
+
   const refreshArtifacts = useCallback(async () => {
     await (await chatHere())?.refreshFiles();
   }, [chatHere]);
@@ -187,6 +195,9 @@ export function useYaafChat(
     events,
     artifacts: snapshot.files as ArtifactInfo[],
     sending,
+    /** The agent is running or waits for the user: stop() has something to stop. */
+    working: snapshot.status !== "idle" && snapshot.turns.some((t) => !["completed", "failed", "cancelled"].includes(t.status)),
+    stop,
     connectionState,
     errorBanner,
     dismissError: () => setErrorBanner(null),

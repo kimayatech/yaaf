@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/version"
@@ -83,5 +84,57 @@ func TestDockerDriverPicksInterpreter(t *testing.T) {
 		if !strings.HasSuffix(strings.TrimSpace(string(args)), " "+want) {
 			t.Errorf("%s: docker %s\nwant suffix %q", harness, args, want)
 		}
+	}
+}
+
+// A turn that is stopped or runs out of time must take its container with it: killing
+// the docker CLI alone leaves the container running.
+func TestDockerDriverStopsTheContainerWithTheTurn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake")
+	}
+	dir := t.TempDir()
+	started, killed := filepath.Join(dir, "started"), filepath.Join(dir, "killed")
+	fake := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\nif [ \"$1\" = kill ]; then echo \"$2\" > " + killed + "; exit 0; fi\n" +
+		"printf '%s\\n' \"$@\" > " + started + "\nexec sleep 60\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	var a spec.AgentSpec
+	a.Runtime.Harness = spec.HarnessClaudeAgentSDK
+	d := &DockerDriver{DockerBin: fake, RepoRoot: repo, Entrypoints: HarnessEntrypointResolver{
+		spec.HarnessClaudeAgentSDK: filepath.Join(repo, "workers", "worker-claude", "dist", "index.js"),
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- d.ExecuteTurn(ctx, protocol.StartRunCommand{RunID: "run_ab/12", Agent: a, WorkspaceDir: t.TempDir()}, func(protocol.CanonicalEvent) {})
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the container never started")
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a stopped turn reported no error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn did not end")
+	}
+	args, _ := os.ReadFile(started)
+	name, _ := os.ReadFile(killed)
+	if got := strings.TrimSpace(string(name)); got != "yaaf-run_ab-12" {
+		t.Fatalf("killed container %q, want yaaf-run_ab-12", got)
+	}
+	if !strings.Contains(string(args), "--name\nyaaf-run_ab-12\n") {
+		t.Fatalf("the container was started under another name:\n%s", args)
 	}
 }

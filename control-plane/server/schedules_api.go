@@ -274,7 +274,8 @@ func (s *Server) waitForRunFinish(ctx context.Context, runID string, timeout tim
 	defer tick.Stop()
 	for {
 		if rr, ok := s.getRun(runID); ok && rr.Status != "running" {
-			if rr.Status == "completed" {
+			if rr.Status == "completed" || rr.Status == "cancelled" {
+				// Someone stopped it on purpose: trying the job again would undo that.
 				return nil
 			}
 			if rr.Error != "" {

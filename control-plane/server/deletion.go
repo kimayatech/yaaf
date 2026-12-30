@@ -71,12 +71,24 @@ func (s *Server) watchOwner(ctx context.Context, cancel context.CancelCauseFunc,
 	go func() {
 		t := time.NewTicker(ownerCheck)
 		defer t.Stop()
+		// A stop may have been asked for before this turn was watched.
+		if s.stopRequested(runID) {
+			s.stops.Store(runID, true)
+			cancel(errRunStopped)
+			return
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-look:
 			case <-t.C:
+			}
+			if s.stopRequested(runID) {
+				s.stops.Store(runID, true)
+				s.stopHelpers(runID)
+				cancel(errRunStopped)
+				return
 			}
 			if s.agentDeleted(agentID) || s.Governance.TenantClosed(tenant) || s.runUserGone(runID) {
 				cancel(errOwnerDeleted)

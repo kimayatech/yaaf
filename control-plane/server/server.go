@@ -153,7 +153,10 @@ type Server struct {
 	// shows it in its header.
 	Environment string
 
-	deletedAgents sync.Map // agent id -> true, until its data is deleted; without a Persistence
+	childMu       sync.Mutex
+	children      map[string]map[string]bool // run id -> the runs that work for it
+	stops         sync.Map                   // run id -> true, while someone has asked to stop it
+	deletedAgents sync.Map                   // agent id -> true, until its data is deleted; without a Persistence
 
 	runsMu sync.RWMutex
 	runs   map[string]*RunRecord
@@ -277,6 +280,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	if peers := s.peers(); peers != nil {
 		fl.AttachPeers(peers)
 		peers.Handle(forwardedFiles, s.answerFiles)
+		peers.Handle(recheckRuns, s.answerRecheck)
 	}
 	if br != nil {
 		br.OnApprovalRequested = s.onApprovalRequested
@@ -1517,6 +1521,12 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	unlock, err := s.Broker.LockThread(ctx, threadID)
 	if err != nil {
 		if s.claimOutcome(runID) {
+			if s.stopped(ctx, runID) {
+				// Stopped while it waited for the thread's earlier run.
+				rec, _ := s.finishRunRecord(runID, "cancelled", "", "", webhookURL)
+				s.emitCancelled(rec, "")
+				return
+			}
 			err = context.Cause(ctx)
 			rec, _ := s.finishRunRecord(runID, "failed", "", err.Error(), webhookURL)
 			s.emitFailed(rec, err)
@@ -1778,6 +1788,33 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	cost := enterprise.EstimateCostUSD(agentSpec.Runtime.Model, models.Tokens{
 		Input: inTokens, CacheRead: cacheRead, CacheWrite: cacheWrite, Output: outTokens,
 	})
+	if (err != nil || workerErr != "") && s.stopped(ctx, runID) {
+		// Someone stopped the run. What the agent had written stays in the thread, so the
+		// next message continues from what the person saw.
+		partial := completedFinal
+		if partial == "" {
+			partial = finalText.String()
+		}
+		if partial != "" {
+			if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+				Role: "assistant", Content: partial, Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model,
+			}); err != nil {
+				log.Printf("run %s: saving the reply so far: %v", runID, err)
+			}
+		}
+		if inTokens > 0 || outTokens > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
+			s.Governance.RecordUsage(enterprise.UsageRecord{
+				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
+				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
+				InputTokens: inTokens, OutputTokens: outTokens, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				OrgID: runOrgID, AccountID: tr.AccountID,
+			})
+		}
+		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), cost)
+		s.finishRunRecord(runID, "cancelled", partial, "", webhookURL)
+		emit(protocol.CanonicalEvent{Type: protocol.EventRunCancelled, Payload: map[string]any{"finalText": partial}})
+		return
+	}
 	if err != nil || workerErr != "" {
 		msg := workerErr
 		hintSrc := workerErr
@@ -1899,8 +1936,11 @@ func (s *Server) finishRunRecord(runID, status, finalText, errMsg, webhookURL st
 	// Eval runs are internal: they never page webhook subscribers.
 	if ok && !snapshot.IsEval {
 		event := enterprise.WebhookRunCompleted
-		if status == "failed" {
+		switch status {
+		case "failed":
 			event = enterprise.WebhookRunFailed
+		case "cancelled":
+			event = enterprise.WebhookRunCancelled
 		}
 		s.emitWebhook(event, snapshot.TenantID, runWebhookData(snapshot))
 	}
@@ -1974,6 +2014,11 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		}
 		s.Governance.RecordAudit(actor, "approval.resolved", runID+"/"+callID, auditDetails)
 		writeJSON(w, http.StatusOK, map[string]any{"status": "resolved", "approved": body.Approved, "edited": body.EditedArgs != nil})
+		return
+	}
+	// POST /v1/runs/{runId}/cancel
+	if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost {
+		s.handleRunCancel(w, r, parts[0])
 		return
 	}
 	// POST /v1/runs/{runId}/actions/{callId}

@@ -123,7 +123,7 @@ export const useRun = (id: string) =>
     queryFn: () => client.getRun(id),
     refetchInterval: (q) => (q.state.data?.status === "running" ? 1_500 : false),
   });
-const TERMINAL_EVENTS = new Set(["run.completed", "run.failed"]);
+const TERMINAL_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
 /** How long to keep polling for trailing events after the run record says it finished. */
 const SETTLE_MS = 15_000;
 
@@ -263,6 +263,17 @@ export function useArchiveAgent(agentId: string) {
   return useMutation({
     mutationFn: (archived: boolean) => client.setAgentArchived(agentId, archived),
     onSuccess: (rec) => putAgent(qc, rec),
+  });
+}
+
+export function useCancelRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) => client.cancelRun(runId),
+    onSuccess: (rec) => {
+      qc.setQueryData(qk.run(rec.id), rec);
+      void qc.invalidateQueries({ queryKey: ["runs"] });
+    },
   });
 }
 

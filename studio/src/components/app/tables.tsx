@@ -273,6 +273,7 @@ export const RunsTable: React.FC<{
               <option value="running">Running</option>
               <option value="completed">Completed</option>
               <option value="failed">Failed</option>
+              <option value="cancelled">Stopped</option>
             </Select>
             <Select aria-label="Harness" className="w-48" value={filter.harness ?? ""} onChange={(e) => onFilterChange({ ...filter, harness: e.target.value || undefined, offset: 0 })}>
               <option value="">Any harness</option>

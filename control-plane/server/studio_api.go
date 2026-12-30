@@ -855,9 +855,9 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	switch q.Get("status") {
-	case "", "running", "completed", "failed":
+	case "", "running", "completed", "failed", "cancelled":
 	default:
-		writeErr(w, http.StatusBadRequest, "status must be running, completed or failed")
+		writeErr(w, http.StatusBadRequest, "status must be running, completed, failed or cancelled")
 		return
 	}
 	sortBy := q.Get("sort")

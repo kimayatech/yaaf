@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"os/exec"
@@ -520,6 +521,21 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 		"--overrides="+string(overrides),
 	)
 	proc := exec.CommandContext(ctx, d.Cfg.KubectlBin, args...)
+	// Killing kubectl leaves the pod running until its deadline: delete it with the turn.
+	proc.Cancel = func() error {
+		del := []string{}
+		if d.Cfg.KubectlContext != "" {
+			del = append(del, "--context", d.Cfg.KubectlContext)
+		}
+		del = append(del, "delete", "pod", podName, "-n", d.Cfg.Namespace, "--ignore-not-found", "--wait=false", "--grace-period=5")
+		kctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(kctx, d.Cfg.KubectlBin, del...).CombinedOutput(); err != nil {
+			log.Printf("run %s: deleting its pod %s: %v: %s", cmd.RunID, podName, err, strings.TrimSpace(string(out)))
+		}
+		return proc.Process.Kill()
+	}
+	proc.WaitDelay = 10 * time.Second
 	var stderrBuf strings.Builder
 	proc.Stderr = &stderrBuf
 	stdin, err := proc.StdinPipe()

@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/version"
@@ -26,6 +29,9 @@ type RuntimeDriver interface {
 type HarnessEntrypointResolver map[string]string
 
 // WorkerEntrypoints locates every harness worker in a yaaf checkout or image.
+// containerNamePart matches what a container name may not contain.
+var containerNamePart = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
+
 func WorkerEntrypoints(repoRoot string) HarnessEntrypointResolver {
 	return HarnessEntrypointResolver{
 		spec.HarnessClaudeAgentSDK: filepath.Join(repoRoot, "workers", "worker-claude", "dist", "index.js"),
@@ -63,6 +69,10 @@ func (d *ProcessDriver) ExecuteTurn(ctx context.Context, startCmd protocol.Start
 	}
 
 	proc := exec.CommandContext(ctx, interpreter, entry)
+	// A worker starts programs of its own (a CLI, a shell, tool servers). End them with
+	// the turn, and don't wait for one that keeps the worker's output open.
+	killWithChildren(proc)
+	proc.WaitDelay = 5 * time.Second
 	proc.Dir = startCmd.WorkspaceDir
 	// Scrubbed environment: ONLY safe system vars + explicit provider endpoint config.
 	// Deliberately strips any YAAF_VAULT_KEY, OAUTH_*, AWS_*, or Control Plane secrets!
@@ -206,8 +216,12 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	containerCmd.WorkspaceDir = "/workspace"
 	containerCmd.MCPProxyURL = strings.Replace(startCmd.MCPProxyURL, "127.0.0.1", "host.docker.internal", 1)
 
+	// Named, so that the container can be ended with the turn: killing the docker CLI
+	// leaves it running.
+	container := "yaaf-" + containerNamePart.ReplaceAllString(startCmd.RunID, "-")
 	args := []string{
 		"run", "--rm", "-i",
+		"--name", container,
 		"--add-host=host.docker.internal:host-gateway",
 		"-v", d.RepoRoot + ":/yaaf:ro",
 		"-v", startCmd.WorkspaceDir + ":/workspace:rw",
@@ -233,6 +247,14 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 
 	proc := exec.CommandContext(ctx, dockerBin, args...)
 	proc.Env = cliEnv
+	proc.Cancel = func() error {
+		kctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(kctx, dockerBin, "kill", container).CombinedOutput(); err != nil {
+			log.Printf("run %s: stopping its container: %v: %s", startCmd.RunID, err, strings.TrimSpace(string(out)))
+		}
+		return proc.Process.Kill()
+	}
 	stdin, err := proc.StdinPipe()
 	if err != nil {
 		return err

@@ -67,7 +67,7 @@ export interface TurnArtifact {
   sizeBytes?: number;
 }
 
-export type TurnStatus = "running" | "awaiting_auth" | "awaiting_approval" | "completed" | "failed";
+export type TurnStatus = "running" | "awaiting_auth" | "awaiting_approval" | "completed" | "failed" | "cancelled";
 
 /** One message of the user and everything the agent did about it. */
 export interface Turn {
@@ -269,6 +269,13 @@ export function applyEvent(turns: Turn[], ev: YaafEvent): Turn[] {
       if (typeof p.finalText === "string" && p.finalText && !t.assistantText) t.assistantText = p.finalText;
       if (t.startedAtMs && at) t.durationMs = Math.max(0, at - t.startedAtMs);
       t.status = "completed";
+      break;
+    case "run.cancelled":
+      // Stopped by someone. What the agent had written stays.
+      if (typeof p.finalText === "string" && p.finalText && !t.assistantText) t.assistantText = p.finalText;
+      if (t.startedAtMs && at) t.durationMs = Math.max(0, at - t.startedAtMs);
+      t.status = "cancelled";
+      t.tools = t.tools.map((c) => (c.status === "running" ? { ...c, status: "done" as const } : c));
       break;
     case "run.failed":
       t.status = "failed";

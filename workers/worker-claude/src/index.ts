@@ -209,6 +209,10 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       // standing in as the answer.
       if (m.is_error === true) {
         const errs = Array.isArray(m.errors) ? (m.errors as unknown[]).map(String).join("; ") : "";
+        if (m.subtype === "error_max_turns") {
+          const limit = cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 15;
+          throw new Error(`stopped after ${limit} turns (policies.budgets.maxTurnsPerRun)`);
+        }
         throw new Error(
           (typeof m.result === "string" && m.result) || errs || `Claude Code ended with ${String(m.subtype ?? "an error")}`,
         );

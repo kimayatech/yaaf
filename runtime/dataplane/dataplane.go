@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -620,6 +621,10 @@ func (ap *AgentPlane) RunTurn(
 		}
 		onEvent(ev)
 	})
+	if err != nil && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		// Otherwise the run fails with "signal: killed", which names no limit.
+		err = fmt.Errorf("the run reached its time limit of %d seconds; raise policies.budgets.sandboxTimeoutSec to give it longer", agent.Policies.Budgets.SandboxTimeoutSec)
+	}
 	// Snapshot workspace & native session state BEFORE emitting run.completed
 	// so durability is guaranteed when clients observe completion.
 	snapPath, snapErr := ap.wsMgr.Snapshot(threadID)

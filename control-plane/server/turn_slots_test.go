@@ -28,11 +28,16 @@ type heldDriver struct {
 	finish  chan struct{}
 	// during, when set, runs inside each turn before it waits.
 	during func(ctx context.Context, cmd protocol.StartRunCommand)
+	// say, when set, is written as the start of the reply before the turn waits.
+	say string
 }
 
 func (d *heldDriver) Name() string { return "held" }
 
 func (d *heldDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRunCommand, onEvent func(protocol.CanonicalEvent)) error {
+	if d.say != "" {
+		onEvent(protocol.CanonicalEvent{Type: protocol.EventMessageDelta, Payload: map[string]any{"delta": d.say}})
+	}
 	d.started <- cmd.Agent.Metadata.ID
 	if d.during != nil {
 		d.during(ctx, cmd)
