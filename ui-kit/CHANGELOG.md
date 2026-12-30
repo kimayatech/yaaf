@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Changed default:** `<YaafChat>` and the widget no longer show the harness and
+  model of each turn, harness switches, tokens, timings or the connection state.
+  Pass `showRunDetails` to `<YaafChat>` to show them again.
+- The default composer placeholder is "Message" and the `agentName`, or "Write a
+  message" without one.
 - `YaafClient` manages customer accounts: `listAccounts()`, `getAccount()`,
   `updateAccount()`, `deleteAccount()` and `deleteEndUser()`. New types
   `CustomerAccount` and `AccountLimits`.

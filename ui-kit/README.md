@@ -93,7 +93,8 @@ The control plane serves this standalone IIFE bundle at `/yaaf-widget.js`, with 
 | `tokens` | `Record<string, string>` | CSS custom properties for white-labelling, e.g. `--yaaf-accent`. |
 | `agentName` | `string` | Shown in the header. |
 | `suggestedPrompts` | `string[]` | Starter prompts shown on an empty thread. |
-| `placeholder` | `string` | Composer placeholder. |
+| `placeholder` | `string` | Composer placeholder. Defaults to "Message" and the `agentName`. |
+| `showRunDetails` | `boolean` | Shows each turn's harness, model, tokens and timings, harness switches and the connection state. Defaults to `false`; turn it on for internal tools. |
 | `onEventsChange` | `(events) => void` | Every canonical event on the thread, for your own analytics or UI. |
 
 The chat handles these events for you: streamed text and reasoning, tool calls and results, file uploads (`POST /v1/threads/{id}/attachments`), downloadable workspace artifacts (`GET /v1/threads/{id}/artifacts`), `interrupt.approval_required` (approve, reject, or edit JSON tool arguments inline before approving), `interrupt.auth_required` (connect an account in a popup), policy warnings and blocks, usage, and failures with the control plane's next-step hint.
