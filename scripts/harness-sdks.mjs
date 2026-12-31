@@ -37,7 +37,7 @@ async function json(url) {
 async function newest(name, python) {
   const version = python
     ? (await json(`https://pypi.org/pypi/${name}/json`)).info.version
-    : (await json(`https://registry.npmjs.org/${name.replace("/", "%2f")}/latest`)).version;
+    : (await json(`https://registry.npmjs.org/${encodeURIComponent(name)}/latest`)).version;
   if (!exactVersion.test(version)) throw new Error(`${name}: unexpected version ${JSON.stringify(version)}`);
   return version;
 }

@@ -26,7 +26,7 @@ Channels run the agent's `prod` version, so promote one first. Each workspace co
 3. Add the bot to a Teams app and install it for your team.
 4. In Studio, open **Channels → Microsoft Teams → Set up** and enter the app ID and password. For a single-tenant bot, also enter the directory (tenant) ID.
 
-yaaf checks each request against Microsoft's signing keys, or those of the **OpenID metadata URL** if you set one. In the home workspace of your own control plane, the **Enforce RS256 JWKS verification** switch controls this check. Leave it on unless you test with a local emulator.
+yaaf checks each request against Microsoft's signing keys, or those of the **OpenID metadata URL** if you set one. In the home workspace of your own control plane, the **Enforce RS256 JWKS verification** switch controls this check. Leave it on unless you test with a local emulator. With the switch off, replies go only to public addresses, so to get them in the emulator also start the control plane with `YAAF_ALLOW_PRIVATE_PROBES=1`.
 
 ## Use different agents in different channels
 

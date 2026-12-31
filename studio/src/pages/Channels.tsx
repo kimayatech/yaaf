@@ -592,7 +592,7 @@ const ChannelSetupWizard: React.FC<{ channel: ChannelStatus; onClose: () => void
                 id="teams-rs256"
                 data-testid="teams-rs256-switch"
                 label="Enforce RS256 JWKS verification"
-                description="Checks the bearer token on each incoming request against Microsoft's signing keys. Turn it off only for a local emulator."
+                description="Checks the bearer token on each incoming request against Microsoft's signing keys. Turn it off only for a local emulator, which also needs YAAF_ALLOW_PRIVATE_PROBES=1 on the control plane."
                 checked={requireRs256}
                 onCheckedChange={(on) => {
                   setRequireRs256(on);

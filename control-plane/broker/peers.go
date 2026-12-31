@@ -544,6 +544,9 @@ func (c *RedisRESPClient) roundTrip(ctx context.Context, timeout time.Duration, 
 	return readRESP(bufio.NewReader(conn))
 }
 
+// maxRedisReply is Redis's own limit for one string. A longer length is a broken answer.
+const maxRedisReply = 512 << 20
+
 func readRESP(r *bufio.Reader) (any, error) {
 	line, err := r.ReadString('\n')
 	if err != nil {
@@ -569,6 +572,9 @@ func readRESP(r *bufio.Reader) (any, error) {
 		if n < 0 {
 			return nil, nil
 		}
+		if n > maxRedisReply {
+			return nil, fmt.Errorf("redis: reply of %d is too long", n)
+		}
 		if kind == '$' {
 			buf := make([]byte, n+2)
 			if _, err := io.ReadFull(r, buf); err != nil {
@@ -576,11 +582,13 @@ func readRESP(r *bufio.Reader) (any, error) {
 			}
 			return string(buf[:n]), nil
 		}
-		out := make([]any, n)
-		for i := range out {
-			if out[i], err = readRESP(r); err != nil {
+		out := make([]any, 0, min(n, 1024)) // the length is only a claim until the items arrive
+		for range n {
+			item, err := readRESP(r)
+			if err != nil {
 				return nil, err
 			}
+			out = append(out, item)
 		}
 		return out, nil
 	}

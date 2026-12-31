@@ -14,7 +14,7 @@ let checked = 0;
 for (const [page, text] of html) {
   const here = `${BASE}/${page.replace(/index\.html$/, "")}`;
   for (const [, raw] of text.matchAll(/\s(?:href|src)="([^"]*)"/g)) {
-    const target = raw.replaceAll("&amp;", "&").replaceAll("&#38;", "&");
+    const target = raw.replace(/&(?:amp|#38);/g, "&");
     if (/^(https?:|mailto:|data:|\/\/)/.test(target)) continue;
     const url = new URL(target, `http://site${here}`);
     checked++;

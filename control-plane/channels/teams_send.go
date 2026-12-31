@@ -31,6 +31,7 @@ type teamsConversation struct {
 	serviceURL string
 	id         string
 	trusted    bool // serviceURL came in a token that Microsoft signed
+	unverified bool // anyone could have sent the activity, and so chosen serviceURL
 }
 
 // teamsAccessToken returns the bot's token for the Bot Connector service.
@@ -105,7 +106,11 @@ func (g *Gateway) postTeamsActivity(to teamsConversation, activity map[string]an
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := g.clientFor(ws).Do(req)
+	client := g.clientFor(ws)
+	if to.unverified {
+		client, _ = g.jwksClient()
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("teams: posting a reply for workspace %s: %v", ws, err)
 		return
