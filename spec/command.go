@@ -45,7 +45,8 @@ const maxNesting = 8
 // line breaks, those in $( ), backquotes, ( ) and { }, and those that sh -c, eval, xargs and
 // find -exec run.
 func shellCommands(line string) []shellCommand {
-	p := &shellParser{}
+	// Enough to read everything on each level twice. Only a line made to be slow needs more.
+	p := &shellParser{left: 10_000 + 4*maxNesting*len(line)}
 	p.read(line, 0)
 	if joined := continued.ReplaceAllString(line, "$1"); joined != line {
 		// Once more without the line breaks that a shell takes out before it reads on.
@@ -54,6 +55,10 @@ func shellCommands(line string) []shellCommand {
 	}
 	if strings.ContainsFunc(line, func(r rune) bool { return r < ' ' && r != '\n' && r != '\t' || r == 0x7f }) {
 		p.unsure = true
+	}
+	if p.left < 0 {
+		p.unsure = true
+		p.found = append(p.found, shellCommand{forms: []string{line}})
 	}
 	if p.unsure {
 		for i := range p.found {
@@ -71,27 +76,43 @@ type shellParser struct {
 	// unsure is set by what a shell may read in another way than this does. A command could
 	// hide there, so nothing in the line counts as plain.
 	unsure bool
+	// left is how many more bytes are read before the parser gives up.
+	left int
 }
 
-// simpleVariable is a use of a variable that has no text of its own in it, whose quotes
-// follow rules of their own.
-var simpleVariable = regexp.MustCompile(`^\$\{[A-Za-z0-9_@*#?!-]+\}`)
+// simpleVariable is a use of a variable that only stands for its value or its length. Others
+// have a text of their own, whose quotes follow rules of their own, or run what is in the
+// value: ${x@P}, ${!x}.
+var simpleVariable = regexp.MustCompile(`^\$\{(#?[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?!$-])\}`)
 
 // check looks at the start of a text that isn't in single quotes.
 func (p *shellParser) check(text string) {
-	if strings.HasPrefix(text, "${") && !simpleVariable.MatchString(text) {
+	if strings.HasPrefix(text, "${") && !simpleVariable.MatchString(text) || strings.HasPrefix(text, "$[") {
 		p.unsure = true
 	}
+}
+
+// tooDeep notes a text that is nested too deep to read on, or that the parser gives up on.
+func (p *shellParser) tooDeep(text string, depth int) bool {
+	if p.left < 0 {
+		return true
+	}
+	p.left -= len(text)
+	if depth > maxNesting {
+		p.unsure = true
+		p.found = append(p.found, shellCommand{forms: []string{text}})
+		return true
+	}
+	return p.left < 0
 }
 
 // read adds the commands of a text.
 func (p *shellParser) read(text string, depth int) {
-	if depth > maxNesting {
-		p.unsure = true
-		p.found = append(p.found, shellCommand{forms: []string{text}})
+	if p.tooDeep(text, depth) {
 		return
 	}
 	var words []string
+	var quoted []bool // for each word, whether part of it was, so that it is no keyword
 	var word strings.Builder
 	inWord, plain := false, true
 	type heredoc struct {
@@ -121,7 +142,7 @@ func (p *shellParser) read(text string, depth int) {
 			heredocs = append(heredocs, heredoc{end: w, tabs: target == "heredoc-", quoted: wordQuoted})
 		case "input":
 		default:
-			words = append(words, w)
+			words, quoted = append(words, w), append(quoted, wordQuoted)
 		}
 		target, wordQuoted = "", false
 	}
@@ -130,17 +151,33 @@ func (p *shellParser) read(text string, depth int) {
 		if target != "" {
 			plain = false // a redirect without a name
 		}
+		words = p.command(words, quoted)
 		if len(words) > 0 {
 			shell = shell || isShell(words[0])
 		}
-		if !p.add(words, plain, depth) && !plain {
+		if len(words) > 0 {
+			p.add(words, plain, depth)
+		} else if !plain {
 			// The redirect of a group or a loop, or one alone.
 			p.found = append(p.found, shellCommand{forms: []string{""}})
 		}
-		words, plain, target = nil, true, ""
+		words, quoted, plain, target = nil, nil, true, ""
 	}
 
-	for i := 0; i < len(text); i++ {
+	// redirect ends what stands before one. That isn't a word if it names what is redirected.
+	redirect := func() {
+		if w := word.String(); target == "" && !wordQuoted {
+			if isNumber(w) {
+				word.Reset()
+				inWord = false
+			}
+			// {name}> sets a variable.
+			p.unsure = p.unsure || strings.HasPrefix(w, "{") && strings.HasSuffix(w, "}")
+		}
+		endWord()
+	}
+
+	for i := 0; i < len(text) && p.left >= 0; i++ {
 		c := text[i]
 		rest := text[i:]
 		p.check(rest)
@@ -205,11 +242,7 @@ func (p *shellParser) read(text string, depth int) {
 				i = len(text)
 			}
 		case c == '<':
-			if target == "" && !wordQuoted && isNumber(word.String()) {
-				word.Reset()
-				inWord = false
-			}
-			endWord()
+			redirect()
 			switch {
 			case strings.HasPrefix(rest, "<<<"):
 				target, i = "input", i+2
@@ -227,11 +260,7 @@ func (p *shellParser) read(text string, depth int) {
 				target = "input"
 			}
 		case c == '>' || strings.HasPrefix(rest, "&>"):
-			if target == "" && !wordQuoted && isNumber(word.String()) {
-				word.Reset()
-				inWord = false
-			}
-			endWord()
+			redirect()
 			if c == '&' {
 				i++
 			}
@@ -260,7 +289,7 @@ func (p *shellParser) read(text string, depth int) {
 				}
 			}
 			heredocs, shell = nil, false
-		case strings.HasPrefix(strings.ReplaceAll(rest, "\\\n", ""), "(("):
+		case c == '(' && strings.HasPrefix(strings.TrimLeft(rest[1:], "\\\n"), "("):
 			// Arithmetic, or a group in a group.
 			p.unsure = true
 			endCommand()
@@ -393,7 +422,33 @@ var keywords = map[string]bool{
 
 // notCommands start or end something that runs nothing itself.
 var notCommands = map[string]bool{
-	"for": true, "select": true, "case": true, "fi": true, "done": true, "esac": true, "}": true, ";;": true,
+	"for": true, "select": true, "case": true, "fi": true, "done": true, "esac": true, "}": true,
+}
+
+// command returns the command in words, after "if", "{" and the like. It is empty if they are
+// none.
+func (p *shellParser) command(words []string, quoted []bool) []string {
+	for len(words) > 0 && !quoted[0] {
+		n := 1
+		switch w := words[0]; {
+		case notCommands[w]:
+			// The first two set a variable, which changes what the commands do.
+			p.unsure = p.unsure || w == "for" || w == "select" || w == "case"
+			return nil
+		case w == "coproc":
+			p.unsure = true
+			if len(words) > 2 && keywords[words[2]] && !quoted[2] {
+				n = 2 // and its name
+			}
+		case w == "function":
+			p.unsure = true
+			n = min(2, len(words)) // and its name
+		case !keywords[w]:
+			return words
+		}
+		words, quoted = words[n:], quoted[n:]
+	}
+	return words
 }
 
 // wrappers run the command that follows, after options. With the options that take a value.
@@ -426,30 +481,8 @@ func isAssignment(word string) bool {
 	return ok && name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+") == ""
 }
 
-// withoutKeywords returns the command after "if", "{" and the like.
-func withoutKeywords(words []string) []string {
-	for len(words) > 0 {
-		switch {
-		case words[0] == "coproc" && len(words) > 2 && words[2] == "{":
-			words = words[3:]
-		case keywords[words[0]]:
-			words = words[1:]
-		case words[0] == "function": // and its name
-			words = words[min(2, len(words)):]
-		default:
-			return words
-		}
-	}
-	return nil
-}
-
-// add notes the command that words are, and the commands that it runs. It returns false if
-// they are none.
-func (p *shellParser) add(words []string, plain bool, depth int) bool {
-	words = withoutKeywords(words)
-	if len(words) == 0 || notCommands[words[0]] {
-		return false
-	}
+// add notes the command that words are, and the commands that it runs.
+func (p *shellParser) add(words []string, plain bool, depth int) {
 	c := shellCommand{forms: []string{strings.Join(words, " ")}, plain: plain && !isAssignment(words[0]) && !strings.ContainsAny(words[0], " \t\n$`")}
 	also := func(words []string) {
 		if form := strings.Join(words, " "); form != "" && form != c.forms[len(c.forms)-1] {
@@ -457,6 +490,7 @@ func (p *shellParser) add(words []string, plain bool, depth int) bool {
 		}
 	}
 	inner := words
+wrapped:
 	for range maxNesting {
 		for len(inner) > 0 && isAssignment(inner[0]) {
 			inner = inner[1:]
@@ -475,12 +509,18 @@ func (p *shellParser) add(words []string, plain bool, depth int) bool {
 			for i, w := range inner {
 				if w == "-S" || w == "--split-string" {
 					p.read(strings.Join(inner[i+1:], " "), depth+1)
+					break wrapped
 				} else if s, ok := strings.CutPrefix(w, "--split-string="); ok {
-					p.read(s, depth+1)
+					p.read(strings.Join(append([]string{s}, inner[i+1:]...), " "), depth+1)
+					break wrapped
 				}
 			}
 		}
-		inner = withoutKeywords(afterOptions(inner[1:], options))
+		inner = afterOptions(inner[1:], options)
+		for len(inner) > 0 && (keywords[inner[0]] || notCommands[inner[0]]) {
+			p.unsure = true // "time" can stand before a group or a loop
+			inner = inner[1:]
+		}
 		if name == "timeout" || name == "chroot" {
 			inner = inner[min(1, len(inner)):] // how long, or where
 		}
@@ -506,15 +546,20 @@ func (p *shellParser) add(words []string, plain bool, depth int) bool {
 				p.read(script[0], depth+1)
 			}
 		case name == "find":
-			for i, w := range inner {
-				if w == "-exec" || w == "-execdir" || w == "-ok" || w == "-okdir" {
-					p.add(inner[i+1:], false, depth+1)
+			for i := 1; i < len(inner); i++ {
+				switch inner[i] {
+				case "-exec", "-execdir", "-ok", "-okdir":
+					start := i + 1
+					for i = start; i < len(inner) && inner[i] != ";" && (inner[i] != "+" || inner[i-1] != "{}"); i++ {
+					}
+					if run := inner[start:i]; len(run) > 0 && !p.tooDeep(strings.Join(run, " "), depth+1) {
+						p.add(run, false, depth+1)
+					}
 				}
 			}
 		}
 	}
 	p.found = append(p.found, c)
-	return true
 }
 
 // afterOptions leaves out the options at the start. Those in withValue take the next word too.

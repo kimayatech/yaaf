@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -25,17 +26,20 @@ func TestShellCommands(t *testing.T) {
 		`gi"t" 'pu'sh`:                                      "git push",
 		"sh -c 'git push'; bash -lc \"ls\"":                 "git push; sh -c git push; ls; bash -lc ls",
 		"eval git push":                                     "git push; eval git push",
-		"find . -name x -exec rm {} \\;":                    "rm {} ;; find . -name x -exec rm {} ;",
-		"diff <(git push) x":                                "git push; diff <(git push) x",
-		"cat <<EOF\ngit push\n$(git pull)\nEOF\nls":         "cat; git pull; ls",
-		"cat <<'EOF'\n$(git pull)\nEOF\nls":                 "cat; ls",
-		"sh <<-EOF\n\tgit push\n\tEOF\nls":                  "sh; git push; ls",
-		"cat <<EOF | sh\ngit push\nEOF":                     "cat; sh; git push",
-		"echo $((1 + $(git push)))":                         "git push; 1 + $(git push); echo $((1 + $(git push)))",
-		"ls 2>&1 >/dev/null":                                "ls",
-		"echo 'git push":                                    "echo git push",
-		"":                                                  "",
-		"# only this":                                       "",
+		"find . -name x -exec rm {} \\;":                    "rm {}; find . -name x -exec rm {} ;",
+		"find . -exec rm {} + -exec find x -exec git pull \\; -ok git push": "rm {}; git pull; find x -exec git pull; git push; find . -exec rm {} + -exec find x -exec git pull ; -ok git push",
+		"coproc X while git push; do ls; done":                              "git push; ls",
+		`\if '{' "for"`:                                                     "if { for",
+		"diff <(git push) x":                                                "git push; diff <(git push) x",
+		"cat <<EOF\ngit push\n$(git pull)\nEOF\nls":                         "cat; git pull; ls",
+		"cat <<'EOF'\n$(git pull)\nEOF\nls":                                 "cat; ls",
+		"sh <<-EOF\n\tgit push\n\tEOF\nls":                                  "sh; git push; ls",
+		"cat <<EOF | sh\ngit push\nEOF":                                     "cat; sh; git push",
+		"echo $((1 + $(git push)))":                                         "git push; 1 + $(git push); echo $((1 + $(git push)))",
+		"ls 2>&1 >/dev/null":                                                "ls",
+		"echo 'git push":                                                    "echo git push",
+		"":                                                                  "",
+		"# only this":                                                       "",
 	} {
 		var got []string
 		for _, c := range shellCommands(line) {
@@ -43,6 +47,22 @@ func TestShellCommands(t *testing.T) {
 		}
 		if strings.Join(got, "; ") != want {
 			t.Errorf("%q: %q, want %q", line, strings.Join(got, "; "), want)
+		}
+	}
+}
+
+// Lines made to be slow to read are given up on, and need what the shell needs without a rule.
+func TestSlowLines(t *testing.T) {
+	for _, part := range []string{
+		"find . -exec ", "env -S ", "env -S 'env -S ", "eval ", "sh -c 'sh -c ", "$(", `"$(`, "`", "<(", "((", "sh <<a\n$(", "sudo ", "coproc ", "<<a ", "\\\n", "(\\\n", "${", "ls;", "{ ", "a>",
+	} {
+		line := strings.Repeat(part, 100_000/len(part))
+		start := time.Now()
+		d := EvaluateToolCall([]string{"workspace_bash"}, map[string]any{"command": line}, AgentSpec{Policies: PoliciesSpec{ToolRules: []ToolPolicyRule{
+			{Pattern: "workspace:bash", Action: "approve"}, {Pattern: "workspace:bash", Command: "ls -a", Action: "allow"},
+		}}}, "allow")
+		if took := time.Since(start); took > 2*time.Second || d.Action != "approve" {
+			t.Errorf("%q, over and over: %s after %s", part, d.Action, took)
 		}
 	}
 }
@@ -90,8 +110,10 @@ func TestCommandRules(t *testing.T) {
 		"git status ${ touch x; }", "git status ${| touch x; }", `git status "${y:-"'"}" ; touch x ; ls '"'`, "function git { touch x; }; git status",
 		"git() { touch x; }; git status", "git status $(ls # it's\n) ; touch x #'", "git status `ls`", "git status <<E\nE\ntouch x", "git status $(ls",
 		"git status \\\n; touch x", "git status \r#; touch x", "git status \"$\\\n(touch x)\"", "git status & touch x", "ls | touch x", "ls <(touch x)", `ls "$(touch x)"`, "case a in a) touch x;; esac",
+		`coproc git \{ status`, `coproc ls \{ git status`, `"if" git status`, "coproc ls while touch x; do ls; done", "git status ${x@P}", "git status ${!x}", "git status $[x]", `git status "$[x]"`, "git status ${x[y]}",
+		"time for PATH in ./bin; do ls; done", "for PATH in ./bin; do ls; done", "select PATH in ./bin; do ls; done", "ls {PATH}>/dev/null; ls", "ls {PATH}</dev/null; ls",
 	} {
-		d := EvaluateToolCall([]string{"workspace_bash"}, map[string]any{"command": line}, with(shell("approve", ""), shell("allow", "git status"), shell("allow", "ls")), "allow")
+		d := EvaluateToolCall([]string{"workspace_bash"}, map[string]any{"command": line}, with(shell("approve", ""), shell("allow", "git status"), shell("allow", "ls"), shell("allow", "time")), "allow")
 		if d.Action != "approve" {
 			t.Errorf("%q: %s", line, d.Action)
 		}
@@ -139,7 +161,7 @@ func TestAllowedLinesInBash(t *testing.T) {
 		"ls", "ls", "touch made", "touch made", ";", ";", "\n", "\n", "&&", "|", "&", "(", ")", "((", "))", "{ ", " }", "$(", "$((", ")", "`", "'", "'", `"`, `"`, `"$`,
 		`\`, "\\\n", "\\\n", "$", "$'", `\'`, "#", " #", "\r", "\r#", " ", " ", " ", "\t", "<<E", "\nE\n", "<<<", "<", ">", ">&2", "2>&1", "1", "${x:-", "${x}", "}", "${ ", "if ",
 		"then ", "fi", "case a in a)", ";; esac", "for i in 1; do ", " done", "function f", "f()", "f", "a", "=", "[[ a ]]", "!", "time ", "eval ", "sh -c ", "<(", ">(", "$[", "]",
-		"coproc ", "/dev/null", "${x@P}", "x=", "\v", "\f", "~", "{a,b}", "*",
+		"coproc ", "/dev/null", "${x@P}", "${!x}", "$[x]", "$((x))", "x=", `\{ `, "while ", "for PATH in ../bin; do ", "PATH=../bin ", "{x}", "\v", "\f", "~", "{a,b}", "*",
 	}
 	agent := AgentSpec{Policies: PoliciesSpec{ToolRules: []ToolPolicyRule{{Pattern: "workspace:bash", Action: "approve"}, {Pattern: "workspace:bash", Command: "ls", Action: "allow"}}}}
 	seed, limit := int64(1), 1000
@@ -148,7 +170,17 @@ func TestAllowedLinesInBash(t *testing.T) {
 	}
 	var all sync.WaitGroup
 	for worker := range 8 {
-		dir := t.TempDir()
+		dir := filepath.Join(t.TempDir(), "work")
+		// Another ls, for lines that change the path, and a variable whose value is a command.
+		bin := filepath.Join(filepath.Dir(dir), "bin")
+		for _, d := range []string{dir, bin} {
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(bin, "ls"), []byte("#!/bin/sh\n/usr/bin/touch made\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		all.Go(func() {
 			r := rand.New(rand.NewSource(seed + int64(worker)))
 			for ran := 0; ran < limit/8; {
@@ -156,7 +188,7 @@ func TestAllowedLinesInBash(t *testing.T) {
 				for range 2 + r.Intn(12) {
 					line += parts[r.Intn(len(parts))]
 				}
-				if !strings.Contains(line, "touch") && !strings.Contains(line, ">") ||
+				if !strings.ContainsAny(line, "x>") && !strings.Contains(line, "touch") && !strings.Contains(line, "../bin") ||
 					EvaluateToolCall([]string{"workspace_bash"}, map[string]any{"command": line}, agent, "allow").Action != "allow" {
 					continue
 				}
@@ -164,6 +196,7 @@ func TestAllowedLinesInBash(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				cmd := exec.CommandContext(ctx, "bash", "-c", line)
 				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "x=a[$(touch made)]")
 				_ = cmd.Run()
 				cancel()
 				if made, _ := os.ReadDir(dir); len(made) > 0 {
