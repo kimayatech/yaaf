@@ -77,7 +77,7 @@ func TestHTMLTextOfHostilePages(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if len(text) > maxWritten || len(title) > 1000 || (strings.Contains(name, "a long") && len(text) > 100_000) {
+		if len(text) > maxCopied || len(title) > 1000 || (strings.Contains(name, "a long") && len(text) > 100_000) {
 			t.Errorf("%s: %d bytes, title %d", name, len(text), len(title))
 		}
 	}
@@ -87,8 +87,23 @@ func TestHTMLTextOfHostilePages(t *testing.T) {
 
 	// Long paragraphs that repeat with every level of a list.
 	many := strings.Repeat("<ul><li>", 100) + strings.Repeat("word ", 200_000)
-	if _, text, cut, err := htmlText(t.Context(), many, base); err != nil || !cut || len(text) > maxWritten {
+	if _, text, cut, err := htmlText(t.Context(), many, base); err != nil || !cut || len(text) > maxCopied {
 		t.Errorf("%d bytes, cut %v, %v", len(text), cut, err)
+	}
+	// Outer levels keep the text of inner ones.
+	long := strings.Repeat("<table><tr><td>", 4) + strings.Repeat("word ", 900_000)
+	if _, text, cut, err := htmlText(t.Context(), long, base); err != nil || cut || len(text) < 4_400_000 {
+		t.Errorf("a long page in tables: %d bytes, cut %v, %v", len(text), cut, err)
+	}
+	if _, text, cut, err := htmlText(t.Context(), "<ul><li>"+strings.Repeat("<a href=x>"+strings.Repeat("a", 100)+"</a>", 40_000), &url.URL{Scheme: "https", Host: "example.com", Path: "/" + strings.Repeat("b", 1500) + "/"}); err != nil || !cut || len(text) < 4_000_000 {
+		t.Errorf("many long addresses: %d bytes, cut %v, %v", len(text), cut, err)
+	}
+	// The parser copies all the text so far with each stray tag.
+	defer func(d time.Duration) { maxReading = d }(maxReading)
+	maxReading = 200 * time.Millisecond
+	start = time.Now()
+	if _, _, _, err := htmlText(t.Context(), strings.Repeat("x", 1<<20)+strings.Repeat("x</q>", 300_000), base); !errors.Is(err, errSlow) || time.Since(start) > 5*time.Second {
+		t.Errorf("a slow page: %v after %s", err, time.Since(start))
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -119,6 +134,10 @@ func TestFetch(t *testing.T) {
 		z.Close()
 	})
 	mux.HandleFunc("/br", func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Encoding", "br") })
+	mux.HandleFunc("/gone-br", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "br")
+		w.WriteHeader(http.StatusNotFound)
+	})
 	page("/empty", "text/html", "<script>x()</script>")
 	mux.HandleFunc("/gone", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "moved to /new", http.StatusNotFound) })
 	mux.HandleFunc("/to", func(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +157,7 @@ func TestFetch(t *testing.T) {
 		{"/json", 0, false, "Address: " + srv.URL + "/json\n\n{\"a\": 1}"},
 		{"/latin", 0, false, "café"},
 		{"/meta", 0, false, "café"},
+		{"/gone-br", 0, true, "the server answered 404"},
 		{"/pdf", 0, true, "it is a file of the type application/pdf"},
 		{"/long", 0, false, fmt.Sprintf("with offset %d.)", MaxText)},
 		{"/long", MaxText, false, "\n\nthe end"},

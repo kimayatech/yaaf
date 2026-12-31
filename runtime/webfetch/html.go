@@ -2,9 +2,12 @@ package webfetch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -13,16 +16,42 @@ import (
 )
 
 const (
-	// maxWritten is how much one page may write, with what is copied on the way. A small page
-	// can ask for far more text than it has.
+	// maxWritten is how much text a page may have. A small one can ask for far more than it
+	// has itself, such as the full address of each short link.
 	maxWritten = 16 << 20
+	// maxCopied is how much of that may move from inner lists, tables and links to outer ones.
+	maxCopied  = 64 << 20
 	maxAddress = 2000 // of a link
 )
+
+// maxReading is how long the conversion of a page may take. It is over in a moment unless
+// the page is made to take long.
+var maxReading = 5 * time.Second
+
+var errSlow = errors.New("the page takes too long to convert to text")
+
+// untilDone ends the parser, which reads small pieces, once ctx is done.
+type untilDone struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (u untilDone) Read(b []byte) (int, error) {
+	if err := u.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return u.r.Read(b[:min(len(b), 4<<10)])
+}
 
 // htmlText returns a page as Markdown, roughly: headings, lists, links, tables and code. If
 // the page says what its main part is, it returns only that. cut says that there was more.
 func htmlText(ctx context.Context, page string, base *url.URL) (title, text string, cut bool, err error) {
-	doc, err := html.Parse(strings.NewReader(page))
+	ctx, cancel := context.WithTimeoutCause(ctx, maxReading, errSlow)
+	defer cancel()
+	doc, err := html.Parse(untilDone{ctx, strings.NewReader(page)})
+	if ctx.Err() != nil {
+		return "", "", false, context.Cause(ctx)
+	}
 	if err != nil {
 		return "", "", false, fmt.Errorf("read its HTML: %w", err)
 	}
@@ -48,7 +77,7 @@ func htmlText(ctx context.Context, page string, base *url.URL) (title, text stri
 			main = append(main, n)
 		}
 	}
-	w := &writer{base: base, work: &work{ctx: ctx, left: maxWritten}}
+	w := &writer{base: base, work: &work{ctx: ctx, left: maxWritten, copies: maxCopied}}
 	if len(main) == 1 {
 		w.children(main[0])
 	}
@@ -56,10 +85,10 @@ func htmlText(ctx context.Context, page string, base *url.URL) (title, text stri
 		w = &writer{base: base, work: w.work}
 		w.children(doc)
 	}
-	if err := ctx.Err(); err != nil {
-		return "", "", false, err
+	if ctx.Err() != nil {
+		return "", "", false, context.Cause(ctx)
 	}
-	return title, strings.TrimSpace(w.b.String()), w.work.left <= 0, nil
+	return title, strings.TrimSpace(w.b.String()), w.left <= 0 || w.copies <= 0, nil
 }
 
 func attr(n *html.Node, name string) string {
@@ -82,9 +111,10 @@ func hasAttr(n *html.Node, name string) bool {
 
 // work ends the writers of a page that takes too long or writes too much.
 type work struct {
-	ctx   context.Context
-	left  int
-	nodes int
+	ctx    context.Context
+	left   int
+	copies int
+	nodes  int
 }
 
 func (w *work) over() bool {
@@ -111,6 +141,18 @@ func (w *writer) put(s string) {
 		return
 	}
 	w.left -= len(s) + 1
+	w.write(s)
+}
+
+// lift writes what an inner writer made. That was counted there already, so it stays when
+// the page has used up its text by now.
+func (w *writer) lift(s string) {
+	if w.copies -= len(s); w.copies > 0 {
+		w.write(s)
+	}
+}
+
+func (w *writer) write(s string) {
 	if w.lines > 0 && w.b.Len() > 0 {
 		w.b.WriteString(strings.Repeat("\n", w.lines))
 	} else if w.space && w.b.Len() > 0 {
@@ -177,7 +219,7 @@ func (w *writer) node(n *html.Node) {
 	case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
 		w.block(2)
 		if text := strings.Join(strings.Fields(w.part(n)), " "); text != "" {
-			w.put(strings.Repeat("#", int(n.Data[1]-'0')) + " " + text)
+			w.lift(strings.Repeat("#", int(n.Data[1]-'0')) + " " + text)
 		}
 		w.block(2)
 	case atom.Ul, atom.Ol, atom.Menu:
@@ -200,7 +242,7 @@ func (w *writer) node(n *html.Node) {
 			}
 			if text := strings.TrimSpace(w.part(c)); text != "" {
 				w.block(1)
-				w.put(strings.ReplaceAll(strings.ReplaceAll(mark+text, "\n", "\n  "), "\n  \n", "\n\n"))
+				w.lift(strings.ReplaceAll(strings.ReplaceAll(mark+text, "\n", "\n  "), "\n  \n", "\n\n"))
 			}
 			w.block(1)
 		}
@@ -210,13 +252,13 @@ func (w *writer) node(n *html.Node) {
 		w.block(2)
 		in := &writer{work: w.work, base: w.base, pre: true}
 		in.children(n)
-		w.put("```\n" + strings.Trim(in.b.String(), "\n") + "\n```")
+		w.lift("```\n" + strings.Trim(in.b.String(), "\n") + "\n```")
 		w.block(2)
 	case atom.Code, atom.Kbd, atom.Samp:
 		if w.pre {
 			w.children(n)
 		} else if text := strings.TrimSpace(w.part(n)); text != "" {
-			w.put("`" + text + "`")
+			w.lift("`" + text + "`")
 		}
 	case atom.A:
 		// Either way the children are written once. Links can be nested.
@@ -227,7 +269,10 @@ func (w *writer) node(n *html.Node) {
 			return
 		}
 		if text := strings.TrimSpace(w.part(n)); text != "" {
-			w.put("[" + text + "](" + to.String() + ")")
+			if w.left -= len(to.String()); w.left > 0 {
+				text = "[" + text + "](" + to.String() + ")"
+			}
+			w.lift(text)
 		}
 	case atom.Img:
 		if alt := strings.Join(strings.Fields(attr(n, "alt")), " "); alt != "" {
@@ -242,7 +287,7 @@ func (w *writer) node(n *html.Node) {
 			}
 		}
 		if strings.Join(cells, "") != "" {
-			w.put("| " + strings.Join(cells, " | ") + " |")
+			w.lift("| " + strings.Join(cells, " | ") + " |")
 		}
 		w.block(1)
 	case atom.P, atom.Div, atom.Section, atom.Article, atom.Header, atom.Footer, atom.Nav, atom.Aside, atom.Main, atom.Table, atom.Blockquote,

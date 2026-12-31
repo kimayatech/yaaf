@@ -104,18 +104,33 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 		return "", err
 	}
 	defer resp.Body.Close()
+	refused := func(text string) error {
+		msg := "the server answered " + resp.Status
+		if said := []rune(strings.TrimSpace(text)); len(said) > 0 {
+			msg += "\n\n" + string(said[:min(len(said), 2000)])
+		}
+		return errors.New(msg)
+	}
+	failed := resp.StatusCode >= 400
 	var from io.Reader = resp.Body
 	switch enc := strings.ToLower(resp.Header.Get("Content-Encoding")); enc {
 	case "", "identity":
 	case "gzip", "x-gzip": // although it wasn't asked for
-		if from, err = gzip.NewReader(resp.Body); err != nil {
+		if from, err = gzip.NewReader(resp.Body); err != nil && failed {
+			return "", refused("")
+		} else if err != nil {
 			return "", fmt.Errorf("unpack it: %w", err)
 		}
 	default:
+		if failed {
+			return "", refused("")
+		}
 		return "", fmt.Errorf("it is compressed as %.40q, which this tool can't read", enc)
 	}
 	body, err := io.ReadAll(io.LimitReader(from, maxBody+1))
-	if err != nil {
+	if err != nil && failed {
+		return "", refused("")
+	} else if err != nil {
 		return "", err
 	}
 	cut := len(body) > maxBody
@@ -124,12 +139,11 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 	}
 	title, text, more, err := read(ctx, resp.Header.Get("Content-Type"), body, resp.Request.URL)
 	cut = cut || more
-	if resp.StatusCode >= 400 {
-		msg := "the server answered " + resp.Status
-		if said := []rune(strings.TrimSpace(text)); err == nil && len(said) > 0 {
-			msg += "\n\n" + string(said[:min(len(said), 2000)])
+	if failed {
+		if err != nil {
+			text = ""
 		}
-		return "", errors.New(msg)
+		return "", refused(text)
 	}
 	if err != nil {
 		return "", err
@@ -143,6 +157,8 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 	b.WriteByte('\n')
 	rest := []rune(text)
 	switch {
+	case len(rest) == 0 && cut:
+		return "", errors.New("the page is too long to read")
 	case len(rest) == 0:
 		b.WriteString("(The page has no text. It may need a browser to show it.)")
 		return b.String(), nil
