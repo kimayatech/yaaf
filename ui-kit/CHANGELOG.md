@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `Bundle.triggers` starts a bundle's agent on a signed webhook or on GitHub events. A plan's
+  steps have the kind `trigger`, and `BundleStepFacts` says what starts it.
 - An agent can leave its approvals to your team: `policies.approvals.approvers: "staff"`.
   `<YaafChat>` with an end-user token then shows that the call waits for the team, without
   Approve and Reject. `<ApprovalCard waitsForTeam>` does the same in your own layout, and

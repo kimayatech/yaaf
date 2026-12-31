@@ -1068,3 +1068,164 @@ func TestBundlePlanStatesTheFacts(t *testing.T) {
 		t.Errorf("a tool server that stays has no facts to agree to: %v", f)
 	}
 }
+
+func TestApplyBundleTriggers(t *testing.T) {
+	e := tenantEnv(t)
+	apply := func(body map[string]any, dry bool) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"company": "Acme"}, "dryRun": dry})
+	}
+	bundle := func(prompt string, enabled bool) map[string]any {
+		b := bundleBody("1.0.0", "Lead the desk.")
+		b["triggers"] = []map[string]any{{
+			"name": "new-ticket", "agent": "lead", "enabled": enabled,
+			"prompt":     prompt,
+			"conditions": []map[string]any{{"field": "ticket.priority", "values": []string{"high"}}},
+			"work":       map[string]any{"about": "ticket.url", "limits": map[string]any{"maxTasks": 5}},
+		}}
+		return b
+	}
+	first := "A ticket came in for {{company}}: {{ticket.title}}"
+
+	// The plan says what the trigger is, and makes nothing.
+	resp, out := apply(bundle(first, false), true)
+	if resp.StatusCode != http.StatusOK || stepsOf(t, out)["trigger/new-ticket"] != "create" {
+		t.Fatalf("plan: %d %v", resp.StatusCode, out)
+	}
+	for _, raw := range out["steps"].([]any) {
+		if s := raw.(map[string]any); s["kind"] == "trigger" {
+			f, _ := s["facts"].(map[string]any)
+			if f["source"] != "webhook" || f["enabled"] != false || f["runsPerDay"] != 200.0 || f["environment"] != "dev" {
+				t.Errorf("the plan's facts: %v", s)
+			}
+		}
+	}
+	if _, list := e.do(http.MethodGet, "/v1/triggers", "acme-admin", nil); len(list["triggers"].([]any)) != 0 {
+		t.Fatalf("a plan made a trigger: %v", list)
+	}
+
+	resp, out = apply(bundle(first, false), false)
+	if resp.StatusCode != http.StatusOK || stepsOf(t, out)["trigger/new-ticket"] != "create" {
+		t.Fatalf("apply: %d %v", resp.StatusCode, out)
+	}
+	_, list := e.do(http.MethodGet, "/v1/triggers", "acme-admin", nil)
+	made := list["triggers"].([]any)[0].(map[string]any)
+	id := made["id"].(string)
+	// The answer is filled in, and the event's field is left for the event.
+	if made["prompt"] != "A ticket came in for Acme: {{ticket.title}}" || made["environment"] != "dev" || made["enabled"] != false || made["source"] != "webhook" {
+		t.Fatalf("the trigger: %v", made)
+	}
+	_, rec := e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
+	if got := rec["bundles"].([]any)[0].(map[string]any)["triggers"].(map[string]any)["new-ticket"]; got != id {
+		t.Fatalf("the record's trigger: %v, want %s", got, id)
+	}
+
+	// The same again changes nothing.
+	if _, out = apply(bundle(first, false), false); stepsOf(t, out)["trigger/new-ticket"] != "unchanged" {
+		t.Fatalf("the same bundle again: %v", out)
+	}
+
+	// The workspace switches it on. A new version changes its prompt in place and leaves
+	// that choice alone.
+	// It also moves it to another environment, which a bundle that names none leaves alone:
+	// the same bundle again changes nothing, and a new version keeps it.
+	made["enabled"] = true
+	if resp, _ := e.do(http.MethodPut, "/v1/triggers/"+id, "acme-admin", map[string]any{
+		"agentId": made["agentId"], "name": made["name"], "prompt": made["prompt"], "conditions": made["conditions"], "work": made["work"], "environment": "prod", "enabled": true,
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("switching it on: %d", resp.StatusCode)
+	}
+	if _, out = apply(bundle(first, false), false); stepsOf(t, out)["trigger/new-ticket"] != "unchanged" {
+		t.Fatalf("the same bundle after the workspace moved the trigger: %v", out)
+	}
+	next := bundle("Urgent for {{company}}: {{ticket.title}}", false)
+	next["version"] = "1.1.0"
+	_, out = apply(next, false)
+	if stepsOf(t, out)["trigger/new-ticket"] != "update" {
+		t.Fatalf("the changed bundle: %v", out)
+	}
+	for _, raw := range out["steps"].([]any) {
+		if s := raw.(map[string]any); s["kind"] == "trigger" {
+			if fmt.Sprint(s["changes"]) != "[prompt]" || s["id"] != id || !strings.Contains(fmt.Sprint(s["detail"]), "stays switched on") {
+				t.Errorf("the update step: %v", s)
+			}
+		}
+	}
+	_, got := e.do(http.MethodGet, "/v1/triggers/"+id, "acme-admin", nil)
+	if w, _ := got["work"].(map[string]any); w["about"] != "ticket.url" {
+		t.Fatalf("the update dropped the trigger's work: %v", got)
+	}
+	if got["prompt"] != "Urgent for Acme: {{ticket.title}}" || got["enabled"] != true || got["environment"] != "prod" {
+		t.Fatalf("the trigger after the update: %v", got)
+	}
+
+	// A version that gives it another agent says so when that agent has no version where
+	// the trigger's runs are, in the plan too.
+	moved := bundle("Urgent for {{company}}: {{ticket.title}}", false)
+	moved["version"] = "1.2.0"
+	moved["triggers"].([]map[string]any)[0]["agent"] = "billing"
+	for _, dry := range []bool{true, false} {
+		_, out = apply(moved, dry)
+		for _, raw := range out["steps"].([]any) {
+			if s := raw.(map[string]any); s["kind"] == "trigger" {
+				if fmt.Sprint(s["changes"]) != "[agent]" || !strings.Contains(fmt.Sprint(s["detail"]), "agent billing has no version yet") || !strings.Contains(fmt.Sprint(s["detail"]), "runs use prod") {
+					t.Errorf("dry %v: the step for another agent: %v", dry, s)
+				}
+			}
+		}
+	}
+
+	// One that someone deleted is made again.
+	e.do(http.MethodDelete, "/v1/triggers/"+id, "acme-admin", nil)
+	if _, out = apply(moved, false); stepsOf(t, out)["trigger/new-ticket"] != "create" {
+		t.Fatalf("after the trigger was deleted: %v", out)
+	}
+}
+
+func TestApplyBundleTriggerRefusals(t *testing.T) {
+	e := tenantEnv(t)
+	for name, trigger := range map[string]map[string]any{
+		"no Git access":   {"name": "issues", "agent": "lead", "source": "github", "prompt": "Look at {{issue.title}}", "github": map[string]any{"gitAccessId": "git_none", "events": []string{"issues.labeled"}}},
+		"a bad condition": {"name": "t", "agent": "lead", "prompt": "x", "conditions": []map[string]any{{"field": "", "values": []string{"x"}}}},
+		"another agent":   {"name": "t", "agent": "nobody", "prompt": "x"},
+		"an environment":  {"name": "t", "agent": "lead", "prompt": "x", "environment": "moon"},
+	} {
+		b := bundleBody("1.0.0", "Lead the desk.")
+		b["triggers"] = []map[string]any{trigger}
+		resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": map[string]string{"company": "Acme"}})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d %v", name, resp.StatusCode, out)
+		}
+	}
+	// Nothing was made on the way to a refusal.
+	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != 0 {
+		t.Errorf("a refused bundle made agents: %v", list)
+	}
+}
+
+// A bundle that counts on a tool server being told which user a call is for is refused
+// when the workspace has that server without it: the server would answer for anyone.
+func TestApplyBundleNeedsTheUsersIDOnAServerThatIsThere(t *testing.T) {
+	e := tenantEnv(t)
+	server := map[string]any{"name": "crm", "url": "https://crm.example.com/mcp", "auth": map[string]any{"type": "workspace-secret", "secretRef": "crm-key"}}
+	resp, made := e.do(http.MethodPost, "/v1/mcp-servers", "acme-admin", server)
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("adding the server: %d %v", resp.StatusCode, made)
+	}
+	b := bundleBody("1.0.0", "Be kind.")
+	b["toolServers"] = []map[string]any{{"name": "crm", "url": "https://crm.example.com/mcp", "auth": map[string]any{"type": "workspace-secret", "secretRef": "crm-key", "sendIdentity": true}}}
+	b["agents"].([]map[string]any)[1]["toolServers"] = []string{"crm"}
+	for _, dry := range []bool{true, false} {
+		resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": map[string]string{"company": "Acme"}, "dryRun": dry})
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "without sendIdentity") {
+			t.Fatalf("dry %v: %d %v", dry, resp.StatusCode, out)
+		}
+	}
+	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != 0 {
+		t.Errorf("the refused bundle made agents: %v", list)
+	}
+	// The other way round is fine: a server that says more than the bundle asks for.
+	b["toolServers"].([]map[string]any)[0]["auth"] = map[string]any{"type": "workspace-secret", "secretRef": "crm-key"}
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": map[string]string{"company": "Acme"}, "dryRun": true}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the same server without the need: %d %v", resp.StatusCode, out)
+	}
+}

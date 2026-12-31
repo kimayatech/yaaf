@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +25,7 @@ import (
 
 // BundleStep is one thing that applying a bundle does, or would do.
 type BundleStep struct {
-	Kind   string `json:"kind"` // toolServer, agent, schedule
+	Kind   string `json:"kind"` // toolServer, agent, schedule, trigger
 	Name   string `json:"name"`
 	Action string `json:"action"` // create, update, unchanged
 	ID     string `json:"id,omitempty"`
@@ -60,6 +62,20 @@ type BundleStepFacts struct {
 	AllowRules     []string          `json:"allowRules,omitempty"`
 	OwnToolServers []BundleStepFacts `json:"ownToolServers,omitempty"`
 	Name           string            `json:"name,omitempty"`
+	// What starts a trigger's runs: webhook or github, and for GitHub the events and
+	// repositories that count and whether the agent works in the event's repository.
+	// RunsPerDay is the most runs it starts in a day. Enabled is set as for a schedule.
+	Source       string   `json:"source,omitempty"`
+	Events       []string `json:"events,omitempty"`
+	Repositories []string `json:"repositories,omitempty"`
+	Checkout     bool     `json:"checkout,omitempty"`
+	RunsPerDay   int      `json:"runsPerDay,omitempty"`
+	// Work says an event starts a piece of work, which several agents can share.
+	Work bool `json:"work,omitempty"`
+	// Environment is the agent's environment a trigger's runs use. Bots says events
+	// that other apps caused count too.
+	Environment string `json:"environment,omitempty"`
+	Bots        bool   `json:"bots,omitempty"`
 }
 
 func toolServerFacts(name, url string, auth spec.MCPAuthSpec) BundleStepFacts {
@@ -90,6 +106,26 @@ func (a *bundleApply) facts(kind, name, action string) *BundleStepFacts {
 				f := BundleStepFacts{Cron: bs.Cron}
 				if action == "create" {
 					on := bs.Enabled == nil || *bs.Enabled
+					f.Enabled = &on
+				}
+				return &f
+			}
+		}
+	case "trigger":
+		for _, bt := range a.b.Triggers {
+			if bt.Name == name {
+				t, _ := bt.Trigger(a.tenant, "")
+				f := BundleStepFacts{Source: t.Source, RunsPerDay: t.RunsPerDay, Work: t.Work != nil}
+				// For a new trigger, or when the bundle names one. An existing trigger
+				// otherwise keeps the environment it has.
+				if action == "create" || bt.Environment != "" {
+					f.Environment = t.Environment
+				}
+				if t.GitHub != nil {
+					f.Events, f.Repositories, f.Checkout, f.Bots = t.GitHub.Events, t.GitHub.Repositories, t.GitHub.Checkout, t.GitHub.Bots
+				}
+				if action == "create" {
+					on := t.Enabled
 					f.Enabled = &on
 				}
 				return &f
@@ -474,6 +510,7 @@ type bundleApply struct {
 	servers   map[string]enterprise.MCPServerRecord // the catalog's record, by the bundle's name for it
 	agents    map[string]enterprise.AppliedAgent
 	schedules map[string]string
+	triggers  map[string]string
 	changed   bool
 	// incomplete says the apply stopped halfway: the record keeps what was made, under
 	// the version that was there before.
@@ -494,6 +531,7 @@ type bundleApply struct {
 // only that.
 func (a *bundleApply) unrecorded(out map[string]any, what string, saveErr error) {
 	agents, schedules, stale := map[string]enterprise.AppliedAgent{}, map[string]string{}, []string{}
+	made := map[string]string{}
 	var ids []string
 	for _, name := range slices.Sorted(maps.Keys(a.agents)) {
 		if got := a.agents[name]; a.saved.Agents[name].ID != got.ID {
@@ -507,6 +545,12 @@ func (a *bundleApply) unrecorded(out map[string]any, what string, saveErr error)
 			ids = append(ids, "schedule "+name+" "+id)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(a.triggers)) {
+		if id := a.triggers[name]; a.saved.Triggers[name] != id {
+			made[name] = id
+			ids = append(ids, "trigger "+name+" "+id)
+		}
+	}
 	for _, id := range a.stale {
 		if !slices.Contains(a.saved.StaleSchedules, id) {
 			stale = append(stale, id)
@@ -518,7 +562,7 @@ func (a *bundleApply) unrecorded(out map[string]any, what string, saveErr error)
 		return
 	}
 	out["error"] = fmt.Sprintf("%s. Its record could not be saved (%v), and these are not on record, so the next apply would make them again. Delete them by hand first: %s", what, saveErr, strings.Join(ids, ", "))
-	out["made"] = map[string]any{"agents": agents, "schedules": schedules, "staleSchedules": stale}
+	out["made"] = map[string]any{"agents": agents, "schedules": schedules, "staleSchedules": stale, "triggers": made}
 }
 
 func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
@@ -532,6 +576,7 @@ func (a *bundleApply) run() error {
 	a.servers = map[string]enterprise.MCPServerRecord{}
 	a.agents = map[string]enterprise.AppliedAgent{}
 	a.schedules = map[string]string{}
+	a.triggers = map[string]string{}
 	// The scheduler's list is this instance's copy. Another instance may have applied
 	// the bundle a moment ago, so it is read again before anything is decided from it.
 	// The same goes for the catalog of tool servers.
@@ -555,8 +600,11 @@ func (a *bundleApply) run() error {
 		for name, id := range a.prev.Schedules {
 			a.schedules[name] = id
 		}
+		for name, id := range a.prev.Triggers {
+			a.triggers[name] = id
+		}
 		if err := a.recordProgress(); err != nil {
-			a.agents, a.schedules = map[string]enterprise.AppliedAgent{}, map[string]string{}
+			a.agents, a.schedules, a.triggers = map[string]enterprise.AppliedAgent{}, map[string]string{}, map[string]string{}
 			return &bundleStepError{code: http.StatusServiceUnavailable, msg: err.Error()}
 		}
 		a.opened = true
@@ -567,7 +615,10 @@ func (a *bundleApply) run() error {
 	if err := a.applyAgents(); err != nil {
 		return err
 	}
-	return a.applySchedules()
+	if err := a.applySchedules(); err != nil {
+		return err
+	}
+	return a.applyTriggers()
 }
 
 // check refuses a bundle whose agents or schedules the single calls would refuse, before
@@ -624,6 +675,9 @@ func (a *bundleApply) check() error {
 	if most := s.MaxSchedulesPerWorkspace; added > 0 && most > 0 && a.tenant != defaultTenant && len(has)+added > most {
 		return fmt.Errorf("the bundle adds %d schedules, and the workspace can have %d in all; delete some first", added, most)
 	}
+	if err := a.checkTriggers(); err != nil {
+		return err
+	}
 	// Tool servers the catalog doesn't have yet get the checks that adding one runs.
 	catalog := s.Governance.ListMCPServersForTenant(a.tenant)
 	for _, t := range a.b.ToolServers {
@@ -632,6 +686,11 @@ func (a *bundleApply) check() error {
 			// Refused here, before anything is made, and not when the servers are added.
 			if strings.TrimRight(catalog[i].URL, "/") != strings.TrimRight(want.URL, "/") {
 				return toolServerNameTaken(t.Name, catalog[i].URL)
+			}
+			// The bundle's agents count on the server knowing which user a call is for.
+			// One that is there without it would answer for anyone.
+			if want.Auth.SendIdentity && !catalog[i].Auth.SendIdentity {
+				return fmt.Errorf("tool server %s: the workspace has it already, without sendIdentity. This bundle needs each call to carry the user's id, so that the server answers for that user only. Turn sendIdentity on for it under Integrations, then apply again", t.Name)
 			}
 			continue
 		}
@@ -1047,6 +1106,184 @@ func (a *bundleApply) createSchedule(bs enterprise.BundleSchedule, agentID strin
 	return made.ID, nil
 }
 
+// checkTriggers refuses what the trigger endpoints would refuse.
+func (a *bundleApply) checkTriggers() error {
+	if len(a.b.Triggers) == 0 {
+		return nil
+	}
+	s := a.s
+	current, err := a.currentTriggers()
+	if err != nil {
+		return err
+	}
+	harness := map[string]string{}
+	for _, ba := range a.b.Agents {
+		harness[ba.Name] = ba.Spec.Runtime.Harness
+	}
+	added := 0
+	for _, bt := range a.b.Triggers {
+		t, err := bt.Trigger(a.tenant, "")
+		if err != nil {
+			return fmt.Errorf("trigger %s: %w", bt.Name, err)
+		}
+		if !store.ValidEnvironment(t.Environment) {
+			return fmt.Errorf("trigger %s: unknown environment %q (expected one of %s)", bt.Name, t.Environment, strings.Join(store.Environments, ", "))
+		}
+		old, has := current[a.prev.Triggers[bt.Name]]
+		if !has {
+			added++
+		} else if old.Source != t.Source {
+			return fmt.Errorf("trigger %s: a trigger keeps its source; give the changed one another name", bt.Name)
+		}
+		// As the endpoint does: one that is there already can change its other parts if
+		// the app is gone.
+		if t.GitHub != nil && (!has || old.GitHub == nil || old.GitHub.GitAccessID != t.GitHub.GitAccessID || old.GitHub.Checkout != t.GitHub.Checkout) {
+			_, msg, err := s.gitHubTriggerProblem(a.r.Context(), t, harness[bt.Agent])
+			switch {
+			case errors.Is(err, enterprise.ErrNotFound):
+				return fmt.Errorf("trigger %s: the workspace has no Git access %q. Add one under Integrations and give its id", bt.Name, t.GitHub.GitAccessID)
+			case err != nil:
+				log.Printf("bundles: the Git access of trigger %s: %v", bt.Name, err)
+				return &bundleStepError{code: http.StatusServiceUnavailable, msg: "trigger " + bt.Name + ": could not read its Git access; try again"}
+			case msg != "":
+				return fmt.Errorf("trigger %s: %s", bt.Name, msg)
+			}
+		}
+	}
+	if most := enterprise.TriggerLimit(s.triggerLimit(a.tenant)); added > 0 && len(current)+added > most {
+		return fmt.Errorf("the bundle adds %d triggers, and the workspace can have %d in all; delete some first", added, most)
+	}
+	return nil
+}
+
+func (a *bundleApply) currentTriggers() (map[string]enterprise.Trigger, error) {
+	all, err := a.s.Governance.Triggers(func(t enterprise.Trigger) bool { return t.TenantID == a.tenant })
+	if err != nil {
+		log.Printf("bundles: %v", err)
+		return nil, &bundleStepError{code: http.StatusServiceUnavailable, msg: "reading the workspace's triggers failed; try again"}
+	}
+	current := map[string]enterprise.Trigger{}
+	for _, t := range all {
+		current[t.ID] = t
+	}
+	return current, nil
+}
+
+// applyTriggers makes the bundle's triggers, or changes the ones an earlier apply made.
+func (a *bundleApply) applyTriggers() error {
+	if len(a.b.Triggers) == 0 {
+		return nil
+	}
+	current, err := a.currentTriggers()
+	if err != nil {
+		return err
+	}
+	for _, bt := range a.b.Triggers {
+		want, err := bt.Trigger(a.tenant, a.agents[bt.Agent].ID)
+		if err != nil {
+			return fmt.Errorf("trigger %s: %w", bt.Name, err)
+		}
+		old, ok := current[a.prev.Triggers[bt.Name]]
+		// Which environment an existing trigger's runs use is the workspace's choice,
+		// unless the bundle names one: people move a trigger to prod once the agent is
+		// published.
+		if ok && bt.Environment == "" {
+			want.Environment = old.Environment
+		}
+		body := map[string]any{
+			"agentId": want.AgentID, "name": want.Name, "source": want.Source, "prompt": want.Prompt, "conditions": want.Conditions,
+			"environment": want.Environment, "runsPerDay": want.RunsPerDay, "enabled": want.Enabled,
+		}
+		if want.GitHub != nil {
+			body["github"] = want.GitHub
+		}
+		if want.Work != nil {
+			body["work"] = want.Work
+		}
+		if !ok {
+			if a.dry {
+				a.step("trigger", bt.Name, "create", "", "")
+				continue
+			}
+			code, raw := a.s.inner(a.r, http.MethodPost, "/v1/triggers", body)
+			if code != http.StatusCreated {
+				return innerErr("trigger "+bt.Name, code, raw)
+			}
+			var made enterprise.Trigger
+			if err := json.Unmarshal(raw, &made); err != nil {
+				return err
+			}
+			a.triggers[bt.Name] = made.ID
+			a.changed = true
+			if err := a.recordProgress(); err != nil {
+				return err
+			}
+			detail := ""
+			if made.Source == enterprise.TriggerWebhook {
+				detail = "its address is on the agent's Deploy tab; make a new secret there to sign what you send"
+			}
+			a.step("trigger", bt.Name, "create", made.ID, detail)
+			continue
+		}
+		// Whether a trigger runs is the workspace's choice once it exists.
+		kept := ""
+		if old.Enabled != want.Enabled {
+			kept = "stays switched off; a bundle doesn't change this once the trigger exists"
+			if old.Enabled {
+				kept = "stays switched on; a bundle doesn't change this once the trigger exists"
+			}
+		}
+		var changes []string
+		for field, differs := range map[string]bool{
+			"agent": old.AgentID != want.AgentID, "name": old.Name != want.Name, "prompt": old.Prompt != want.Prompt,
+			"conditions":  !(len(old.Conditions) == 0 && len(want.Conditions) == 0) && !reflect.DeepEqual(old.Conditions, want.Conditions),
+			"environment": old.Environment != want.Environment, "runsPerDay": old.RunsPerDay != want.RunsPerDay,
+			"github": !sameGitHubTrigger(old.GitHub, want.GitHub),
+			"work":   !reflect.DeepEqual(old.Work, want.Work),
+		} {
+			if differs {
+				changes = append(changes, field)
+			}
+		}
+		slices.Sort(changes)
+		// The trigger keeps its environment when it gets another agent. One that the
+		// new agent has no version in starts nothing until someone publishes it there.
+		if old.AgentID != want.AgentID {
+			rec, exists := a.s.Store.GetAgent(want.AgentID)
+			if _, published := rec.SpecFor(want.Environment); !exists || !published {
+				note := fmt.Sprintf("its runs use %s, where agent %s has no version yet: publish it there, or the trigger's events start nothing", want.Environment, bt.Agent)
+				if kept != "" {
+					note = kept + "; " + note
+				}
+				kept = note
+			}
+		}
+		a.triggers[bt.Name] = old.ID
+		if len(changes) == 0 {
+			a.step("trigger", bt.Name, "unchanged", old.ID, kept)
+			continue
+		}
+		if a.dry {
+			a.step("trigger", bt.Name, "update", old.ID, kept, changes...)
+			continue
+		}
+		body["enabled"] = old.Enabled
+		if code, raw := a.s.inner(a.r, http.MethodPut, "/v1/triggers/"+old.ID, body); code != http.StatusOK {
+			return innerErr("trigger "+bt.Name, code, raw)
+		}
+		a.step("trigger", bt.Name, "update", old.ID, kept, changes...)
+	}
+	return nil
+}
+
+func sameGitHubTrigger(a, b *enterprise.GitHubTrigger) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.GitAccessID == b.GitAccessID && a.Checkout == b.Checkout && a.Bots == b.Bots &&
+		slices.Equal(a.Events, b.Events) && slices.Equal(a.Repositories, b.Repositories)
+}
+
 // recordProgress saves, in the middle of an apply, what it has made so far.
 func (a *bundleApply) recordProgress() error {
 	a.incomplete = true
@@ -1062,7 +1299,7 @@ func (a *bundleApply) recordProgress() error {
 func (a *bundleApply) record(answers map[string]string) error {
 	rec := enterprise.AppliedBundle{
 		TenantID: a.tenant, Name: a.b.Name, Version: a.b.Version, Title: a.b.Title, Answers: answers,
-		Agents: maps.Clone(a.agents), Schedules: maps.Clone(a.schedules), Evals: a.b.Evals,
+		Agents: maps.Clone(a.agents), Schedules: maps.Clone(a.schedules), Triggers: maps.Clone(a.triggers), Evals: a.b.Evals,
 		AppliedBy: a.p.Subject, AppliedAt: time.Now().UTC(), CreatedAt: a.prev.CreatedAt,
 	}
 	if rec.CreatedAt.IsZero() {
@@ -1084,6 +1321,14 @@ func (a *bundleApply) record(answers map[string]string) error {
 	for name, id := range a.prev.Schedules {
 		if _, ok := rec.Schedules[name]; !ok {
 			rec.Schedules[name] = id
+		}
+	}
+	for name, id := range a.prev.Triggers {
+		if _, ok := rec.Triggers[name]; !ok {
+			if rec.Triggers == nil {
+				rec.Triggers = map[string]string{}
+			}
+			rec.Triggers[name] = id
 		}
 	}
 	if err := a.s.Governance.SaveAppliedBundle(rec); err != nil {

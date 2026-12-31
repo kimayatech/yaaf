@@ -1873,7 +1873,7 @@ paths:
       responses:
         "200": { description: "What was done, or would be", content: { application/json: { schema: { $ref: "#/components/schemas/BundleApplyResult" } } } }
         "400": { description: "The bundle is not valid, or a required question has no answer. Then missingAnswers lists the keys.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, missingAnswers: { type: array, items: { type: string } }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } } } } } } }
-        "500": { description: "The record could not be saved during the apply. If something was made that is not on record, made lists it and the error text names it too. Otherwise applying again finishes it.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } }, made: { type: object, properties: { agents: { type: object, additionalProperties: { type: object } }, schedules: { type: object, additionalProperties: { type: string } }, staleSchedules: { type: array, items: { type: string } } } } } } } } }
+        "500": { description: "The record could not be saved during the apply. If something was made that is not on record, made lists it and the error text names it too. Otherwise applying again finishes it.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } }, made: { type: object, properties: { agents: { type: object, additionalProperties: { type: object } }, schedules: { type: object, additionalProperties: { type: string } }, staleSchedules: { type: array, items: { type: string } }, triggers: { type: object, additionalProperties: { type: string } } } } } } } } }
         "503": { description: "The workspace's schedules, tool servers or the bundle's record could not be read or saved. Nothing was made.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } } } } } } }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -2676,6 +2676,22 @@ components:
               cron: { type: string }
               prompt: { type: string }
               enabled: { type: boolean, description: Defaults to true. }
+        triggers:
+          type: array
+          items:
+            type: object
+            required: [name, agent, prompt]
+            properties:
+              name: { type: string }
+              agent: { type: string }
+              source: { type: string, enum: [webhook, github], description: Defaults to webhook. }
+              github: { type: object, description: "For the source github, as in a trigger: gitAccessId, events, repositories, checkout, bots." }
+              prompt: { type: string, description: "A template. {{key}} is an answer if the bundle asks that question, and a field of the event otherwise." }
+              conditions: { type: array, items: { type: object, properties: { field: { type: string }, values: { type: array, items: { type: string } } } } }
+              work: { type: object, description: "As in a trigger: events start pieces of work instead of single runs." }
+              environment: { type: string, description: "For a new trigger, dev if left out. An existing trigger keeps its environment unless this names one." }
+              runsPerDay: { type: integer }
+              enabled: { type: boolean, description: Defaults to true. }
         evals:
           type: array
           items:
@@ -2688,7 +2704,7 @@ components:
     BundleStep:
       type: object
       properties:
-        kind: { type: string, enum: [toolServer, agent, schedule, access, evals], description: "access lets an agent use a tool server. evals are the eval cases kept with the bundle." }
+        kind: { type: string, enum: [toolServer, agent, schedule, trigger, access, evals], description: "access lets an agent use a tool server. evals are the eval cases kept with the bundle." }
         name: { type: string }
         action: { type: string, enum: [create, update, unchanged, delete], description: "delete is only for a schedule that an earlier apply replaced and could not delete." }
         id: { type: string }
@@ -2704,6 +2720,14 @@ components:
             secretRef: { type: string, description: The workspace secret that is sent to the address }
             sendIdentity: { type: boolean, description: "Each call also carries the end user's id and account id" }
             cron: { type: string, description: "A schedule's time, in UTC" }
+            source: { type: string, description: "What starts a trigger's runs: webhook or github" }
+            events: { type: array, items: { type: string }, description: "The GitHub events that count for a trigger" }
+            repositories: { type: array, items: { type: string }, description: "The repositories a GitHub trigger is narrowed to" }
+            checkout: { type: boolean, description: "The agent works in the event's repository" }
+            runsPerDay: { type: integer, description: "The most runs a trigger starts in a day" }
+            work: { type: boolean, description: "An event starts a piece of work instead of a single run" }
+            environment: { type: string, description: "The agent's environment a trigger's runs use. Left out when an existing trigger keeps its own" }
+            bots: { type: boolean, description: "Events that other apps caused count for a GitHub trigger" }
             enabled: { type: boolean, description: "Whether a new schedule starts switched on. Left out for an existing one, which keeps its state." }
             defaultAction: { type: string, description: "An agent's action for a tool call that no rule matches" }
             allowRules: { type: array, items: { type: string }, description: "The patterns of the agent's rules that let tools run without approval" }
@@ -2746,6 +2770,7 @@ components:
         answers: { type: object, additionalProperties: { type: string } }
         agents: { type: object, additionalProperties: { type: object, properties: { id: { type: string }, version: { type: integer } } } }
         schedules: { type: object, additionalProperties: { type: string } }
+        triggers: { type: object, additionalProperties: { type: string }, description: "Trigger ids, by name in the bundle." }
         evals: { type: array, items: { type: object } }
         incomplete: { type: boolean, description: "The last apply stopped halfway. version is then the last one that finished, or empty if none has. Apply again to finish." }
         attempted: { type: string, description: "The version the apply that stopped was writing." }
