@@ -2057,9 +2057,11 @@ components:
             authType: { type: string, description: "A tool server's sign-in: none, end-user-oauth, workspace-oauth or workspace-secret" }
             provider: { type: string }
             secretRef: { type: string, description: The workspace secret that is sent to the address }
+            sendIdentity: { type: boolean, description: "Each call also carries the end user's id and account id" }
             cron: { type: string, description: "A schedule's time, in UTC" }
             enabled: { type: boolean, description: "Whether a new schedule starts switched on. Left out for an existing one, which keeps its state." }
             defaultAction: { type: string, description: "An agent's action for a tool call that no rule matches" }
+            allowRules: { type: array, items: { type: string }, description: "The patterns of the agent's rules that let tools run without approval" }
             ownToolServers:
               type: array
               description: "Tool servers written into the agent's own spec, which the catalog doesn't list"

@@ -898,13 +898,17 @@ export interface BundleStepFacts {
   authType?: string;
   provider?: string;
   secretRef?: string;
+  /** Each call also carries the end user's id and account id. */
+  sendIdentity?: boolean;
   /** A schedule's time, in UTC. `enabled` is there for a new schedule only. */
   cron?: string;
   enabled?: boolean;
   /** An agent's action for a tool call that no rule matches. */
   defaultAction?: string;
+  /** The patterns of the agent's rules that let tools run without approval. */
+  allowRules?: string[];
   /** Tool servers written into the agent's own spec. */
-  ownToolServers?: (Pick<BundleStepFacts, "url" | "authType" | "provider" | "secretRef"> & { name?: string })[];
+  ownToolServers?: (Pick<BundleStepFacts, "url" | "authType" | "provider" | "secretRef" | "sendIdentity"> & { name?: string })[];
 }
 
 export interface BundleApplyResult {

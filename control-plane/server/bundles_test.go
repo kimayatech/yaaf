@@ -971,7 +971,11 @@ func TestApplyBundleRecordsAnUpdateAtOnce(t *testing.T) {
 func TestBundlePlanStatesTheFacts(t *testing.T) {
 	e := tenantEnv(t)
 	lead := agentBodyWith("lead", "Lead.")
-	lead["policies"] = map[string]any{"approvals": map[string]any{}, "defaultAction": "approve"}
+	lead["policies"] = map[string]any{"approvals": map[string]any{}, "defaultAction": "approve", "toolRules": []map[string]any{
+		{"pattern": "*", "action": "allow"},
+		{"pattern": "orders__refund", "action": "approve"},
+		{"pattern": "orders__old_*", "action": "allow", "enabled": false},
+	}}
 	lead["tools"] = map[string]any{"mcpServers": []map[string]any{{"name": "own", "url": "https://own.example.com/mcp", "auth": map[string]any{"type": "none"}}}}
 	body := map[string]any{
 		"name": "facts", "version": "1.0.0",
@@ -981,7 +985,7 @@ func TestBundlePlanStatesTheFacts(t *testing.T) {
 		},
 		// The server reads keys without regard to case.
 		"toolservers": []map[string]any{
-			{"name": "orders", "url": "https://tools.example.com/mcp", "auth": map[string]any{"type": "workspace-secret", "secretRef": "{{sec}}"}},
+			{"name": "orders", "url": "https://tools.example.com/mcp", "auth": map[string]any{"type": "workspace-secret", "secretRef": "{{sec}}", "sendIdentity": true}},
 			{"name": "stripe", "gallery": "stripe"},
 		},
 		"agents":    []map[string]any{{"name": "lead", "spec": lead, "toolServers": []string{"orders"}}},
@@ -1002,7 +1006,7 @@ func TestBundlePlanStatesTheFacts(t *testing.T) {
 		return facts
 	}
 	facts := plan()
-	if f := facts["toolServer/orders"]; f["url"] != "https://tools.example.com/mcp" || f["authType"] != "workspace-secret" || f["secretRef"] != "orders-key" {
+	if f := facts["toolServer/orders"]; f["url"] != "https://tools.example.com/mcp" || f["authType"] != "workspace-secret" || f["secretRef"] != "orders-key" || f["sendIdentity"] != true {
 		t.Errorf("the new tool server: %v", f)
 	}
 	if f := facts["toolServer/stripe"]; f["url"] == nil || f["url"] == "" || f["authType"] != "workspace-secret" {
@@ -1013,6 +1017,9 @@ func TestBundlePlanStatesTheFacts(t *testing.T) {
 	}
 	f := facts["agent/lead"]
 	own, _ := f["ownToolServers"].([]any)
+	if rules, _ := f["allowRules"].([]any); len(rules) != 1 || rules[0] != "*" {
+		t.Errorf("the rules that let tools run unasked: %v", f["allowRules"])
+	}
 	if f["defaultAction"] != "approve" || len(own) != 1 || own[0].(map[string]any)["url"] != "https://own.example.com/mcp" {
 		t.Errorf("the agent: %v", f)
 	}

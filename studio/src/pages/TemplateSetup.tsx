@@ -80,11 +80,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
     () => (applied.data ?? []).filter((b) => b.name === template.name || (b.name.startsWith(`${template.name}-`) && /^\d+$/.test(b.name.slice(template.name.length + 1)))),
     [applied.data, template.name],
   );
-  // A setup that stopped halfway is finished before another one is started: applying
-  // under its name goes on from what it made.
-  const unfinished = copies.find((b) => b.incomplete);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const target = chosen ?? unfinished?.name ?? "";
+  // "" is another setup; a name is the setup to change or to finish.
+  const [target, setTarget] = useState("");
   const copyName = useMemo(() => {
     if (!copies.some((b) => b.name === template.name)) return template.name;
     for (let n = 2; ; n++) {
@@ -94,33 +91,49 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   }, [copies, template.name]);
   const existing = copies.find((b) => b.name === target);
   const bundle = useMemo(() => ({ ...template, name: existing ? existing.name : copyName }), [template, existing, copyName]);
-  // Changing a setup starts from what it has: its answers, and its agents' harness and model.
-  const startFrom = async (b: AppliedBundle | undefined) => {
-    setAnswers(b?.answers ?? {});
+  // Changing a setup starts from what it has: its answers, and its agent's harness and
+  // model. The lookup counts only if nothing was chosen or picked while it ran.
+  const edits = useRef(0);
+  const typed = useRef(false);
+  const [lookingUp, setLookingUp] = useState(false);
+  const loadRuntimeOf = async (b: AppliedBundle | undefined) => {
+    const mine = ++edits.current;
     const first = Object.values(b?.agents ?? {})[0];
-    if (!first) return;
+    if (!first) {
+      setLookingUp(false);
+      return;
+    }
+    setLookingUp(true);
     try {
       const rec = await client.getAgent(first.id);
       const runtime = rec.versions[rec.latestVersion]?.runtime;
-      if (!runtime?.harness || !runtime.model) return;
+      if (mine !== edits.current || !runtime?.harness || !runtime.model) return;
       touched.current = true;
       setHarness(runtime.harness);
       setModel(runtime.model);
     } catch {
-      // The agent is gone. The form keeps the workspace's harness and model.
+      // The agent is gone. The form keeps the harness and model it shows.
+    } finally {
+      if (mine === edits.current) setLookingUp(false);
     }
   };
   const choose = (name: string) => {
-    setChosen(name);
-    void startFrom(copies.find((b) => b.name === name));
+    const b = copies.find((c) => c.name === name);
+    setTarget(name);
+    setAnswers(b?.answers ?? {});
+    void loadRuntimeOf(b);
   };
-  const resumed = useRef(false);
+  // A setup that stopped halfway is finished before another one is started: applying
+  // under its name goes on from what it made. It is chosen when the page opens, and
+  // never later: a list that reloads must not replace what the person typed.
+  const opened = useRef(false);
   useEffect(() => {
-    if (resumed.current || chosen !== null || !unfinished) return;
-    resumed.current = true;
-    void startFrom(unfinished);
+    if (opened.current || !applied.data) return;
+    opened.current = true;
+    const unfinished = copies.find((b) => b.incomplete);
+    if (unfinished && !typed.current) choose(unfinished.name);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unfinished, chosen]);
+  }, [applied.data]);
 
   // The agents start on the workspace's harness and model, or on one that has a key.
   const harnessOpts = useHarnessOptions(ws.data?.defaultClusterId || "local");
@@ -158,8 +171,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
 
   // The plan follows the form, a moment after the last key press.
   const input = useMemo(
-    () => (ready && !applied.isPending ? { bundle, answers: trimmed, runtime: { harness, model: model.trim() } } : undefined),
-    [ready, applied.isPending, bundle, trimmed, harness, model],
+    () => (ready && applied.data && !lookingUp ? { bundle, answers: trimmed, runtime: { harness, model: model.trim() } } : undefined),
+    [ready, applied.data, lookingUp, bundle, trimmed, harness, model],
   );
   const [settled, setSettled] = useState(input);
   useEffect(() => {
@@ -188,6 +201,10 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
       if (first?.id) void navigate({ to: "/agents/$agentId/build", params: { agentId: first.id }, replace: true });
       else void navigate({ to: "/agents", replace: true });
     } catch (err) {
+      // What stopped halfway is on record under the name that was sent. The next press
+      // finishes it, and doesn't start another setup under the next free name.
+      const now = await applied.refetch();
+      if (now.data?.some((b) => b.name === input.bundle.name && b.incomplete)) setTarget(input.bundle.name);
       toast({ title: "Couldn't set up the template", description: friendlyMessage(err), tone: "danger" });
     }
   };
@@ -252,7 +269,10 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                   value={answers[q.key] ?? ""}
                   placeholder={q.default}
                   maxLength={200}
-                  onChange={(e) => setAnswers((prev) => ({ ...prev, [q.key]: e.target.value }))}
+                  onChange={(e) => {
+                    typed.current = true;
+                    setAnswers((prev) => ({ ...prev, [q.key]: e.target.value }));
+                  }}
                 />
               </Field>
             ))}
@@ -264,6 +284,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                   value={harness}
                   onChange={(e) => {
                     touched.current = true;
+                    edits.current++;
+                    setLookingUp(false);
                     setHarness(e.target.value as HarnessName);
                     setModel(harnessOpts.defaultModel(e.target.value));
                   }}
@@ -282,6 +304,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                   value={model}
                   onChange={(m) => {
                     touched.current = true;
+                    edits.current++;
+                    setLookingUp(false);
                     setModel(m);
                   }}
                   options={harnessOpts.models(harness).map((m) => ({ value: m }))}
@@ -305,7 +329,14 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
       <Card className="self-start">
         <CardHeader title="What will happen" />
         <CardBody className="flex flex-col gap-3 text-[13px]">
-          {!ready ? (
+          {applied.isError ? (
+            <div role="alert" className="flex flex-col items-start gap-2 text-danger" data-testid="template-applied-error">
+              <p>Couldn't check whether this workspace has the template already. {friendlyMessage(applied.error)}</p>
+              <Button size="sm" variant="secondary" onClick={() => void applied.refetch()}>
+                Try again
+              </Button>
+            </div>
+          ) : !ready ? (
             <p className="text-fg-muted" data-testid="template-plan-waiting">
               Answer {missing.length === 1 ? "the question" : "the questions"} to see what this sets up.
             </p>
@@ -356,7 +387,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
           <div className="flex gap-2">
             <Button
               onClick={() => void submit()}
-              disabled={!ready || !upToDate || !plan.data || apply.isPending}
+              disabled={!input || !upToDate || !plan.data || apply.isPending}
               loading={apply.isPending}
               data-testid="template-apply"
             >

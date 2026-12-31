@@ -46,19 +46,24 @@ type BundleStepFacts struct {
 	AuthType  string `json:"authType,omitempty"`
 	Provider  string `json:"provider,omitempty"`
 	SecretRef string `json:"secretRef,omitempty"`
+	// SendIdentity says each call also carries the end user's id and account id.
+	SendIdentity bool `json:"sendIdentity,omitempty"`
 	// A schedule's time, in UTC. Enabled is set for a new schedule only: an existing
 	// one keeps the state the workspace gave it.
 	Cron    string `json:"cron,omitempty"`
 	Enabled *bool  `json:"enabled,omitempty"`
 	// An agent's action for a tool call no rule matches, and the tool servers written
 	// into its own spec, which the workspace's catalog doesn't list.
-	DefaultAction  string            `json:"defaultAction,omitempty"`
+	DefaultAction string `json:"defaultAction,omitempty"`
+	// AllowRules are the patterns of the agent's rules that let tools run without
+	// approval. One that matches everything undoes a default of approve or block.
+	AllowRules     []string          `json:"allowRules,omitempty"`
 	OwnToolServers []BundleStepFacts `json:"ownToolServers,omitempty"`
 	Name           string            `json:"name,omitempty"`
 }
 
 func toolServerFacts(name, url string, auth spec.MCPAuthSpec) BundleStepFacts {
-	f := BundleStepFacts{Name: name, URL: url, AuthType: auth.Type, Provider: auth.Provider, SecretRef: auth.SecretRef}
+	f := BundleStepFacts{Name: name, URL: url, AuthType: auth.Type, Provider: auth.Provider, SecretRef: auth.SecretRef, SendIdentity: auth.SendIdentity}
 	if f.AuthType == "" {
 		f.AuthType = "none"
 	}
@@ -96,6 +101,16 @@ func (a *bundleApply) facts(kind, name, action string) *BundleStepFacts {
 				f := BundleStepFacts{DefaultAction: strings.ToLower(strings.TrimSpace(ba.Spec.Policies.DefaultAction))}
 				if f.DefaultAction == "" {
 					f.DefaultAction = spec.PolicyActionAllow
+				}
+				for _, r := range ba.Spec.Policies.ToolRules {
+					on := r.Enabled == nil || *r.Enabled
+					if act := strings.ToLower(strings.TrimSpace(r.Action)); on && (act == spec.PolicyActionAllow || act == spec.PolicyActionWarn) {
+						pattern := r.Pattern
+						if cmd := strings.TrimSpace(r.Command); cmd != "" {
+							pattern += " (" + cmd + ")"
+						}
+						f.AllowRules = append(f.AllowRules, pattern)
+					}
 				}
 				for _, m := range ba.Spec.Tools.MCPServers {
 					f.OwnToolServers = append(f.OwnToolServers, toolServerFacts(m.Name, m.URL, m.Auth))

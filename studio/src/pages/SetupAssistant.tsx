@@ -55,7 +55,7 @@ function serverText(f: NonNullable<BundleStepFacts["ownToolServers"]>[number]): 
     type === "workspace-secret"
       ? `sends the workspace secret ${f.secretRef || "(unnamed)"}`
       : (SIGN_IN[type] ?? type) + (f.provider ? ` (${f.provider})` : "");
-  return `${f.url || "No address"}, ${signIn}`;
+  return `${f.url || "No address"}, ${signIn}${f.sendIdentity ? ", and each user's id and account id" : ""}`;
 }
 
 const DEFAULT_ACTION: Record<string, string> = {
@@ -81,6 +81,7 @@ function stepFacts(s: BundleStep): string[] {
   if (s.kind === "agent") {
     return [
       ...(f.defaultAction && DEFAULT_ACTION[f.defaultAction] ? [DEFAULT_ACTION[f.defaultAction]] : []),
+      ...(f.allowRules?.length ? [`Run without approval: ${f.allowRules.join(", ")}`] : []),
       ...(f.ownToolServers ?? []).map((t) => `Its own tool server ${t.name ?? ""}: ${serverText(t)}`),
     ];
   }

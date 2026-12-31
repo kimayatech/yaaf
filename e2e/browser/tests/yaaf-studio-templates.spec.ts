@@ -79,3 +79,51 @@ test("a template says which connections are still missing", async ({ page }) => 
   await page.goto("/agents/templates/no-such-template?api=http://127.0.0.1:18080");
   await expect(page.getByText("No such template")).toBeVisible();
 });
+
+// A setup that stops halfway is on record under the name that was sent. The next press
+// finishes that one, also when the person had chosen "Set up another one" themselves.
+test("a setup that stopped halfway is finished, not started again under a new name", async ({ page }) => {
+  const earlier = { name: "support-assistant", version: "1.0.0", answers: { product: "Earlier" }, agents: {}, schedules: {}, appliedAt: "", createdAt: "" };
+  let stopped = false;
+  const sent: string[] = [];
+  await page.route("**/v1/bundles", (route) =>
+    route.fulfill({
+      json: { bundles: stopped ? [earlier, { ...earlier, name: "support-assistant-2", version: "", incomplete: true, answers: { product: "Later" } }] : [earlier] },
+    }),
+  );
+  await page.route("**/v1/bundles/apply", async (route) => {
+    const body = route.request().postDataJSON() as { dryRun?: boolean; bundle: { name: string } };
+    if (body.dryRun) return route.continue();
+    sent.push(body.bundle.name);
+    stopped = true;
+    return route.fulfill({ status: 500, json: { error: "the apply stopped halfway" } });
+  });
+
+  await page.goto("/agents/templates/support-assistant?api=http://127.0.0.1:18080");
+  await waitForShell(page);
+  const target = page.getByTestId("template-target");
+  await target.selectOption({ label: "Update the one for Earlier" });
+  await target.selectOption("");
+  await page.getByTestId("template-q-product").fill("Later");
+  await page.getByTestId("template-harness").selectOption("demo");
+  await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
+  await page.getByTestId("template-apply").click();
+
+  await expect(target).toHaveValue("support-assistant-2");
+  await expect(page.getByTestId("template-q-product")).toHaveValue("Later");
+  await expect(page.getByTestId("template-apply")).toHaveText("Finish");
+  await expect(page.getByTestId("template-apply")).toBeEnabled();
+  await page.getByTestId("template-apply").click();
+  await expect.poll(() => sent).toEqual(["support-assistant-2", "support-assistant-2"]);
+});
+
+// Without the list of what the workspace has applied, the page can't tell a new setup
+// from one it would overwrite, so it sets up nothing.
+test("a template is not set up while the applied bundles can't be read", async ({ page }) => {
+  await page.route("**/v1/bundles", (route) => route.fulfill({ status: 500, json: { error: "unavailable" } }));
+  await page.goto("/agents/templates/support-assistant?api=http://127.0.0.1:18080");
+  await waitForShell(page);
+  await page.getByTestId("template-q-product").fill("Acme");
+  await expect(page.getByTestId("template-applied-error")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("template-apply")).toBeDisabled();
+});
