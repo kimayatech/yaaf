@@ -230,6 +230,24 @@ The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` 
 
 Agents may only reach public addresses through their own settings: a custom `runtime.providerBaseUrl` or an MCP server the agent defines itself (not one from the workspace catalog) may not point at loopback, private, link-local (cloud metadata) or other internal addresses, and redirects are never followed. For local development against simulators, `YAAF_ALLOW_PRIVATE_PROVIDER_URLS=1` and `YAAF_ALLOW_PRIVATE_MCP_URLS=1` lift this; never set them where agent specs are not fully trusted. Endpoints the operator configures (provider settings, catalog MCP servers) are not restricted.
 
+### Sandbox environments
+
+Admins of a workspace can give agents [an image, packages, a size and a list of hosts](../docs-site/guides/sandbox-environments.md) with `docker`, `gke-gvisor` and `kubernetes`. The other drivers refuse those agents. On an install where customers sign up themselves, their agents can only use an environment on clusters they connected.
+
+The sandboxes of these agents have no network of their own. Everything goes through the agent plane's MCP proxy port, which allows the environment's hosts and refuses private addresses. What to know:
+
+- On Kubernetes this needs a network plugin that enforces `NetworkPolicy`, and the policy from this version of the Helm chart. The sandbox checks that it can't reach the internet, or another port of the agent plane, directly. If it can, the run fails.
+- The agent plane pulls images from the registries that its Docker host or Kubernetes nodes can use.
+- The result of an environment's setup is kept in the agent plane's data directory, under `environments`, for 14 days after its last use. Without a persistent volume, the setup runs again after a restart.
+- These agents don't use the warm pool.
+- On Kubernetes, their pods request 10 GB of `ephemeral-storage`, or the environment's `diskGb`. Your nodes need that much free disk for each run at the same time.
+- A setup can take 30 minutes. It goes on when the run that needed it is stopped, and the next run gets the result.
+
+Settings on the agent plane:
+
+- `YAAF_SANDBOX_MAX_CPU` (default `8`), `YAAF_SANDBOX_MAX_MEMORY_MB` (default `16384`) and `YAAF_SANDBOX_MAX_DISK_GB` (default `50`): the most that an environment can ask for. A run that asks for more fails.
+- `YAAF_ALLOW_PRIVATE_EGRESS=1`: lets environments name hosts with private addresses, for example a server in your own network. An environment with an open network still has to name them. Set it only where you trust the workspace's admins with that network. Cloud metadata and the agent plane's own machine stay refused.
+
 ### Google harnesses
 
 `antigravity-sdk` is the default harness for Gemini, and runs Google's Antigravity SDK. The all-in-one, agent plane and sandbox images include it.
@@ -272,7 +290,7 @@ Keep agent planes on the control plane's version. Studio and `yaaf cluster statu
 
 ### The agent plane chart
 
-`deploy/helm/yaaf-dataplane` is published with each release as `oci://ghcr.io/kimayatech/charts/yaaf-dataplane`. It installs one agent plane, and no control plane. Each release is named after its cluster ID, so several can share a namespace. With the `gke-gvisor` driver (or `kubernetes`, for clusters without gVisor) it also creates a sandbox namespace, `yaaf-sandboxes-<cluster id>`, where the agent plane may manage pods, and a `NetworkPolicy` that limits sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
+`deploy/helm/yaaf-dataplane` is published with each release as `oci://ghcr.io/kimayatech/charts/yaaf-dataplane`. It installs one agent plane, and no control plane. Each release is named after its cluster ID, so several can share a namespace. With the `gke-gvisor` driver (or `kubernetes`, for clusters without gVisor) it also creates a sandbox namespace, `yaaf-sandboxes-<cluster id>`, where the agent plane may manage pods, and a `NetworkPolicy` that limits sandbox pods to DNS, this agent plane's two proxies and public HTTPS. A second `NetworkPolicy` limits the pods of agents with a [sandbox environment](#sandbox-environments) to the two proxies.
 
 Provider keys come from an optional Secret in the release namespace, `yaaf-provider-keys` by default (`providerKeysSecret`):
 

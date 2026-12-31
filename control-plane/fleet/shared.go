@@ -66,6 +66,8 @@ type streamInfo struct {
 	// for the memory of someone else with the same user id.
 	Accounts bool `json:"accounts,omitempty"`
 	Long     bool `json:"long,omitempty"` // the agent plane knows long-running runs
+	// Environments: the agent plane knows sandbox environments.
+	Environments bool `json:"environments,omitempty"`
 	// Plane is the agent plane's process.
 	Plane string `json:"plane,omitempty"`
 }
@@ -350,13 +352,14 @@ func (m *Manager) allDeployments() map[string]DeploymentJob {
 
 // clusterStream is an agent plane's open connection to this instance.
 type clusterStream struct {
-	id          string
-	connectedAt time.Time
-	accounts    bool // see streamInfo
-	long        bool
-	plane       string
-	cmds        chan streamCommand
-	gone        chan struct{} // closed when the connection ends
+	id           string
+	connectedAt  time.Time
+	accounts     bool // see streamInfo
+	long         bool
+	environments bool
+	plane        string
+	cmds         chan streamCommand
+	gone         chan struct{} // closed when the connection ends
 }
 
 type streamCommand struct {
@@ -467,7 +470,7 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 			local = rc.stream
 		}
 		m.mu.RUnlock()
-		if local != nil && !canRun(streamInfo{Accounts: local.accounts, Long: local.long}, cmd) {
+		if local != nil && !canRun(local.announced(clusterID).streamInfo, cmd) {
 			local, tooOld = nil, true
 		}
 		if local != nil && cmd.toPlane != "" && local.plane != cmd.toPlane {
@@ -498,11 +501,8 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 				}
 			}
 		}
-		if best.id == "" && tooOld && cmd.Agent.Runtime.LongRunning {
-			return errOldPlane(clusterID)
-		}
 		if best.id == "" && tooOld {
-			return fmt.Errorf("cluster %q runs a yaaf version from before customer accounts; upgrade it to run agents for an account's users", clusterID)
+			return errOldPlane(clusterID, cmd)
 		}
 		if best.id != "" && cmd.sending != nil {
 			cmd.sending(best.Plane) // first, because its events can arrive before we return
@@ -537,13 +537,19 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 	}
 }
 
-func errOldPlane(clusterID string) error {
+func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
+	if cmd.SandboxEnvironment != nil {
+		return fmt.Errorf("cluster %q runs a yaaf version from before sandbox environments; upgrade it", clusterID)
+	}
+	if !cmd.Agent.Runtime.LongRunning {
+		return fmt.Errorf("cluster %q runs a yaaf version from before customer accounts; upgrade it to run agents for an account's users", clusterID)
+	}
 	return fmt.Errorf("cluster %q runs a yaaf version from before long-running agents; upgrade it", clusterID)
 }
 
 // canRun reports whether an agent plane is new enough for a command.
 func canRun(s streamInfo, cmd DispatchRunCommand) bool {
-	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long)
+	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long) && (cmd.SandboxEnvironment == nil || s.Environments)
 }
 
 var (
@@ -609,7 +615,7 @@ func (m *Manager) followRun(ctx context.Context, clusterID string, ar *activeRem
 		}
 		if away := time.Since(clusterSeen); away > lostCluster {
 			if tooOld {
-				return errOldPlane(clusterID)
+				return errOldPlane(clusterID, cmd)
 			}
 			return fmt.Errorf("cluster %q has not been connected for %s", clusterID, away.Round(time.Minute))
 		}
@@ -640,7 +646,7 @@ func (m *Manager) connections(ctx context.Context, clusterID string) []announced
 }
 
 func (s *clusterStream) announced(clusterID string) announcedStream {
-	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Plane: s.plane}, clusterID, s.id}
+	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Plane: s.plane}, clusterID, s.id}
 }
 
 // SendMessage passes a user's message to a long-running run on a cluster. The run's

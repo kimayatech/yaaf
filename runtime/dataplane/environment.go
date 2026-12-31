@@ -59,6 +59,10 @@ type environments struct {
 	setups map[string]*setup // in progress, by key
 	grants map[string]grant  // by token
 	closed net.Listener      // see closedPort
+
+	stopping context.Context // ends the setups in progress
+	stop     context.CancelFunc
+	running  sync.WaitGroup
 }
 
 // setup is one in progress. err is set before done is closed.
@@ -78,7 +82,9 @@ func newEnvironments(dataDir, listenHost string) (*environments, error) {
 	if err != nil {
 		return nil, err
 	}
+	stopping, stop := context.WithCancel(context.Background())
 	return &environments{
+		stopping: stopping, stop: stop,
 		dir: dir, listenHost: listenHost, egress: egress.New(envTrue("YAAF_ALLOW_PRIVATE_EGRESS")),
 		setups: map[string]*setup{}, grants: map[string]grant{},
 	}, nil
@@ -129,7 +135,7 @@ func setupKey(tenant string, env *spec.SandboxEnvironment) string {
 
 // setUpEnvironment makes sure that the environment's packages and script are installed,
 // and returns where the result is, or "" if there is nothing to install. Runs that need the
-// same one wait for the first.
+// same one share it. It doesn't end with them: a run can have less time than it takes.
 func (ap *AgentPlane) setUpEnvironment(ctx context.Context, t turn, env *spec.SandboxEnvironment) (string, error) {
 	if !env.NeedsSetup() {
 		return "", nil
@@ -141,58 +147,72 @@ func (ap *AgentPlane) setUpEnvironment(ctx context.Context, t turn, env *spec.Sa
 	e := ap.envs
 	key := setupKey(tenant, env)
 	path := filepath.Join(e.dir, key)
-	for {
-		e.mu.Lock()
-		if _, err := os.Stat(path); err == nil {
-			now := time.Now()
-			_ = os.Chtimes(path, now, now) // see keepSetups
+	e.mu.Lock()
+	if _, err := os.Stat(path); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now) // see keepSetups
+		e.mu.Unlock()
+		return path, nil
+	}
+	s := e.setups[key]
+	if s == nil {
+		if e.stopping.Err() != nil {
 			e.mu.Unlock()
-			return path, nil
+			return "", errors.New("the agent plane is stopping")
 		}
-		other := e.setups[key]
-		if other == nil {
-			break
-		}
-		e.mu.Unlock()
-		select {
-		case <-other.done:
-			// If its run was stopped, one of those that wait takes over.
-			if other.err != nil && !errors.Is(other.err, context.Canceled) && !errors.Is(other.err, context.DeadlineExceeded) {
-				return "", other.err
+		s = &setup{done: make(chan struct{})}
+		e.setups[key] = s
+		// The setup's events are this run's, for as long as it waits.
+		var telling sync.Mutex
+		tell := t.onEvent
+		t.onEvent = func(ev protocol.CanonicalEvent) {
+			telling.Lock()
+			defer telling.Unlock()
+			if tell != nil {
+				tell(ev)
 			}
-		case <-ctx.Done():
-			return "", ctx.Err()
 		}
+		defer func() {
+			telling.Lock()
+			defer telling.Unlock()
+			tell = nil
+		}()
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setupLimit)
+		context.AfterFunc(e.stopping, cancel)
+		e.running.Go(func() {
+			defer cancel()
+			e.removeOld()
+			s.err = ap.tellSetup(sctx, t, env, path)
+			e.mu.Lock()
+			delete(e.setups, key)
+			e.mu.Unlock()
+			close(s.done)
+		})
 	}
-	mine := &setup{done: make(chan struct{})}
-	e.setups[key] = mine
 	e.mu.Unlock()
-	defer func() {
-		e.mu.Lock()
-		delete(e.setups, key)
-		e.mu.Unlock()
-		close(mine.done)
-	}()
-	e.removeOld()
-
-	say := func(status string, more map[string]any) {
-		payload := map[string]any{"environment": env.Name, "status": status}
-		for k, v := range more {
-			payload[k] = v
+	select {
+	case <-s.done:
+		if s.err != nil {
+			return "", s.err
 		}
-		t.onEvent(t.event(protocol.EventEnvironmentSetup, payload))
+		return path, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	say("started", nil)
+}
+
+func (ap *AgentPlane) tellSetup(ctx context.Context, t turn, env *spec.SandboxEnvironment, path string) error {
+	payload := func(status string) map[string]any { return map[string]any{"environment": env.Name, "status": status} }
+	t.onEvent(t.event(protocol.EventEnvironmentSetup, payload("started")))
 	began := time.Now()
 	err := ap.runSetup(ctx, t, env, path)
-	took := map[string]any{"durationMs": time.Since(began).Milliseconds()}
+	end := payload("completed")
 	if err != nil {
-		mine.err = err
-		say("failed", took)
-		return "", err
+		end = payload("failed")
 	}
-	say("completed", took)
-	return path, nil
+	end["durationMs"] = time.Since(began).Milliseconds()
+	t.onEvent(t.event(protocol.EventEnvironmentSetup, end))
+	return err
 }
 
 func (ap *AgentPlane) runSetup(ctx context.Context, t turn, env *spec.SandboxEnvironment, path string) error {
@@ -227,18 +247,16 @@ func (ap *AgentPlane) runSetup(ctx context.Context, t turn, env *spec.SandboxEnv
 		cmd.Environment.Dir = tmp
 	}
 
-	sctx, cancel := context.WithTimeout(ctx, setupLimit)
-	defer cancel()
 	var last []string
-	err := ap.driver.(drivers.EnvironmentDriver).SetupEnvironment(sctx, cmd, func(line string) {
+	err := ap.driver.(drivers.EnvironmentDriver).SetupEnvironment(ctx, cmd, func(line string) {
 		if last = append(last, line); len(last) > 20 {
 			last = last[1:]
 		}
 	})
 	switch {
+	case ap.envs.stopping.Err() != nil:
+		err = errors.New("the agent plane stopped")
 	case ctx.Err() != nil:
-		return ctx.Err()
-	case sctx.Err() != nil:
 		err = fmt.Errorf("it took longer than %s", setupLimit)
 	case err == nil:
 		if _, err = os.Stat(tmp); err == nil {
@@ -299,7 +317,17 @@ func (ap *AgentPlane) closedPort() (int, error) {
 	return e.closed.Addr().(*net.TCPAddr).Port, nil
 }
 
-func (e *environments) close() {
+// close ends the setups that still run, and waits until their sandboxes are gone.
+func (e *environments) close(ctx context.Context) {
+	e.mu.Lock()
+	e.stop()
+	e.mu.Unlock()
+	ended := make(chan struct{})
+	go func() { e.running.Wait(); close(ended) }()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed != nil {

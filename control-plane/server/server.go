@@ -454,6 +454,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/secrets/", s.handleSecretByName)
 	s.mux.HandleFunc("/v1/webhooks", s.handleWebhooks)
 	s.mux.HandleFunc("/v1/webhooks/", s.handleWebhookByID)
+	s.sandboxEnvironmentRoutes()
 	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
 	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
@@ -712,6 +713,10 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		// Validate before anything touches the store, so an invalid payload
 		// can never be used to probe which agent ids exist.
 		if err := a.Validate(); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.checkSandboxEnvironment(a); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -1023,6 +1028,10 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 				a.Metadata.Labels = map[string]string{}
 			}
 			a.Metadata.Labels["tenantId"] = t
+		}
+		if err := s.checkSandboxEnvironment(a); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
 		}
 		// Without basedOn, the new version goes on top of whatever is there.
 		basedOn := queryInt(r, "basedOn", 0, 0)
@@ -1822,6 +1831,13 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	if err == nil {
 		err = s.longRunError(effectiveSpec, targetCluster == "" || targetCluster == "local")
 	}
+	var sandboxEnv *spec.SandboxEnvironment
+	if err == nil {
+		err = ask(func() (err error) {
+			sandboxEnv, err = s.sandboxEnvironmentForRun(effectiveSpec, targetCluster == "" || targetCluster == "local")
+			return err
+		}, errEnvironmentRefused)
+	}
 	if err == nil {
 		// Checked here too for schedules, delegated runs and evals.
 		if !underway {
@@ -1897,6 +1913,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			lr.mu.Unlock()
 			go s.watchBudget(bctx, lr, runTenantID, tr.AccountID)
 		}
+		if sandboxEnv != nil {
+			ctx = dataplane.WithSandboxEnvironment(ctx, sandboxEnv)
+		}
 		engine, workerProxyURL, onVertex, vertexErr := s.Fleet.VertexDriver(targetCluster)
 		if onVertex && vertexErr != nil {
 			err = vertexErr
@@ -1904,14 +1923,15 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			err = s.DataPlane.WithDriver(engine, workerProxyURL).RunTurn(ctx, runID, threadID, tr.EndUserID, effectiveSpec, prompt, handoff, onWorkerEvent)
 		} else if (targetCluster != "" && targetCluster != "local") || s.DataPlane == nil {
 			cmd := fleet.DispatchRunCommand{
-				RunID:     runID,
-				ThreadID:  threadID,
-				EndUserID: tr.EndUserID,
-				AccountID: tr.AccountID,
-				Agent:     effectiveSpec,
-				Prompt:    prompt,
-				Handoff:   handoff,
-				Resume:    len(before) > 0,
+				RunID:              runID,
+				ThreadID:           threadID,
+				EndUserID:          tr.EndUserID,
+				AccountID:          tr.AccountID,
+				Agent:              effectiveSpec,
+				SandboxEnvironment: sandboxEnv,
+				Prompt:             prompt,
+				Handoff:            handoff,
+				Resume:             len(before) > 0,
 			}
 			if lr != nil {
 				cmd.Said, cmd.Plane = lr.messages, lr.rec.Plane

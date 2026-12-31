@@ -19,6 +19,7 @@ import type {
   WebhookEventType,
   EvalCase,
   EvalTarget,
+  SandboxEnvironmentInput,
 } from "@yaaf-ai/react";
 import { client, STUDIO_END_USER } from "./client";
 
@@ -46,6 +47,7 @@ export const qk = {
   secrets: ["secrets"] as const,
   webhooks: ["webhooks"] as const,
   traceExport: ["trace-export"] as const,
+  sandboxEnvironments: ["sandbox-environments"] as const,
   evals: (agentId: string) => ["evals", agentId] as const,
   eval: (id: string) => ["eval", id] as const,
   modelProviders: ["model-providers"] as const,
@@ -675,6 +677,26 @@ export function useDeleteWebhook() {
 
 export function useTestWebhook() {
   return useMutation({ mutationFn: (id: string) => client.testWebhook(id) });
+}
+
+export const useSandboxEnvironments = () => useQuery({ queryKey: qk.sandboxEnvironments, queryFn: () => client.listSandboxEnvironments() });
+
+export function useSaveSandboxEnvironment() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: string; input: SandboxEnvironmentInput }) => client.saveSandboxEnvironment(input, id),
+    onSuccess: () => inv(["sandbox-environments"], ["audit"]),
+  });
+}
+
+export function useDeleteSandboxEnvironment() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteSandboxEnvironment(id), onSuccess: () => inv(["sandbox-environments"], ["audit"]) });
+}
+
+export function useRebuildSandboxEnvironment() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.rebuildSandboxEnvironment(id), onSuccess: () => inv(["sandbox-environments"], ["audit"]) });
 }
 
 export const useTraceExport = () => useQuery({ queryKey: qk.traceExport, queryFn: () => client.getTraceExport() });

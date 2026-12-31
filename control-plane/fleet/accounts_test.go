@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 // The same user id in two customer accounts is two people, for what a cluster may ask for too.
@@ -80,4 +83,29 @@ func TestOldAgentPlaneGetsNoAccountRuns(t *testing.T) {
 	for range runs {
 	}
 	refused("the new one left")
+}
+
+// An agent plane from before sandbox environments would run the agent on a machine with
+// other software and a wider network.
+func TestOldAgentPlaneGetsNoSandboxEnvironment(t *testing.T) {
+	f := newFleets(t, 2)
+	a, b := f[0], f[1]
+	id, token := a.join(t, "prod")
+	old := a.connectWith(t, id, token, "&accounts=1&long=1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run := "run_" + randHex(6)
+	cmd := testCommand(run)
+	cmd.SandboxEnvironment = &spec.SandboxEnvironment{Name: "tools"}
+	for name, in := range map[string]*fleetInstance{"its own instance": a, "another instance": b} {
+		if err := in.DispatchRun(ctx, id, cmd, nil); err == nil || !strings.Contains(err.Error(), "before sandbox environments") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	noRun(t, old, "it doesn't know environments")
+	upgraded := a.connectWith(t, id, token, "&environments=1")
+	go func() { _ = b.DispatchRun(ctx, id, cmd, func(protocol.CanonicalEvent) {}) }()
+	if got := nextRun(t, upgraded); got.SandboxEnvironment == nil || got.SandboxEnvironment.Name != "tools" {
+		t.Errorf("%+v", got)
+	}
 }

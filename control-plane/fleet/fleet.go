@@ -62,13 +62,15 @@ type ClusterInfo struct {
 
 // DispatchRunCommand is sent from the Control Plane down an outbound-only BYOC tunnel.
 type DispatchRunCommand struct {
-	RunID     string                   `json:"runId"`
-	ThreadID  string                   `json:"threadId"`
-	EndUserID string                   `json:"endUserId"`
-	AccountID string                   `json:"accountId,omitempty"`
-	Agent     spec.AgentSpec           `json:"agent"`
-	Prompt    string                   `json:"prompt"`
-	Handoff   *protocol.HandoffContext `json:"handoff,omitempty"`
+	RunID     string         `json:"runId"`
+	ThreadID  string         `json:"threadId"`
+	EndUserID string         `json:"endUserId"`
+	AccountID string         `json:"accountId,omitempty"`
+	Agent     spec.AgentSpec `json:"agent"`
+	// SandboxEnvironment is what the agent's runtime.sandboxEnvironment names.
+	SandboxEnvironment *spec.SandboxEnvironment `json:"sandboxEnvironment,omitempty"`
+	Prompt             string                   `json:"prompt"`
+	Handoff            *protocol.HandoffContext `json:"handoff,omitempty"`
 	// Cancel tells the agent plane to end a run it was sent before. It goes out as the
 	// stream event cancel_run, which an agent plane from before it ignores.
 	Cancel bool `json:"cancel,omitempty"`
@@ -1296,7 +1298,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		http.Error(w, "the cluster store is unavailable; try again", http.StatusServiceUnavailable)
 		return
 	}
-	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
+	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
 	rc := &remoteCluster{info: info, stream: stream, changed: time.Now()}
 	m.mu.Lock()
 	m.clusters[clusterID] = rc
@@ -1307,7 +1309,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		if peers == nil || unannounce != nil {
 			return
 		}
-		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Plane: stream.plane})
+		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Environments: stream.environments, Plane: stream.plane})
 		var err error
 		if unannounce, err = peers.Announce(r.Context(), streamList, clusterID+"|"+stream.id, string(b)); err != nil {
 			unannounce = nil // tried again on the next heartbeat

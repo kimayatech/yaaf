@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -55,6 +56,9 @@ for d in ` + protocol.EnvironmentDir + `/lib/python3.*/site-packages; do
 done
 unset YAAF_RELAY YAAF_PORTS YAAF_PROXY
 `
+
+// giveBack makes the owner of the environment's folder the owner of what is in it.
+const giveBack = `chown -Rh "$(stat -c %u:%g ` + protocol.EnvironmentDir + `)" ` + protocol.EnvironmentDir
 
 type dockerRelay struct {
 	mu     sync.Mutex
@@ -267,7 +271,7 @@ cat > /tmp/yaaf-setup
 sh /tmp/yaaf-setup </dev/null 2>&1
 code=$?
 case $code in 78|127) code=1 ;; esac # which imageError has another meaning for
-chown -Rh "$(stat -c %u:%g `+protocol.EnvironmentDir+`)" `+protocol.EnvironmentDir+`
+`+giveBack+`
 exit $code`)
 	proc := exec.CommandContext(ctx, d.bin(), args...)
 	proc.Env = cliEnv
@@ -287,6 +291,14 @@ exit $code`)
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		_ = exec.CommandContext(rctx, d.bin(), "rm", "-f", name).Run()
+		if dir := cmd.Environment.Dir; dir != "" {
+			// It didn't get to give its files, which are root's, to the agent plane's user.
+			out, err := exec.CommandContext(rctx, d.bin(), "run", "--rm", "--network", "none", "--user", "0:0", "-v", dir+":"+protocol.EnvironmentDir,
+				"--entrypoint", "sh", image, "-c", giveBack).CombinedOutput()
+			if err != nil {
+				log.Printf("docker: files of a setup that was stopped can be left in %s: %v (%s)", dir, err, bytes.TrimSpace(out))
+			}
+		}
 		return ctx.Err()
 	}
 	return imageError(err, image)

@@ -34,7 +34,7 @@ type SandboxPackages struct {
 type SandboxResources struct {
 	CPU      float64 `json:"cpu,omitempty"`
 	MemoryMB int     `json:"memoryMb,omitempty"`
-	DiskGB   int     `json:"diskGb,omitempty"` // Kubernetes only: Docker's containers share the host's disk
+	DiskGB   int     `json:"diskGb,omitempty"` // for all that the sandbox writes. Kubernetes only: Docker's containers share the host's disk
 }
 
 const (
