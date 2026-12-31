@@ -236,7 +236,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   // sandbox is lost.
   let call: Record<string, number> = {};
   const spent: [number, number, number, number] = [0, 0, 0, 0];
-  const answers: string[] = [];
+  const answers: string[] = (long && session.interrupted && nativeState?.answers) || [];
   // Tool names by tool_use id, so results can be reported under the same name.
   const toolNames = new Map<string, string>();
   // Tokens of the model calls finished so far, by message id: one message can arrive in
@@ -273,7 +273,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     if (long && capturedSessionId && savedMessages !== long.received) {
       // From here on another sandbox can go on with the session.
       savedMessages = long.received;
-      saveNativeState(cmd.nativeStatePath, { ...session.next(capturedSessionId, cmd.agent.runtime.model, false, savedMessages), runId: cmd.runId });
+      saveNativeState(cmd.nativeStatePath, { ...session.next(capturedSessionId, cmd.agent.runtime.model, false, savedMessages), runId: cmd.runId, answers });
     }
     if (m.type === "assistant" && !long) {
       // Reported as the run goes, so a run that is stopped still has its tokens counted.
@@ -334,6 +334,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       if (!long) reportResultUsage(m.usage as Record<string, number> | undefined);
       if (long) {
         if (typeof m.result === "string" && m.result) answers.push(m.result);
+        savedMessages = -1; // saves the answer with the next message, if there is one
         await long.answered();
       }
     }
@@ -343,7 +344,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   if (long && answers.length > 0) finalText = answers.join("\n\n");
   saveNativeState(cmd.nativeStatePath, {
     ...session.next(capturedSessionId, cmd.agent.runtime.model, finalText !== "", long?.received),
-    ...(long ? { runId: cmd.runId, done: { finalText, received: long.received } } : {}),
+    ...(long ? { runId: cmd.runId, done: { finalText, received: long.received }, answers } : {}),
   });
   emitter.completed(finalText);
 }

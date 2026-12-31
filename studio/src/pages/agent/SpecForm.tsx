@@ -131,7 +131,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                   const h = e.target.value as HarnessName;
                   d.runtime.harness = h;
                   d.runtime.model = harnessOpts.defaultModel(h);
-                  if (h !== "claude-agent-sdk") delete d.runtime.longRunning;
+                  if (!canBeLongRunning(h)) delete d.runtime.longRunning;
                   if (h === "demo") {
                     delete d.runtime.sandboxEnvironment;
                     delete d.runtime.repositories;
@@ -227,7 +227,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(next) => set((d) => void (d.runtime.repositories = next.length ? next : undefined))}
             />
           )}
-          {harness === "claude-agent-sdk" && (
+          {canBeLongRunning(harness) && (
             <div className="md:col-span-2">
               <SwitchRow
                 id="long-running"
@@ -538,6 +538,9 @@ const TagInput: React.FC<{ id: string; values: string[]; onChange: (v: string[])
     </div>
   );
 };
+
+// The harnesses whose runs can go on in another sandbox.
+const canBeLongRunning = (h: HarnessName) => h !== "antigravity-sdk" && h !== "demo";
 
 const EMPTY_SERVER: MCPServerSpec = { name: "", transport: "streamable-http", url: "", auth: { type: "none" } };
 

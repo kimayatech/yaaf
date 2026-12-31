@@ -4,6 +4,7 @@ import * as readline from "node:readline";
 import type { ToolPolicyRule } from "./policy.js";
 
 export * from "./policy.js";
+export * from "./longrun.js";
 
 export interface SkillRef {
   name: string;

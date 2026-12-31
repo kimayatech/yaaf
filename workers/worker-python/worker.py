@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import http.client
 import importlib.util
 import inspect
 import json
@@ -25,6 +26,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
+
+from longrun import ModelUnavailable, run_long
 
 
 class WorkerEmitter:
@@ -99,6 +102,22 @@ class WorkerEmitter:
 
     def failed(self, err: Exception) -> None:
         self.emit("run.failed", {"error": str(err)})
+
+
+class Quiet:
+    """Counts the tokens of an emitter without passing on what the model writes."""
+
+    def __init__(self, emitter: WorkerEmitter) -> None:
+        self.__dict__["emitter"] = emitter
+
+    def delta(self, text: str) -> None:
+        pass
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.emitter, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self.emitter, name, value)
 
 
 class YaafMCPClient:
@@ -180,6 +199,18 @@ def build_system_prompt(cmd: Dict[str, Any]) -> str:
     return "\n\n".join(parts)
 
 
+def _lines(resp: Any) -> Any:
+    try:
+        yield from resp
+    except (OSError, http.client.HTTPException) as exc:
+        raise ModelUnavailable(f"The connection to the model was lost: {exc}") from exc
+
+
+def _passes(status: int) -> bool:
+    """Whether another try can help."""
+    return status in (408, 409, 425, 429) or status >= 500
+
+
 def stream_chat_completion(
     base_url: str,
     api_key: str,
@@ -187,8 +218,9 @@ def stream_chat_completion(
     messages: List[Dict[str, Any]],
     tools: List[Dict[str, Any]],
     emitter: WorkerEmitter,
-) -> tuple[str, List[Dict[str, Any]], int, int]:
-    """Calls OpenAI/Gemini-compatible /chat/completions with SSE streaming."""
+) -> tuple[str, List[Dict[str, Any]], int, int, bool]:
+    """Calls OpenAI/Gemini-compatible /chat/completions with SSE streaming. Returns the text,
+    the tool calls, the tokens read and written, and whether the response got too long."""
     endpoint = base_url.rstrip("/") + "/chat/completions"
     body: Dict[str, Any] = {
         "model": model,
@@ -228,17 +260,35 @@ def stream_chat_completion(
             detail = str(exc.reason)
         if len(detail) > 1000:
             detail = detail[:1000] + "..."
-        raise RuntimeError(f"HTTP {exc.code} {exc.reason}: {detail}" if detail else f"HTTP {exc.code} {exc.reason}") from exc
+        text = f"HTTP {exc.code} {exc.reason}: {detail}" if detail else f"HTTP {exc.code} {exc.reason}"
+        if not _passes(exc.code) or "insufficient_quota" in detail:
+            raise RuntimeError(text) from exc
+        after = exc.headers.get("Retry-After") or ""
+        raise ModelUnavailable(text, float(after) if after.isdigit() else 0) from exc
+    except OSError as exc:
+        raise ModelUnavailable(f"The model can't be reached: {exc}") from exc
 
+    ended = False
+    finish = None
     with resp_ctx as resp:
-        for raw_line in resp:
+        for raw_line in _lines(resp):
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):
                 continue
             data_str = line[5:].strip()
+            ended = ended or data_str == "[DONE]"
             if not data_str or data_str == "[DONE]":
                 continue
-            chunk = json.loads(data_str)
+            try:
+                chunk = json.loads(data_str)
+            except ValueError as exc:
+                raise ModelUnavailable(f"The model sent something that is not JSON: {data_str[:200]}") from exc
+            if chunk.get("error"):
+                error = chunk["error"]
+                code = error.get("code") if isinstance(error, dict) else None
+                text = json.dumps(error)
+                final = "insufficient_quota" in text or (isinstance(code, int) and not _passes(code))
+                raise (RuntimeError if final else ModelUnavailable)(f"The model stopped with an error: {text[:1000]}")
             usage = chunk.get("usage")
             if isinstance(usage, dict):
                 in_tokens = int(usage.get("prompt_tokens", in_tokens) or 0)
@@ -247,6 +297,7 @@ def stream_chat_completion(
             choices = chunk.get("choices") or []
             if not choices:
                 continue
+            finish = choices[0].get("finish_reason") or finish
             delta = choices[0].get("delta") or {}
             content = delta.get("content")
             if isinstance(content, str) and content:
@@ -279,17 +330,53 @@ def stream_chat_completion(
                 if fn.get("arguments"):
                     entry["function"]["arguments"] += fn["arguments"]
 
+    if not ended and not finish:
+        raise ModelUnavailable("The model's response was cut off")
     ordered_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]
     emitter.cache_read_tokens += cached
-    return "".join(text_chunks), ordered_calls, in_tokens, out_tokens
+    return "".join(text_chunks), ordered_calls, in_tokens, out_tokens, finish == "length"
+
+
+def run_tools(
+    tool_calls: List[Dict[str, Any]],
+    mcp: YaafMCPClient,
+    emitter: WorkerEmitter,
+    running: Callable[[str, Dict[str, Any]], None] = lambda name, args: None,
+) -> List[Dict[str, Any]]:
+    """Runs what the model asked for. Returns the messages with the results."""
+    results: List[Dict[str, Any]] = []
+    for tc in tool_calls:
+        name = tc["function"]["name"]
+        said = tc["function"].get("arguments") or "{}"
+        try:
+            args = json.loads(said)
+        except ValueError:
+            args = None
+        if not isinstance(args, dict):
+            # Some models refuse a history with arguments that are not JSON.
+            tc["function"]["arguments"] = "{}"
+            emitter.tool_started(tc["id"], name, {})
+            text, is_err = f"The tool did not run, because its arguments were not a JSON object: {said[:2000]}", True
+        else:
+            emitter.tool_started(tc["id"], name, args)
+            running(name, args)
+            try:
+                text, is_err = mcp.call_tool(name, args)
+            except (RuntimeError, OSError, ValueError, http.client.HTTPException) as exc:
+                text, is_err = f"The tool failed: {exc}", True
+        emitter.tool_result(tc["id"], name, text, is_err)
+        results.append({"role": "tool", "tool_call_id": tc["id"], "name": name, "content": text})
+    return results
 
 
 def save_native_state(path: Optional[str], state: Dict[str, Any]) -> None:
     if not path:
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    # Never half written: the sandbox can be lost, or its files copied, at any moment.
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
+    os.replace(path + ".tmp", path)
 
 
 def read_start_run() -> Dict[str, Any]:
@@ -562,7 +649,8 @@ def main() -> None:
         mcp.initialize()
         mcp_tools = mcp.list_tools()
 
-        if should_use_google_adk(base_url):
+        # A long-running run needs the loop below, whose history can be saved after each step.
+        if not runtime.get("longRunning") and should_use_google_adk(base_url):
             final_text, total_in, total_out, event_count = asyncio.run(
                 run_with_google_adk(cmd, emitter, mcp, mcp_tools, model, api_key)
             )
@@ -592,6 +680,35 @@ def main() -> None:
             for t in mcp_tools
         ]
 
+        if runtime.get("longRunning"):
+
+            def ask(history: List[Dict[str, Any]], tools: List[Dict[str, Any]], out: Any):
+                text, calls, tin, tout, cut = stream_chat_completion(base_url, api_key, model, history, tools, out)
+                spent[0] += tin
+                spent[1] += tout
+                emitter.usage(spent[0], spent[1], final=False)
+                return text, calls, tin, cut
+
+            def step(system, history, running):
+                start = [{"role": "system", "content": system}] if system else []
+                text, calls, tin, cut = ask(start + history, openai_tools, emitter)
+                if not calls:
+                    return history + [{"role": "assistant", "content": text}], text, tin, cut
+                said = {"role": "assistant", "content": text or None, "tool_calls": calls}
+                return history + [said] + run_tools(calls, mcp, emitter, running), None, tin, False
+
+            spent = [0, 0]
+            run_long(
+                cmd,
+                emitter,
+                step,
+                lambda prompt: ask([{"role": "user", "content": prompt}], [], Quiet(emitter))[0],
+                build_system_prompt,
+                save_native_state,
+            )
+            emitter.usage(spent[0], spent[1])
+            return
+
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(cmd)},
             {"role": "user", "content": cmd.get("prompt", "")},
@@ -603,7 +720,7 @@ def main() -> None:
         total_out = 0
 
         for _ in range(max_turns):
-            text, tool_calls, tin, tout = stream_chat_completion(
+            text, tool_calls, tin, tout, _ = stream_chat_completion(
                 base_url, api_key, model, messages, openai_tools, emitter
             )
             total_in += tin
@@ -614,25 +731,7 @@ def main() -> None:
                 break
 
             messages.append({"role": "assistant", "content": text or None, "tool_calls": tool_calls})
-            for tc in tool_calls:
-                call_id = tc["id"]
-                fn_name = tc["function"]["name"]
-                raw_args = tc["function"].get("arguments") or "{}"
-                try:
-                    parsed_args = json.loads(raw_args)
-                except Exception:
-                    parsed_args = {}
-                emitter.tool_started(call_id, fn_name, parsed_args)
-                out_text, is_err = mcp.call_tool(fn_name, parsed_args)
-                emitter.tool_result(call_id, fn_name, out_text, is_err)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "name": fn_name,
-                        "content": out_text,
-                    }
-                )
+            messages.extend(run_tools(tool_calls, mcp, emitter))
 
         emitter.usage(total_in, total_out)
         save_native_state(

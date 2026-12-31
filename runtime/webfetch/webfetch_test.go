@@ -167,6 +167,8 @@ func TestHTMLTextOfUntidyPages(t *testing.T) {
 		"<table><tr><td><p>a</div></table></table>b":                                 "| a |\n\nb",
 		"<svg><title>icon</title><path/></svg><svg/>a<title>T</title>":               "a",
 		"a<svg><defs><style/></defs><title/><path/></svg><p>b":                       "a\n\nb",
+		"<h1>a</h1><svg><path></path><p>b</p>c":                                      "# a\n\nb\n\nc",
+		"<svg><foreignObject><p>x</p></foreignObject></svg>a":                        "a",
 		"<math><script/><mi>x</mi></math>a":                                          "a",
 		"<div>a<button>b</button><my-tag>c</my-tag><my-tag hidden>d</my-tag>e</div>": "ace",
 		"<select><option>a</select>b<textarea>c</textarea><script>d</script>":        "b",

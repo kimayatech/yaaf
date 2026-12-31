@@ -1,4 +1,4 @@
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentMessage, type AgentOptions, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { Type } from "@sinclair/typebox";
@@ -7,6 +7,7 @@ import {
   YaafMCPClient,
   buildSystemPrompt,
   readStartRunCommand,
+  runLong,
   saveNativeState,
 } from "@yaaf-ai/worker-sdk";
 
@@ -17,6 +18,13 @@ import {
  */
 class ToolCallExtras {
   private byCallId = new Map<string, unknown>();
+
+  saved = {
+    get: () => [...this.byCallId],
+    set: (v: unknown) => {
+      this.byCallId = new Map(v as [string, unknown][]);
+    },
+  };
 
   fetch: typeof fetch = async (input, init) => {
     const res = await fetch(input, init);
@@ -94,6 +102,7 @@ async function main(): Promise<void> {
     await mcp.initialize();
     const mcpTools = await mcp.listTools();
 
+    let running: (tool: string, args: unknown) => void = () => {};
     const piTools: AgentTool[] = mcpTools.map((t) => ({
       name: t.name,
       label: t.name,
@@ -105,6 +114,7 @@ async function main(): Promise<void> {
       ),
       execute: async (_toolCallId, params) => {
         const args = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        running(t.name, args);
         const res = await mcp.callTool(t.name, args);
         if (res.isError) {
           throw new Error(res.text);
@@ -116,21 +126,17 @@ async function main(): Promise<void> {
       },
     }));
 
-    const systemPrompt = buildSystemPrompt(cmd);
     const extras = new ToolCallExtras();
-    const agent = new Agent({
-      initialState: {
-        systemPrompt,
-        model: piModel,
-        tools: piTools,
-        thinkingLevel: "off",
-      },
-      // The model is a custom OpenAI-compatible endpoint, so stream through
-      // pi-ai's compat layer rather than a provider catalog.
-      streamFn: (model, context, options) =>
-        streamSimple(model, context, { ...options, fetch: extras.fetch, onPayload: extras.restore }),
-      getApiKey: () => apiKey,
-    });
+    const newAgent = (initialState: AgentOptions["initialState"], more: Partial<AgentOptions> = {}) =>
+      new Agent({
+        initialState: { model: piModel, thinkingLevel: "off", ...initialState },
+        // The model is a custom OpenAI-compatible endpoint, so stream through
+        // pi-ai's compat layer rather than a provider catalog.
+        streamFn: (model, context, options) =>
+          streamSimple(model, context, { ...options, fetch: extras.fetch, onPayload: extras.restore }),
+        getApiKey: () => apiKey,
+        ...more,
+      });
 
     let streamedText = "";
     let totalIn = 0;
@@ -139,7 +145,21 @@ async function main(): Promise<void> {
     let cacheWrite = 0;
     let runError: string | undefined;
 
-    agent.subscribe((ev) => {
+    const count = (message: unknown) => {
+      const msg = message as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }; errorMessage?: string; stopReason?: string };
+      if (msg?.usage) {
+        // Pi's input leaves out what the prompt cache served or stored.
+        totalIn += (msg.usage.input ?? 0) + (msg.usage.cacheRead ?? 0) + (msg.usage.cacheWrite ?? 0);
+        cacheRead += msg.usage.cacheRead ?? 0;
+        cacheWrite += msg.usage.cacheWrite ?? 0;
+        totalOut += msg.usage.output ?? 0;
+        emitter.usageSoFar(totalIn, totalOut, cacheRead, cacheWrite);
+      }
+      if (msg?.stopReason === "error" && msg.errorMessage) {
+        runError = msg.errorMessage;
+      }
+    };
+    const report = (agent: Agent) => agent.subscribe((ev) => {
       if (ev.type === "message_update") {
         const sub = ev.assistantMessageEvent;
         if (sub.type === "text_delta" && sub.delta) {
@@ -161,31 +181,60 @@ async function main(): Promise<void> {
             : String(ev.result ?? "");
         emitter.toolResult(ev.toolCallId, ev.toolName, text, ev.isError);
       } else if (ev.type === "turn_end") {
-        const msg = ev.message as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }; errorMessage?: string; stopReason?: string };
-        if (msg?.usage) {
-          // Pi's input leaves out what the prompt cache served or stored.
-          totalIn += (msg.usage.input ?? 0) + (msg.usage.cacheRead ?? 0) + (msg.usage.cacheWrite ?? 0);
-          cacheRead += msg.usage.cacheRead ?? 0;
-          cacheWrite += msg.usage.cacheWrite ?? 0;
-          totalOut += msg.usage.output ?? 0;
-          emitter.usageSoFar(totalIn, totalOut, cacheRead, cacheWrite);
-        }
-        if (msg?.stopReason === "error" && msg.errorMessage) {
-          runError = msg.errorMessage;
-        }
+        count(ev.message);
       }
     });
 
-    await agent.prompt(cmd.prompt);
-    await agent.waitForIdle();
+    // Waits for the end of a turn. pi-agent-core records errors raised before a turn starts (a
+    // bad endpoint, a refused key) in state.errorMessage and ends quietly; they must fail the
+    // run, not complete it with an empty answer.
+    const settle = async (agent: Agent) => {
+      await agent.waitForIdle();
+      const failure = runError || agent.state.errorMessage;
+      runError = undefined;
+      if (failure) throw new Error(failure);
+    };
 
-    // pi-agent-core records errors raised before a turn starts (a bad
-    // endpoint, a refused key) in state.errorMessage and ends quietly; they
-    // must fail the run, not complete it with an empty answer.
-    const stateError = agent.state.errorMessage;
-    if (runError || stateError) {
-      throw new Error(runError || stateError);
+    if (cmd.agent.runtime.longRunning) {
+      const withoutSystem = (messages: AgentMessage[]) => messages.filter((m) => m.role !== "system");
+      const lastText = (messages: AgentMessage[]) => {
+        const last = messages.at(-1);
+        return last?.role === "assistant" ? last.content.map((c) => (c.type === "text" ? c.text : "")).join("") : undefined;
+      };
+      await runLong<AgentMessage>(cmd, emitter, {
+        user: (text) => ({ role: "user", content: text, timestamp: Date.now() }),
+        step: async (system, messages, onCall) => {
+          running = onCall;
+          const before = totalIn;
+          // The turn ends after the tools, so that yaaf can save it and add what the user sent.
+          const agent = newAgent({ systemPrompt: system, tools: piTools, messages }, { finishTurn: () => ({ action: "end" }) });
+          report(agent);
+          await agent.continue();
+          await settle(agent);
+          const history = withoutSystem(agent.state.messages);
+          const last = history.at(-1);
+          const cut = last?.role === "assistant" && last.stopReason === "length";
+          return { history, answer: lastText(history), cut, inputTokens: totalIn - before };
+        },
+        ask: async (prompt) => {
+          const agent = newAgent({});
+          agent.subscribe((ev) => {
+            if (ev.type === "turn_end") count(ev.message);
+          });
+          await agent.prompt(prompt);
+          await settle(agent);
+          return lastText(agent.state.messages) ?? "";
+        },
+        extra: extras.saved,
+      });
+      emitter.usage(totalIn, totalOut, cacheRead, cacheWrite);
+      return;
     }
+
+    const agent = newAgent({ systemPrompt: buildSystemPrompt(cmd), tools: piTools });
+    report(agent);
+    await agent.prompt(cmd.prompt);
+    await settle(agent);
 
     emitter.usage(totalIn, totalOut, cacheRead, cacheWrite);
     saveNativeState(cmd.nativeStatePath, {

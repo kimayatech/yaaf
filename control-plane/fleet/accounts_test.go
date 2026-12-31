@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -133,16 +134,19 @@ func TestOldAgentPlaneGetsNoRepositories(t *testing.T) {
 	}
 }
 
-// It would run the agent without its repositories, or with an open network.
-func TestOldAgentPlaneGetsNoRepositoriesForOtherHarnesses(t *testing.T) {
+// It would run the agent without its repositories, with an open network, or from the start
+// again when its sandbox is lost.
+func TestOldAgentPlaneDoesLessForOtherHarnesses(t *testing.T) {
 	for name, set := range map[string]func(*DispatchRunCommand){
 		"repositories": func(c *DispatchRunCommand) { c.Repositories = []spec.Repository{{URL: "https://github.com/acme/shop"}} },
 		"environment":  func(c *DispatchRunCommand) { c.SandboxEnvironment = &spec.SandboxEnvironment{Name: "tools"} },
+		"long-running": func(c *DispatchRunCommand) { c.Agent.Runtime.LongRunning = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFleets(t, 1)
 			id, token := f[0].join(t, "prod")
-			old := f[0].connectWith(t, id, token, "&environments=1&repositories=1")
+			const older = "&long=1&environments=1&repositories=1"
+			old := f[0].connectWith(t, id, token, older)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			cmd := testCommand("run_" + randHex(6))
@@ -152,11 +156,41 @@ func TestOldAgentPlaneGetsNoRepositoriesForOtherHarnesses(t *testing.T) {
 				t.Errorf("%v", err)
 			}
 			noRun(t, old, "it has them for Claude only")
-			upgraded := f[0].connectWith(t, id, token, "&environments=1&repositories=1&harnesses=1")
+			upgraded := f[0].connectWith(t, id, token, older+"&harnesses=1&harnessLevel=2")
+			for _, c := range f[0].ListClusters() {
+				if c.ID == id && len(c.Harnesses) < 2 {
+					t.Errorf("its harnesses: %v", c.Harnesses)
+				}
+			}
 			go func() { _ = f[0].DispatchRun(ctx, id, cmd, func(protocol.CanonicalEvent) {}) }()
 			if got := nextRun(t, upgraded); got.RunID != cmd.RunID {
 				t.Errorf("%+v", got)
 			}
 		})
+	}
+}
+
+// Versions whose "harnesses" was yes or no share their streams with this one during an upgrade.
+func TestStreamsOfAnotherVersion(t *testing.T) {
+	var old struct {
+		Harnesses bool `json:"harnesses"`
+	}
+	b, _ := json.Marshal(streamInfo{Harnesses: 2, EnvironmentsOnHarnesses: true})
+	if err := json.Unmarshal(b, &old); err != nil || !old.Harnesses {
+		t.Errorf("%s: %v", b, err)
+	}
+	var s streamInfo
+	if err := json.Unmarshal([]byte(`{"harnesses":true,"environments":true,"long":true}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	cmd := testCommand("run_1")
+	cmd.Agent.Runtime.Harness = spec.HarnessPi
+	cmd.SandboxEnvironment = &spec.SandboxEnvironment{Name: "tools"}
+	if !canRun(s, cmd) {
+		t.Error("it has environments on other harnesses")
+	}
+	cmd.Agent.Runtime.LongRunning = true
+	if canRun(s, cmd) {
+		t.Error("it has no long runs on other harnesses")
 	}
 }
