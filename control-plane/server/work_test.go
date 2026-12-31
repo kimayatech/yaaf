@@ -170,6 +170,37 @@ func TestWorkWithTasks(t *testing.T) {
 	}
 }
 
+func TestTasksLeaveApprovalsToTheTeamLikeTheirLead(t *testing.T) {
+	for _, staff := range []bool{true, false} {
+		e, d := heldEnv(t)
+		e.persistIn(enterprise.NewMemoryPersistence())
+		helper := e.tenantAgent("agt_helper", defaultTenant)
+		lead := spec.AgentSpec{
+			Metadata: spec.AgentMetadata{ID: "agt_lead", Name: "lead", Labels: map[string]string{"tenantId": defaultTenant}},
+			Runtime:  spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-sonnet-4-6"},
+			Tools:    spec.ToolsSpec{BuiltIn: spec.BuiltInToolsSpec{DelegateAgents: []string{helper.Metadata.ID}}},
+		}
+		if staff {
+			lead.Policies.Approvals.Approvers = spec.ApproversStaff
+		}
+		if _, err := e.srv.Store.CreateAgent(lead); err != nil {
+			t.Fatal(err)
+		}
+		d.during = func(_ context.Context, cmd protocol.StartRunCommand) {
+			if cmd.Prompt == "Split it" {
+				startTask(t, e, cmd.RunID, "wrk_1", map[string]any{"agentId": helper.Metadata.ID, "prompt": "Do it"})
+			}
+		}
+		close(d.finish)
+		id := e.want(t, http.StatusCreated, http.MethodPost, "/v1/work", map[string]any{"agentId": "agt_lead", "prompt": "Split it", "endUserId": "alice"})["id"].(string)
+		for _, st := range e.waitWork(t, id, work.StatusReady).Steps {
+			if run, ok := e.srv.getRun(st.RunID); !ok || run.StaffApprovals != staff {
+				t.Errorf("lead %v: the run of %s: %v", staff, st.ID, run.StaffApprovals)
+			}
+		}
+	}
+}
+
 func TestCancelWork(t *testing.T) {
 	e, d := heldEnv(t)
 	e.persistIn(enterprise.NewMemoryPersistence())

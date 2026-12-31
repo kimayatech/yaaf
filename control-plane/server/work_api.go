@@ -452,6 +452,15 @@ func (s *Server) executeWorkJob(ctx context.Context, job *jobs.Job) error {
 	threadID, ws := rec.ThreadID, workStep{Work: rec.ID, Step: st.ID}
 	if t := rec.Task(st.TaskID); t != nil {
 		threadID = t.ThreadID
+		// Where only the team answers the lead agent's approvals, only the team answers the
+		// task's, like a helper's in launchRunCtx.
+		lead := ""
+		if from := rec.Step(t.StartedBy); from != nil {
+			lead = from.RunID
+		}
+		if run, ok := s.getRun(lead); !ok || run.StaffApprovals {
+			sp.Policies.Approvals.Approvers = spec.ApproversStaff
+		}
 	} else {
 		ws.Agents = s.taskAgents(rec.TenantID, rec.Environment, agent.ID, sp)
 	}
