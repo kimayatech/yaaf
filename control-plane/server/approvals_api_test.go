@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 func TestApprovalsListsWhatWaits(t *testing.T) {
@@ -94,8 +97,58 @@ func TestApprovalsStayInTheirWorkspace(t *testing.T) {
 	if n := count("acme-dev"); n != 1 {
 		t.Errorf("a reading was not reused: %d", n)
 	}
-	e.srv.approvalReadings.Delete("acme")
+	asked := make(chan error, 1)
+	go func() {
+		_, _, err := e.srv.Broker.RequestApproval(context.Background(), "run_acme", "c1", "orders:refund_order", nil)
+		asked <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, out := e.do(http.MethodPost, "/v1/runs/run_acme/approvals/c1", "acme-dev", map[string]any{"approved": true})
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("answer: %d %v", resp.StatusCode, out)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := <-asked; err != nil {
+		t.Fatal(err)
+	}
 	if n := count("acme-dev"); n != 0 {
 		t.Errorf("an answered call still waits: %d", n)
+	}
+}
+
+// On Postgres the list reads only the approval events of a run, not its thread's history.
+func TestRunEventsOfTypesOnPostgres(t *testing.T) {
+	st := store.NewPostgresStore(testDatabase(t))
+	var a spec.AgentSpec
+	a.Metadata.Name = "refunds"
+	a.Runtime = spec.RuntimeSpec{Harness: spec.HarnessDemo, Model: "demo"}
+	agent, err := st.CreateAgent(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := st.CreateThread(agent.ID, "ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	add := func(run, typ string) {
+		at = at.Add(time.Millisecond)
+		st.AppendEvent(protocol.CanonicalEvent{ThreadID: thread.ID, RunID: run, Type: typ, Timestamp: at, Payload: map[string]any{"callId": "c1"}})
+	}
+	add("run_1", protocol.EventRunStarted)
+	add("run_1", protocol.EventApprovalRequired)
+	add("run_2", protocol.EventApprovalRequired)
+	add("run_1", protocol.EventApprovalResolved)
+	got := st.ListRunEventsOfTypes(thread.ID, "run_1", protocol.EventApprovalRequired, protocol.EventApprovalResolved)
+	if len(got) != 2 || got[0].Type != protocol.EventApprovalRequired || got[1].Type != protocol.EventApprovalResolved || got[0].Payload["callId"] != "c1" {
+		t.Fatalf("events: %+v", got)
+	}
+	if got := st.ListRunEventsOfTypes(thread.ID, "run_1"); len(got) != 0 {
+		t.Fatalf("no types asked for, got %+v", got)
 	}
 }

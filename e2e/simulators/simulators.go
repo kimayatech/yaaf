@@ -28,6 +28,9 @@ type Bundle struct {
 	ValidAccessToken     string
 	ValidRefreshToken    string
 	LastMCPAuthHeader    string
+	NotebooksStarted     int
+	NotebooksEnded       int
+	notebooks            map[string][]string // by session id
 	CreatedIssues        []string
 	ReceivedRequests     []string
 	PendingOAuthCodes    map[string]bool
@@ -86,6 +89,7 @@ func Start() *Bundle {
 	mux.HandleFunc("/oauth/approve", b.handleOAuthApprove)
 	mux.HandleFunc("/oauth/token", b.handleOAuthToken)
 	mux.HandleFunc("/github-mcp", b.handleGitHubMCP)
+	mux.HandleFunc("/notebook-mcp", b.handleNotebookMCP)
 
 	b.Server = httptest.NewServer(mux)
 	return b
@@ -106,6 +110,9 @@ func (b *Bundle) OAuthAuthURL() string  { return b.Server.URL + "/oauth/authoriz
 func (b *Bundle) OAuthTokenURL() string { return b.Server.URL + "/oauth/token" }
 func (b *Bundle) GitHubMCPURL() string  { return b.Server.URL + "/github-mcp" }
 
+// NotebookMCPURL is a tool server that keeps a session: see handleNotebookMCP.
+func (b *Bundle) NotebookMCPURL() string { return b.Server.URL + "/notebook-mcp" }
+
 func (b *Bundle) recordReq(tag string) {
 	b.mu.Lock()
 	b.ReceivedRequests = append(b.ReceivedRequests, tag)
@@ -123,12 +130,25 @@ type plannedAction struct {
 
 var codePattern = regexp.MustCompile(`(?i)secret code(?: is)?[:\s]+([A-Z0-9_-]{3,})`)
 
+var callToolsPattern = regexp.MustCompile(`call tools: (.+?) ;; end`)
+
 var callToolPattern = regexp.MustCompile(`call tool: (\S+) (\{.*\})`)
 
 // planTurn inspects the latest user message, any tool results already present,
 // and full context text (including Portable Handoff Context) to decide the deterministic response.
 func planTurn(harnessTag, allContextText, lastUserText string, toolResults []string) plannedAction {
 	lowerUser := strings.ToLower(lastUserText)
+
+	// "call tools: a__x {"k":1} ;; a__y {} ;; end" calls several tools in one run, in order.
+	if m := callToolsPattern.FindStringSubmatch(lastUserText); m != nil {
+		calls := strings.Split(m[1], " ;; ")
+		if done := len(toolResults); done < len(calls) {
+			name, rawArgs, _ := strings.Cut(calls[done], " ")
+			args := map[string]any{}
+			_ = json.Unmarshal([]byte(rawArgs), &args)
+			return plannedAction{Thinking: "Calling the next tool that was asked for.", ToolName: name, ToolArgs: args}
+		}
+	}
 
 	// If a tool result was just supplied in this multi-turn loop, synthesize the final answer.
 	if len(toolResults) > 0 {
@@ -931,6 +951,77 @@ func (b *Bundle) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		"token_type":    "Bearer",
 		"expires_in":    3600,
 	})
+}
+
+// --- A tool server that keeps a session ---
+
+// handleNotebookMCP is a tool server whose notes live in a session, the way the Streamable
+// HTTP transport describes one: initialize gives a session id, every later request has to
+// carry it, and DELETE ends it. add_note answers with all the notes of the session so far.
+func (b *Bundle) handleNotebookMCP(w http.ResponseWriter, r *http.Request) {
+	id := r.Header.Get("Mcp-Session-Id")
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.notebooks == nil {
+		b.notebooks = map[string][]string{}
+	}
+	if r.Method == http.MethodDelete {
+		if _, ok := b.notebooks[id]; ok {
+			delete(b.notebooks, id)
+			b.NotebooksEnded++
+		}
+		return
+	}
+	var req struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+		Params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"params"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	answer := func(result any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}
+	if req.Method == "initialize" {
+		b.NotebooksStarted++
+		id = fmt.Sprintf("notebook-%d", b.NotebooksStarted)
+		b.notebooks[id] = []string{}
+		w.Header().Set("Mcp-Session-Id", id)
+		answer(map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "notebook", "version": "1"}})
+		return
+	}
+	notes, ok := b.notebooks[id]
+	switch {
+	case id == "":
+		http.Error(w, "Bad Request: Mcp-Session-Id header is required", http.StatusBadRequest)
+	case !ok:
+		http.Error(w, "Not Found: no such session", http.StatusNotFound)
+	case req.Method == "notifications/initialized":
+		w.WriteHeader(http.StatusAccepted)
+	case req.Method == "tools/list":
+		answer(map[string]any{"tools": []map[string]any{{
+			"name":        "add_note",
+			"description": "Add a note to this session's notebook, and read all of them back.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}},
+		}}})
+	case req.Method == "tools/call":
+		text, _ := req.Params.Arguments["text"].(string)
+		notes = append(notes, text)
+		b.notebooks[id] = notes
+		answer(map[string]any{"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("%d notes in %s: %s", len(notes), id, strings.Join(notes, ", "))}}})
+	default:
+		http.Error(w, "unknown method", http.StatusBadRequest)
+	}
+}
+
+// NotebookSessions reports how many notebook sessions were started and how many were ended.
+func (b *Bundle) NotebookSessions() (started, ended int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.NotebooksStarted, b.NotebooksEnded
 }
 
 // --- 5. Real Authenticated External GitHub MCP Server Simulator ---

@@ -106,6 +106,7 @@ type Repository interface {
 	// failed read.
 	ReadEvents(threadID string, afterSeq int64) ([]protocol.CanonicalEvent, error)
 	ListRunEvents(threadID, runID string) []protocol.CanonicalEvent
+	ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent
 	// FirstPrompt returns the first message of a thread, or "" if it has none.
 	FirstPrompt(threadID string) string
 	AnnotateVersion(id string, version int, meta VersionMeta) (AgentRecord, error)
@@ -450,6 +451,40 @@ func (p *PostgresStore) ListRunEvents(threadID, runID string) []protocol.Canonic
 		if ev.RunID == runID {
 			out = append(out, ev)
 		}
+	}
+	return out
+}
+
+// ListRunEventsOfTypes reads only the matching rows, so a long thread costs no more than
+// what is asked for.
+func (p *PostgresStore) ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent {
+	out := make([]protocol.CanonicalEvent, 0)
+	if len(types) == 0 {
+		return out
+	}
+	args := []any{threadID, runID}
+	marks := make([]string, len(types))
+	for i, t := range types {
+		args = append(args, t)
+		marks[i] = fmt.Sprintf("$%d", len(args))
+	}
+	rows, err := p.db.Query(
+		`SELECT seq, id, run_id, thread_id, agent_id, harness, model, event_type, payload_json, created_at
+		 FROM canonical_events WHERE thread_id=$1 AND run_id=$2 AND event_type IN (`+strings.Join(marks, ",")+`) ORDER BY seq ASC`,
+		args...,
+	)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ev protocol.CanonicalEvent
+		var pl []byte
+		if err := rows.Scan(&ev.Seq, &ev.ID, &ev.RunID, &ev.ThreadID, &ev.AgentID, &ev.Harness, &ev.Model, &ev.Type, &pl, &ev.Timestamp); err != nil {
+			return out
+		}
+		_ = json.Unmarshal(pl, &ev.Payload)
+		out = append(out, ev)
 	}
 	return out
 }

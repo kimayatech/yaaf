@@ -49,6 +49,14 @@ The credential is added by yaaf's proxy after the call leaves the worker. The mo
 
 A tool that's filtered out isn't shown to the model at all. To show a tool but control its use, write a [tool rule](tool-rules.mdx).
 
+### Servers that keep state
+
+Some servers remember things between calls. A browser server keeps its page open, and a database server keeps a transaction. Such a server gives yaaf a session id the first time a run talks to it, in the `Mcp-Session-Id` header of the MCP protocol. yaaf sends that id with every later call of the run, so the second call sees what the first one left.
+
+A session lasts for one run. yaaf ends it when the run ends, and the next run in the same thread starts a new one. If the server forgets a session in the middle of a run, for example after a restart, yaaf starts a new one and sends the call again. What the old session held is gone.
+
+A server without sessions needs nothing. yaaf calls it as before.
+
 ### Servers on a private network
 
 A server that an agent defines itself must have a public address. Put an internal server in the workspace catalog instead, where an admin vouches for it.
