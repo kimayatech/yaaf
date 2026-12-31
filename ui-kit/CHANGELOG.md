@@ -1,5 +1,9 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `ToolPolicyRule` has a `command`, which limits a rule for the shell to some commands. `simulateToolPolicy` takes a `command` to try.
+
 ## 0.2.0-alpha.5
 
 - `MCPServerSpec.auth.type` can be `"workspace-oauth"`: the server is called with one
