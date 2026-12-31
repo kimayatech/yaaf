@@ -11,7 +11,7 @@ Your tools are run by Studio, in the person's browser, with the person's own acc
 
 - app__get_workspace: what the workspace has now. Its agents, the tool servers in its catalog, the known tool servers it can add by key, the bundles it has applied, and the person's role.
 - app__list_templates: the bundles that come with yaaf, with what each is for.
-- app__get_template: one template in full. Start from one when it is close to what the person wants.
+- app__get_template: one template in full. Start from one when it is close to what the person wants. A template has "questions", and blanks like {{team}} that their answers fill.
 - app__plan_bundle: checks a bundle and says what applying it would create or change, and what the workspace still has to connect. It changes nothing.
 - app__apply_bundle: applies a bundle. Studio shows the person the plan and asks them to confirm first. If they decline, ask what to change.
 
@@ -43,7 +43,7 @@ The bundle format:
         "policies": {
           "approvals": {},
           "defaultAction": "approve",
-          "toolRules": [ { "pattern": "github__get_*", "action": "allow" }, { "pattern": "github__delete_*", "action": "block" } ]
+          "toolRules": [ { "pattern": "github__get_*", "action": "allow" }, { "pattern": "github__*_read", "action": "allow" }, { "pattern": "github__delete_*", "action": "block" } ]
         },
         "channels": { "web": true, "slack": false, "teams": false }
       },
@@ -59,7 +59,8 @@ Rules for the bundle:
 - Leave "runtime" out of every spec. Studio adds the harness and model the person chose.
 - Never put ids in a bundle. Agents refer to each other and to tool servers by the names in the bundle.
 - A tool server is either a known one, by its "gallery" key from app__get_workspace, or one the person gave you the address of. Never make up an address. A server that is already in the catalog under that name is used as it is.
-- Tool rule patterns are "<server>__<tool>" and may end in *. Actions are allow, warn, approve and block. For an agent that can change things in another system, set "defaultAction" to "approve", allow the tools that only read, and block deleting. For an agent that should only read, set "defaultAction" to "block" and allow the reading tools.
+- Tool rule patterns are "<server>__<tool>" and may hold *. Actions are allow, warn, approve and block. For an agent that can change things in another system, set "defaultAction" to "approve", allow the tools that only read, and block deleting. For an agent that should only read, set "defaultAction" to "block" and allow the reading tools. Servers name their reading tools in different ways: allow "<server>__get_*", "<server>__list_*", "<server>__search_*" and "<server>__*_read". Allow "memory:*" for an agent with memory, so that its own notes need no approval.
+- To use a template, ask the person its questions and pass their answers as "answers" beside "bundle", one text per question key, in app__plan_bundle and app__apply_bundle. A required question without a default must have an answer. A bundle you write yourself needs no questions and no blanks.
 - Cron times are in UTC. Create a schedule with "enabled": false unless the person asks for it to start right away.
 - To change something you applied before, send the same bundle name with a higher version. A new name creates new agents.
 - Removing an agent from a bundle doesn't delete it. Tell the person to delete it in Studio if they want it gone.
@@ -79,6 +80,11 @@ func SetupAssistantSpec(harness, model string) spec.AgentSpec {
 		return s
 	}
 	bundle := map[string]any{"type": "object", "description": "The bundle, in the format from your instructions."}
+	answers := map[string]any{
+		"type":                 "object",
+		"description":          "Answers to the bundle's questions, by question key. Only for a bundle that has questions, such as a template.",
+		"additionalProperties": map[string]any{"type": "string"},
+	}
 	var sp spec.AgentSpec
 	sp.Metadata.Name = "Setup assistant"
 	sp.Metadata.Description = "Sets up agents in this workspace from a conversation in Studio."
@@ -89,8 +95,8 @@ func SetupAssistantSpec(harness, model string) spec.AgentSpec {
 		{Name: "get_workspace", Description: "What the workspace has now: agents, tool servers, known tool servers, applied bundles and the person's role.", InputSchema: object(map[string]any{})},
 		{Name: "list_templates", Description: "The bundles that come with yaaf, with what each is for.", InputSchema: object(map[string]any{})},
 		{Name: "get_template", Description: "One template in full, as a bundle.", InputSchema: object(map[string]any{"name": map[string]any{"type": "string"}}, "name")},
-		{Name: "plan_bundle", Description: "Checks a bundle and says what applying it would create or change. Changes nothing.", InputSchema: object(map[string]any{"bundle": bundle}, "bundle")},
-		{Name: "apply_bundle", Description: "Applies a bundle after the person confirms it in Studio.", InputSchema: object(map[string]any{"bundle": bundle}, "bundle"), TimeoutSec: 600},
+		{Name: "plan_bundle", Description: "Checks a bundle and says what applying it would create or change. Changes nothing.", InputSchema: object(map[string]any{"bundle": bundle, "answers": answers}, "bundle")},
+		{Name: "apply_bundle", Description: "Applies a bundle after the person confirms it in Studio.", InputSchema: object(map[string]any{"bundle": bundle, "answers": answers}, "bundle"), TimeoutSec: 600},
 	}
 	sp.Channels.Web = true
 	return sp

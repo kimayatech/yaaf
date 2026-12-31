@@ -44,8 +44,7 @@
           "builtIn": {
             "memory": false,
             "workspace": {
-              "enabled": true,
-              "persistence": "thread"
+              "enabled": false
             }
           }
         },

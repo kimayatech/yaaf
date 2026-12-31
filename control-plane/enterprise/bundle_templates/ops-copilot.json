@@ -2,7 +2,7 @@
   "name": "ops-copilot",
   "version": "1.0.0",
   "title": "Operations copilot in Slack",
-  "description": "One agent for your team's Slack channel. It reads GitHub and Linear with the workspace's accounts. A person approves every other tool call, and it never deletes.",
+  "description": "One agent for your team's Slack channel. It reads GitHub and Linear with the workspace's accounts. A person approves every other tool call, and tools named for deleting are blocked.",
   "questions": [
     {
       "key": "team",
@@ -69,10 +69,31 @@
               "enabled": true
             },
             {
+              "id": "copilot_github_read",
+              "pattern": "github__*_read",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_actions_get",
+              "pattern": "github__actions_get",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_actions_list",
+              "pattern": "github__actions_list",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
               "id": "copilot_github_delete",
               "pattern": "github__delete_*",
               "action": "block",
-              "reason": "The copilot never deletes",
+              "reason": "The copilot doesn't use tools named for deleting",
               "enabled": true
             },
             {
@@ -100,7 +121,14 @@
               "id": "copilot_linear_delete",
               "pattern": "linear__delete_*",
               "action": "block",
-              "reason": "The copilot never deletes",
+              "reason": "The copilot doesn't use tools named for deleting",
+              "enabled": true
+            },
+            {
+              "id": "copilot_memory",
+              "pattern": "memory:*",
+              "action": "allow",
+              "reason": "Its own memory needs no approval",
               "enabled": true
             }
           ]

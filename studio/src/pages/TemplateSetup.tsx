@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import type { Bundle, BundleApplyResult, HarnessName } from "@yaaf-ai/react";
+import type { AppliedBundle, Bundle, BundleApplyResult, HarnessName } from "@yaaf-ai/react";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
-import { useApplyBundle, useBundlePlan, useBundleTemplates, useWorkspace } from "../api/hooks";
+import { useAppliedBundles, useApplyBundle, useBundlePlan, useBundleTemplates, useWorkspace } from "../api/hooks";
 import { useCan } from "../auth";
 import { Button, Card, CardBody, CardHeader, Combobox, EmptyState, Field, Input, Select, Skeleton, useToast } from "../ui";
 import { friendlyMessage } from "../lib/errors";
@@ -19,6 +19,12 @@ const needText = (n: NonNullable<BundleApplyResult["needs"]>[number]) =>
     : n.kind === "account"
       ? `The workspace's ${n.name} account`
       : `The workspace secret ${n.name}`;
+
+/** An earlier setup of a template, told apart by its answers. */
+const setupLabel = (b: AppliedBundle) => {
+  const said = Object.values(b.answers ?? {}).filter(Boolean).join(", ");
+  return said ? `the one for ${said}` : b.name;
+};
 
 /** Sets up a workspace from one of the bundles that come with yaaf, at /agents/templates/$name. */
 export const TemplateSetupPage: React.FC = () => {
@@ -65,6 +71,29 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   const questions = template.questions ?? [];
   const [answers, setAnswers] = useState<Record<string, string>>({});
 
+  // A bundle's name identifies one setup in a workspace. A workspace that has this
+  // template already gets another one under a name of its own, unless the person chooses
+  // to change the one it has. Its earlier answers then fill the form.
+  const applied = useAppliedBundles();
+  const copies = useMemo(
+    () => (applied.data ?? []).filter((b) => b.name === template.name || (b.name.startsWith(`${template.name}-`) && /^\d+$/.test(b.name.slice(template.name.length + 1)))),
+    [applied.data, template.name],
+  );
+  const [target, setTarget] = useState("");
+  const copyName = useMemo(() => {
+    if (!copies.some((b) => b.name === template.name)) return template.name;
+    for (let n = 2; ; n++) {
+      const name = `${template.name}-${n}`;
+      if (!copies.some((b) => b.name === name)) return name;
+    }
+  }, [copies, template.name]);
+  const existing = copies.find((b) => b.name === target);
+  const bundle = useMemo(() => ({ ...template, name: existing ? existing.name : copyName }), [template, existing, copyName]);
+  const choose = (name: string) => {
+    setTarget(name);
+    setAnswers(copies.find((b) => b.name === name)?.answers ?? {});
+  };
+
   // The agents start on the workspace's harness and model, or on one that has a key.
   const harnessOpts = useHarnessOptions(ws.data?.defaultClusterId || "local");
   const [harness, setHarness] = useState<HarnessName>((ws.data?.defaultHarness as HarnessName) || "claude-agent-sdk");
@@ -101,8 +130,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
 
   // The plan follows the form, a moment after the last key press.
   const input = useMemo(
-    () => (ready ? { bundle: template, answers: trimmed, runtime: { harness, model: model.trim() } } : undefined),
-    [ready, template, trimmed, harness, model],
+    () => (ready && !applied.isPending ? { bundle, answers: trimmed, runtime: { harness, model: model.trim() } } : undefined),
+    [ready, applied.isPending, bundle, trimmed, harness, model],
   );
   const [settled, setSettled] = useState(input);
   useEffect(() => {
@@ -165,6 +194,26 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
         <Card>
           <CardHeader title="Your answers" description="They fill in the agents' names and instructions. You can change everything later." />
           <CardBody className="flex flex-col gap-4">
+            {copies.length > 0 && (
+              <Field
+                label="This workspace has this template already"
+                htmlFor="template-target"
+                hint={
+                  existing
+                    ? "The agents and schedules it set up are changed to match your answers."
+                    : "Sets up new agents beside the ones you have. Nothing that exists is changed."
+                }
+              >
+                <Select id="template-target" data-testid="template-target" value={target} onChange={(e) => choose(e.target.value)}>
+                  <option value="">Set up another one</option>
+                  {copies.map((b) => (
+                    <option key={b.name} value={b.name}>
+                      Update {setupLabel(b)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
             {questions.map((q) => (
               <Field key={q.key} label={q.prompt} htmlFor={`template-q-${q.key}`} hint={q.required && !q.default ? undefined : "Optional"}>
                 <Input
@@ -248,8 +297,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                 ))}
               </ul>
               {plan.data.previous && (
-                <p className="text-xs text-fg-muted">
-                  This workspace has version {plan.data.previous} of the template. {changes === 0 ? "Nothing would change." : ""}
+                <p className="text-xs text-fg-muted" data-testid="template-plan-previous">
+                  This changes the setup the workspace has, at version {plan.data.previous}. {changes === 0 ? "Nothing would change." : ""}
                 </p>
               )}
               {plan.data.needs?.length ? (
@@ -281,7 +330,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
               loading={apply.isPending}
               data-testid="template-apply"
             >
-              Set up
+              {existing ? "Update" : "Set up"}
             </Button>
             <Link to="/agents/new">
               <Button variant="secondary">Back</Button>

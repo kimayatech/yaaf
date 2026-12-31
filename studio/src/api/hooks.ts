@@ -846,6 +846,9 @@ export const useMCPGallery = (enabled = true) =>
 export const useBundleTemplates = () =>
   useQuery({ queryKey: qk.bundleTemplates, queryFn: () => client.listBundleTemplates(), staleTime: 10 * 60_000 });
 
+/** The bundles this workspace has applied. */
+export const useAppliedBundles = () => useQuery({ queryKey: ["bundles", "applied"], queryFn: () => client.listBundles() });
+
 type BundleInput = { bundle: Bundle; answers: Record<string, string>; runtime: { harness: string; model: string } };
 
 /** What applying a bundle would do. Nothing changes. */
@@ -868,6 +871,7 @@ export function useApplyBundle() {
       void qc.invalidateQueries({ queryKey: qk.mcpServers });
       void qc.invalidateQueries({ queryKey: ["schedules"] });
       void qc.invalidateQueries({ queryKey: ["bundle-plan"] });
+      void qc.invalidateQueries({ queryKey: ["bundles"] });
     },
   });
 }

@@ -133,3 +133,44 @@ func TestBundleTemplates(t *testing.T) {
 		}
 	}
 }
+
+// The copilot template reads without asking: the reading tools of GitHub's and Linear's
+// servers and its own memory are allowed, changes wait for a person, and tools named for
+// deleting are blocked.
+func TestOpsCopilotTemplateRules(t *testing.T) {
+	var copilot spec.AgentSpec
+	for _, b := range BundleTemplates() {
+		if b.Name == "ops-copilot" {
+			copilot = b.Agents[0].Spec
+		}
+	}
+	for tool, want := range map[string]string{
+		"github__get_file_contents":   "allow",
+		"github__list_pull_requests":  "allow",
+		"github__search_code":         "allow",
+		"github__issue_read":          "allow",
+		"github__pull_request_read":   "allow",
+		"github__actions_get":         "allow",
+		"github__actions_list":        "allow",
+		"linear__list_issues":         "allow",
+		"memory_search":               "allow",
+		"memory_store":                "allow",
+		"github__issue_write":         "approve",
+		"github__label_write":         "approve",
+		"github__create_pull_request": "approve",
+		"linear__create_issue":        "approve",
+		"github__delete_file":         "block",
+		"linear__delete_comment":      "block",
+	} {
+		if got := spec.EvaluateToolCall([]string{tool}, nil, copilot, copilot.Policies.DefaultAction).Action; got != want {
+			t.Errorf("%s is %s, want %s", tool, got, want)
+		}
+	}
+
+	// The reporter has no tools its rules block.
+	for _, b := range BundleTemplates() {
+		if b.Name == "scheduled-reporter" && b.Agents[0].Spec.Tools.BuiltIn.Workspace.Enabled {
+			t.Error("the reporter has a workspace that its rules block")
+		}
+	}
+}

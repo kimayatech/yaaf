@@ -6,6 +6,7 @@ import { deleteAgent, uniqueName, waitForShell } from "./studio-helpers";
 test("a template sets up an agent from a few answers", async ({ page }) => {
   const product = uniqueName("Acme");
   let agentId: string | undefined;
+  let secondId: string | undefined;
   try {
     await page.goto("/agents/new?api=http://127.0.0.1:18080");
     await waitForShell(page);
@@ -29,8 +30,39 @@ test("a template sets up an agent from a few answers", async ({ page }) => {
     agentId = page.url().match(/\/agents\/([^/]+)\/build$/)?.[1];
     await expect(page.getByTestId("spec-name-input")).toHaveValue(`${product} assistant`);
     await expect(page.getByTestId("agent-version-badge")).toHaveText(/^v\d+$/);
+
+    // The template a second time makes a second agent. The first one stays as it is.
+    await page.goto("/agents/templates/support-assistant?api=http://127.0.0.1:18080");
+    const target = page.getByTestId("template-target");
+    await expect(target).toHaveValue("");
+    await expect(page.getByTestId("template-q-product")).toHaveValue("");
+    await page.getByTestId("template-q-product").fill(`${product} two`);
+    await page.getByTestId("template-harness").selectOption("demo");
+    await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
+    await expect(page.getByTestId("template-plan-previous")).toHaveCount(0);
+
+    // Or the person changes the one they have, starting from their earlier answers.
+    await target.selectOption({ label: `Update the one for ${product}` });
+    await expect(page.getByTestId("template-q-product")).toHaveValue(product);
+    await expect(page.getByTestId("template-plan-previous")).toBeVisible();
+    await expect(page.getByTestId("template-apply")).toHaveText("Update");
+
+    await target.selectOption("");
+    await page.getByTestId("template-q-product").fill(`${product} two`);
+    await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
+    await page.getByTestId("template-apply").click();
+    await expect(page).toHaveURL(/\/agents\/[^/]+\/build$/);
+    secondId = page.url().match(/\/agents\/([^/]+)\/build$/)?.[1];
+    expect(secondId).not.toBe(agentId);
+    await expect(page.getByTestId("spec-name-input")).toHaveValue(`${product} two assistant`);
+    const first = (await (await page.request.get(`http://127.0.0.1:18080/v1/agents/${agentId}`)).json()) as {
+      latestVersion: number;
+      versions: Record<string, { metadata: { name: string } }>;
+    };
+    expect(first.versions[String(first.latestVersion)].metadata.name).toBe(`${product} assistant`);
   } finally {
     if (agentId) await deleteAgent(page.request, agentId);
+    if (secondId) await deleteAgent(page.request, secondId);
   }
 });
 
