@@ -392,10 +392,62 @@ func TestAMessageDuringATurnThatEndsInTrouble(t *testing.T) {
 		if p := r.Prompt(next.ID); r.Status != StatusWorking || next.ID == step || !strings.HasSuffix(p, "Leave that out") {
 			t.Errorf("%s: %s %q %q", name, r.Status, r.Reason, p)
 		}
+		if name == "a task failed" {
+			// Whoever wrote that may not have known about the task.
+			r.End(next.ID, done("ok"), now)
+			if r.Status != StatusNeedsYou || !strings.HasPrefix(r.Reason, "1 task failed") {
+				t.Errorf("%s: %s %q", name, r.Status, r.Reason)
+			}
+			_ = r.Say("We don't need it", "me", now)
+			run(t, r)
+			r.End(r.Steps[len(r.Steps)-1].ID, done("ok"), now)
+			if r.Status != StatusReady {
+				t.Errorf("%s: %s %q", name, r.Status, r.Reason)
+			}
+			continue
+		}
 		// A turn that can't start hands its messages back, which doesn't start it over and over.
 		r.End(next.ID, Outcome{Status: Failed, Error: "archived", NotBegun: true}, now)
 		if r.Status != StatusNeedsYou || len(run(t, r)) != 0 {
 			t.Errorf("%s: %s", name, r.Status)
+		}
+	}
+}
+
+func TestAFailedTaskIsntForgotten(t *testing.T) {
+	failed := Outcome{Status: Failed, Error: "no tests"}
+	for name, c := range map[string]struct {
+		during, replaces bool // b ends while the lead agent hears of a, which it replaces
+	}{"b ends later": {}, "b ends during the turn": {during: true}, "a is replaced": {replaces: true}} {
+		r := newRecord(t, Limits{})
+		run(t, r)
+		a, b := start(t, r, "lead-1", "a"), start(t, r, "lead-1", "b")
+		run(t, r)
+		r.End("lead-1", done(""), now)
+		r.End(a.ID+"-1", failed, now)
+		_ = r.Say("Also update the README", "me", now)
+		run(t, r)
+		if !strings.Contains(r.Prompt("lead-2"), "no tests") {
+			t.Fatalf("%s: %q", name, r.Prompt("lead-2"))
+		}
+		if c.replaces {
+			again := start(t, r, "lead-2", "a2")
+			run(t, r)
+			r.End(again.ID+"-1", done("A"), now)
+		}
+		if c.during {
+			r.End(b.ID+"-1", done("B"), now)
+			r.End("lead-2", done(""), now)
+		} else {
+			r.End("lead-2", done(""), now)
+			r.End(b.ID+"-1", done("B"), now)
+		}
+		if got := run(t, r); len(got) != 1 || !strings.Contains(r.Prompt(got[0]), "## b") {
+			t.Fatalf("%s: %v %s %q", name, got, r.Status, r.Reason)
+		}
+		r.End("lead-3", done("ok"), now)
+		if want := map[bool]string{true: StatusReady, false: StatusNeedsYou}[c.replaces]; r.Status != want {
+			t.Errorf("%s: %s %q", name, r.Status, r.Reason)
 		}
 	}
 }

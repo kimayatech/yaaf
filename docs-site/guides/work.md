@@ -73,7 +73,7 @@ The lead agent's own checks run when it ends a turn and no task is open. Checks 
 | `done` | Someone marked it as done with `POST /v1/work/{id}/done`. |
 | `cancelled` | Someone stopped it with `POST /v1/work/{id}/cancel`. |
 
-`POST /v1/work/{id}/messages` with a `text` tells the lead agent something more. If it is working, it gets the message in its next turn. Otherwise it starts again, also when the work is `ready` or `done`.
+`POST /v1/work/{id}/messages` with a `text` tells the lead agent something more. If it is working, it gets the message in its next turn. Otherwise it starts again, also when the work is `ready` or `done`. If the work needs you because of failed tasks, a message also tells yaaf that you have dealt with them.
 
 ## Limits
 

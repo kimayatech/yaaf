@@ -143,8 +143,11 @@ type Task struct {
 	Result   string `json:"result,omitempty"`
 	Error    string `json:"error,omitempty"`
 	// StartedBy is the step that asked for it, and ToldIn the one that got its result.
-	StartedBy string     `json:"startedBy"`
-	ToldIn    string     `json:"toldIn,omitempty"`
+	StartedBy string `json:"startedBy"`
+	ToldIn    string `json:"toldIn,omitempty"`
+	// Settled is set for a failed task once the lead agent, which knew, started another one, or
+	// a person who knew went on. Until then the work isn't ready.
+	Settled   bool       `json:"settled,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
 }
@@ -266,6 +269,9 @@ func (r *Record) Say(text, by string, now time.Time) error {
 	if waiting >= maxInbox || len(r.Messages) >= maxKept {
 		return refuse("the lead agent has too many messages already")
 	}
+	if strings.HasSuffix(r.Trouble, startedNoOther) {
+		r.settle()
+	}
 	r.Closed, r.Trouble, r.HeldStep = "", "", ""
 	r.Messages = append(r.Messages, Message{ID: fmt.Sprintf("msg-%d", len(r.Messages)+1), Text: text, By: by, At: now})
 	r.next(now)
@@ -339,9 +345,21 @@ func (r *Record) StartTask(step, callID, agentID, title, prompt string, now time
 	if len(r.Tasks) >= r.Limits.MaxTasks {
 		return Task{}, refuse("this work already has %d tasks, the most it can have", len(r.Tasks))
 	}
+	r.settle()
 	r.Tasks = append(r.Tasks, Task{ID: id, AgentID: agentID, Title: title, Prompt: prompt, Status: Queued, StartedBy: step, CreatedAt: now})
 	r.next(now)
 	return *r.Task(id), nil
+}
+
+const startedNoOther = ", and the lead agent started no other."
+
+// settle notes that the failed tasks which the lead agent knows of were dealt with.
+func (r *Record) settle() {
+	for i := range r.Tasks {
+		if t := &r.Tasks[i]; t.Status == Failed && t.ToldIn != "" {
+			t.Settled = true
+		}
+	}
 }
 
 func taskID(record, callID string) string {
@@ -439,17 +457,16 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 	case StatusCancelled:
 		r.Trouble = "Someone stopped the lead agent."
 	default:
-		// What it was told and did in the steps that this one goes on from counts too.
-		since := r.goesOnFrom(ended.ID)
+		since := r.goesOnFrom(ended.ID) // which may have started tasks too
 		failed, more := 0, false
 		for _, t := range r.Tasks {
-			if since[t.ToldIn] && t.Status == Failed {
+			if t.Status == Failed && !t.Settled {
 				failed++
 			}
-			more = more || since[t.StartedBy] || !t.ended()
+			more = more || since[t.StartedBy] || t.ToldIn == ""
 		}
 		if more {
-			return // what its checks say doesn't matter yet
+			return // it gets another turn, so what its checks say doesn't matter yet
 		}
 		again, why := r.verdict(ended)
 		if again {
@@ -459,7 +476,7 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 		if why != "" {
 			r.Trouble = why
 		} else if failed > 0 {
-			r.Trouble = fmt.Sprintf("%d %s failed, and the lead agent started no other.", failed, plural(failed, "task", "tasks"))
+			r.Trouble = fmt.Sprintf("%d %s failed", failed, plural(failed, "task", "tasks")) + startedNoOther
 		}
 	}
 	if said && o.Status != StatusCancelled {
