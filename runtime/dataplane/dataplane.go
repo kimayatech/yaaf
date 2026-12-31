@@ -389,6 +389,7 @@ func (ap *AgentPlane) WarmPoolStats(harness string) (idle int, claimed int64, re
 }
 
 func (ap *AgentPlane) Close(ctx context.Context) error {
+	ap.StopSetups()
 	ap.envs.close(ctx)
 	if gke, ok := ap.driver.(*drivers.GKEgVisorDriver); ok && gke.WarmPool != nil {
 		gke.WarmPool.Drain(ctx)

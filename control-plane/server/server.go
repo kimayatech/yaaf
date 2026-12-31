@@ -1832,11 +1832,24 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		err = s.longRunError(effectiveSpec, targetCluster == "" || targetCluster == "local")
 	}
 	var sandboxEnv *spec.SandboxEnvironment
-	if err == nil {
+	if lr != nil && underway {
+		lr.mu.Lock()
+		sandboxEnv = lr.rec.SandboxEnvironment
+		lr.mu.Unlock()
+	}
+	if err == nil && sandboxEnv == nil {
 		err = ask(func() (err error) {
 			sandboxEnv, err = s.sandboxEnvironmentForRun(effectiveSpec, targetCluster == "" || targetCluster == "local")
 			return err
 		}, errEnvironmentRefused)
+		if lr != nil && sandboxEnv != nil {
+			lr.mu.Lock()
+			lr.rec.SandboxEnvironment = sandboxEnv
+			lr.mu.Unlock()
+			if serr := s.saveLongRun(lr); serr != nil {
+				log.Printf("run %s: saving its sandbox environment, which is tried again: %v", runID, serr)
+			}
+		}
 	}
 	if err == nil {
 		// Checked here too for schedules, delegated runs and evals.
