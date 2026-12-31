@@ -111,8 +111,8 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `tools.mcpServers.transport` | string |  | Transport. One of `streamable-http`, `managed-mcp`. Default `streamable-http`. |
 | `tools.mcpServers.url` | string | yes | Server URL. |
 | `tools.mcpServers.auth` | object |  | How yaaf authenticates to the server. Credentials never reach the sandbox. |
-| `tools.mcpServers.auth.type` | string |  | `end-user-oauth` asks each end user to connect their account; `workspace-secret` uses a vault secret (catalog servers only). One of `none`, `end-user-oauth`, `workspace-secret`. Default `none`. |
-| `tools.mcpServers.auth.provider` | string |  | OAuth provider name, for `end-user-oauth`. |
+| `tools.mcpServers.auth.type` | string |  | `end-user-oauth` asks each end user to connect their account; `workspace-oauth` uses the account an admin connected for the workspace, and `workspace-secret` a vault secret (both for catalog servers only). One of `none`, `end-user-oauth`, `workspace-oauth`, `workspace-secret`. Default `none`. |
+| `tools.mcpServers.auth.provider` | string |  | OAuth provider name, for `end-user-oauth` and `workspace-oauth`. |
 | `tools.mcpServers.auth.scopes` | string[] |  | OAuth scopes to request. |
 | `tools.mcpServers.auth.secretRef` | string |  | Vault secret name, for `workspace-secret`. Names starting with `__` are reserved. |
 | `tools.mcpServers.auth.sendIdentity` | boolean |  | Name the end user, and their customer account if they have one, in the headers of each call. Needs `workspace-secret`. |

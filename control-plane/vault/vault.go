@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 )
 
 // EnvelopeCipher abstracts symmetric / Cloud KMS envelope encryption at rest.
@@ -57,6 +59,8 @@ type TokenRecord struct {
 	ClientID  string `json:"clientId,omitempty"`
 	TokenURL  string `json:"tokenUrl,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
+	// SignedInAt is when the account was connected. A refresh keeps it.
+	SignedInAt time.Time `json:"signedInAt,omitempty"`
 }
 
 // ConnectionSummary is the safe, non-secret metadata returned by APIs and Studio UI.
@@ -645,6 +649,15 @@ var errUserDeleted = errors.New("this user's data was deleted; connect again")
 // storeTokenFrom is StoreToken for a token that was asked for at since, unless the user's
 // data was deleted in the meantime.
 func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec TokenRecord) error {
+	_, err := v.storeTokenWith(since, endUserID, provider, func() (bool, error) {
+		return true, v.StoreToken(endUserID, provider, rec)
+	})
+	return err
+}
+
+// storeTokenWith stores a token with store, unless its user was deleted since `since`.
+// stored is what store reported: false if it found nothing to store into.
+func (v *Vault) storeTokenWith(since time.Time, endUserID, provider string, store func() (bool, error)) (stored bool, err error) {
 	deleted := func() (bool, error) {
 		if v.DeletedSince == nil {
 			return false, nil
@@ -656,10 +669,10 @@ func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec 
 		// one the connection would be lost. It is asked again below.
 		log.Printf("vault: was the user of a new token deleted: %v", err)
 	} else if gone {
-		return errUserDeleted
+		return false, errUserDeleted
 	}
-	if err := v.StoreToken(endUserID, provider, rec); err != nil {
-		return err
+	if stored, err = store(); err != nil || !stored {
+		return stored, err
 	}
 	// A deletion that began after the first look may have been past the connections already.
 	gone, err := deleted()
@@ -667,10 +680,12 @@ func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec 
 		log.Printf("vault: was the user of a new connection deleted: %v", err)
 	}
 	if !gone {
-		return nil
+		return true, nil
 	}
-	v.DeleteConnection(endUserID, provider)
-	return errUserDeleted
+	if err := v.DeleteConnection(endUserID, provider); err != nil {
+		log.Printf("vault: removing a deleted user's connection: %v", err)
+	}
+	return false, errUserDeleted
 }
 
 // StoreToken encrypts the token record with AES-256-GCM/KMS, persists to Postgres if attached,
@@ -755,6 +770,35 @@ func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) 
 	return "", false, ctx.Err()
 }
 
+// ErrNotConnected is a workspace that has no connected account at a provider, or whose
+// connection has ended: an admin has to connect it (again).
+var ErrNotConnected = errors.New("the workspace's account is not connected")
+
+// ConnectionAccessToken returns an access token of the account that an admin connected
+// for a workspace at an OAuth provider, and when it expires (zero if the provider didn't
+// say). A token close to its expiry is refreshed first. The error is ErrNotConnected when
+// there is nothing to use.
+func (v *Vault) ConnectionAccessToken(ctx context.Context, tenant, provider string) (string, time.Time, error) {
+	owner := mcpproxy.WorkspaceConnection(tenant)
+	tok, ok, err := v.GetAccessToken(ctx, owner, provider)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !ok {
+		return "", time.Time{}, ErrNotConnected
+	}
+	var rec TokenRecord
+	if enc, found, err := v.connection(ctx, owner, provider); err == nil && found {
+		if plain, err := v.decrypt(enc.Ciphertext); err == nil {
+			_ = json.Unmarshal(plain, &rec)
+		}
+	}
+	if rec.AccessToken != tok {
+		return tok, time.Time{}, nil // replaced meanwhile: its expiry isn't this token's
+	}
+	return tok, rec.ExpiresAt, nil
+}
+
 // issuedBy reports whether prov is the app that issued the token. Tokens stored before
 // this was recorded are taken to be.
 func (r TokenRecord) issuedBy(prov ProviderConfig) bool {
@@ -782,7 +826,17 @@ func (v *Vault) refreshConnection(ctx context.Context, endUserID, provider strin
 	// Finish even if the turn is cancelled: the old refresh token may be used up by now.
 	refreshed, err := v.refreshToken(context.WithoutCancel(ctx), prov, rec)
 	if err == nil {
-		return refreshed.AccessToken, false, v.storeTokenFrom(enc.ConnectedAt, endUserID, provider, refreshed)
+		stored, err := v.storeTokenWith(enc.ConnectedAt, endUserID, provider, func() (bool, error) {
+			return v.replaceToken(enc, rec.RefreshToken, endUserID, provider, refreshed)
+		})
+		if err != nil {
+			return "", false, err
+		}
+		if !stored {
+			return "", true, nil // disconnected or connected anew meanwhile: read it again
+		}
+		v.wakeWaiters(tokenKey(endUserID, provider))
+		return refreshed.AccessToken, false, nil
 	}
 	if !errors.Is(err, errGrantEnded) {
 		return "", false, err
@@ -1016,11 +1070,11 @@ func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code str
 	}
 
 	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
-		Scope        string `json:"scope"`
+		AccessToken  string  `json:"access_token"`
+		RefreshToken string  `json:"refresh_token"`
+		TokenType    string  `json:"token_type"`
+		ExpiresIn    int     `json:"expires_in"`
+		Scope        *string `json:"scope"`
 	}
 	if err := json.Unmarshal(body, &tokenResp); err != nil {
 		return "", "", fmt.Errorf("decode oauth token response: %w", err)
@@ -1029,14 +1083,24 @@ func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code str
 		return "", "", fmt.Errorf("oauth provider returned empty access_token")
 	}
 
+	// What the provider says it granted, which may be nothing: a GitHub App's token has no
+	// scopes. Only an answer that doesn't say means that all that was asked for was granted.
+	granted := st.Scopes
+	if len(granted) == 0 {
+		granted = prov.Scopes
+	}
+	if tokenResp.Scope != nil {
+		granted = strings.FieldsFunc(*tokenResp.Scope, func(r rune) bool { return r == ' ' || r == ',' })
+	}
 	rec := TokenRecord{
 		AccessToken:  tokenResp.AccessToken,
 		RefreshToken: tokenResp.RefreshToken,
 		TokenType:    tokenResp.TokenType,
-		Scopes:       st.Scopes,
+		Scopes:       granted,
 		ClientID:     prov.ClientID,
 		TokenURL:     prov.TokenURL,
 		Workspace:    prov.Workspace,
+		SignedInAt:   time.Now().UTC(),
 	}
 	if tokenResp.ExpiresIn > 0 {
 		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
@@ -1066,18 +1130,108 @@ func (v *Vault) ListConnections(endUserID string) []ConnectionSummary {
 	return out
 }
 
-func (v *Vault) DeleteConnection(endUserID, provider string) {
+// ListSignedInConnections is ListConnections with each connection's sign-in time and
+// scopes as the token itself records them: ConnectedAt doesn't move when the token is
+// refreshed, and the scopes are there on every instance. A token stored before the sign-in
+// time was recorded keeps the time it was last stored.
+func (v *Vault) ListSignedInConnections(endUserID string) []ConnectionSummary {
+	out := v.ListConnections(endUserID)
+	for i, c := range out {
+		v.mu.RLock()
+		enc, ok := v.tokens[tokenKey(endUserID, c.Provider)]
+		v.mu.RUnlock()
+		if !ok {
+			continue
+		}
+		var rec TokenRecord
+		if plain, err := v.decrypt(enc.Ciphertext); err != nil || json.Unmarshal(plain, &rec) != nil {
+			continue
+		}
+		if !rec.SignedInAt.IsZero() {
+			out[i].ConnectedAt = rec.SignedInAt
+		}
+		out[i].Scopes = rec.Scopes // also when it has none: what this instance remembers may be older
+	}
+	return out
+}
+
+// DeleteConnection removes a connection. With an error it may still be there.
+func (v *Vault) DeleteConnection(endUserID, provider string) error {
+	// Postgres first: it is what every instance reads, so a failure there leaves the
+	// connection in use.
+	if db := v.database(); db != nil {
+		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE end_user_id=$1 AND provider=$2`, endUserID, provider); err != nil {
+			return fmt.Errorf("deleting the connection: %w", err)
+		}
+	}
 	v.mu.Lock()
+	defer v.mu.Unlock()
 	delete(v.tokens, tokenKey(endUserID, provider))
 	if err := v.persistFileLocked(); err != nil {
-		log.Printf("vault: persisting connection delete: %v", err)
+		return fmt.Errorf("saving the vault without the connection: %w", err)
 	}
-	db := v.db
-	v.mu.Unlock()
-	if db != nil {
-		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE end_user_id=$1 AND provider=$2`, endUserID, provider); err != nil {
-			log.Printf("vault: deleting a connection from postgres: %v", err)
+	return nil
+}
+
+// replaceToken stores rec, the result of refreshing with usedRefresh, in place of the
+// connection that was read as old. It reports false, and stores nothing, if that connection
+// was removed or connected anew meanwhile: a refresh that ends after someone disconnected
+// must not connect the account again. A connection that was only encrypted again, by a key
+// rotation, is still the same one.
+func (v *Vault) replaceToken(old encryptedRecord, usedRefresh, endUserID, provider string, rec TokenRecord) (bool, error) {
+	plain, err := json.Marshal(rec)
+	if err != nil {
+		return false, err
+	}
+	ct, err := v.encrypt(plain)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	k := tokenKey(endUserID, provider)
+	db := v.database()
+	expect := old.Ciphertext
+	for try := 0; ; try++ {
+		swapped := false
+		if db != nil {
+			res, err := db.Exec(`UPDATE oauth_connections SET ciphertext=$4, updated_at=$5 WHERE end_user_id=$1 AND provider=$2 AND ciphertext=$3`,
+				endUserID, provider, expect, ct, now)
+			if err != nil {
+				return false, fmt.Errorf("persist connection: %w", err)
+			}
+			n, _ := res.RowsAffected()
+			swapped = n > 0
 		}
+		v.mu.Lock()
+		if db == nil {
+			cur, ok := v.tokens[k]
+			swapped = ok && bytes.Equal(cur.Ciphertext, expect)
+		}
+		if swapped {
+			scopes := rec.Scopes
+			if len(scopes) == 0 {
+				scopes = old.Scopes
+			}
+			v.tokens[k] = encryptedRecord{Ciphertext: ct, Scopes: scopes, ConnectedAt: now}
+			if err := v.persistFileLocked(); err != nil {
+				log.Printf("vault: persisting connection: %v", err)
+			}
+		}
+		v.mu.Unlock()
+		if swapped || try > 0 {
+			return swapped, nil
+		}
+		// Not the bytes that were read. If it still holds the refresh token that was just
+		// used, it is the same connection under a new key, and the new token belongs in it.
+		cur, ok, err := v.connection(context.Background(), endUserID, provider)
+		if err != nil || !ok {
+			return false, err
+		}
+		var held TokenRecord
+		if curPlain, err := v.decrypt(cur.Ciphertext); err != nil || json.Unmarshal(curPlain, &held) != nil || usedRefresh == "" || held.RefreshToken != usedRefresh {
+			return false, nil
+		}
+		expect = cur.Ciphertext
 	}
 }
 
