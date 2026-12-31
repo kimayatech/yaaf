@@ -1,10 +1,14 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -476,19 +480,160 @@ func TestApplyBundleStoppedHalfway(t *testing.T) {
 	}
 	_, list := e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
 	rec := list["bundles"].([]any)[0].(map[string]any)
-	if rec["version"] != "1.0.0" || rec["incomplete"] != true || rec["title"] != "Support desk" || rec["answers"].(map[string]any)["company"] != "Acme" {
+	// The version is the last that finished; the answers are those of the apply that
+	// stopped, because the agents it reached were written with them.
+	if rec["version"] != "1.0.0" || rec["attempted"] != "2.0.0" || rec["incomplete"] != true || rec["title"] != "Support desk" || rec["answers"].(map[string]any)["company"] != "Other" {
 		t.Errorf("the record after an apply that stopped: %v", rec)
 	}
 	agents := rec["agents"].(map[string]any)
 	if agents["lead"].(map[string]any)["specHash"] != "new" || agents["billing"] == nil {
 		t.Errorf("what the stopped apply made isn't kept: %v", agents)
 	}
-	// The next apply that finishes clears the mark.
-	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bundleBody("2.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}); resp.StatusCode != http.StatusOK {
+	// The next apply says so, and clears the mark when it finishes.
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bundleBody("2.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}})
+	if resp.StatusCode != http.StatusOK || out["incomplete"] != true || out["attempted"] != "2.0.0" || out["previous"] != "1.0.0" {
 		t.Fatalf("next apply: %d %v", resp.StatusCode, out)
 	}
 	_, list = e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
 	if rec := list["bundles"].([]any)[0].(map[string]any); rec["version"] != "2.0.0" || rec["incomplete"] != nil {
 		t.Errorf("the record after the next apply: %v %v", rec["version"], rec["incomplete"])
+	}
+}
+
+// A bundle's agents are checked in the caller's workspace, whatever the bundle says.
+func TestApplyBundleChecksInItsOwnWorkspace(t *testing.T) {
+	e := tenantEnv(t)
+	if resp, out := e.do(http.MethodPost, environmentsPath, "acme-admin", map[string]any{"name": "acme-env", "image": "python:3.12-slim"}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("acme's environment: %d %v", resp.StatusCode, out)
+	}
+	if resp, out := e.do(http.MethodPost, environmentsPath, "globex-admin", map[string]any{"name": "globex-env", "image": "python:3.12-slim"}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("globex's environment: %d %v", resp.StatusCode, out)
+	}
+	bundle := func(environment string, labels map[string]string) map[string]any {
+		sp := agentIn("Worker", environment)
+		sp["instructions"] = map[string]any{"system": "Work."}
+		if labels != nil {
+			sp["metadata"].(map[string]any)["labels"] = labels
+		}
+		return map[string]any{"name": "workers", "version": "1.0.0", "agents": []map[string]any{{"name": "worker", "spec": sp}}}
+	}
+	apply := func(body map[string]any, dry bool) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "dryRun": dry})
+	}
+	// Another workspace's environment is not found, also when the bundle claims to be
+	// of that workspace.
+	for _, labels := range []map[string]string{nil, {"tenantId": "globex"}} {
+		if resp, out := apply(bundle("globex-env", labels), true); resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "not found") {
+			t.Errorf("globex's environment from acme, labels %v: %d %v", labels, resp.StatusCode, out)
+		}
+	}
+	// Its own is found, in the dry run and the apply.
+	for _, dry := range []bool{true, false} {
+		if resp, out := apply(bundle("acme-env", nil), dry); resp.StatusCode != http.StatusOK {
+			t.Fatalf("acme's own environment, dry %v: %d %v", dry, resp.StatusCode, out)
+		}
+	}
+}
+
+// refusingDeletes is a store that can refuse to delete schedules.
+type refusingDeletes struct {
+	enterprise.Persistence
+	refuse atomic.Bool
+}
+
+func (p *refusingDeletes) DeleteState(kind, id string) error {
+	if kind == jobs.StateSchedule && p.refuse.Load() {
+		return errors.New("the store is away")
+	}
+	return p.Persistence.DeleteState(kind, id)
+}
+
+func storedSchedules(t *testing.T, p enterprise.Persistence) []jobs.Schedule {
+	t.Helper()
+	all, err := p.ListState(jobs.StateSchedule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []jobs.Schedule
+	for _, raw := range all {
+		var sc jobs.Schedule
+		if err := json.Unmarshal(raw, &sc); err != nil {
+			t.Fatal(err)
+		}
+		list = append(list, sc)
+	}
+	return list
+}
+
+// Two instances share the store but each has its own copy of the schedules. An apply on
+// the second, before its next tick, must see the schedule the first one made.
+func TestApplyBundleOnAnotherInstance(t *testing.T) {
+	e := tenantEnv(t)
+	p := enterprise.NewMemoryPersistence()
+	e.persistIn(p)
+	if err := e.srv.Scheduler.UsePersistence(p); err != nil {
+		t.Fatal(err)
+	}
+	other := jobs.NewScheduler(func(jobs.Schedule) (string, error) { return "", nil })
+	if err := other.UsePersistence(p); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, out)
+	}
+	e.srv.Scheduler = other // the second instance: it has not ticked since
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", body)
+	if got := stepsOf(t, out); resp.StatusCode != http.StatusOK || got["schedule/daily"] != "unchanged" {
+		t.Errorf("the same bundle on the other instance: %d %v", resp.StatusCode, got)
+	}
+	if list := storedSchedules(t, p); len(list) != 1 {
+		t.Errorf("the store holds %d schedules: %v", len(list), list)
+	}
+}
+
+// A replaced schedule that could not be deleted is deleted by the next apply.
+func TestApplyBundleDeletesWhatItCouldNot(t *testing.T) {
+	e := tenantEnv(t)
+	p := &refusingDeletes{Persistence: enterprise.NewMemoryPersistence()}
+	e.persistIn(p)
+	if err := e.srv.Scheduler.UsePersistence(p); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(body map[string]any, dry bool) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"company": "Acme"}, "dryRun": dry})
+	}
+	if resp, out := apply(bundleBody("1.0.0", "Be kind."), false); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, out)
+	}
+	oldID := storedSchedules(t, p)[0].ID
+	v2 := bundleBody("1.1.0", "Be kind.")
+	v2["schedules"].([]map[string]any)[0]["prompt"] = "Sum up the week for {{company}}."
+	p.refuse.Store(true)
+	resp, out := apply(v2, false)
+	if resp.StatusCode == http.StatusOK || !strings.Contains(fmt.Sprint(out["error"]), oldID) {
+		t.Fatalf("an apply that can't delete: %d %v", resp.StatusCode, out)
+	}
+	if n := len(storedSchedules(t, p)); n != 2 {
+		t.Fatalf("%d schedules while the old one can't be deleted", n)
+	}
+	p.refuse.Store(false)
+	// The plan shows the delete, and the apply does it.
+	_, plan := apply(v2, true)
+	if plan["incomplete"] != true || stepsOf(t, plan)["schedule/daily (replaced)"] != "delete" {
+		t.Errorf("the plan after it: %v", plan)
+	}
+	if resp, out := apply(v2, false); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the next apply: %d %v", resp.StatusCode, out)
+	}
+	list := storedSchedules(t, p)
+	if len(list) != 1 || list[0].ID == oldID || list[0].Prompt != "Sum up the week for Acme." {
+		t.Errorf("schedules after the next apply: %v", list)
+	}
+	_, plan = apply(v2, true)
+	for what, action := range stepsOf(t, plan) {
+		if action != "unchanged" {
+			t.Errorf("after that, %s is %s", what, action)
+		}
 	}
 }

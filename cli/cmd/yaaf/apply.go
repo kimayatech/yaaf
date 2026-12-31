@@ -155,12 +155,15 @@ type bundleStep struct {
 }
 
 type bundleResult struct {
-	Name     string       `json:"name"`
-	Version  string       `json:"version"`
-	Applied  bool         `json:"applied"`
-	Previous string       `json:"previous"`
-	Steps    []bundleStep `json:"steps"`
-	Needs    []struct {
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Applied  bool   `json:"applied"`
+	Previous string `json:"previous"`
+	// Incomplete says the last apply stopped halfway; Attempted is the version it wrote.
+	Incomplete bool         `json:"incomplete"`
+	Attempted  string       `json:"attempted"`
+	Steps      []bundleStep `json:"steps"`
+	Needs      []struct {
 		Kind       string `json:"kind"`
 		Name       string `json:"name"`
 		ToolServer string `json:"toolServer"`
@@ -221,9 +224,9 @@ func bundleAnswers(b map[string]any, given, before map[string]string, reader *bu
 }
 
 func printBundleSteps(out io.Writer, res bundleResult, planned bool) {
-	verb := map[string]string{"create": "created", "update": "updated", "unchanged": "unchanged"}
+	verb := map[string]string{"create": "created", "update": "updated", "unchanged": "unchanged", "delete": "deleted"}
 	if planned {
-		verb = map[string]string{"create": "create", "update": "update", "unchanged": "unchanged"}
+		verb = map[string]string{"create": "create", "update": "update", "unchanged": "unchanged", "delete": "delete"}
 	}
 	kind := map[string]string{"toolServer": "tool server", "agent": "agent", "schedule": "schedule", "access": "access", "evals": "evals"}
 	for _, s := range res.Steps {
@@ -336,8 +339,11 @@ func applyBundle(c *apiClient, req map[string]any, given map[string]string, dryR
 	default:
 		fmt.Fprintf(out, "%s %s, now at %s\n", plan.Name, plan.Version, plan.Previous)
 	}
+	if plan.Incomplete {
+		fmt.Fprintf(out, "The last apply, of %s, stopped halfway. This one goes on from what it made.\n", plan.Attempted)
+	}
 	printBundleSteps(out, plan, true)
-	if bundleChanges(plan) == 0 && plan.Previous == plan.Version {
+	if bundleChanges(plan) == 0 && plan.Previous == plan.Version && !plan.Incomplete {
 		fmt.Fprintln(out, "Nothing to change.")
 		printBundleNeeds(out, plan)
 		return nil

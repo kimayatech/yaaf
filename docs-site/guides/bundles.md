@@ -148,7 +148,7 @@ Removing an agent or a schedule from a bundle doesn't delete it from the workspa
 
 ## List applied bundles
 
-`GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents and schedules it created. If an apply stopped halfway, the record has `"incomplete": true` and keeps the version that was complete before it. Apply again to finish.
+`GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents and schedules it created. If an apply stopped halfway, the record has `"incomplete": true`. Its `version` is still the last one that finished, or empty if none has, and `attempted` is the version that apply was writing. Apply again to finish: the next apply goes on from what the stopped one made, and `yaaf apply` reuses the answers of the stopped one.
 
 ## Limits
 

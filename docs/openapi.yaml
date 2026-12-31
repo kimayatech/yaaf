@@ -2019,7 +2019,7 @@ components:
       properties:
         kind: { type: string, enum: [toolServer, agent, schedule, access, evals], description: "access lets an agent use a tool server. evals are the eval cases kept with the bundle." }
         name: { type: string }
-        action: { type: string, enum: [create, update, unchanged] }
+        action: { type: string, enum: [create, update, unchanged, delete], description: "delete is only for a schedule that an earlier apply replaced and could not delete." }
         id: { type: string }
         changes: { type: array, items: { type: string }, description: "The fields an update changes, such as instructions.system." }
         detail: { type: string }
@@ -2030,6 +2030,8 @@ components:
         version: { type: string }
         applied: { type: boolean, description: False for a dry run. }
         previous: { type: string, description: The version the workspace had applied before. }
+        incomplete: { type: boolean, description: "The last apply of this bundle stopped halfway. This one goes on from what it made." }
+        attempted: { type: string, description: "The version the apply that stopped was writing." }
         steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } }
         needs:
           type: array
@@ -2050,7 +2052,9 @@ components:
         agents: { type: object, additionalProperties: { type: object, properties: { id: { type: string }, version: { type: integer } } } }
         schedules: { type: object, additionalProperties: { type: string } }
         evals: { type: array, items: { type: object } }
-        incomplete: { type: boolean, description: "The last apply stopped halfway. The record holds what it made, under the version that was complete before it. Apply again to finish." }
+        incomplete: { type: boolean, description: "The last apply stopped halfway. version is then the last one that finished, or empty if none has. Apply again to finish." }
+        attempted: { type: string, description: "The version the apply that stopped was writing." }
+        staleSchedules: { type: array, items: { type: string }, description: "Schedules that a changed one replaced and that could not be deleted then. The next apply deletes them." }
         appliedBy: { type: string }
         appliedAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }

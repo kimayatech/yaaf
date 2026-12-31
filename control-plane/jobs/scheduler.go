@@ -501,6 +501,17 @@ func (s *Scheduler) reloadLocked(p enterprise.Persistence) {
 	s.schedules = fresh
 }
 
+// Refresh reads the schedules from the shared store now, without waiting for the next
+// tick. A caller that is about to decide from List what exists calls it first, so that
+// it sees what another replica has just made or deleted.
+func (s *Scheduler) Refresh() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.persist != nil {
+		s.reloadLocked(s.persist)
+	}
+}
+
 // Tick evaluates all enabled schedules at now and triggers any whose NextRunAt <= now.
 //
 // With several replicas every one of them ticks. Each firing carries its slot

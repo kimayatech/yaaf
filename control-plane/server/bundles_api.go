@@ -63,6 +63,10 @@ type bundleApplyResult struct {
 	Needs   []BundleNeed `json:"needs,omitempty"`
 	// Previous is the version this workspace had applied before, if any.
 	Previous string `json:"previous,omitempty"`
+	// Incomplete says the last apply of this bundle stopped halfway, and Attempted names
+	// the version it was writing.
+	Incomplete bool   `json:"incomplete,omitempty"`
+	Attempted  string `json:"attempted,omitempty"`
 }
 
 // inner makes a request to this server's own API on behalf of the caller of r, so that a
@@ -225,7 +229,7 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 	}
 	res := bundleApplyResult{Name: b.Name, Version: b.Version, Steps: []BundleStep{}}
 	if had {
-		res.Previous = prev.Version
+		res.Previous, res.Incomplete, res.Attempted = prev.Version, prev.Incomplete, prev.Attempted
 	}
 	if rt := req.Runtime; rt != nil {
 		for i := range b.Agents {
@@ -279,6 +283,8 @@ type bundleApply struct {
 	// incomplete says the apply stopped halfway: the record keeps what was made, under
 	// the version that was there before.
 	incomplete bool
+	// stale are schedules that a changed one replaced and that are still to delete.
+	stale []string
 }
 
 func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
@@ -292,6 +298,10 @@ func (a *bundleApply) run() error {
 	a.servers = map[string]enterprise.MCPServerRecord{}
 	a.agents = map[string]enterprise.AppliedAgent{}
 	a.schedules = map[string]string{}
+	// The scheduler's list is this instance's copy. Another instance may have applied
+	// the bundle a moment ago, so it is read again before anything is decided from it.
+	a.s.Scheduler.Refresh()
+	a.stale = slices.Clone(a.prev.StaleSchedules)
 	if err := a.check(); err != nil {
 		return err
 	}
@@ -313,6 +323,13 @@ func (a *bundleApply) check() error {
 		if sp.Metadata.Name == "" {
 			sp.Metadata.Name = ba.Name
 		}
+		// The checks below take the workspace from this label, as the agent endpoints
+		// set it. What a bundle wrote there is never used.
+		sp.Metadata.Labels = maps.Clone(sp.Metadata.Labels)
+		if sp.Metadata.Labels == nil {
+			sp.Metadata.Labels = map[string]string{}
+		}
+		sp.Metadata.Labels["tenantId"] = a.tenant
 		if strings.TrimSpace(sp.Metadata.ID) != "" {
 			return fmt.Errorf("agent %s: leave metadata.id out; a bundle's agents get their ids when they are made", ba.Name)
 		}
@@ -634,6 +651,25 @@ func (a *bundleApply) applySchedules() error {
 	for _, sc := range s.Scheduler.List(a.tenant, "") {
 		current[sc.ID] = sc
 	}
+	// What an earlier apply replaced and could not delete goes first.
+	left := []string{}
+	for _, id := range a.stale {
+		old, ok := current[id]
+		if !ok {
+			continue
+		}
+		if a.dry {
+			a.step("schedule", old.Name+" (replaced)", "delete", id, "an earlier apply replaced it and could not delete it")
+			left = append(left, id)
+			continue
+		}
+		if err := s.Scheduler.Delete(id); err != nil {
+			a.stale = append(left, a.stale[slices.Index(a.stale, id):]...)
+			return fmt.Errorf("schedule %s: an earlier apply replaced it, and it still can't be deleted: %w", id, err)
+		}
+		a.step("schedule", old.Name+" (replaced)", "delete", id, "an earlier apply replaced it and could not delete it")
+	}
+	a.stale = left
 	for _, bs := range a.b.Schedules {
 		agentID := a.agents[bs.Agent].ID
 		enabled := bs.Enabled == nil || *bs.Enabled
@@ -679,7 +715,8 @@ func (a *bundleApply) applySchedules() error {
 			a.schedules[bs.Name] = made.ID
 			a.changed = true
 			if err := s.Scheduler.Delete(old.ID); err != nil {
-				return fmt.Errorf("schedule %s: the changed one is made, but the one it replaces could not be deleted: %w", bs.Name, err)
+				a.stale = append(a.stale, old.ID)
+				return fmt.Errorf("schedule %s: the changed one is made, but the one it replaces (%s) could not be deleted: %w. Apply again to delete it", bs.Name, old.ID, err)
 			}
 			s.Governance.RecordAudit(a.p, "schedule.create", made.ID, map[string]any{"agentId": made.AgentID, "cronExpr": made.CronExpr, "replaces": old.ID})
 			id := made.ID
@@ -724,11 +761,12 @@ func (a *bundleApply) record(answers map[string]string) error {
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = rec.AppliedAt
 	}
+	rec.StaleSchedules = a.stale
 	if a.incomplete {
-		rec.Incomplete = true
-		if a.prev.Version != "" {
-			rec.Version, rec.Title, rec.Answers, rec.Evals = a.prev.Version, a.prev.Title, a.prev.Answers, a.prev.Evals
-		}
+		// The version stays the last one that finished. The answers are this apply's,
+		// because the agents it reached were written with them.
+		rec.Incomplete, rec.Attempted = true, a.b.Version
+		rec.Version, rec.Title, rec.Evals = a.prev.Version, a.prev.Title, a.prev.Evals
 	}
 	// What an earlier apply made and this one didn't reach is still the bundle's.
 	for name, was := range a.prev.Agents {

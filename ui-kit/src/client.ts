@@ -879,7 +879,7 @@ export interface BundleStep {
   /** `access` lets an agent use a tool server; `evals` are the eval cases kept with the bundle. */
   kind: "toolServer" | "agent" | "schedule" | "access" | "evals";
   name: string;
-  action: "create" | "update" | "unchanged";
+  action: "create" | "update" | "unchanged" | "delete";
   id?: string;
   /** The fields an update changes, such as instructions.system. */
   changes?: string[];
@@ -905,8 +905,12 @@ export interface AppliedBundle {
   answers?: Record<string, string>;
   agents: Record<string, { id: string; version: number }>;
   schedules: Record<string, string>;
-  /** The last apply stopped halfway; `version` is the one that was complete before it. */
+  /**
+   * The last apply stopped halfway. `version` is then the last one that finished, or
+   * empty if none has, and `attempted` is the version that apply was writing.
+   */
   incomplete?: boolean;
+  attempted?: string;
   appliedBy?: string;
   appliedAt: string;
   createdAt: string;
