@@ -90,8 +90,10 @@ createServer(async (req, res) => {
     const thread = await yaaf("/v1/threads", { agentId: AGENT_ID }, token);
     sendJSON(res, 200, { baseUrl: YAAF_URL, token, threadId: thread.id });
   } catch (err) {
+    // The details are for your logs, not for the visitor's browser.
+    console.error("assistant session:", err);
     const timedOut = err?.name === "TimeoutError";
-    sendJSON(res, timedOut ? 504 : 502, { error: timedOut ? "yaaf did not answer in time" : String(err.message ?? err) });
+    sendJSON(res, timedOut ? 504 : 502, { error: timedOut ? "yaaf did not answer in time" : "could not start the assistant" });
   }
 }).listen(PORT, "127.0.0.1", () => {
   console.log(`assistant session server on http://127.0.0.1:${PORT} (yaaf at ${YAAF_URL}, ${ENVIRONMENT})`);

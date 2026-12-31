@@ -1139,7 +1139,8 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	authHdr := r.Header.Get("Authorization")
 	signedServiceURL := ""
-	if cfg.RequireRS256 || cfg.OpenIDMetadataURL != "" {
+	rs256 := cfg.RequireRS256 || cfg.OpenIDMetadataURL != ""
+	if rs256 {
 		cl, allowPriv := g.jwksClient()
 		var ok bool
 		if signedServiceURL, ok = verifyTeamsRS256JWT(cl, allowPriv, cfg.OpenIDMetadataURL, cfg.AppID, authHdr); !ok {
@@ -1160,7 +1161,8 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The bot's access token goes only to an address that Microsoft signed.
-	to := teamsConversation{cfg: *cfg, serviceURL: act.ServiceURL, id: act.Conversation.ID, trusted: signedServiceURL != ""}
+	to := teamsConversation{cfg: *cfg, serviceURL: act.ServiceURL, id: act.Conversation.ID, trusted: signedServiceURL != "",
+		unverified: signedServiceURL == "" && (rs256 || cfg.JWTVerifySecret == "")}
 
 	// Adaptive Card Action.Submit callback for HITL approval.
 	if act.Value != nil {

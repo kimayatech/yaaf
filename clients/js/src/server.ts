@@ -1,5 +1,6 @@
 import { YaafError, errorFrom } from "./errors.js";
 import type { YaafSession } from "./transport.js";
+import { trimSlashes } from "./url.js";
 
 export interface YaafServerOptions {
   /** Address of yaaf as your server reaches it. */
@@ -72,7 +73,7 @@ export interface YaafServer {
 /** For your server only: it holds the API key. */
 export function createYaafServer(options: YaafServerOptions): YaafServer {
   if (typeof document !== "undefined") throw new Error("createYaafServer holds an API key: use it on your server only");
-  const base = options.baseUrl.replace(/\/+$/, "");
+  const base = trimSlashes(options.baseUrl);
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
     let res: Response;
     try {
@@ -104,7 +105,7 @@ export function createYaafServer(options: YaafServerOptions): YaafServer {
         ...(environment ? { environment } : {}),
       });
       return {
-        baseUrl: options.publicUrl?.replace(/\/+$/, "") ?? base,
+        baseUrl: options.publicUrl !== undefined ? trimSlashes(options.publicUrl) : base,
         token,
         expiresAt: new Date(asked + expiresIn * 1000).toISOString(),
       };
