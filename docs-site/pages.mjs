@@ -10,6 +10,7 @@ export const PAGES = [
   { source: "docs-site/guides/tools.md", slug: "guides/tools", description: "Connect MCP servers and turn on memory, files and delegation." },
   { source: "docs-site/guides/tool-rules.mdx", slug: "guides/tool-rules", description: "Allow, warn, ask for approval or block, by tool name." },
   { source: "docs-site/guides/sandbox-environments.md", slug: "guides/sandbox-environments", description: "Choose the image, packages, size and network of the machine an agent works in." },
+  { source: "docs-site/guides/git-repositories.md", slug: "guides/git-repositories", description: "Let an agent clone your repositories, run their tests and push branches, without giving it the credential." },
   { source: "docs-site/guides/user-accounts.md", slug: "guides/user-accounts", description: "Let an agent act with each end user's own OAuth account." },
   { source: "docs-site/guides/evals.md", slug: "guides/evals", description: "Compare versions, harnesses and models on a test set before you promote." },
 

@@ -9,6 +9,7 @@ export const DOCS = {
   events: `${SITE}/reference/events/`,
   webhooks: `${SITE}/reference/events/#webhooks`,
   sandboxEnvironments: `${SITE}/guides/sandbox-environments/`,
+  repositories: `${SITE}/guides/git-repositories/`,
   traces: `${SITE}/guides/traces/`,
   agentSpec: `${SITE}/reference/agent-spec/`,
   selfHosting: `${SITE}/self-hosting/`,
