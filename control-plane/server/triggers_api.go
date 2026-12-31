@@ -78,6 +78,7 @@ type triggerView struct {
 }
 
 func (s *Server) viewTrigger(t enterprise.Trigger) triggerView {
+	t.UserSince = time.Time{} // of no use to a client
 	v := triggerView{Trigger: t}
 	if t.Source == enterprise.TriggerWebhook {
 		v.Path = "/v1/triggers/" + t.ID + "/events"
@@ -231,11 +232,18 @@ func (s *Server) handleTrigger(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTriggerUpdate(w http.ResponseWriter, r *http.Request) {
 	t, p, ok := s.triggerFor(w, r, enterprise.RoleDeveloper)
-	if !ok || !s.readTrigger(w, r, &t) {
+	if !ok {
+		return
+	}
+	account, user := t.AccountID, t.EndUserID
+	if !s.readTrigger(w, r, &t) {
 		return
 	}
 	if t.EndUserID == "" {
 		t.EndUserID = "trigger:" + t.ID
+	}
+	if t.AccountID != account || t.EndUserID != user {
+		t.UserSince = time.Now().UTC()
 	}
 	t, err := s.Governance.SaveTrigger(t, true)
 	if err != nil {
@@ -440,7 +448,7 @@ func (s *Server) fireTrigger(t enterprise.Trigger, delivery string, event any, r
 		return enterprise.TriggerDelivery{Status: "ignored", Reason: why}, 0, nil
 	}
 	user := store.EndUser{AccountID: t.AccountID, ID: t.EndUserID}
-	if gone, err := s.userGone(t.TenantID, user, t.CreatedAt); err != nil {
+	if gone, err := s.userGone(t.TenantID, user, t.ForUserSince()); err != nil {
 		log.Printf("triggers: %s: %v", t.ID, err)
 		return d, 0, errNotSaved
 	} else if gone { // it is swept away soon

@@ -532,7 +532,7 @@ func (s *Server) deleteUserJobs(d userDeletion, until time.Time) error {
 		return fmt.Errorf("schedules: %w", err)
 	}
 	if err := s.deleteTriggers(func(t enterprise.Trigger) bool {
-		return t.TenantID == d.TenantID && t.AccountID == d.AccountID && (d.UserID == "" || t.EndUserID == d.UserID) && (until.IsZero() || !t.CreatedAt.After(until))
+		return t.TenantID == d.TenantID && t.AccountID == d.AccountID && (d.UserID == "" || t.EndUserID == d.UserID) && (until.IsZero() || !t.ForUserSince().After(until))
 	}); err != nil {
 		return err
 	}

@@ -151,6 +151,39 @@ func TestTriggers(t *testing.T) {
 	}
 }
 
+func TestTriggerForAUserWhoWasDeleted(t *testing.T) {
+	e := newTestEnv(t)
+	started := make(chan jobs.Job, 10)
+	e.srv.Jobs = jobs.NewQueue(func(_ context.Context, j *jobs.Job) error { started <- *j; return nil }, 0)
+	body := map[string]any{"agentId": e.newAgent(t, "triage"), "name": "Issues", "prompt": "An issue", "endUserId": "ann"}
+	old := e.want(t, 201, "POST", triggersPath, body)
+	body["endUserId"] = "bob"
+	moved := e.want(t, 201, "POST", triggersPath, body)
+	done := time.Now().UTC()
+	mark := userDeletion{TenantID: defaultTenant, UserID: "ann", DoneAt: &done}
+	if err := e.srv.saveUserDeletion(mark); err != nil {
+		t.Fatal(err)
+	}
+
+	// One that gets the user after the deletion is new data of theirs. Another change isn't.
+	body["endUserId"] = "ann"
+	for _, tr := range []map[string]any{old, moved} {
+		if got := e.want(t, 200, "PUT", triggersPath+"/"+tr["id"].(string), body); got["userSince"] != nil {
+			t.Errorf("a client sees %v", got)
+		}
+	}
+	for want, tr := range map[string]map[string]any{"ignored": old, "started": moved} {
+		if _, out := e.deliver(t, tr["id"].(string), tr["secret"].(string), "msg_1", time.Now(), `{}`); out["status"] != want {
+			t.Errorf("%s: %v", want, out)
+		}
+	}
+	if err := e.srv.deleteUserJobs(mark, done); err != nil {
+		t.Fatal(err)
+	}
+	e.want(t, 404, "GET", triggersPath+"/"+old["id"].(string), nil)
+	e.want(t, 200, "GET", triggersPath+"/"+moved["id"].(string), nil)
+}
+
 func TestTriggersThatAreRefused(t *testing.T) {
 	e := newTestEnv(t)
 	agent := e.newAgent(t, "a")
