@@ -1,7 +1,11 @@
 /** Bump WHATS_NEW_ID when the list changes so the unread dot shows again. */
-export const WHATS_NEW_ID = "2026-12";
+export const WHATS_NEW_ID = "2026-12b";
 
 export const WHATS_NEW: { title: string; body: string }[] = [
+  {
+    title: "Approvals in one place",
+    body: "The Approvals page lists every tool call that waits for a person, also from schedules and background runs. The sidebar shows how many wait.",
+  },
   {
     title: "Your draft is safe when someone else publishes",
     body: "If a newer version is published while you have unsaved changes, Studio keeps your draft and lets you choose to keep editing or load the new version.",

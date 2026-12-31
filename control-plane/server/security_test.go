@@ -31,7 +31,7 @@ func TestUnauthenticatedReadsAre401(t *testing.T) {
 	for _, path := range []string{
 		"/v1/agents", "/v1/agents/agt_x", "/v1/agents/agt_x/versions",
 		"/v1/threads", "/v1/threads/thr_x", "/v1/threads/thr_x/events", "/v1/threads/thr_x/stream",
-		"/v1/runs", "/v1/runs/run_x", "/v1/runs/run_x/events",
+		"/v1/runs", "/v1/runs/run_x", "/v1/runs/run_x/events", "/v1/approvals",
 		"/v1/audit", "/v1/metering/summary", "/v1/metering/timeseries",
 		"/v1/fleet/clusters", "/v1/oauth/providers", "/v1/members", "/v1/api-keys", "/v1/channels",
 	} {

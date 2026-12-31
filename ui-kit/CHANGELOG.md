@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `YaafClient.listApprovals()` lists the tool calls that wait for a person in the
+  workspace, as `WaitingApproval[]`.
 - `<YaafChat>` and the widget show a **Stop** button while the agent works. It ends
   the run and keeps what the agent had written. The turn then reads "Stopped".
 - `useYaafChat()` returns `stop()` and `working`.

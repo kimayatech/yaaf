@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import type {
+  WaitingApproval,
   AccountLimits,
   AgentRecord,
   AgentSpec,
@@ -32,6 +33,7 @@ export const qk = {
   thread: (id: string) => ["thread", id] as const,
   threadEvents: (id: string) => ["thread-events", id] as const,
   runs: (f: object) => ["runs", f] as const,
+  approvals: ["approvals"] as const,
   run: (id: string) => ["run", id] as const,
   runEvents: (id: string) => ["run-events", id] as const,
   accounts: (f: object) => ["accounts", f] as const,
@@ -119,6 +121,31 @@ export interface RunFilter {
 }
 export const useRuns = (f: RunFilter = {}) =>
   useQuery({ queryKey: qk.runs(f), queryFn: () => client.queryRuns(f), refetchInterval: 5_000, placeholderData: keepPreviousData });
+/** Tool calls that wait for a person. Only developers and admins may list and answer them. */
+// Calls answered from this page. The server's list can still hold one for a few seconds,
+// until the run has recorded the answer, and it must not come back on screen meanwhile.
+const answered = new Set<string>();
+const approvalKey = (runId: string, callId: string) => `${runId}/${callId}`;
+export const useApprovals = (enabled = true) =>
+  useQuery({
+    queryKey: qk.approvals,
+    queryFn: async () => (await client.listApprovals()).filter((a) => !answered.has(approvalKey(a.runId, a.callId))),
+    refetchInterval: 5_000,
+    enabled,
+  });
+export const useAnswerApproval = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ runId, callId, approved, reason }: { runId: string; callId: string; approved: boolean; reason?: string }) =>
+      client.resolveApproval(runId, callId, approved, reason),
+    // Take the answered call off the list now. The server's list can be a few seconds old.
+    onSuccess: (_, { runId, callId }) => {
+      answered.add(approvalKey(runId, callId));
+      qc.setQueryData<WaitingApproval[]>(qk.approvals, (list) => list?.filter((a) => a.runId !== runId || a.callId !== callId));
+    },
+    onError: () => void qc.invalidateQueries({ queryKey: qk.approvals }),
+  });
+};
 export const useRun = (id: string) =>
   useQuery({
     queryKey: qk.run(id),
