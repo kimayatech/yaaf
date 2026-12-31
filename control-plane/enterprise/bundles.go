@@ -261,10 +261,13 @@ type AppliedBundle struct {
 	Agents    map[string]AppliedAgent `json:"agents"`              // by the agent's name in the bundle
 	Schedules map[string]string       `json:"schedules,omitempty"` // schedule ids, by name in the bundle
 	// Evals are kept as the bundle gave them, with their answers filled in, to run on demand.
-	Evals     []BundleEval `json:"evals,omitempty"`
-	AppliedBy string       `json:"appliedBy,omitempty"`
-	AppliedAt time.Time    `json:"appliedAt"`
-	CreatedAt time.Time    `json:"createdAt"`
+	Evals []BundleEval `json:"evals,omitempty"`
+	// Incomplete says the last apply stopped halfway. The record then holds what that
+	// apply made, under the version that was complete before it.
+	Incomplete bool      `json:"incomplete,omitempty"`
+	AppliedBy  string    `json:"appliedBy,omitempty"`
+	AppliedAt  time.Time `json:"appliedAt"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // AppliedAgent is an agent a bundle made: its id, the version the bundle last wrote and a

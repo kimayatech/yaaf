@@ -244,6 +244,7 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 		// What was made before the failure stays, and is recorded, so that the next apply
 		// goes on from there instead of making it again.
 		if !req.DryRun && a.changed {
+			a.incomplete = true
 			a.record(req.Answers)
 		}
 		writeJSON(w, code, map[string]any{"error": err.Error(), "steps": res.Steps})
@@ -275,6 +276,9 @@ type bundleApply struct {
 	agents    map[string]enterprise.AppliedAgent
 	schedules map[string]string
 	changed   bool
+	// incomplete says the apply stopped halfway: the record keeps what was made, under
+	// the version that was there before.
+	incomplete bool
 }
 
 func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
@@ -326,16 +330,21 @@ func (a *bundleApply) check() error {
 		}
 	}
 	added := 0
+	has := map[string]bool{}
+	for _, sc := range s.Scheduler.List(a.tenant, "") {
+		has[sc.ID] = true
+	}
 	for _, bs := range a.b.Schedules {
 		// Every schedule, also one that only changes: the changed one replaces the old.
 		if err := s.checkScheduleInterval(a.tenant, bs.Cron); err != nil {
 			return fmt.Errorf("schedule %s: %w", bs.Name, err)
 		}
-		if _, ok := a.prev.Schedules[bs.Name]; !ok {
+		// One the last apply made and someone has since deleted is made again.
+		if id, ok := a.prev.Schedules[bs.Name]; !ok || !has[id] {
 			added++
 		}
 	}
-	if most := s.MaxSchedulesPerWorkspace; added > 0 && most > 0 && a.tenant != defaultTenant && len(s.Scheduler.List(a.tenant, ""))+added > most {
+	if most := s.MaxSchedulesPerWorkspace; added > 0 && most > 0 && a.tenant != defaultTenant && len(has)+added > most {
 		return fmt.Errorf("the bundle adds %d schedules, and the workspace can have %d in all; delete some first", added, most)
 	}
 	// Tool servers the catalog doesn't have yet get the checks that adding one runs.
@@ -632,9 +641,9 @@ func (a *bundleApply) applySchedules() error {
 			// Whether a schedule runs is the workspace's choice once it exists.
 			kept := ""
 			if old.Enabled != enabled {
-				kept = "stays switched off, as someone here set it"
+				kept = "stays switched off; a bundle doesn't change this once the schedule exists"
 				if old.Enabled {
-					kept = "stays switched on, as someone here set it"
+					kept = "stays switched on; a bundle doesn't change this once the schedule exists"
 				}
 			}
 			if old.AgentID == agentID && old.CronExpr == bs.Cron && old.Prompt == bs.Prompt {
@@ -657,20 +666,23 @@ func (a *bundleApply) applySchedules() error {
 				a.step("schedule", bs.Name, "update", old.ID, kept, changes...)
 				continue
 			}
-			if code, body := s.inner(a.r, http.MethodDelete, "/v1/schedules/"+old.ID, nil); code >= 300 && code != http.StatusNotFound {
-				return innerErr("schedule "+bs.Name, code, body)
-			}
-			id, err := a.createSchedule(bs, agentID, old.Enabled)
+			// The new one is made before the old one goes, so a failure loses nothing.
+			// It is made here and not through the endpoint, whose limit on the number
+			// of schedules would count a replacement as one more.
+			next := old
+			next.ID, next.AgentID, next.CronExpr, next.Prompt = "", agentID, bs.Cron, bs.Prompt
+			next.Name, next.LastRunAt = bs.Name, time.Time{}
+			made, err := s.Scheduler.Create(next)
 			if err != nil {
-				// The old one is gone. Put it back as it was, so that a refused change
-				// doesn't leave the workspace without the schedule.
-				was := enterprise.BundleSchedule{Name: bs.Name, Cron: old.CronExpr, Prompt: old.Prompt}
-				if _, back := a.createSchedule(was, old.AgentID, old.Enabled); back != nil {
-					return fmt.Errorf("%w; the schedule it replaces could not be put back either: %v", err, back)
-				}
-				a.changed = true // its id is new
-				return err
+				return fmt.Errorf("schedule %s: %w", bs.Name, err)
 			}
+			a.schedules[bs.Name] = made.ID
+			a.changed = true
+			if err := s.Scheduler.Delete(old.ID); err != nil {
+				return fmt.Errorf("schedule %s: the changed one is made, but the one it replaces could not be deleted: %w", bs.Name, err)
+			}
+			s.Governance.RecordAudit(a.p, "schedule.create", made.ID, map[string]any{"agentId": made.AgentID, "cronExpr": made.CronExpr, "replaces": old.ID})
+			id := made.ID
 			a.step("schedule", bs.Name, "update", id, kept, changes...)
 			continue
 		}
@@ -711,6 +723,12 @@ func (a *bundleApply) record(answers map[string]string) error {
 	}
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = rec.AppliedAt
+	}
+	if a.incomplete {
+		rec.Incomplete = true
+		if a.prev.Version != "" {
+			rec.Version, rec.Title, rec.Answers, rec.Evals = a.prev.Version, a.prev.Title, a.prev.Answers, a.prev.Evals
+		}
 	}
 	// What an earlier apply made and this one didn't reach is still the bundle's.
 	for name, was := range a.prev.Agents {

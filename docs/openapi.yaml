@@ -2050,6 +2050,7 @@ components:
         agents: { type: object, additionalProperties: { type: object, properties: { id: { type: string }, version: { type: integer } } } }
         schedules: { type: object, additionalProperties: { type: string } }
         evals: { type: array, items: { type: object } }
+        incomplete: { type: boolean, description: "The last apply stopped halfway. The record holds what it made, under the version that was complete before it. Apply again to finish." }
         appliedBy: { type: string }
         appliedAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }

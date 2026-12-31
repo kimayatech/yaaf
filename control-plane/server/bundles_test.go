@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"net/http"
 	"strings"
 	"testing"
@@ -321,7 +322,7 @@ func TestApplyBundleUpgradeEdges(t *testing.T) {
 	said := false
 	for _, raw := range plan["steps"].([]any) {
 		if st := raw.(map[string]any); st["kind"] == "schedule" {
-			said = st["action"] == "unchanged" && strings.Contains(fmt.Sprint(st["detail"]), "stays switched on")
+			said = st["action"] == "unchanged" && strings.Contains(fmt.Sprint(st["detail"]), "stays switched on; a bundle doesn't change this")
 		}
 	}
 	if !said {
@@ -363,5 +364,131 @@ func TestApplyBundleChecksNewToolServers(t *testing.T) {
 	resp, out = apply([]map[string]any{{"name": "crm", "url": "https://other.example.com/mcp"}}, true)
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "another address") {
 		t.Errorf("same name in another case, other address: %d %v", resp.StatusCode, out)
+	}
+}
+
+// The limit on the number of schedules, at upgrades.
+func TestApplyBundleScheduleLimit(t *testing.T) {
+	e := tenantEnv(t)
+	e.srv.MaxSchedulesPerWorkspace = 2
+	answers := map[string]string{"company": "Acme"}
+	apply := func(body map[string]any, dry bool) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": answers, "dryRun": dry})
+	}
+	schedules := func() []map[string]any {
+		_, out := e.do(http.MethodGet, "/v1/schedules", "acme-admin", nil)
+		var list []map[string]any
+		for _, raw := range out["schedules"].([]any) {
+			list = append(list, raw.(map[string]any))
+		}
+		return list
+	}
+	version := func() (string, bool) {
+		_, out := e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
+		rec := out["bundles"].([]any)[0].(map[string]any)
+		incomplete, _ := rec["incomplete"].(bool)
+		return rec["version"].(string), incomplete
+	}
+	_, first := apply(bundleBody("1.0.0", "Be kind."), false)
+	var leadID string
+	for _, raw := range first["steps"].([]any) {
+		if st := raw.(map[string]any); st["kind"] == "agent" && st["name"] == "lead" {
+			leadID = st["id"].(string)
+		}
+	}
+	own := func(name string) {
+		if resp, out := e.do(http.MethodPost, "/v1/schedules", "acme-admin", map[string]any{"agentId": leadID, "name": name, "cronExpr": "0 8 * * *", "prompt": "hello"}); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("own schedule: %d %v", resp.StatusCode, out)
+		}
+	}
+	own("mine")
+
+	// The workspace is full. A version that changes the bundle's schedule replaces it,
+	// which adds none.
+	v11 := bundleBody("1.1.0", "Be kind.")
+	v11["schedules"].([]map[string]any)[0]["prompt"] = "Sum up the week for {{company}}."
+	for _, dry := range []bool{true, false} {
+		if resp, out := apply(v11, dry); resp.StatusCode != http.StatusOK || stepsOf(t, out)["schedule/daily"] != "update" {
+			t.Fatalf("a replacement in a full workspace, dry %v: %d %v", dry, resp.StatusCode, out)
+		}
+	}
+	list := schedules()
+	if len(list) != 2 {
+		t.Fatalf("schedules after the replacement: %v", list)
+	}
+	// It also works when the workspace is over a limit that was lowered since.
+	e.srv.MaxSchedulesPerWorkspace = 1
+	v12 := bundleBody("1.2.0", "Be kind.")
+	v12["schedules"].([]map[string]any)[0]["prompt"] = "Sum up the month for {{company}}."
+	if resp, out := apply(v12, false); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a replacement over the limit: %d %v", resp.StatusCode, out)
+	}
+	found := false
+	for _, sc := range schedules() {
+		found = found || sc["prompt"] == "Sum up the month for Acme."
+	}
+	if !found || len(schedules()) != 2 {
+		t.Fatalf("schedules after the second replacement: %v", schedules())
+	}
+	e.srv.MaxSchedulesPerWorkspace = 2
+
+	// Someone deletes the bundle's schedule and fills the workspace. Making it again
+	// would be one too many: the dry run and the apply both say so, nothing changes,
+	// and the record keeps its version.
+	for _, sc := range schedules() {
+		if sc["name"] == "daily" {
+			e.do(http.MethodDelete, "/v1/schedules/"+sc["id"].(string), "acme-admin", nil)
+		}
+	}
+	own("mine too")
+	v13 := bundleBody("1.3.0", "Be kinder.")
+	for _, dry := range []bool{true, false} {
+		if resp, out := apply(v13, dry); resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "adds 1 schedules") {
+			t.Fatalf("a deleted schedule in a full workspace, dry %v: %d %v", dry, resp.StatusCode, out)
+		}
+	}
+	if v, incomplete := version(); v != "1.2.0" || incomplete {
+		t.Errorf("the record after a refused apply: %s, incomplete %v", v, incomplete)
+	}
+}
+
+// An apply that stops halfway keeps the version that was complete, and says so. The
+// checks before an apply leave few ways to stop halfway, so this writes the record as
+// such an apply would.
+func TestApplyBundleStoppedHalfway(t *testing.T) {
+	e := tenantEnv(t)
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, out)
+	}
+	prev, _, err := e.srv.Governance.AppliedBundle("acme", "support-desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &bundleApply{
+		s: e.srv, tenant: "acme", prev: prev, incomplete: true,
+		p:         enterprise.Principal{TenantID: "acme", Subject: "admin@acme.io"},
+		b:         enterprise.Bundle{Name: "support-desk", Version: "2.0.0", Title: "New title"},
+		agents:    map[string]enterprise.AppliedAgent{"lead": {ID: prev.Agents["lead"].ID, Version: 2, SpecHash: "new"}},
+		schedules: map[string]string{},
+	}
+	if err := a.record(map[string]string{"company": "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	_, list := e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
+	rec := list["bundles"].([]any)[0].(map[string]any)
+	if rec["version"] != "1.0.0" || rec["incomplete"] != true || rec["title"] != "Support desk" || rec["answers"].(map[string]any)["company"] != "Acme" {
+		t.Errorf("the record after an apply that stopped: %v", rec)
+	}
+	agents := rec["agents"].(map[string]any)
+	if agents["lead"].(map[string]any)["specHash"] != "new" || agents["billing"] == nil {
+		t.Errorf("what the stopped apply made isn't kept: %v", agents)
+	}
+	// The next apply that finishes clears the mark.
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bundleBody("2.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("next apply: %d %v", resp.StatusCode, out)
+	}
+	_, list = e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
+	if rec := list["bundles"].([]any)[0].(map[string]any); rec["version"] != "2.0.0" || rec["incomplete"] != nil {
+		t.Errorf("the record after the next apply: %v %v", rec["version"], rec["incomplete"])
 	}
 }

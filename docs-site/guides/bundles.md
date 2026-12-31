@@ -140,7 +140,7 @@ support-desk 1.1.0, now at 1.0.0
 
 Two more kinds of step can appear. `access` lets an agent use one of the bundle's tool servers, and `evals` are the eval cases kept with the bundle.
 
-A changed schedule replaces the old one. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so.
+A changed schedule replaces the old one, which doesn't count against the workspace's number of schedules. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so.
 
 If someone changed an agent after the bundle wrote it, the step's `detail` says so. The bundle's version goes on top, and the hand-made changes stay in the agent's version history.
 
@@ -148,7 +148,7 @@ Removing an agent or a schedule from a bundle doesn't delete it from the workspa
 
 ## List applied bundles
 
-`GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents and schedules it created.
+`GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents and schedules it created. If an apply stopped halfway, the record has `"incomplete": true` and keeps the version that was complete before it. Apply again to finish.
 
 ## Limits
 

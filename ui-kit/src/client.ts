@@ -905,6 +905,8 @@ export interface AppliedBundle {
   answers?: Record<string, string>;
   agents: Record<string, { id: string; version: number }>;
   schedules: Record<string, string>;
+  /** The last apply stopped halfway; `version` is the one that was complete before it. */
+  incomplete?: boolean;
   appliedBy?: string;
   appliedAt: string;
   createdAt: string;
