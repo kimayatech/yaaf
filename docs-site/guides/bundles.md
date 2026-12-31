@@ -102,7 +102,7 @@ A bundle can carry [triggers](triggers.mdx), which start one of its agents on a 
 
 - The fields are those of a trigger, with `agent` in place of `agentId`. That includes `work`, which has each event start a [piece of work](work.md).
 - In `prompt`, `{{key}}` is an answer if the bundle asks that question. Any other `{{…}}` is a field of the event and is filled in when the event arrives.
-- A new trigger uses the agent's `dev` version, because a bundle's agents land there. Change the trigger to `prod` after you publish the agent. Later applies leave that as it is, unless the bundle names an `environment` itself.
+- A new trigger uses the agent's `dev` version, because a bundle's agents land there. Change the trigger to `prod` after you publish the agent. Later applies leave that as it is, unless the bundle names an `environment` itself. If a new version gives the trigger another agent that has no version there, the step's `detail` says so.
 - A GitHub trigger needs the id of a Git access in the workspace that receives events. Ask for it in a question, as above. The apply is refused before anything is created if the workspace has no such Git access.
 - A webhook trigger gets its address when it is created. The apply doesn't return a signing secret: make one on the agent's Deploy tab, or with `POST /v1/triggers/{id}/secret`.
 

@@ -915,7 +915,7 @@ export interface Bundle {
     conditions?: { field: string; values: string[] }[];
     /** Start a piece of work for each event instead of a single run. */
     work?: { about?: string; title?: string; limits?: Record<string, number> };
-    /** Defaults to dev, where a bundle's agents land. */
+    /** For a new trigger, dev if left out. An existing trigger keeps its environment unless this names one. */
     environment?: string;
     runsPerDay?: number;
     enabled?: boolean;

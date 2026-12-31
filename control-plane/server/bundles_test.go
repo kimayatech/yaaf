@@ -1158,9 +1158,25 @@ func TestApplyBundleTriggers(t *testing.T) {
 		t.Fatalf("the trigger after the update: %v", got)
 	}
 
+	// A version that gives it another agent says so when that agent has no version where
+	// the trigger's runs are, in the plan too.
+	moved := bundle("Urgent for {{company}}: {{ticket.title}}", false)
+	moved["version"] = "1.2.0"
+	moved["triggers"].([]map[string]any)[0]["agent"] = "billing"
+	for _, dry := range []bool{true, false} {
+		_, out = apply(moved, dry)
+		for _, raw := range out["steps"].([]any) {
+			if s := raw.(map[string]any); s["kind"] == "trigger" {
+				if fmt.Sprint(s["changes"]) != "[agent]" || !strings.Contains(fmt.Sprint(s["detail"]), "agent billing has no version yet") || !strings.Contains(fmt.Sprint(s["detail"]), "runs use prod") {
+					t.Errorf("dry %v: the step for another agent: %v", dry, s)
+				}
+			}
+		}
+	}
+
 	// One that someone deleted is made again.
 	e.do(http.MethodDelete, "/v1/triggers/"+id, "acme-admin", nil)
-	if _, out = apply(next, false); stepsOf(t, out)["trigger/new-ticket"] != "create" {
+	if _, out = apply(moved, false); stepsOf(t, out)["trigger/new-ticket"] != "create" {
 		t.Fatalf("after the trigger was deleted: %v", out)
 	}
 }

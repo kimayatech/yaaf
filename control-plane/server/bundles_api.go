@@ -1246,6 +1246,18 @@ func (a *bundleApply) applyTriggers() error {
 			}
 		}
 		slices.Sort(changes)
+		// The trigger keeps its environment when it gets another agent. One that the
+		// new agent has no version in starts nothing until someone publishes it there.
+		if old.AgentID != want.AgentID {
+			rec, exists := a.s.Store.GetAgent(want.AgentID)
+			if _, published := rec.SpecFor(want.Environment); !exists || !published {
+				note := fmt.Sprintf("its runs use %s, where agent %s has no version yet: publish it there, or the trigger's events start nothing", want.Environment, bt.Agent)
+				if kept != "" {
+					note = kept + "; " + note
+				}
+				kept = note
+			}
+		}
 		a.triggers[bt.Name] = old.ID
 		if len(changes) == 0 {
 			a.step("trigger", bt.Name, "unchanged", old.ID, kept)
