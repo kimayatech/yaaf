@@ -24,6 +24,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -217,7 +218,7 @@ func newGitHub(t *testing.T, e *testEnv) (*gitHub, string) {
 		case err != nil || claims.Issuer != "42" || time.Until(claims.ExpiresAt.Time) > 10*time.Minute:
 			answer(401, map[string]any{"message": "A JSON web token could not be decoded"})
 		case r.Method == "GET" && r.URL.Path == "/repos/acme/shop/installation":
-			answer(200, map[string]any{"id": 7})
+			answer(200, map[string]any{"id": 7, "permissions": map[string]string{"contents": "write", "pull_requests": "write", "checks": "write"}})
 		case r.Method == "GET" && r.URL.Path == "/repos/acme/readable/installation":
 			answer(200, map[string]any{"id": 8})
 		case r.Method == "GET":
@@ -252,7 +253,7 @@ func TestGitHubAppMakesTokensForOneRepository(t *testing.T) {
 	made := e.want(t, 201, "POST", gitPath, map[string]any{"kind": "github_app", "appId": "42", "privateKey": key, "repositories": []string{"github.com/acme/*"}})
 	get := func(name string, push ...string) (string, error) {
 		repo := spec.Repository{URL: "https://github.com/acme/" + name, Push: push}
-		c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{repo}, repo.URL)
+		c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{repo}, repo.URL, false)
 		if err == nil && time.Until(c.Expires) < 50*time.Minute {
 			t.Errorf("ends %v", c.Expires)
 		}
@@ -264,8 +265,21 @@ func TestGitHubAppMakesTokensForOneRepository(t *testing.T) {
 	if tok, err := get("shop"); tok != "ghs_acme/shop_read" {
 		t.Error(tok, err)
 	}
+	pulls := spec.Repository{URL: "https://github.com/acme/shop", Push: []string{"yaaf/*"}, PullRequests: true}
+	if c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{pulls}, pulls.URL, true); err == nil {
+		t.Error("pull requests that the entry doesn't allow", c)
+	}
+	path := gitPath + "/" + made["id"].(string)
+	e.want(t, 200, "PUT", path, map[string]any{"kind": "github_app", "appId": "42", "repositories": []string{"github.com/acme/*"}, "pullRequests": true})
+	if c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{pulls}, pulls.URL, true); c.Token != "ghs_acme/shop_read" {
+		t.Error(c, err)
+	}
+	pulls.PullRequests = false
+	if c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{pulls}, pulls.URL, true); err == nil {
+		t.Error("pull requests that the run doesn't have", c)
+	}
 	h.mu.Lock()
-	if want := []string{"/app/installations/7/access_tokens [shop] map[contents:write]", "/app/installations/7/access_tokens [shop] map[contents:read]"}; !slices.Equal(h.asked, want) {
+	if want := []string{"/app/installations/7/access_tokens [shop] map[contents:write]", "/app/installations/7/access_tokens [shop] map[contents:read]", "/app/installations/7/access_tokens [shop] map[checks:read contents:read pull_requests:write]"}; !slices.Equal(h.asked, want) {
 		t.Errorf("%q", h.asked)
 	}
 	h.mu.Unlock()
@@ -275,12 +289,11 @@ func TestGitHubAppMakesTokensForOneRepository(t *testing.T) {
 	if _, err := get("readable", "yaaf/*"); err == nil || !strings.Contains(err.Error(), "needs the repository permission Contents (write)") {
 		t.Error(err)
 	}
-	if _, err := e.srv.credentialForRun(context.Background(), defaultTenant, nil, "https://github.com/acme/shop"); err == nil {
+	if _, err := e.srv.credentialForRun(context.Background(), defaultTenant, nil, "https://github.com/acme/shop", false); err == nil {
 		t.Error("a repository that isn't the run's")
 	}
 
 	// With another app's key.
-	path := gitPath + "/" + made["id"].(string)
 	_, wrong := appKey(t)
 	e.want(t, 200, "PUT", path, map[string]any{"kind": "github_app", "appId": "42", "privateKey": wrong, "repositories": []string{"github.com/acme/*"}})
 	if _, err := get("shop"); err == nil || !strings.Contains(err.Error(), "doesn't take the app's ID with this private key") {
@@ -432,7 +445,7 @@ func TestGitAccessWhileTheStoreFails(t *testing.T) {
 	path := gitPath + "/" + e.want(t, 201, "POST", gitPath, tokenFor("github.com/acme/*"))["id"].(string)
 	repo := spec.Repository{URL: "https://github.com/acme/shop"}
 	get := func() (string, error) {
-		c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{repo}, repo.URL)
+		c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{repo}, repo.URL, false)
 		return c.Token, err
 	}
 	// The old host doesn't get the credential for the new one.
@@ -441,6 +454,16 @@ func TestGitAccessWhileTheStoreFails(t *testing.T) {
 	if tok, err := get(); tok != "secret-token" {
 		t.Error(tok, err)
 	}
+	// Without a copy of the old one there is nothing to put back, and the answer says so.
+	e.srv.Vault.SetCipher(awayCipher{vault.NewVersionedLocalCipher("v1", "k")})
+	if err := e.srv.Vault.StoreWorkspaceSecret(gitAccessSecretName(defaultTenant, path[len(gitPath)+1:]), "secret-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	answer := e.want(t, 500, "PUT", path, map[string]any{"kind": "token", "repositories": []string{"git.test/acme/*"}, "token": "for-the-new-host"})
+	if msg, _ := answer["error"].(string); !strings.Contains(msg, "Enter the credential again") {
+		t.Error(answer)
+	}
+	e.srv.Vault.SetCipher(nil)
 	// A cluster asks again after this, and not after a refusal.
 	p.lists = true
 	if _, err := get(); !errors.Is(err, fleet.ErrMayPass) {
@@ -448,7 +471,71 @@ func TestGitAccessWhileTheStoreFails(t *testing.T) {
 	}
 	p.lists = false
 	repo.URL = "https://github.com/acme/shop.git"
-	if _, err := e.srv.credentialForRun(context.Background(), defaultTenant, nil, repo.URL); err == nil || errors.Is(err, fleet.ErrMayPass) {
+	if _, err := e.srv.credentialForRun(context.Background(), defaultTenant, nil, repo.URL, false); err == nil || errors.Is(err, fleet.ErrMayPass) {
 		t.Error(err)
 	}
 }
+
+// Only the workspace's Git access gives an agent the tools for pull requests.
+func TestWhoMayWorkWithPullRequests(t *testing.T) {
+	e := newTestEnv(t)
+	entry := tokenFor("github.com/acme/*")
+	path := gitPath + "/" + e.want(t, 201, "POST", gitPath, entry)["id"].(string)
+	repos := []spec.Repository{{URL: "https://github.com/acme/shop", PullRequests: true}, {URL: "https://github.com/acme/docs", ReadOnly: true}, {URL: "https://github.com/public/lib", PullRequests: true}}
+	may := func() (out []bool) {
+		got, err := e.srv.withPushBranches(defaultTenant, repos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range got {
+			out = append(out, r.PullRequests)
+		}
+		return out
+	}
+	if got := may(); !slices.Equal(got, []bool{false, false, false}) {
+		t.Error("without the entry's permission", got)
+	}
+	entry["pullRequests"] = true
+	if got := e.want(t, 200, "PUT", path, entry); got["pullRequests"] != true {
+		t.Error(got)
+	}
+	if got := may(); !slices.Equal(got, []bool{true, false, false}) {
+		t.Error("with it", got)
+	}
+}
+
+func TestReplacingAGitCredentialThatCannotBeRead(t *testing.T) {
+	e := newTestEnv(t)
+	repo := spec.Repository{URL: "https://github.com/acme/shop"}
+	get := func() (string, error) {
+		c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{repo}, repo.URL, false)
+		return c.Token, err
+	}
+	e.srv.Vault.SetCipher(vault.NewVersionedLocalCipher("lost", "another key"))
+	path := gitPath + "/" + e.want(t, 201, "POST", gitPath, tokenFor("github.com/acme/*"))["id"].(string)
+	e.srv.Vault.SetCipher(nil)
+	if _, err := get(); err == nil || errors.Is(err, fleet.ErrMayPass) {
+		t.Error("asking again doesn't help:", err)
+	}
+	e.want(t, 200, "PUT", path, map[string]any{"kind": "token", "repositories": []string{"github.com/acme/*"}, "token": "entered-again"})
+	if tok, err := get(); tok != "entered-again" {
+		t.Error(tok, err)
+	}
+}
+
+func TestARefusedGitHubAddressStaysRefused(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv.AllowPrivateProbes = false
+	if _, _, err := e.srv.callGitHub(context.Background(), "GET", "http://127.0.0.1:1/", "x", nil, nil); err == nil || errors.Is(err, fleet.ErrMayPass) {
+		t.Error(err)
+	}
+	e.srv.AllowPrivateProbes = true
+	if _, _, err := e.srv.callGitHub(context.Background(), "GET", "http://127.0.0.1:1/", "x", nil, nil); !errors.Is(err, fleet.ErrMayPass) {
+		t.Error(err)
+	}
+}
+
+// awayCipher is a key service that doesn't answer when a secret is opened.
+type awayCipher struct{ vault.EnvelopeCipher }
+
+func (awayCipher) Decrypt([]byte) ([]byte, error) { return nil, errors.New("the key service is away") }

@@ -169,8 +169,9 @@ type Manager struct {
 	// PendingRuns, when set, lists a cluster's long-running runs in progress, also those
 	// that no server instance looks after.
 	PendingRuns func(clusterID string) ([]PendingRun, error)
-	// RepositoryCredential finds the credential for one of a run's repositories.
-	RepositoryCredential func(ctx context.Context, tenant string, repos []spec.Repository, url string) (gitproxy.Credential, error)
+	// RepositoryCredential finds the credential for one of a run's repositories, or for its
+	// pull requests.
+	RepositoryCredential func(ctx context.Context, tenant string, repos []spec.Repository, url string, pullRequests bool) (gitproxy.Credential, error)
 
 	state          StateStore    // see shared.go
 	peers          *broker.Peers // nil when this is the only instance
@@ -1587,8 +1588,9 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 
 	case "repository/credential":
 		var req struct {
-			RunID string `json:"runId"`
-			URL   string `json:"url"`
+			RunID        string `json:"runId"`
+			URL          string `json:"url"`
+			PullRequests bool   `json:"pullRequests"`
 		}
 		if !decodeJSONBody(w, r, &req) {
 			return
@@ -1601,7 +1603,7 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			http.Error(w, "this server has no Git access", http.StatusNotFound)
 			return
 		}
-		c, err := m.RepositoryCredential(r.Context(), normalizeFleetTenant(run.TenantID), run.Repositories, req.URL)
+		c, err := m.RepositoryCredential(r.Context(), normalizeFleetTenant(run.TenantID), run.Repositories, req.URL, req.PullRequests)
 		if err != nil {
 			code := http.StatusUnprocessableEntity
 			if errors.Is(err, ErrMayPass) {

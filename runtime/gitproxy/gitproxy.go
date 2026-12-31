@@ -57,6 +57,9 @@ func (c Credential) User() string {
 // refused.
 type Broker interface {
 	RepositoryCredential(ctx context.Context, runID, url string, again bool) (Credential, error)
+	// PullRequestCredential finds the one for the repository's pull requests. Where the Git
+	// host can make such tokens, it can't push.
+	PullRequestCredential(ctx context.Context, runID, url string) (Credential, error)
 }
 
 // Update is a branch that a push changed.

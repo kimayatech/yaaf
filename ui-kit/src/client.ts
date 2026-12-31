@@ -430,6 +430,8 @@ export interface GitAccessInput {
   repositories: string[];
   /** Branches that agents may push. yaaf/* if unset, none if empty. */
   push?: string[];
+  /** Gives agents GitHub's tools for pull requests. */
+  pullRequests?: boolean;
   /** A GitHub App's ID or client ID. */
   appId?: string;
   /** The app's .pem file. Leave it out to keep the saved one. */
@@ -444,6 +446,7 @@ export interface GitAccess {
   kind: "github_app" | "token";
   repositories: string[];
   push: string[];
+  pullRequests: boolean;
   appId?: string;
   username?: string;
   tenantId: string;

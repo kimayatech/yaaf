@@ -560,8 +560,17 @@ func (c *Client) SearchMemory(scope, query string) ([]mcpproxy.MemoryEntry, erro
 
 // RepositoryCredential implements gitproxy.Broker.
 func (c *Client) RepositoryCredential(ctx context.Context, runID, url string, _ bool) (gitproxy.Credential, error) {
+	return c.repositoryCredential(ctx, map[string]any{"runId": runID, "url": url})
+}
+
+// PullRequestCredential implements gitproxy.Broker.
+func (c *Client) PullRequestCredential(ctx context.Context, runID, url string) (gitproxy.Credential, error) {
+	return c.repositoryCredential(ctx, map[string]any{"runId": runID, "url": url, "pullRequests": true})
+}
+
+func (c *Client) repositoryCredential(ctx context.Context, ask map[string]any) (gitproxy.Credential, error) {
 	var out gitproxy.Credential
-	err := c.postJSON(ctx, "/v1/fleet/broker/repository/credential", map[string]any{"runId": runID, "url": url}, &out)
+	err := c.postJSON(ctx, "/v1/fleet/broker/repository/credential", ask, &out)
 	var refused *statusError
 	if errors.As(err, &refused) && (refused.code == http.StatusUnprocessableEntity || refused.code == http.StatusServiceUnavailable) {
 		err = errors.New(strings.TrimSpace(refused.body)) // the agent gets to read it

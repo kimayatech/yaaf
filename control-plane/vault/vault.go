@@ -440,10 +440,20 @@ func (v *Vault) getWorkspaceSecret(ctx context.Context, name string, strict bool
 	}
 	plain, err := v.decrypt(rec.Ciphertext)
 	if err != nil {
+		v.mu.RLock()
+		cc := v.customCipher
+		v.mu.RUnlock()
+		// A key service can be away for a moment. A key that is held here can't.
+		if _, local := cc.(*VersionedLocalCipher); cc == nil || local {
+			err = fmt.Errorf("%w: %w", ErrWrongKey, err)
+		}
 		return "", false, err
 	}
 	return string(plain), true, nil
 }
+
+// ErrWrongKey means that a secret was sealed with a key that this server doesn't have.
+var ErrWrongKey = errors.New("the secret can't be decrypted with this server's key")
 
 // ListWorkspaceSecrets returns safe metadata (name, description, updatedAt)
 // without values. With Postgres attached it reloads from there first, so
@@ -1140,9 +1150,7 @@ func (v *Vault) ListSignedInConnections(endUserID string) []ConnectionSummary {
 		if !rec.SignedInAt.IsZero() {
 			out[i].ConnectedAt = rec.SignedInAt
 		}
-		if len(rec.Scopes) > 0 {
-			out[i].Scopes = rec.Scopes
-		}
+		out[i].Scopes = rec.Scopes // also when it has none: what this instance remembers may be older
 	}
 	return out
 }

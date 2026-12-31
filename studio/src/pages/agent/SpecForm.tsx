@@ -24,7 +24,7 @@ import {
   cn,
 } from "../../ui";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../../lib/format";
-import { HARNESSES, normalizeSpec } from "../../lib/spec";
+import { HARNESSES, normalizeSpec, repositoryIsReadOnly } from "../../lib/spec";
 import { ProviderSetupNotice, useHarnessOptions } from "../../components/app/ProviderSetup";
 
 interface Props {
@@ -806,8 +806,8 @@ const Repositories: React.FC<{ value: GitRepository[]; readOnly: boolean; onChan
           <Select
             aria-label="Pushes"
             className="w-36"
-            value={r.readOnly ? "read" : "push"}
-            onChange={(e) => change(i, e.target.value === "read" ? { readOnly: true, push: undefined } : { readOnly: undefined })}
+            value={repositoryIsReadOnly(r) ? "read" : "push"}
+            onChange={(e) => change(i, e.target.value === "read" ? { readOnly: true, push: undefined } : { readOnly: undefined, push: r.push?.length ? r.push : undefined })}
           >
             <option value="push">Can push</option>
             <option value="read">Read only</option>
