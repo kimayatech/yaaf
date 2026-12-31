@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -249,5 +250,77 @@ func TestServerWithoutInitializeStillWorks(t *testing.T) {
 	res, err := p.callTool(context.Background(), sc, "ext__echo", nil)
 	if got := resultText(t, res, err); got != "ok" {
 		t.Fatalf("call: %q", got)
+	}
+}
+
+// Calls of one run can go out together. When the server forgets the session under them,
+// each gets an answer, and nothing reads the session while another call replaces it.
+func TestParallelCallsWhileTheSessionIsReplaced(t *testing.T) {
+	remote := newStatefulServer(t)
+	p := New(nil, nil, nil)
+	sc := sessionWithServer(remote.URL, "")
+	sc.Agent.Tools.MCPServers[0].Auth.Type = ""
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				remote.forget()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_, _ = p.callTool(context.Background(), sc, "ext__count", nil)
+			}
+		}()
+	}
+	wg.Wait()
+	close(stop)
+}
+
+// Two servers of one agent with the same address and different credentials don't share a session.
+func TestServersWithOneAddressHaveTheirOwnSessions(t *testing.T) {
+	remote := newStatefulServer(t)
+	p := New(nil, nil, nil)
+	sc := sessionWithServer(remote.URL, "")
+	sc.Agent.Tools.MCPServers[0].Auth.Type = ""
+	second := sc.Agent.Tools.MCPServers[0]
+	second.Name = "ext2"
+	sc.Agent.Tools.MCPServers = append(sc.Agent.Tools.MCPServers, second)
+	ctx := context.Background()
+	for i, want := range []string{"sess-1 call 1", "sess-2 call 1", "sess-1 call 2", "sess-2 call 2"} {
+		res, err := p.callTool(ctx, sc, []string{"ext__count", "ext2__count"}[i%2], nil)
+		if got := resultText(t, res, err); got != want {
+			t.Fatalf("call %d: %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+// A server that can't be reached fails on the first request, not after a second attempt.
+func TestUnreachableServerFailsOnce(t *testing.T) {
+	var hits atomic.Int64
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				conn.Close()
+			}
+		}
+	}))
+	defer dead.Close()
+	r := &Remote{Client: dead.Client(), URL: dead.URL}
+	if _, _, err := r.Call(context.Background(), "tools/list", nil, MaxToolListBytes, nil); err == nil {
+		t.Fatal("no error from a server that drops the connection")
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("%d requests to a server that drops the connection, want 1", n)
 	}
 }

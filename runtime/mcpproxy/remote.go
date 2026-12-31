@@ -50,12 +50,16 @@ type Remote struct {
 func (r *Remote) Call(ctx context.Context, method string, params any, limit int64, set func(*http.Request)) ([]byte, int, error) {
 	r.mu.Lock()
 	if !r.tried {
-		r.tried = true
 		if !r.SkipInitialize {
-			r.initialize(ctx, set)
+			// A server that can't be reached fails here, once, and not again on the request.
+			if err := r.initialize(ctx, set); err != nil {
+				r.mu.Unlock()
+				return nil, 0, err
+			}
 		}
+		r.tried = true
 	}
-	session, confirmed := r.session, r.confirmed
+	session, confirmed := r.current(), r.confirmed
 	r.lastSet = set
 	r.mu.Unlock()
 
@@ -66,23 +70,29 @@ func (r *Remote) Call(ctx context.Context, method string, params any, limit int6
 	// 404 with a session id means the server no longer knows the session. 400 or 404
 	// without one, from a server that never answered initialize, can mean it wants one.
 	// Either way the request did not run, so it can be sent again.
-	forgotten := session != "" && status == http.StatusNotFound
-	unstarted := session == "" && !confirmed && (status == http.StatusBadRequest || status == http.StatusNotFound)
+	forgotten := session.id != "" && status == http.StatusNotFound
+	unstarted := session.id == "" && !confirmed && (status == http.StatusBadRequest || status == http.StatusNotFound)
 	if !forgotten && !unstarted {
 		return raw, status, nil
 	}
 	r.mu.Lock()
-	if r.session == session { // nobody else started a new one meanwhile
+	if r.session == session.id { // nobody else started a new one meanwhile
 		r.session, r.confirmed = "", false
-		r.initialize(ctx, set)
+		_ = r.initialize(ctx, set) // without a new session, the first answer stands
 	}
-	again := r.session
+	again := r.current()
 	r.mu.Unlock()
-	if again == "" {
+	if again.id == "" {
 		return raw, status, nil
 	}
 	return r.post(ctx, method, params, limit, set, again)
 }
+
+// remoteSession is what a request needs to know of the session. It is copied under r.mu, so
+// that a request never reads what another call is replacing.
+type remoteSession struct{ id, protocol string }
+
+func (r *Remote) current() remoteSession { return remoteSession{r.session, r.protocol} }
 
 // Session reports the server's session id, and whether the server answered initialize at
 // all. A server that answered without an id keeps no session.
@@ -95,10 +105,10 @@ func (r *Remote) Session() (id string, answered bool) {
 // Close tells the server that the session is over, so that it can free what it holds.
 func (r *Remote) Close() {
 	r.mu.Lock()
-	session, set := r.session, r.lastSet
+	session, set := r.current(), r.lastSet
 	r.session = ""
 	r.mu.Unlock()
-	if session == "" {
+	if session.id == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -115,20 +125,21 @@ func (r *Remote) Close() {
 
 // initialize starts a session. r.mu is held. It leaves the Remote without a session when
 // the server doesn't answer the way the protocol says: such a server gets plain requests.
-func (r *Remote) initialize(ctx context.Context, set func(*http.Request)) {
+// The error is for a server that didn't answer at all.
+func (r *Remote) initialize(ctx context.Context, set func(*http.Request)) error {
 	params := map[string]any{
 		"protocolVersion": remoteProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "yaaf", "version": version.Version},
 	}
 	r.protocol = ""
-	req, err := r.request(ctx, "initialize", params, true, set, "")
+	req, err := r.request(ctx, "initialize", params, true, set, remoteSession{})
 	if err != nil {
-		return
+		return err
 	}
 	resp, err := r.Client.Do(req)
 	if err != nil {
-		return
+		return err
 	}
 	raw, err := ReadRPCResponse(resp, MaxToolListBytes)
 	resp.Body.Close()
@@ -138,20 +149,21 @@ func (r *Remote) initialize(ctx context.Context, set func(*http.Request)) {
 		} `json:"result"`
 	}
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || json.Unmarshal(raw, &answer) != nil || answer.Result == nil {
-		return
+		return nil
 	}
 	r.confirmed = true
 	r.protocol = headerValue(answer.Result.ProtocolVersion)
 	r.session = headerValue(resp.Header.Get(sessionHeader))
 	// The server may refuse other requests until it has this.
-	if req, err := r.request(ctx, "notifications/initialized", nil, false, set, r.session); err == nil {
+	if req, err := r.request(ctx, "notifications/initialized", nil, false, set, r.current()); err == nil {
 		if resp, err := r.Client.Do(req); err == nil {
 			resp.Body.Close()
 		}
 	}
+	return nil
 }
 
-func (r *Remote) post(ctx context.Context, method string, params any, limit int64, set func(*http.Request), session string) ([]byte, int, error) {
+func (r *Remote) post(ctx context.Context, method string, params any, limit int64, set func(*http.Request), session remoteSession) ([]byte, int, error) {
 	req, err := r.request(ctx, method, params, true, set, session)
 	if err != nil {
 		return nil, 0, err
@@ -165,7 +177,7 @@ func (r *Remote) post(ctx context.Context, method string, params any, limit int6
 	return raw, resp.StatusCode, err
 }
 
-func (r *Remote) request(ctx context.Context, method string, params any, wantsAnswer bool, set func(*http.Request), session string) (*http.Request, error) {
+func (r *Remote) request(ctx context.Context, method string, params any, wantsAnswer bool, set func(*http.Request), session remoteSession) (*http.Request, error) {
 	msg := map[string]any{"jsonrpc": "2.0", "method": method}
 	if params != nil {
 		msg["params"] = params
@@ -187,15 +199,15 @@ func (r *Remote) request(ctx context.Context, method string, params any, wantsAn
 	return req, nil
 }
 
-func (r *Remote) headers(req *http.Request, set func(*http.Request), session string) {
+func (r *Remote) headers(req *http.Request, set func(*http.Request), session remoteSession) {
 	if set != nil {
 		set(req)
 	}
-	if session != "" {
-		req.Header.Set(sessionHeader, session)
+	if session.id != "" {
+		req.Header.Set(sessionHeader, session.id)
 	}
-	if r.protocol != "" && req.Header.Get(protocolVersionHeader) == "" {
-		req.Header.Set(protocolVersionHeader, r.protocol)
+	if session.protocol != "" && req.Header.Get(protocolVersionHeader) == "" {
+		req.Header.Set(protocolVersionHeader, session.protocol)
 	}
 }
 

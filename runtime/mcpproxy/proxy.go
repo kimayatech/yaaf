@@ -119,7 +119,7 @@ type SessionContext struct {
 	Waiting func() (over func())
 
 	remoteMu sync.Mutex
-	remotes  map[string]*Remote // by tool server address: this run's session with each
+	remotes  map[string]*Remote // by tool server name and address: this run's session with each
 
 	ended context.Context // since RegisterSession: done once the session is unregistered
 	end   context.CancelFunc
@@ -412,9 +412,12 @@ const sessionlessFor = 10 * time.Minute
 // remote returns this run's conversation with a tool server, starting one if needed.
 func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec) (*Remote, string) {
 	key := sessionTenant(sc) + "\x00" + srv.URL
+	// Two of an agent's servers can have one address and different credentials. Each has
+	// its own session.
+	own := srv.Name + "\x00" + srv.URL
 	sc.remoteMu.Lock()
 	defer sc.remoteMu.Unlock()
-	if r := sc.remotes[srv.URL]; r != nil {
+	if r := sc.remotes[own]; r != nil {
 		return r, key
 	}
 	r := &Remote{Client: p.clientFor(sc, srv), URL: srv.URL}
@@ -424,7 +427,7 @@ func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec) (*Remote, str
 	if sc.remotes == nil {
 		sc.remotes = map[string]*Remote{}
 	}
-	sc.remotes[srv.URL] = r
+	sc.remotes[own] = r
 	return r, key
 }
 
