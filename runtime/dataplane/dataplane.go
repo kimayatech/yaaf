@@ -158,6 +158,9 @@ func New(cfg Config) (*AgentPlane, error) {
 	if cfg.DelegationBroker != nil {
 		proxy.SetDelegationBroker(cfg.DelegationBroker)
 	}
+	if wb, ok := cfg.ApprovalBroker.(mcpproxy.WorkBroker); ok { // a connected cluster's
+		proxy.SetWorkBroker(wb)
+	}
 	listenHost := proxyListenHost(cfg)
 	envs, err := newEnvironments(cfg.DataDir, listenHost)
 	if err != nil {
@@ -379,6 +382,13 @@ func (ap *AgentPlane) SetDelegationBroker(d mcpproxy.DelegationBroker) {
 	}
 }
 
+// SetWorkBroker attaches the handler of the lead agent's task tools to the MCP proxy.
+func (ap *AgentPlane) SetWorkBroker(b mcpproxy.WorkBroker) {
+	if ap.mcpProxy != nil {
+		ap.mcpProxy.SetWorkBroker(b)
+	}
+}
+
 // EnsureWarmPool pre-boots idle gVisor sandbox pods for the requested harnesses
 // when running on the gke-gvisor driver with WarmPoolSize > 0.
 func (ap *AgentPlane) EnsureWarmPool(ctx context.Context, harnesses ...string) error {
@@ -516,6 +526,9 @@ func (ap *AgentPlane) RunTurn(
 		return err
 	}
 	repos := repositoriesOf(ctx)
+	if len(agent.Policies.Checks) > 0 && !ap.SupportsEnvironments() {
+		return fmt.Errorf("the agent has checks, which need the docker, kubernetes or gke-gvisor driver. This agent plane uses %s", ap.driver.Name())
+	}
 	if err := ap.checkRepositories(agent, repos); err != nil {
 		return err
 	}

@@ -98,6 +98,11 @@ var fieldDocs = map[string]fieldDoc{
 	"policies.budgets":                      {Desc: "Limits per run."},
 	"policies.budgets.maxTurnsPerRun":       {Desc: "Maximum model turns in one run. With `runtime.longRunning` the limit is for each sandbox, the default is 1000, and 15 counts as not set. Without it, 1000 together with a `sandboxTimeoutSec` of 28800 counts as not set.", Default: 15},
 	"policies.budgets.sandboxTimeoutSec":    {Desc: "Time limit for one run's sandbox, in seconds. With `runtime.longRunning` the default is 28800 (8 hours), 120 counts as not set, and time spent waiting for a person or the app doesn't count.", Default: 120},
+	"policies.checks":                       {Desc: "Commands that yaaf runs in the sandbox when the agent is finished with a task of a [piece of work](../docs-site/guides/work.md), such as the tests. If one fails, the agent gets its output and goes on. Other runs don't use them. They need the `docker`, `kubernetes` or `gke-gvisor` driver."},
+	"policies.checks.name":                  {Desc: "What the check is called.", Required: true},
+	"policies.checks.command":               {Desc: "A shell command. It passes if it exits with 0.", Required: true},
+	"policies.checks.path":                  {Desc: "The folder in the workspace to run it in. By default the repository's folder if the agent has exactly one, or else the workspace."},
+	"policies.checks.timeoutSec":            {Desc: "Seconds after which the check is stopped and counts as failed, 3600 at most. The run's `sandboxTimeoutSec` still applies.", Default: DefaultCheckTimeoutSec},
 	"policies.toolRules":                    {Desc: "Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift."},
 	"policies.toolRules.id":                 {Desc: "Rule id."},
 	"policies.toolRules.pattern":            {Desc: "Tool name pattern with `*` and `?`, e.g. `github__delete_*` or `github:*`.", Required: true},
@@ -136,7 +141,7 @@ func GenerateSchema() ([]byte, error) {
 
 func jsonName(f reflect.StructField) (string, bool) {
 	tag := f.Tag.Get("json")
-	if tag == "-" {
+	if tag == "-" || f.Tag.Get("yaaf") == "internal" { // internal: only the control plane sets it
 		return "", false
 	}
 	name, _, _ := strings.Cut(tag, ",")

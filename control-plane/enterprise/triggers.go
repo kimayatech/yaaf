@@ -46,6 +46,7 @@ type Trigger struct {
 	// The runs are for this user, or for one of the trigger's own.
 	EndUserID  string    `json:"endUserId"`
 	AccountID  string    `json:"accountId,omitempty"`
+	UserSince  time.Time `json:"userSince,omitzero"`
 	RunsPerDay int       `json:"runsPerDay"`
 	Enabled    bool      `json:"enabled"`
 	CreatedBy  string    `json:"createdBy,omitempty"`
@@ -154,6 +155,15 @@ func (t *Trigger) Validate() error {
 		return err
 	}
 	return triggers.CheckConditions(t.Conditions)
+}
+
+// ForUserSince is when the trigger got the user that its runs are for. A deletion of that user's
+// data before then doesn't concern it.
+func (t Trigger) ForUserSince() time.Time {
+	if t.UserSince.IsZero() {
+		return t.CreatedAt
+	}
+	return t.UserSince
 }
 
 // Triggers returns the triggers that match, oldest first.

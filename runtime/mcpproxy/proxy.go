@@ -165,6 +165,7 @@ type Proxy struct {
 	secretBroker     SecretBroker
 	approvalBroker   ApprovalBroker
 	delegationBroker DelegationBroker
+	workBroker       WorkBroker
 	embedder         Embedder
 	// httpClient reaches catalog MCP servers, whose URLs an admin set up.
 	httpClient *http.Client
@@ -742,6 +743,10 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		})
 	}
 
+	if p.workBroker != nil {
+		tools = append(tools, taskTools(sc.Agent.Tools.BuiltIn.TaskAgents)...)
+	}
+
 	if _, ok := p.approvalBroker.(ActionBroker); ok {
 		tools = append(tools, appActionTools(sc.Agent)...)
 	}
@@ -1020,6 +1025,9 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 			return mcpTextResult("Failed to store memory: "+err.Error(), true), nil
 		}
 		return mcpTextResult(fmt.Sprintf("Stored memory %q = %q", key, val), false), nil
+
+	case StartTaskTool, ListTasksTool:
+		return p.callTaskTool(ctx, sc, name, args)
 
 	case "delegate_to_agent":
 		targetID, _ := args["targetAgentId"].(string)

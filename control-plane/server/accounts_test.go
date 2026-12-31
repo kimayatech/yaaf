@@ -18,6 +18,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
+	"github.com/kimayatech/yaaf/control-plane/work"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 )
@@ -371,8 +372,11 @@ func (st storage) fill(t *testing.T, agent string, u store.EndUser, name string)
 		t.Fatal(err)
 	}
 	s.newTestTrigger(t, enterprise.Trigger{TenantID: defaultTenant, AgentID: agent, AccountID: u.AccountID, EndUserID: u.ID, Prompt: "event for " + name})
+	if err := s.Governance.NewWork(&work.Record{TenantID: defaultTenant, AgentID: agent, AccountID: u.AccountID, EndUserID: u.ID, Title: "work for " + name, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
 	s.Jobs.Enqueue(jobs.Job{TenantID: defaultTenant, AgentID: "agt_missing", AccountID: u.AccountID, EndUserID: u.ID, ThreadID: "none", Prompt: "job of " + name, MaxAttempts: 1})
-	return []string{tr.ID, "question of " + name, "memory of " + name, "schedule of " + name, "event for " + name, "job of " + name}
+	return []string{tr.ID, "question of " + name, "memory of " + name, "schedule of " + name, "event for " + name, "work for " + name, "job of " + name}
 }
 
 func TestDeleteUserAndAccount(t *testing.T) {

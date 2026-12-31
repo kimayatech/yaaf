@@ -143,6 +143,9 @@ func TestE2E_DockerDriverKeepsFilesAndSession(t *testing.T) {
 
 // k8sConfig is for tests on a real cluster. Enable with YAAF_K8S_E2E=1. YAAF_KUBECTL_CONTEXT names the cluster, which has the image
 // YAAF_SANDBOX_IMAGE_CLAUDE and reaches this machine at YAAF_PROXY_ADVERTISE_HOST.
+// K8sConfig is for the tests with a control plane.
+func K8sConfig(t *testing.T) (dataplane.Config, string, string) { return k8sConfig(t) }
+
 func k8sConfig(t *testing.T) (cfg dataplane.Config, kubeCtx, ns string) {
 	t.Helper()
 	if os.Getenv("YAAF_K8S_E2E") != "1" {

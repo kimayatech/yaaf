@@ -189,6 +189,24 @@ func (p *Postgres) DeleteStateWhere(kind, field, value string) error {
 	return err
 }
 
+// ListStateWhere returns the entries of a kind whose field has the value.
+func (p *Postgres) ListStateWhere(kind, field, value string) (map[string][]byte, error) {
+	rows, err := p.DB.Query(`SELECT id, data::text FROM control_plane_state WHERE kind = $1 AND data->>$2::text = $3`, kind, field, value)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]byte{}
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			return nil, err
+		}
+		out[id] = []byte(data)
+	}
+	return out, rows.Err()
+}
+
 // DeleteStateMatching deletes the entries of a kind that have all of fields.
 func (p *Postgres) DeleteStateMatching(kind string, fields map[string]string) error {
 	query, args := `DELETE FROM control_plane_state WHERE kind = $1`, []any{kind}

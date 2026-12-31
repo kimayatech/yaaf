@@ -40,6 +40,7 @@ tags:
   - name: Evals
   - name: Schedules & Jobs
   - name: Triggers
+  - name: Work
   - name: Security
   - name: Workspace
   - name: Organizations
@@ -325,6 +326,7 @@ paths:
                         agentName: { type: string }
                         endUserId: { type: string }
                         accountId: { type: string }
+                        workId: { type: string, description: The piece of work that the run is for }
                         toolName: { type: string, description: "The tool as tool rules name it, such as `github:create_issue`" }
                         args: { type: object }
                         reason: { type: string, description: The tool rule's reason for asking }
@@ -1457,6 +1459,107 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/work:
+    get:
+      operationId: listWork
+      tags: [Work]
+      summary: List pieces of work, the newest first
+      description: Leaves out the messages, the steps, and the prompts and results of tasks.
+      parameters:
+        - { name: agentId, in: query, description: The lead agent, schema: { type: string } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/WorkStatus" } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200": { description: Work, content: { application/json: { schema: { type: object, properties: { work: { type: array, items: { $ref: "#/components/schemas/Work" } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: startWork
+      tags: [Work]
+      summary: Start a piece of work, which a lead agent can split into tasks for other agents
+      description: The lead agent gets the tools `start_task` and `list_tasks`. It can give tasks to itself and to the agents in its `tools.builtIn.delegateAgents`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentId, prompt]
+              properties:
+                agentId: { type: string, description: The lead agent }
+                prompt: { type: string, maxLength: 32768 }
+                title: { type: string, maxLength: 200, description: By default the first line of the prompt }
+                environment: { $ref: "#/components/schemas/Environment" }
+                endUserId: { type: string, description: The user that all runs are for. By default one of the work's own }
+                accountId: { type: string, description: The end user's customer account. Needs endUserId }
+                repositories:
+                  type: array
+                  maxItems: 10
+                  items: { $ref: "#/components/schemas/GitRepository" }
+                  description: What all agents of the work have, in place of their own
+                limits: { $ref: "#/components/schemas/WorkLimits" }
+      responses:
+        "201": { description: Started, content: { application/json: { schema: { $ref: "#/components/schemas/Work" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/work/{workId}:
+    parameters: [{ name: workId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getWork
+      tags: [Work]
+      summary: Get a piece of work with its tasks, runs and cost
+      responses:
+        "200": { description: Work, content: { application/json: { schema: { $ref: "#/components/schemas/Work" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateWork
+      tags: [Work]
+      summary: Change the limits. Work that stopped at one goes on if there is room again
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { limits: { $ref: "#/components/schemas/WorkLimits" } } } } }
+      responses:
+        "200": { description: Changed, content: { application/json: { schema: { $ref: "#/components/schemas/Work" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/work/{workId}/messages:
+    parameters: [{ name: workId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: sendWorkMessage
+      tags: [Work]
+      summary: Tell the lead agent something. It gets the message in its next turn, which starts at once if it isn't working
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string, maxLength: 32768 } } } } }
+      responses:
+        "200": { description: The work goes on, content: { application/json: { schema: { $ref: "#/components/schemas/Work" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/work/{workId}/done:
+    parameters: [{ name: workId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: finishWork
+      tags: [Work]
+      summary: Mark the work as done. A message to the lead agent opens it again
+      responses:
+        "200": { description: Done, content: { application/json: { schema: { $ref: "#/components/schemas/Work" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/work/{workId}/cancel:
+    parameters: [{ name: workId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: cancelWork
+      tags: [Work]
+      summary: Stop all runs of the work, and start no others
+      responses:
+        "200": { description: Cancelled, content: { application/json: { schema: { $ref: "#/components/schemas/Work" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/jobs:
     get:
       operationId: listJobs
@@ -1911,6 +2014,9 @@ components:
         longRunning: { type: boolean, description: The run can take hours and accepts messages while it works }
         endUserId: { type: string }
         accountId: { type: string, description: The end user's customer account }
+        workId: { type: string, description: The piece of work that the run is for }
+        workStep: { type: string }
+        workHelper: { type: boolean, description: An agent of the work asked this one for help }
         harness: { type: string }
         model: { type: string }
         status: { type: string, enum: [running, completed, failed, cancelled] }
@@ -2181,6 +2287,94 @@ components:
         status: { type: string, enum: [started, duplicate, ignored, refused] }
         reason: { type: string }
         jobId: { type: string }
+    WorkStatus:
+      type: string
+      description: "`needs_you` has a reason. `ready` means that the lead agent has nothing left to do"
+      enum: [working, needs_you, ready, done, cancelled]
+    WorkLimits:
+      type: object
+      properties:
+        maxTasks: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        maxParallel: { type: integer, minimum: 1, maximum: 20, default: 5, description: Tasks that go on at the same time }
+        maxCostUsd: { type: number, minimum: 0, description: No other run starts once the ended ones cost that much. 0 is no limit }
+        maxRounds: { type: integer, minimum: 1, maximum: 10, default: 3, description: How often an agent goes on because its checks failed }
+    Work:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        agentId: { type: string, description: The lead agent }
+        environment: { $ref: "#/components/schemas/Environment" }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/WorkStatus" }
+        reason: { type: string, description: Why it needs you }
+        open: { type: string, enum: ["true"], description: Set while a run of the work goes on }
+        summary: { type: string, description: What the lead agent said last }
+        costUsd: { type: number, description: What the ended runs cost }
+        limits: { $ref: "#/components/schemas/WorkLimits" }
+        endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
+        createdBy: { type: string }
+        threadId: { type: string, description: The lead agent's thread }
+        messages:
+          type: array
+          description: What the lead agent was asked
+          items: { type: object, properties: { id: { type: string }, text: { type: string }, by: { type: string }, at: { type: string, format: date-time }, step: { type: string } } }
+        tasks: { type: array, items: { $ref: "#/components/schemas/WorkTask" } }
+        steps:
+          type: array
+          description: The runs, in the order in which they started
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              taskId: { type: string, description: Left out for the lead agent }
+              runId: { type: string }
+              status: { type: string, enum: [running, completed, failed, cancelled] }
+              round: { type: integer, description: Runs before it whose checks failed }
+              expects: { type: integer, description: How many checks its agent has }
+              checks:
+                type: array
+                description: What they said
+                items: { type: object, properties: { name: { type: string }, passed: { type: boolean }, output: { type: string }, durationMs: { type: integer } } }
+              restarts: { type: integer, description: Runs before it that a restart of the server cut off }
+              goesOn: { type: boolean }
+              feedback: { type: string, description: What its agent was told if checks failed }
+              error: { type: string }
+              costUsd: { type: number }
+              createdAt: { type: string, format: date-time }
+              endedAt: { type: string, format: date-time }
+        repositories: { type: array, items: { $ref: "#/components/schemas/GitRepository" } }
+        pullRequests:
+          type: array
+          description: Those that agents of the work opened
+          items: { type: object, properties: { url: { type: string }, repository: { type: string }, title: { type: string }, taskId: { type: string, description: Left out if the lead agent opened it } } }
+        approvals:
+          type: array
+          description: Tool calls that wait for a person
+          items: { type: object }
+        trouble: { type: string }
+        heldStep: { type: string, description: The lead agent's step that goes on once the cost limit is higher }
+        closed: { type: string, enum: [done, cancelled] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    WorkTask:
+      type: object
+      properties:
+        id: { type: string }
+        agentId: { type: string }
+        title: { type: string }
+        prompt: { type: string }
+        status: { type: string, enum: [queued, running, completed, failed, cancelled] }
+        branch: { type: string, description: The branch that its agent can push }
+        threadId: { type: string }
+        result: { type: string, description: What the agent said at the end }
+        error: { type: string }
+        startedBy: { type: string, description: The step of the lead agent that started it }
+        toldIn: { type: string, description: The step in which the lead agent got the result }
+        settled: { type: boolean, description: "Whether a failed task was dealt with: the lead agent started another one, or a person went on without it" }
+        createdAt: { type: string, format: date-time }
+        endedAt: { type: string, format: date-time }
     BackgroundJob:
       type: object
       properties:
@@ -2195,6 +2389,8 @@ components:
         scheduleId: { type: string }
         triggerId: { type: string }
         repository: { type: string, description: The repository of the event that started it }
+        workId: { type: string, description: The piece of work that it is for }
+        workStep: { type: string }
         prompt: { type: string }
         status: { type: string, enum: [queued, running, completed, dead_letter] }
         attempts: { type: integer }

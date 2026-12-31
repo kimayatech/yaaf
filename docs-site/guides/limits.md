@@ -32,6 +32,7 @@ The time a run waits for an approval or for your page counts toward `sandboxTime
 | A run started by a schedule | The schedule waits 30 minutes for it. After that the attempt counts as failed and is tried again, while the first run goes on. For scheduled work that takes longer, use [`runtime.longRunning`](../../docs/agent-spec.md). |
 | A [sandbox environment](sandbox-environments.md) | 30 minutes for the setup, a 64 KB setup script, 100 packages and 200 allowed hosts. The result of the setup can be 2 GiB when compressed. |
 | [Git repositories](git-repositories.md) of a thread | 10 |
+| [Work](work.md) | 200 pieces of work that go on at the same time in a workspace. Each has 20 tasks at most, 5 of them at the same time, unless you change its `limits`. |
 | [Triggers](triggers.mdx) | 200 in a workspace. Each starts at most 30 runs a minute, and 200 a day unless you change `runsPerDay`. An event can have 2 MB. |
 | An eval | 100 cases, 4 targets, 10 minutes for each run |
 | A webhook delivery | After a network error, a 5xx, a 408 or a 429 it is retried after 1, 5 and 30 seconds, then dropped. Any other 4xx drops it at once. |

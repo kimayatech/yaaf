@@ -15,6 +15,7 @@ import (
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/filesync"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 type box struct {
@@ -251,5 +252,40 @@ call workspace_bash '{"command":"echo key:$SOME_API_KEY > key.txt; (while :; do 
 	time.Sleep(200 * time.Millisecond)
 	if _, err := os.Stat(ticks); err == nil {
 		t.Error("the program is still running")
+	}
+}
+
+func TestChecksRunAfterTheWorker(t *testing.T) {
+	b := newBox(t, nil)
+	b.cmd.Agent.Policies.Checks = []spec.Check{
+		{Name: "passes", Command: "cat made.txt; echo checked > report.txt"},
+		{Name: "fails", Command: "pwd; exit 3", Path: "sub"},
+		{Name: "slow", Command: "sleep 30", TimeoutSec: 1},
+		{Name: "nowhere", Command: "true", Path: "none"},
+	}
+	code, out := b.run(t, `mkdir "$BOX/sub"; echo made > "$BOX/made.txt"; `+done)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if code != 0 || len(lines) != 5 || !strings.Contains(lines[4], "run.completed") {
+		t.Fatalf("exit %d, %q", code, out)
+	}
+	for i, want := range [][]string{
+		{`"passed":true`, `"output":"made\n"`},
+		{`"passed":false`, "/sub", "[exit code 3]"},
+		{`"passed":false`, "stopped after 1 seconds"},
+		{`"passed":false`, "no folder none"},
+	} {
+		for _, w := range append(want, "check.completed") {
+			if !strings.Contains(lines[i], w) {
+				t.Errorf("check %d: no %s in %s", i, w, lines[i])
+			}
+		}
+	}
+	if got, _ := os.ReadFile(filepath.Join(b.plane, "report.txt")); string(got) != "checked\n" {
+		t.Errorf("what a check wrote: %q", got)
+	}
+
+	// A run that failed has nothing to check.
+	if _, out := b.run(t, `echo '{"type":"run.failed"}'; exit 1`); strings.Contains(out, "check.completed") {
+		t.Errorf("%s", out)
 	}
 }

@@ -105,6 +105,7 @@ func gitHubTools(t *testing.T, token string) string {
 		var msg struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
+			Params struct{ Arguments struct{ Title string } }
 		}
 		_ = json.NewDecoder(r.Body).Decode(&msg)
 		result := `{"protocolVersion":"2025-06-18","capabilities":{}}`
@@ -113,7 +114,11 @@ func gitHubTools(t *testing.T, token string) string {
 			result = `{"tools":[{"name":"create_pull_request","description":"Open new pull request","inputSchema":{"type":"object","required":["owner","repo","title","head","base"],
 				"properties":{"owner":{"type":"string"},"repo":{"type":"string"},"title":{"type":"string"},"head":{"type":"string"},"base":{"type":"string"}}}}]}`
 		case "tools/call":
-			result = `{"content":[{"type":"text","text":"{\"id\":\"1\",\"url\":\"https://github.example/acme/shop/pull/7\"}"}]}`
+			number := "7"
+			if n, ok := strings.CutPrefix(msg.Params.Arguments.Title, "Part "); ok {
+				number = n
+			}
+			result = `{"content":[{"type":"text","text":"{\"id\":\"1\",\"url\":\"https://github.example/acme/shop/pull/` + number + `\"}"}]}`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":%s}`, msg.ID, result)

@@ -26,6 +26,7 @@ import (
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/filesync"
 	"github.com/kimayatech/yaaf/runtime/sandboxtools"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 var (
@@ -51,7 +52,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "yaaf-sandbox: expected a start_run command (%v)\n", err)
 		return 1
 	}
-	out := &events{to: stdout, hold: cmd.StartRun.FilesURL != ""}
+	out := &events{to: stdout, hold: cmd.StartRun.FilesURL != "" || len(cmd.StartRun.Agent.Policies.Checks) > 0}
 	s := &session{cmd: *cmd.StartRun, out: out, volume: os.Getenv(protocol.ThreadVolumeVar)}
 
 	// Before the environment adds its folders to the PATH: a Python there isn't the worker's.
@@ -197,6 +198,9 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		werr = nil
 	}
 	out.flush()
+	if out.completed != nil && len(s.cmd.Agent.Policies.Checks) > 0 {
+		s.check(ctx)
+	}
 	if s.cmd.FilesURL != "" {
 		// Also after a failure: the next turn goes on with what this one did.
 		if err := s.saveFiles(context.Background()); err != nil {
@@ -241,15 +245,7 @@ func (s *session) serveTools(cmd *protocol.WorkerCommand) (close func(), _ error
 	if err != nil {
 		return nil, err
 	}
-	workers := maps.Clone(s.cmd.ProviderEnv)
-	if s.cmd.Environment != nil {
-		for _, name := range protocol.EnvironmentVars {
-			delete(workers, name)
-		}
-	}
-	box := sandboxtools.New(s.cmd.WorkspaceDir, sandboxtools.Env(os.Environ(), workers, s.cmd.SessionToken), func(name string, size int) {
-		s.emit(protocol.EventArtifactCreated, map[string]any{"name": name, "sizeBytes": size})
-	})
+	box := s.box()
 	srv := &http.Server{Handler: sandboxtools.Relay(box, s.cmd.MCPProxyURL, s.cmd.SessionToken), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	cmd.StartRun.MCPProxyURL = "http://" + ln.Addr().String() + "/mcp"
@@ -257,6 +253,48 @@ func (s *session) serveTools(cmd *protocol.WorkerCommand) (close func(), _ error
 		_ = srv.Close() // which ends the calls in progress
 		box.Close()
 	}, nil
+}
+
+// box has the tools for this sandbox's workspace.
+func (s *session) box() *sandboxtools.Box {
+	workers := maps.Clone(s.cmd.ProviderEnv)
+	if s.cmd.Environment != nil {
+		for _, name := range protocol.EnvironmentVars {
+			delete(workers, name)
+		}
+	}
+	return sandboxtools.New(s.cmd.WorkspaceDir, sandboxtools.Env(os.Environ(), workers, s.cmd.SessionToken), func(name string, size int) {
+		s.emit(protocol.EventArtifactCreated, map[string]any{"name": name, "sizeBytes": size})
+	})
+}
+
+// check runs the agent's checks and reports each. The worker is gone by now.
+func (s *session) check(ctx context.Context) {
+	box := s.box()
+	defer box.Close()
+	home := s.cmd.WorkspaceDir
+	if s.cmd.Git != nil && len(s.cmd.Git.Repositories) == 1 {
+		home = filepath.Join(home, filepath.FromSlash(s.cmd.Git.Repositories[0].Path))
+	}
+	for _, c := range s.cmd.Agent.Policies.Checks {
+		dir := home
+		if c.Path != "" {
+			dir = filepath.Join(s.cmd.WorkspaceDir, filepath.FromSlash(c.Path))
+		}
+		start := time.Now()
+		output, passed := "", false
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			output = "[there is no folder " + cmp.Or(c.Path, filepath.Base(dir)) + " in the workspace]"
+		} else {
+			output, passed = box.Check(ctx, dir, c.Command, time.Duration(cmp.Or(c.TimeoutSec, spec.DefaultCheckTimeoutSec))*time.Second)
+		}
+		if ctx.Err() != nil {
+			return // the run was stopped, which says nothing about the agent's work
+		}
+		s.emit(protocol.EventCheckCompleted, map[string]any{
+			"name": c.Name, "command": c.Command, "passed": passed, "output": output, "durationMs": time.Since(start).Milliseconds(),
+		})
+	}
 }
 
 // events passes the worker's lines on. It holds back the one that ends the run, until the
