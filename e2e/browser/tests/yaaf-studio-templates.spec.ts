@@ -36,20 +36,20 @@ test("a template sets up an agent from a few answers", async ({ page }) => {
     const target = page.getByTestId("template-target");
     await expect(target).toHaveValue("");
     await expect(page.getByTestId("template-q-product")).toHaveValue("");
-    await page.getByTestId("template-q-product").fill(`${product} two`);
-    await page.getByTestId("template-harness").selectOption("demo");
-    await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
-    await expect(page.getByTestId("template-plan-previous")).toHaveCount(0);
 
-    // Or the person changes the one they have, starting from their earlier answers.
+    // Or the person changes the one they have, starting from their earlier answers and
+    // from the harness its agent runs on.
     await target.selectOption({ label: `Update the one for ${product}` });
     await expect(page.getByTestId("template-q-product")).toHaveValue(product);
+    await expect(page.getByTestId("template-harness")).toHaveValue("demo");
     await expect(page.getByTestId("template-plan-previous")).toBeVisible();
     await expect(page.getByTestId("template-apply")).toHaveText("Update");
 
     await target.selectOption("");
+    await expect(page.getByTestId("template-q-product")).toHaveValue("");
     await page.getByTestId("template-q-product").fill(`${product} two`);
     await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
+    await expect(page.getByTestId("template-plan-previous")).toHaveCount(0);
     await page.getByTestId("template-apply").click();
     await expect(page).toHaveURL(/\/agents\/[^/]+\/build$/);
     secondId = page.url().match(/\/agents\/([^/]+)\/build$/)?.[1];

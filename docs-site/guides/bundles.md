@@ -12,7 +12,7 @@ yaaf comes with three bundles to start from:
 | `ops-copilot` | One agent for a team's Slack channel, with GitHub and Linear. It reads without asking, and a person approves every other tool call. Tools named for deleting are blocked; a tool that deletes through one of its arguments asks for approval like any other change. |
 | `scheduled-reporter` | One agent that writes a report from Linear on a schedule. It can only read. The schedule is created switched off. |
 
-In Studio, open **Agents → New agent**, pick a template and answer its questions. Studio shows what it will create and which connections the workspace still needs, then sets it up. If the workspace has the template already, Studio sets up another one beside it, under a name of its own such as `scheduled-reporter-2`. To change the one you have instead, choose it in the list: the form starts from your earlier answers. `GET /v1/bundle-templates` returns the same bundles as JSON, to apply with the API or to save and change.
+In Studio, open **Agents → New agent**, pick a template and answer its questions. Studio shows what it will create and which connections the workspace still needs, then sets it up. If the workspace has the template already, Studio sets up another one beside it, under a name of its own such as `scheduled-reporter-2`. To change the one you have instead, choose it in the list: the form starts from your earlier answers and from the harness and model its agent uses. A setup that stopped halfway is chosen for you, so that setting it up again finishes it. `GET /v1/bundle-templates` returns the same bundles as JSON, to apply with the API or to save and change.
 
 The templates' agents name no harness or model. You choose them when you apply one.
 
@@ -160,7 +160,7 @@ support-desk 1.1.0, now at 1.0.0
 
 Two more kinds of step can appear. `access` lets an agent use one of the bundle's tool servers, and `evals` are the eval cases kept with the bundle.
 
-A changed schedule replaces the old one, which doesn't count against the workspace's number of schedules. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so.
+A changed schedule replaces the old one, which doesn't count against the workspace's number of schedules. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so. A step that creates or updates something also has `facts`, read from the bundle with its answers and defaults filled in: a tool server's address and sign-in, a schedule's time, and an agent's default tool action. Show them to whoever confirms the apply.
 
 If someone changed an agent after the bundle wrote it, the step's `detail` says so. The bundle's version goes on top, and the hand-made changes stay in the agent's version history.
 

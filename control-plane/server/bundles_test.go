@@ -964,3 +964,70 @@ func TestApplyBundleRecordsAnUpdateAtOnce(t *testing.T) {
 		t.Errorf("the next apply: %d %v", resp.StatusCode, out)
 	}
 }
+
+// A plan says what a person agrees to, read from the bundle as it is applied: defaults and
+// answers are filled in, keys are matched as the server matches them, and a tool server in
+// an agent's own spec is named too.
+func TestBundlePlanStatesTheFacts(t *testing.T) {
+	e := tenantEnv(t)
+	lead := agentBodyWith("lead", "Lead.")
+	lead["policies"] = map[string]any{"approvals": map[string]any{}, "defaultAction": "approve"}
+	lead["tools"] = map[string]any{"mcpServers": []map[string]any{{"name": "own", "url": "https://own.example.com/mcp", "auth": map[string]any{"type": "none"}}}}
+	body := map[string]any{
+		"name": "facts", "version": "1.0.0",
+		"questions": []map[string]any{
+			{"key": "when", "prompt": "When?", "default": "0 9 * * 1"},
+			{"key": "sec", "prompt": "Which secret?", "required": true},
+		},
+		// The server reads keys without regard to case.
+		"toolservers": []map[string]any{
+			{"name": "orders", "url": "https://tools.example.com/mcp", "auth": map[string]any{"type": "workspace-secret", "secretRef": "{{sec}}"}},
+			{"name": "stripe", "gallery": "stripe"},
+		},
+		"agents":    []map[string]any{{"name": "lead", "spec": lead, "toolServers": []string{"orders"}}},
+		"schedules": []map[string]any{{"name": "weekly", "agent": "lead", "cron": "{{when}}", "prompt": "Report.", "enabled": false}},
+	}
+	plan := func() map[string]map[string]any {
+		t.Helper()
+		resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"sec": "orders-key"}, "dryRun": true})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("plan: %d %v", resp.StatusCode, out)
+		}
+		facts := map[string]map[string]any{}
+		for _, raw := range out["steps"].([]any) {
+			s := raw.(map[string]any)
+			f, _ := s["facts"].(map[string]any)
+			facts[s["kind"].(string)+"/"+s["name"].(string)] = f
+		}
+		return facts
+	}
+	facts := plan()
+	if f := facts["toolServer/orders"]; f["url"] != "https://tools.example.com/mcp" || f["authType"] != "workspace-secret" || f["secretRef"] != "orders-key" {
+		t.Errorf("the new tool server: %v", f)
+	}
+	if f := facts["toolServer/stripe"]; f["url"] == nil || f["url"] == "" || f["authType"] != "workspace-secret" {
+		t.Errorf("the known tool server: %v", f)
+	}
+	if f := facts["schedule/weekly"]; f["cron"] != "0 9 * * 1" || f["enabled"] != false {
+		t.Errorf("the new schedule: %v", f)
+	}
+	f := facts["agent/lead"]
+	own, _ := f["ownToolServers"].([]any)
+	if f["defaultAction"] != "approve" || len(own) != 1 || own[0].(map[string]any)["url"] != "https://own.example.com/mcp" {
+		t.Errorf("the agent: %v", f)
+	}
+
+	// After it is applied, a changed schedule doesn't say how it starts: it keeps its state.
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"sec": "orders-key"}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("apply: %d %v", resp.StatusCode, out)
+	}
+	body["version"] = "1.1.0"
+	body["schedules"] = []map[string]any{{"name": "weekly", "agent": "lead", "cron": "0 10 * * 1", "prompt": "Report.", "enabled": true}}
+	facts = plan()
+	if f := facts["schedule/weekly"]; f["cron"] != "0 10 * * 1" || f["enabled"] != nil {
+		t.Errorf("the changed schedule: %v", f)
+	}
+	if f, there := facts["toolServer/orders"]; !there || f != nil {
+		t.Errorf("a tool server that stays has no facts to agree to: %v", f)
+	}
+}

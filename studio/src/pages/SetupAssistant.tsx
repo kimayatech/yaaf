@@ -7,8 +7,8 @@ import {
   type Bundle,
   type BundleApplyResult,
   type BundleStep,
+  type BundleStepFacts,
   type HarnessName,
-  type MCPGalleryEntry,
 } from "@yaaf-ai/react";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import { API_BASE, STUDIO_END_USER, client } from "../api/client";
@@ -29,7 +29,6 @@ type Confirm = {
   bundle: Bundle;
   answers: Record<string, string>;
   plan: BundleApplyResult;
-  gallery: MCPGalleryEntry[];
   answer: (apply: boolean) => void;
 };
 
@@ -49,14 +48,14 @@ const SIGN_IN: Record<string, string> = {
   "workspace-oauth": "the workspace's account",
 };
 
-/** How a tool server signs in, in words. A workspace secret is named, because it is sent to the server's address. */
-function signInText(auth: Record<string, unknown> | undefined): string {
-  const type = typeof auth?.type === "string" ? auth.type : "none";
-  if (type === "workspace-secret") {
-    return `sends the workspace secret ${typeof auth?.secretRef === "string" && auth.secretRef ? auth.secretRef : "(unnamed)"}`;
-  }
-  const provider = typeof auth?.provider === "string" && auth.provider ? ` (${auth.provider})` : "";
-  return (SIGN_IN[type] ?? type) + provider;
+/** Where a tool server is and how it signs in. A workspace secret is named, because it is sent to that address. */
+function serverText(f: NonNullable<BundleStepFacts["ownToolServers"]>[number]): string {
+  const type = f.authType || "none";
+  const signIn =
+    type === "workspace-secret"
+      ? `sends the workspace secret ${f.secretRef || "(unnamed)"}`
+      : (SIGN_IN[type] ?? type) + (f.provider ? ` (${f.provider})` : "");
+  return `${f.url || "No address"}, ${signIn}`;
 }
 
 const DEFAULT_ACTION: Record<string, string> = {
@@ -68,31 +67,24 @@ const DEFAULT_ACTION: Record<string, string> = {
 
 /**
  * What a person should see before they agree to a step: where a new tool server is and
- * what is sent to it, when a schedule runs and whether it starts switched on, and what an
- * agent's tools do without a rule. The model wrote all of it.
+ * what is sent to it, when a schedule runs and whether a new one starts switched on, and
+ * what an agent's tools do without a rule. The server reads these from the bundle as it
+ * applies it, so the lines can't differ from what happens.
  */
-function stepFacts(c: Pick<Confirm, "bundle" | "answers" | "gallery">, s: BundleStep): string | null {
-  const fill = (v: string) => v.replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, k: string) => c.answers[k] ?? m);
-  if (s.action !== "create" && s.action !== "update") return null;
-  if (s.kind === "toolServer") {
-    const t = c.bundle.toolServers?.find((x) => fill(x.name) === s.name);
-    if (!t) return null;
-    const known = t.gallery ? c.gallery.find((g) => g.key === t.gallery) : undefined;
-    const url = known?.url ?? (t.url ? fill(t.url) : "");
-    const auth = known ? (known.auth as Record<string, unknown> | undefined) : t.auth;
-    return `${url || "No address"}, ${signInText(auth)}`;
-  }
+function stepFacts(s: BundleStep): string[] {
+  const f = s.facts;
+  if (!f) return [];
+  if (s.kind === "toolServer") return [serverText(f)];
   if (s.kind === "schedule") {
-    const sch = c.bundle.schedules?.find((x) => fill(x.name) === s.name);
-    return sch ? `${fill(sch.cron)} (UTC), starts switched ${sch.enabled === false ? "off" : "on"}` : null;
+    return [`${f.cron ?? ""} (UTC)${f.enabled === undefined ? "" : `, starts switched ${f.enabled ? "on" : "off"}`}`];
   }
   if (s.kind === "agent") {
-    const a = c.bundle.agents.find((x) => fill(x.name) === s.name);
-    const policies = (a?.spec as { policies?: { defaultAction?: unknown } } | undefined)?.policies;
-    const action = typeof policies?.defaultAction === "string" && policies.defaultAction ? policies.defaultAction : "allow";
-    return a ? (DEFAULT_ACTION[action] ?? null) : null;
+    return [
+      ...(f.defaultAction && DEFAULT_ACTION[f.defaultAction] ? [DEFAULT_ACTION[f.defaultAction]] : []),
+      ...(f.ownToolServers ?? []).map((t) => `Its own tool server ${t.name ?? ""}: ${serverText(t)}`),
+    ];
   }
-  return null;
+  return [];
 }
 
 /** What the model sent as a bundle. It is checked by the server; here it only has to be an object. */
@@ -203,10 +195,7 @@ const Assistant: React.FC = () => {
       async apply_bundle(args: unknown, { signal }) {
         const bundle = bundleOf(args);
         const answers = answersOf(args);
-        const [plan, gallery] = await Promise.all([
-          client.applyBundle(bundle, { answers, runtime, dryRun: true }),
-          client.listMCPGallery().catch(() => [] as MCPGalleryEntry[]),
-        ]);
+        const plan = await client.applyBundle(bundle, { answers, runtime, dryRun: true });
         // A run that was stopped, or a call yaaf gave up on, no longer asks.
         const ended = "The request ended before the person answered. Nothing was applied.";
         if (signal.aborted) throw new Error(ended);
@@ -215,7 +204,6 @@ const Assistant: React.FC = () => {
             bundle,
             answers,
             plan,
-            gallery,
             answer: (apply) => {
               signal.removeEventListener("abort", onAbort);
               setConfirms((list) => list.filter((c) => c !== entry));
@@ -329,11 +317,11 @@ const Assistant: React.FC = () => {
                 <li key={`${s.kind}-${s.name}`} className={s.action === "unchanged" ? "text-fg-muted" : "text-fg-secondary"}>
                   {STEP_VERB[s.action] ?? s.action} {s.kind === "access" || s.kind === "evals" ? "" : "the "}{STEP_KIND[s.kind] ?? s.kind}{s.kind === "access" ? ":" : ""} <span className="font-medium text-fg">{s.name}</span>
                   {s.changes?.length ? ` (${s.changes.join(", ")})` : ""}
-                  {stepFacts(confirm, s) ? (
-                    <span className="block text-xs text-fg-secondary" data-testid={`assistant-confirm-facts-${s.kind}`}>
-                      {stepFacts(confirm, s)}
+                  {stepFacts(s).map((line) => (
+                    <span key={line} className="block text-xs text-fg-secondary" data-testid={`assistant-confirm-facts-${s.kind}`}>
+                      {line}
                     </span>
-                  ) : null}
+                  ))}
                   {s.detail ? <span className="block text-xs text-fg-muted">{s.detail}</span> : null}
                 </li>
               ))}

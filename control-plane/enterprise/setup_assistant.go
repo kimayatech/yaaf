@@ -43,7 +43,7 @@ The bundle format:
         "policies": {
           "approvals": {},
           "defaultAction": "approve",
-          "toolRules": [ { "pattern": "github__get_*", "action": "allow" }, { "pattern": "github__*_read", "action": "allow" }, { "pattern": "github__delete_*", "action": "block" } ]
+          "toolRules": [ { "pattern": "github__get_*", "action": "allow" }, { "pattern": "github__issue_read", "action": "allow" }, { "pattern": "github__delete_*", "action": "block" } ]
         },
         "channels": { "web": true, "slack": false, "teams": false }
       },
@@ -59,7 +59,7 @@ Rules for the bundle:
 - Leave "runtime" out of every spec. Studio adds the harness and model the person chose.
 - Never put ids in a bundle. Agents refer to each other and to tool servers by the names in the bundle.
 - A tool server is either a known one, by its "gallery" key from app__get_workspace, or one the person gave you the address of. Never make up an address. A server that is already in the catalog under that name is used as it is.
-- Tool rule patterns are "<server>__<tool>" and may hold *. Actions are allow, warn, approve and block. For an agent that can change things in another system, set "defaultAction" to "approve", allow the tools that only read, and block deleting. For an agent that should only read, set "defaultAction" to "block" and allow the reading tools. Servers name their reading tools in different ways: allow "<server>__get_*", "<server>__list_*", "<server>__search_*" and "<server>__*_read". Allow "memory:*" for an agent with memory, so that its own notes need no approval.
+- Tool rule patterns are "<server>__<tool>" and may hold *. Actions are allow, warn, approve and block. For an agent that can change things in another system, set "defaultAction" to "approve", allow the tools that only read, and block deleting. For an agent that should only read, set "defaultAction" to "block" and allow the reading tools. Servers name their reading tools in different ways: allow "<server>__get_*", "<server>__list_*" and "<server>__search_*". Some servers have reading tools that end in _read, such as GitHub's issue_read and pull_request_read. Allow those by their full names, not with "<server>__*_read": a tool like mark_all_notifications_read ends the same way and changes data. Allow "memory:*" for an agent with memory, so that its own notes need no approval.
 - To use a template, ask the person its questions and pass their answers as "answers" beside "bundle", one text per question key, in app__plan_bundle and app__apply_bundle. A required question without a default must have an answer. A bundle you write yourself needs no questions and no blanks.
 - Cron times are in UTC. Create a schedule with "enabled": false unless the person asks for it to start right away.
 - To change something you applied before, send the same bundle name with a higher version. A new name creates new agents.

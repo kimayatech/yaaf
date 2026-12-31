@@ -885,6 +885,26 @@ export interface BundleStep {
   /** The fields an update changes, such as instructions.system. */
   changes?: string[];
   detail?: string;
+  /**
+   * What to show a person before they agree to a step that creates or updates something.
+   * It comes from the bundle as the server applies it, with answers and defaults filled in.
+   */
+  facts?: BundleStepFacts;
+}
+
+export interface BundleStepFacts {
+  /** A tool server's address, and its sign-in. `secretRef` names the workspace secret sent to the address. */
+  url?: string;
+  authType?: string;
+  provider?: string;
+  secretRef?: string;
+  /** A schedule's time, in UTC. `enabled` is there for a new schedule only. */
+  cron?: string;
+  enabled?: boolean;
+  /** An agent's action for a tool call that no rule matches. */
+  defaultAction?: string;
+  /** Tool servers written into the agent's own spec. */
+  ownToolServers?: (Pick<BundleStepFacts, "url" | "authType" | "provider" | "secretRef"> & { name?: string })[];
 }
 
 export interface BundleApplyResult {

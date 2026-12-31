@@ -44,6 +44,7 @@ export type {
   MCPGalleryEntry,
   Bundle,
   BundleStep,
+  BundleStepFacts,
   BundleApplyResult,
   AppliedBundle,
   HarnessBinding,

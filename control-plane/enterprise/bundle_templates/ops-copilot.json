@@ -69,8 +69,15 @@
               "enabled": true
             },
             {
-              "id": "copilot_github_read",
-              "pattern": "github__*_read",
+              "id": "copilot_github_issue_read",
+              "pattern": "github__issue_read",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_pull_request_read",
+              "pattern": "github__pull_request_read",
               "action": "allow",
               "reason": "Reading needs no approval",
               "enabled": true

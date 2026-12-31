@@ -31,6 +31,80 @@ type BundleStep struct {
 	Changes []string `json:"changes,omitempty"`
 	// Detail says what else to know about the step.
 	Detail string `json:"detail,omitempty"`
+	// Facts are what a person should see before they agree to a step that creates or
+	// updates something. They come from the bundle as it is applied, with its answers
+	// and defaults filled in.
+	Facts *BundleStepFacts `json:"facts,omitempty"`
+}
+
+// BundleStepFacts says where a tool server is and what is sent to it, when a schedule
+// runs, and what an agent's tools do without a rule.
+type BundleStepFacts struct {
+	// A tool server's address and sign-in. SecretRef names the workspace secret that is
+	// sent to the address.
+	URL       string `json:"url,omitempty"`
+	AuthType  string `json:"authType,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	SecretRef string `json:"secretRef,omitempty"`
+	// A schedule's time, in UTC. Enabled is set for a new schedule only: an existing
+	// one keeps the state the workspace gave it.
+	Cron    string `json:"cron,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty"`
+	// An agent's action for a tool call no rule matches, and the tool servers written
+	// into its own spec, which the workspace's catalog doesn't list.
+	DefaultAction  string            `json:"defaultAction,omitempty"`
+	OwnToolServers []BundleStepFacts `json:"ownToolServers,omitempty"`
+	Name           string            `json:"name,omitempty"`
+}
+
+func toolServerFacts(name, url string, auth spec.MCPAuthSpec) BundleStepFacts {
+	f := BundleStepFacts{Name: name, URL: url, AuthType: auth.Type, Provider: auth.Provider, SecretRef: auth.SecretRef}
+	if f.AuthType == "" {
+		f.AuthType = "none"
+	}
+	return f
+}
+
+// facts describes a step that creates or updates a part of the bundle.
+func (a *bundleApply) facts(kind, name, action string) *BundleStepFacts {
+	if action != "create" && action != "update" {
+		return nil
+	}
+	switch kind {
+	case "toolServer":
+		for _, t := range a.b.ToolServers {
+			if t.Name == name {
+				want := wantedToolServer(t)
+				f := toolServerFacts("", want.URL, want.Auth)
+				return &f
+			}
+		}
+	case "schedule":
+		for _, bs := range a.b.Schedules {
+			if bs.Name == name {
+				f := BundleStepFacts{Cron: bs.Cron}
+				if action == "create" {
+					on := bs.Enabled == nil || *bs.Enabled
+					f.Enabled = &on
+				}
+				return &f
+			}
+		}
+	case "agent":
+		for _, ba := range a.b.Agents {
+			if ba.Name == name {
+				f := BundleStepFacts{DefaultAction: strings.ToLower(strings.TrimSpace(ba.Spec.Policies.DefaultAction))}
+				if f.DefaultAction == "" {
+					f.DefaultAction = spec.PolicyActionAllow
+				}
+				for _, m := range ba.Spec.Tools.MCPServers {
+					f.OwnToolServers = append(f.OwnToolServers, toolServerFacts(m.Name, m.URL, m.Auth))
+				}
+				return &f
+			}
+		}
+	}
+	return nil
 }
 
 // BundleNeed is something the workspace has to set up before the bundle's agents can use a
@@ -433,7 +507,7 @@ func (a *bundleApply) unrecorded(out map[string]any, what string, saveErr error)
 }
 
 func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
-	a.res.Steps = append(a.res.Steps, BundleStep{Kind: kind, Name: name, Action: action, ID: id, Detail: detail, Changes: changes})
+	a.res.Steps = append(a.res.Steps, BundleStep{Kind: kind, Name: name, Action: action, ID: id, Detail: detail, Changes: changes, Facts: a.facts(kind, name, action)})
 	if action != "unchanged" && !a.dry {
 		a.changed = true
 	}

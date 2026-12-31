@@ -8,8 +8,8 @@
 - `YaafClient.applyBundle(bundle, { answers, runtime, dryRun })` creates or updates the agents,
   tool servers and schedules a bundle describes, and `listBundles()` lists what the
   workspace has applied. `listBundleTemplates()` lists the bundles that come with yaaf.
-  New types `Bundle`, `BundleStep`, `BundleApplyResult` and
-  `AppliedBundle`.
+  New types `Bundle`, `BundleStep`, `BundleStepFacts`,
+  `BundleApplyResult` and `AppliedBundle`.
 - `ToolPolicyRule` has a `command`, which limits a rule for the shell to some commands. `simulateToolPolicy` takes a `command` to try.
 - `AgentSpec.tools.builtIn` has `webFetch`, which lets an agent read web pages.
 

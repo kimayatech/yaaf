@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import type { AppliedBundle, Bundle, BundleApplyResult, HarnessName } from "@yaaf-ai/react";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
+import { client } from "../api/client";
 import { useAppliedBundles, useApplyBundle, useBundlePlan, useBundleTemplates, useWorkspace } from "../api/hooks";
 import { useCan } from "../auth";
 import { Button, Card, CardBody, CardHeader, Combobox, EmptyState, Field, Input, Select, Skeleton, useToast } from "../ui";
@@ -79,7 +80,11 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
     () => (applied.data ?? []).filter((b) => b.name === template.name || (b.name.startsWith(`${template.name}-`) && /^\d+$/.test(b.name.slice(template.name.length + 1)))),
     [applied.data, template.name],
   );
-  const [target, setTarget] = useState("");
+  // A setup that stopped halfway is finished before another one is started: applying
+  // under its name goes on from what it made.
+  const unfinished = copies.find((b) => b.incomplete);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const target = chosen ?? unfinished?.name ?? "";
   const copyName = useMemo(() => {
     if (!copies.some((b) => b.name === template.name)) return template.name;
     for (let n = 2; ; n++) {
@@ -89,10 +94,33 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   }, [copies, template.name]);
   const existing = copies.find((b) => b.name === target);
   const bundle = useMemo(() => ({ ...template, name: existing ? existing.name : copyName }), [template, existing, copyName]);
-  const choose = (name: string) => {
-    setTarget(name);
-    setAnswers(copies.find((b) => b.name === name)?.answers ?? {});
+  // Changing a setup starts from what it has: its answers, and its agents' harness and model.
+  const startFrom = async (b: AppliedBundle | undefined) => {
+    setAnswers(b?.answers ?? {});
+    const first = Object.values(b?.agents ?? {})[0];
+    if (!first) return;
+    try {
+      const rec = await client.getAgent(first.id);
+      const runtime = rec.versions[rec.latestVersion]?.runtime;
+      if (!runtime?.harness || !runtime.model) return;
+      touched.current = true;
+      setHarness(runtime.harness);
+      setModel(runtime.model);
+    } catch {
+      // The agent is gone. The form keeps the workspace's harness and model.
+    }
   };
+  const choose = (name: string) => {
+    setChosen(name);
+    void startFrom(copies.find((b) => b.name === name));
+  };
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || chosen !== null || !unfinished) return;
+    resumed.current = true;
+    void startFrom(unfinished);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unfinished, chosen]);
 
   // The agents start on the workspace's harness and model, or on one that has a key.
   const harnessOpts = useHarnessOptions(ws.data?.defaultClusterId || "local");
@@ -200,7 +228,9 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                 htmlFor="template-target"
                 hint={
                   existing
-                    ? "The agents and schedules it set up are changed to match your answers."
+                    ? existing.incomplete
+                      ? "This setup stopped halfway. Setting it up again goes on from what it made."
+                      : "The agents and schedules it set up are changed to match your answers."
                     : "Sets up new agents beside the ones you have. Nothing that exists is changed."
                 }
               >
@@ -208,7 +238,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                   <option value="">Set up another one</option>
                   {copies.map((b) => (
                     <option key={b.name} value={b.name}>
-                      Update {setupLabel(b)}
+                      {b.incomplete ? "Finish" : "Update"} {setupLabel(b)}
                     </option>
                   ))}
                 </Select>
@@ -330,7 +360,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
               loading={apply.isPending}
               data-testid="template-apply"
             >
-              {existing ? "Update" : "Set up"}
+              {existing?.incomplete ? "Finish" : existing ? "Update" : "Set up"}
             </Button>
             <Link to="/agents/new">
               <Button variant="secondary">Back</Button>

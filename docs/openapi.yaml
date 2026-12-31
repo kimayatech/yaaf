@@ -2049,6 +2049,28 @@ components:
         id: { type: string }
         changes: { type: array, items: { type: string }, description: "The fields an update changes, such as instructions.system." }
         detail: { type: string }
+        facts:
+          type: object
+          description: "What to show a person before they agree to a step that creates or updates something, from the bundle with its answers and defaults filled in."
+          properties:
+            url: { type: string, description: A tool server's address }
+            authType: { type: string, description: "A tool server's sign-in: none, end-user-oauth, workspace-oauth or workspace-secret" }
+            provider: { type: string }
+            secretRef: { type: string, description: The workspace secret that is sent to the address }
+            cron: { type: string, description: "A schedule's time, in UTC" }
+            enabled: { type: boolean, description: "Whether a new schedule starts switched on. Left out for an existing one, which keeps its state." }
+            defaultAction: { type: string, description: "An agent's action for a tool call that no rule matches" }
+            ownToolServers:
+              type: array
+              description: "Tool servers written into the agent's own spec, which the catalog doesn't list"
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  url: { type: string }
+                  authType: { type: string }
+                  provider: { type: string }
+                  secretRef: { type: string }
     BundleApplyResult:
       type: object
       properties:
