@@ -13,7 +13,7 @@ import {
   saveNativeState,
   type StartRunCommand,
 } from "@yaaf-ai/worker-sdk";
-import { decideToolUse, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink } from "./confine.js";
+import { permit, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink, type Verdict } from "./confine.js";
 import { LongRun } from "./longrun.js";
 import { planSession, type ClaudeNativeState } from "./session.js";
 
@@ -24,6 +24,18 @@ function claudeBuiltInTools(cmd: StartRunCommand): string[] {
   const tools = ["Read", "Glob", "Grep", "Write", "Edit"];
   if (ws.bash) tools.push("Bash");
   return tools;
+}
+
+/** Asks the agent plane about a call that needs approval, for as long as the person takes. */
+async function authorize(cmd: StartRunCommand, tools: string[], args: Record<string, unknown>, signal?: AbortSignal): Promise<Verdict> {
+  const res = await fetch(cmd.mcpProxyUrl.replace(/\/mcp$/, "/authorize"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${cmd.sessionToken}` },
+    body: JSON.stringify({ tools, args }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`the agent plane answered ${res.status}`);
+  return (await res.json()) as Verdict;
 }
 
 /**
@@ -209,8 +221,8 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       },
       // The agent's tool policies apply to built-in tools too, and file
       // paths are rewritten to their canonical in-workspace form.
-      canUseTool: async (tool: string, input: Record<string, unknown>, options: { toolUseID?: string }) =>
-        decideToolUse(tool, input, policyOpts(options.toolUseID)),
+      canUseTool: async (tool: string, input: Record<string, unknown>, options: { signal?: AbortSignal; toolUseID?: string }) =>
+        permit(tool, input, policyOpts(options.toolUseID), (names, args) => authorize(cmd, names, args, options.signal)),
       mcpServers: {
         yaaf: yaafMcp,
       },

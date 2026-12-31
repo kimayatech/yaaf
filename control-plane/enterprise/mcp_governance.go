@@ -439,6 +439,7 @@ func (g *Governance) UpdateToolGovernanceForTenant(tenantID string, next Workspa
 	cleanRules := make([]spec.ToolPolicyRule, 0, len(next.Rules))
 	for _, r := range next.Rules {
 		r.Pattern = strings.TrimSpace(r.Pattern)
+		r.Command = strings.TrimSpace(r.Command)
 		r.Action = strings.ToLower(strings.TrimSpace(r.Action))
 		r.Reason = strings.TrimSpace(r.Reason)
 		r.Scope = "workspace"

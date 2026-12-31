@@ -183,7 +183,8 @@ type DockerDriver struct {
 	RepoRoot         string
 	Entrypoints      HarnessEntrypointResolver
 
-	relay dockerRelay
+	relay   dockerRelay
+	sandbox dockerSandbox
 }
 
 func (d *DockerDriver) nodeWorkerImage() string {
@@ -320,13 +321,21 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	if closed != nil {
 		script = environmentScript + script
 	}
+	command := []string{interpreter, "/yaaf/" + filepath.ToSlash(relEntry)}
+	if startCmd.SandboxTools {
+		mounts, bin, err := d.sandboxBin(ctx)
+		if err != nil {
+			return err
+		}
+		args, command = append(args, mounts...), append([]string{bin}, command...)
+	}
 	args = append(args, "--user", "0:0", "--entrypoint", "sh", image, "-c", script)
 	if runtime.GOOS == "linux" && os.Getuid() > 0 {
 		args = append(args, "chown")
 	} else {
 		args = append(args, "keep")
 	}
-	args = append(args, interpreter, "/yaaf/"+filepath.ToSlash(relEntry))
+	args = append(args, command...)
 
 	proc := exec.CommandContext(ctx, dockerBin, args...)
 	proc.Env = cliEnv
@@ -439,6 +448,9 @@ func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunComm
 	}
 	return err
 }
+
+// WorkerEnv is the environment that the process driver gives a worker.
+func WorkerEnv(providerEnv map[string]string) []string { return buildScrubbedEnv(providerEnv) }
 
 func buildScrubbedEnv(providerEnv map[string]string) []string {
 	allowedHostKeys := []string{"PATH", "HOME", "TMPDIR", "LANG", "NODE_ENV"}

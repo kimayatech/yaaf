@@ -1,7 +1,9 @@
 package spec
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +21,8 @@ const (
 type ToolPolicyRule struct {
 	ID      string `json:"id,omitempty"`
 	Pattern string `json:"pattern"`
+	// Command limits a rule for the shell to the commands that match it.
+	Command string `json:"command,omitempty"`
 	Action  string `json:"action"` // allow | warn | approve | block
 	Reason  string `json:"reason,omitempty"`
 	Scope   string `json:"scope,omitempty"`   // workspace | agent
@@ -131,6 +135,9 @@ func ValidateToolRules(rules []ToolPolicyRule) error {
 		if !ValidPolicyAction(r.Action) {
 			return fmt.Errorf("toolRules[%d].action %q is invalid (must be allow, warn, approve, or block)", i, r.Action)
 		}
+		if strings.TrimSpace(r.Command) != "" && !slices.ContainsFunc(shellTools, func(name string) bool { return MatchToolPattern(r.Pattern, name) }) {
+			return fmt.Errorf("toolRules[%d].command is for the shell: set the rule's pattern to workspace:bash", i)
+		}
 	}
 	return nil
 }
@@ -168,6 +175,94 @@ func ServerAllowsTool(srv MCPServerSpec, remoteToolName string) (bool, string) {
 //
 // Most restrictive matching rule wins (`block` > `approve` > `warn` > `allow`).
 func EvaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent AgentSpec, defaultAction string) ToolPolicyDecision {
+	return evaluateToolPolicy(toolName, workspaceRules, agent, defaultAction, false)
+}
+
+// shellTools are the names of the shell: yaaf's, and Claude Code's own.
+var shellTools = []string{"workspace_bash", "Bash"}
+
+// EvaluateToolCall is EvaluateToolPolicyAny for a call with its arguments, which the rules for
+// single commands need. Each command in a line of shell is looked at by itself, and the
+// strictest decision applies to the line. For a command that rules of a scope name, those
+// rules take the place of the scope's other rules for the shell.
+func EvaluateToolCall(names []string, args map[string]any, agent AgentSpec, defaultAction string) ToolPolicyDecision {
+	rules := agent.Policies.ToolRules
+	forCommands := func(r ToolPolicyRule) bool { return strings.TrimSpace(r.Command) != "" }
+	if !slices.ContainsFunc(rules, forCommands) {
+		return EvaluateToolPolicyAny(names, agent, defaultAction)
+	}
+	line, _ := args["command"].(string)
+	isShell := slices.ContainsFunc(names, func(n string) bool {
+		return slices.ContainsFunc(shellTools, func(s string) bool { return CanonicalToolName(n) == CanonicalToolName(s) })
+	})
+	var commands []shellCommand
+	if isShell {
+		commands = shellCommands(line)
+	}
+	if len(commands) == 0 {
+		commands = []shellCommand{{forms: []string{line}}}
+	}
+	var out ToolPolicyDecision
+	for _, c := range commands {
+		named := map[string]bool{} // by scope
+		applies := func(r ToolPolicyRule) bool {
+			return isShell && r.IsEnabled() && c.matches(r) &&
+				slices.ContainsFunc(names, func(n string) bool { return MatchToolPattern(r.Pattern, n) })
+		}
+		scope := func(r ToolPolicyRule) string {
+			if r.Scope == "workspace" {
+				return "workspace"
+			}
+			return "agent"
+		}
+		for _, r := range rules {
+			if forCommands(r) && applies(r) {
+				named[scope(r)] = true
+			}
+		}
+		own := agent
+		own.Policies.ToolRules = nil
+		for _, r := range rules {
+			if forCommands(r) && applies(r) || !forCommands(r) && !named[scope(r)] {
+				own.Policies.ToolRules = append(own.Policies.ToolRules, r)
+			}
+		}
+		if named["agent"] {
+			own.Policies.Approvals.RequireApprovalFor = nil
+		}
+		if d := EvaluateToolPolicyAny(names, own, defaultAction); policySeverity(d.Action) > policySeverity(out.Action) {
+			out = d
+		}
+	}
+	return out
+}
+
+// EvaluateToolPolicyAny evaluates several names for one tool call, such as Claude's "Bash" and
+// yaaf's "workspace_bash", so that a rule for either applies. The most restrictive decision
+// wins among the names that some rule decided. If none did, the default action applies.
+func EvaluateToolPolicyAny(names []string, agent AgentSpec, defaultAction string) ToolPolicyDecision {
+	// allowedTools admits the call when any of its names is listed.
+	if list := agent.Policies.AllowedTools; len(list) > 0 && !slices.ContainsFunc(names, func(name string) bool {
+		return slices.ContainsFunc(list, func(pat string) bool { return MatchToolPattern(pat, name) })
+	}) {
+		return ToolPolicyDecision{
+			Action: PolicyActionBlock,
+			Reason: fmt.Sprintf("Tool %q is not in agent allowedTools", CanonicalToolName(names[0])),
+			Source: "agent",
+		}
+	}
+	var out ToolPolicyDecision
+	for _, name := range names {
+		d := evaluateToolPolicy(name, nil, agent, defaultAction, true)
+		decided, had := d.Source != "default", out.Source != "" && out.Source != "default"
+		if out.Source == "" || decided && !had || decided == had && policySeverity(d.Action) > policySeverity(out.Action) {
+			out = d
+		}
+	}
+	return out
+}
+
+func evaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent AgentSpec, defaultAction string, skipAllowList bool) ToolPolicyDecision {
 	canon := CanonicalToolName(toolName)
 
 	// 1. Per-MCP-server tool allow/block filters.
@@ -197,7 +292,7 @@ func EvaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent 
 			}
 		}
 	}
-	if len(agent.Policies.AllowedTools) > 0 {
+	if len(agent.Policies.AllowedTools) > 0 && !skipAllowList {
 		allowed := false
 		for _, pat := range agent.Policies.AllowedTools {
 			if MatchToolPattern(pat, toolName) {
@@ -239,17 +334,17 @@ func EvaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent 
 			cp := rule
 			cp.Action = act
 			cp.Scope = src
-			reason := strings.TrimSpace(rule.Reason)
+			reason, match := strings.TrimSpace(rule.Reason), cmp.Or(strings.TrimSpace(rule.Command), rule.Pattern)
 			if reason == "" {
 				switch act {
 				case PolicyActionBlock:
-					reason = fmt.Sprintf("Blocked by %s rule %q", src, rule.Pattern)
+					reason = fmt.Sprintf("Blocked by %s rule %q", src, match)
 				case PolicyActionApprove:
-					reason = fmt.Sprintf("Approval required by %s rule %q", src, rule.Pattern)
+					reason = fmt.Sprintf("Approval required by %s rule %q", src, match)
 				case PolicyActionWarn:
-					reason = fmt.Sprintf("Warning triggered by %s rule %q", src, rule.Pattern)
+					reason = fmt.Sprintf("Warning triggered by %s rule %q", src, match)
 				default:
-					reason = fmt.Sprintf("Allowed by %s rule %q", src, rule.Pattern)
+					reason = fmt.Sprintf("Allowed by %s rule %q", src, match)
 				}
 			}
 			best = ToolPolicyDecision{

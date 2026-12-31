@@ -6,6 +6,7 @@
   tool servers and schedules a bundle describes, and `listBundles()` lists what the
   workspace has applied. New types `Bundle`, `BundleStep`, `BundleApplyResult` and
   `AppliedBundle`.
+- `ToolPolicyRule` has a `command`, which limits a rule for the shell to some commands. `simulateToolPolicy` takes a `command` to try.
 
 ## 0.2.0-alpha.5
 

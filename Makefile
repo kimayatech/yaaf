@@ -8,11 +8,13 @@ YAAF_VISUAL ?= 0
 build: build-go build-ts
 	@$(MAKE) --no-print-directory antigravity || echo "warning: Google's Antigravity SDK was not installed, so the antigravity-sdk harness (Gemini) will not run. Fix the error above and run: make antigravity"
 
+# yaaf-sandbox is for Linux on every machine: the docker driver starts it in containers.
 build-go:
 	mkdir -p bin
 	CGO_ENABLED=0 go build -buildvcs=false -ldflags "-X main.version=$(VERSION)" -o bin/yaaf ./cli/cmd/yaaf
 	CGO_ENABLED=0 go build -buildvcs=false -o bin/yaaf-controlplane ./control-plane/cmd/yaaf-controlplane
 	CGO_ENABLED=0 go build -buildvcs=false -o bin/yaaf-dataplane ./runtime/cmd/yaaf-dataplane
+	CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o bin/yaaf-sandbox-linux-$$(go env GOARCH) ./runtime/cmd/yaaf-sandbox
 
 build-ts:
 	npm run build
