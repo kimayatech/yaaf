@@ -43,6 +43,16 @@ func environmentEnv(cmd protocol.StartRunCommand) map[string]string {
 	}
 }
 
+// gitAt changes where a sandbox finds the Git proxy.
+func gitAt(git *protocol.GitSetup, reach func(string) string) *protocol.GitSetup {
+	if git == nil {
+		return nil
+	}
+	own := *git
+	own.URL = reach(git.URL)
+	return &own
+}
+
 func hostPort(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {

@@ -123,6 +123,7 @@ func closedCommand(ctx context.Context, cmd protocol.StartRunCommand) (protocol.
 		return s
 	}
 	cmd.MCPProxyURL, cmd.FilesURL, cmd.MessagesURL = reach(cmd.MCPProxyURL), reach(cmd.FilesURL), reach(cmd.MessagesURL)
+	cmd.Git = gitAt(cmd.Git, reach)
 	e := *cmd.Environment
 	e.ArchiveURL = reach(e.ArchiveURL)
 	cmd.Environment = &e

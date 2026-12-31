@@ -77,6 +77,7 @@ func (s *session) updateVolume(ctx context.Context) error {
 		return now != (filesync.Stamp{}) && !now.SameContent(last.State[name])
 	}
 	var written []string
+	var other filesync.State
 	id, full := "", false
 	base := filesync.State{} // what the agent plane has besides what it sent now
 	fetch := func(ctx context.Context) error {
@@ -98,7 +99,7 @@ func (s *session) updateVolume(ctx context.Context) error {
 			}
 			base = last.State
 		}
-		written, err = tree.Unpack(resp.Body, "", changed)
+		written, other, err = tree.Unpack(resp.Body, "", changed)
 		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, filesync.ErrTooBig) {
 			return &refusedError{msg: err.Error(), cause: err}
 		}
@@ -132,6 +133,7 @@ func (s *session) updateVolume(ctx context.Context) error {
 	for _, name := range written {
 		s.sent[name] = tree.Stamp(name)
 	}
+	maps.Copy(s.sent, other)
 	if !full { // else the last agreement holds
 		s.agree(id)
 	}

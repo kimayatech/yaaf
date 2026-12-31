@@ -32,6 +32,8 @@ type environmentLab struct {
 	agent spec.AgentSpec
 	// site is a web server on this machine, at its private address.
 	site string
+	// repos are the Git repositories of its runs.
+	repos []spec.Repository
 }
 
 func newEnvironmentLab(t *testing.T, cfg dataplane.Config) *environmentLab {
@@ -127,7 +129,10 @@ func (l *environmentLab) run(thread string, env spec.SandboxEnvironment, command
 	var failure error
 	var events []protocol.CanonicalEvent
 	start := time.Now()
-	err := l.dp.RunTurn(dataplane.WithSandboxEnvironment(ctx, &env), "run_env_"+thread, "thr_env_"+thread, "usr_env", l.agent, "run command: "+command, nil, func(ev protocol.CanonicalEvent) {
+	if env.Name != "" { // else the sandbox is the driver's own
+		ctx = dataplane.WithSandboxEnvironment(ctx, &env)
+	}
+	err := l.dp.RunTurn(dataplane.WithRepositories(ctx, l.repos), "run_env_"+thread, "thr_env_"+thread, "usr_env", l.agent, "run command: "+command, nil, func(ev protocol.CanonicalEvent) {
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, ev)

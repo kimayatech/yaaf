@@ -488,8 +488,8 @@ func unpackFile(r io.Reader, file incomingFile, old *os.File) (same bool, err er
 }
 
 // Unpack applies an archive to the tree. Nothing changes unless all of it arrived and the
-// tree stays within the limits. It returns the names of what is now as the sender has it:
-// a file that got another name, because both versions are kept, isn't one of them.
+// tree stays within the limits. It returns the names of what is now as the sender has it,
+// and what the sender has where this side's version of a file kept the name.
 //
 // changed, if set, says that something here isn't what the archive's sender had. It isn't
 // deleted then, and of two versions of a file the newer one keeps the name and the other
@@ -498,11 +498,11 @@ func unpackFile(r io.Reader, file incomingFile, old *os.File) (same bool, err er
 // The archive is first unpacked in scratch, which must be on the same file system as the
 // folders. If it is "", that happens inside the folders themselves, which no one else may
 // be using then.
-func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool) ([]string, error) {
+func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool) (written []string, other State, err error) {
 	dirs := map[string]string{}
 	for top, folder := range t {
 		if err := os.MkdirAll(folder, 0o755); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		in := scratch
 		if in == "" {
@@ -510,17 +510,17 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 		}
 		dir, err := os.MkdirTemp(in, ".incoming-")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		defer os.RemoveAll(dir)
 		dirs[top] = dir
 	}
 	in, err := t.receive(r, dirs, scratch == "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := t.checkLimits(in, changed); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	roots := map[string]*os.Root{}
 	defer func() {
@@ -531,7 +531,7 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 	for top, folder := range t {
 		root, err := os.OpenRoot(folder)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		roots[top] = root
 	}
@@ -547,7 +547,7 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 		}
 		// A folder that still holds something stays.
 		if err := roots[top].Remove(rel); err != nil && !fi.IsDir() {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	arriving := make(map[string]bool, len(in.folders)+len(in.files))
@@ -567,13 +567,13 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 			}
 		}
 	}
-	written := make([]string, 0, len(in.folders)+len(in.files))
+	written, other = make([]string, 0, len(in.folders)+len(in.files)), State{}
 	for _, name := range in.folders {
 		top, rel, _ := t.split(name)
 		if err := makeFolder(roots[top], filepath.FromSlash(rel), t.setAside(top, free)); err == nil {
 			written = append(written, name+"/")
 		} else if !tooLong(name, err) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for _, f := range in.files {
@@ -592,7 +592,10 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 		}
 		if changed != nil && changed(name) {
 			if name, err = t.keepBoth(roots, f, free); err != nil {
-				return written, err
+				return written, other, err
+			}
+			if name != f.name {
+				other[f.name] = Stamp{Size: f.size, Mode: f.perm, Mod: f.mod}
 			}
 			if name == "" {
 				continue // this version is there already
@@ -603,10 +606,10 @@ func (t Tree) Unpack(r io.Reader, scratch string, changed func(name string) bool
 				written = append(written, name)
 			}
 		} else if !tooLong(name, err) {
-			return written, err
+			return written, other, err
 		}
 	}
-	return written, nil
+	return written, other, nil
 }
 
 // tooLong reports an error about one name, which mustn't keep the other files from being

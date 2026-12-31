@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/filesync"
@@ -194,6 +195,36 @@ func TestAVolumeGetsBothVersionsAfterACheckpoint(t *testing.T) {
 	v.turn(`true`)
 	v.check("volume", want)
 	v.check("plane", want)
+}
+
+// The same file is new on both sides, and the volume's version keeps the name. What the
+// agent then does to it reaches the agent plane.
+func TestAVolumeRemovesAFileThatWasNewOnBothSides(t *testing.T) {
+	limit := maxCopied
+	maxCopied = 1000
+	t.Cleanup(func() { maxCopied = limit })
+	for _, script := range []string{`rm report`, `head -c 5000 /dev/zero | tr '\0' x > report`} {
+		for _, forget := range []bool{false, true} {
+			v := newVolumeBox(t)
+			v.turn(`echo a > a`)
+			v.refuse = http.MethodPost
+			v.turn(`echo mine > report`)
+			v.refuse = ""
+			v.put("report", "theirs")
+			before := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(filepath.Join(v.plane, "report"), before, before); err != nil {
+				t.Fatal(err)
+			}
+			if forget {
+				os.Remove(v.agreed)
+			}
+			v.turn(script)
+			v.check("plane", map[string]string{"report": "", "report.older": "theirs", "a": "a"})
+			v.turn(`true`)
+			v.check("plane", map[string]string{"report": "", "report.older": "theirs", "a": "a"})
+			v.check("volume", map[string]string{"report.older": "theirs", "a": "a"})
+		}
+	}
 }
 
 // The agent plane must not show the version from before a file got too large to copy.
