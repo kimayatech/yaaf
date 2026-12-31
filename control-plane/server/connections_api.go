@@ -41,7 +41,7 @@ func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connected := map[string]workspaceConnection{}
-	for _, c := range s.Vault.ListConnections(mcpproxy.WorkspaceConnection(ws)) {
+	for _, c := range s.Vault.ListSignedInConnections(mcpproxy.WorkspaceConnection(ws)) {
 		at := c.ConnectedAt
 		connected[c.Provider] = workspaceConnection{Provider: c.Provider, Connected: true, ConnectedAt: &at, Scopes: c.Scopes}
 	}
@@ -138,7 +138,7 @@ func (s *Server) agentUsesWorkspaceAccount(agentID, provider string) bool {
 }
 
 // connectedPage is what the person sees after the provider sent them back.
-func connectedPage(provider, scopedUser string, jsProvider []byte) string {
+func connectedPage(provider, scopedUser string) string {
 	who := "You can return to the chat. Your agent has resumed."
 	if mcpproxy.IsWorkspaceConnection(scopedUser) {
 		who = "The workspace's agents can use this account now. You can close this window."
@@ -148,12 +148,12 @@ func connectedPage(provider, scopedUser string, jsProvider []byte) string {
 	return `<!doctype html>
 <html>
 <head><title>Connected to ` + html.EscapeString(provider) + `</title></head>
-<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+<body data-provider="` + html.EscapeString(provider) + `" style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
   <h2>Connected ` + html.EscapeString(provider) + `</h2>
   <p>` + who + `</p>
   <script>
     if (window.opener) {
-      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: ` + string(jsProvider) + ` }, '*');
+      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: document.body.dataset.provider }, '*');
       setTimeout(() => window.close(), 300);
     }
   </script>

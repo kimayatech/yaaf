@@ -139,10 +139,11 @@ type Manager struct {
 	// must refuse private addresses and redirects (the control plane passes
 	// its guarded probe client). When nil the preflight is skipped: an
 	// unguarded request is never made.
+	EndpointClient func() *http.Client
+
 	// AgentUsesWorkspaceAccount, if set, reports whether an agent has a tool server that
 	// signs in with its workspace's own account at an OAuth provider.
 	AgentUsesWorkspaceAccount func(agentID, provider string) bool
-	EndpointClient            func() *http.Client
 
 	// WorkerProxyURL returns the public URL that workers on Vertex AI Agent
 	// Engine call back on. Nil when this control plane has no agent plane.
@@ -1561,7 +1562,10 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		if !m.runUsesWorkspaceAccount(cluster, req.EndUserID, req.Provider, m.remoteRuns(r.Context())) {
-			http.Error(w, "no active run on this cluster uses the workspace's account at this provider", http.StatusForbidden)
+			// A run that waits to be picked up after a restart may be the one that uses it.
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool {
+				return servesEndUser(cluster, req.EndUserID, runs) && m.runUsesWorkspaceAccount(cluster, req.EndUserID, req.Provider, runs)
+			}, "no active run on this cluster uses the workspace's account at this provider")
 			return
 		}
 		tok, ok, err := m.authBroker.GetAccessToken(r.Context(), req.EndUserID, req.Provider)

@@ -463,3 +463,24 @@ func TestKeyRotationDuringARefreshKeepsTheConnection(t *testing.T) {
 		t.Errorf("afterwards: %q %v %v, want the new token", tok, ok, err)
 	}
 }
+
+// A refresh keeps the time the account was connected, and its scopes.
+func TestRefreshKeepsTheSignInTime(t *testing.T) {
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"access_token":"new","refresh_token":"r1","expires_in":3600}`)
+	}))
+	defer idp.Close()
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL})
+	signedIn := time.Now().Add(-90 * 24 * time.Hour).UTC().Truncate(time.Second)
+	if err := v.StoreToken("alice", "github", TokenRecord{AccessToken: "old", RefreshToken: "r0", Scopes: []string{"repo"}, ExpiresAt: time.Now().Add(-time.Hour), SignedInAt: signedIn}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, _, err := v.GetAccessToken(context.Background(), "alice", "github"); tok != "new" || err != nil {
+		t.Fatalf("refresh: %q %v", tok, err)
+	}
+	got := v.ListSignedInConnections("alice")
+	if len(got) != 1 || !got[0].ConnectedAt.Equal(signedIn) || len(got[0].Scopes) != 1 || got[0].Scopes[0] != "repo" {
+		t.Errorf("after a refresh: %+v, want connected at %v with scope repo", got, signedIn)
+	}
+}

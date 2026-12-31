@@ -2377,10 +2377,8 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Unlike %q, json.Marshal escapes <, so a provider's name can't end the script.
-	jsProvider, _ := json.Marshal(provider)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = fmt.Fprint(w, connectedPage(provider, scopedUser, jsProvider))
+	_, _ = fmt.Fprint(w, connectedPage(provider, scopedUser))
 }
 
 // handleUser serves DELETE /v1/users/{id}, GET /v1/users/{id}/connections and

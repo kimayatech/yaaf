@@ -59,6 +59,8 @@ type TokenRecord struct {
 	ClientID  string `json:"clientId,omitempty"`
 	TokenURL  string `json:"tokenUrl,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
+	// SignedInAt is when the account was connected. A refresh keeps it.
+	SignedInAt time.Time `json:"signedInAt,omitempty"`
 }
 
 // ConnectionSummary is the safe, non-secret metadata returned by APIs and Studio UI.
@@ -1079,6 +1081,7 @@ func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code str
 		ClientID:     prov.ClientID,
 		TokenURL:     prov.TokenURL,
 		Workspace:    prov.Workspace,
+		SignedInAt:   time.Now().UTC(),
 	}
 	if tokenResp.ExpiresIn > 0 {
 		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
@@ -1103,6 +1106,33 @@ func (v *Vault) ListConnections(endUserID string) []ConnectionSummary {
 				Scopes:      enc.Scopes,
 				ConnectedAt: enc.ConnectedAt,
 			})
+		}
+	}
+	return out
+}
+
+// ListSignedInConnections is ListConnections with each connection's sign-in time and
+// scopes as the token itself records them: ConnectedAt doesn't move when the token is
+// refreshed, and the scopes are there on every instance. A token stored before the sign-in
+// time was recorded keeps the time it was last stored.
+func (v *Vault) ListSignedInConnections(endUserID string) []ConnectionSummary {
+	out := v.ListConnections(endUserID)
+	for i, c := range out {
+		v.mu.RLock()
+		enc, ok := v.tokens[tokenKey(endUserID, c.Provider)]
+		v.mu.RUnlock()
+		if !ok {
+			continue
+		}
+		var rec TokenRecord
+		if plain, err := v.decrypt(enc.Ciphertext); err != nil || json.Unmarshal(plain, &rec) != nil {
+			continue
+		}
+		if !rec.SignedInAt.IsZero() {
+			out[i].ConnectedAt = rec.SignedInAt
+		}
+		if len(rec.Scopes) > 0 {
+			out[i].Scopes = rec.Scopes
 		}
 	}
 	return out

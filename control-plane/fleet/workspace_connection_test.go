@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
@@ -47,5 +48,25 @@ func TestClusterMayUseItsWorkspacesConnection(t *testing.T) {
 	}
 	if !m.runUsesWorkspaceAccount("c1", "tenant:acme:user:ada", "slack", runs) {
 		t.Error("an end user's connection is not this check's business")
+	}
+}
+
+// A run that waits to be picked up after a restart may be the one that uses the account.
+// Its cluster is told to try again, also while it runs an unrelated agent.
+func TestWorkspaceAccountForARunBetweenInstances(t *testing.T) {
+	f := newFleets(t, 1)[0]
+	id, token := f.join(t, "between")
+	f.AgentUsesWorkspaceAccount = func(agentID, provider string) bool { return agentID == "agt_repos" && provider == "github" }
+	f.mu.Lock()
+	f.activeRuns["run_other"] = &activeRemoteRun{runInfo: runInfo{ClusterID: id, TenantID: "acme", AgentID: "agt_other"}}
+	f.mu.Unlock()
+	f.PendingRuns = func(cluster string) ([]PendingRun, error) {
+		return []PendingRun{{ClusterID: cluster, TenantID: "acme", AgentID: "agt_repos"}}, nil
+	}
+	for provider, want := range map[string]int{"github": http.StatusServiceUnavailable, "slack": http.StatusForbidden} {
+		body := map[string]any{"endUserId": mcpproxy.WorkspaceConnection("acme"), "provider": provider}
+		if code, _, _ := f.post(t, t.Context(), "/broker/auth/token", token, body, "X-Yaaf-Cluster", id); code != want {
+			t.Errorf("%s: %d, want %d", provider, code, want)
+		}
 	}
 }
