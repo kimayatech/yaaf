@@ -48,10 +48,12 @@ nothing.
 | `interrupt.auth_required` | A tool needs the end user to connect an account | `provider`, `toolName`, `connectUrl`, `scopes` |
 | `interrupt.auth_resolved` | The account was connected | `provider` |
 | `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
-| `policy.blocked` | Policy stopped a tool call, or the sandbox tried to reach a host that its environment doesn't allow | `toolName`, `action`, `reason`, `source`, `pattern`, `args`. For a host, `toolName` is `network` and `host` names it, once per run |
+| `policy.blocked` | Policy stopped a tool call, the sandbox tried to reach a host that its environment doesn't allow, or a push was refused | `toolName`, `action`, `reason`, `source`, `pattern`, `args`. For a host, `toolName` is `network` and `host` names it, once per run. For a push, `toolName` is `git` and `repository` names the repository |
 | `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
 | `usage.metrics` | Token counts. A run can send several, one after each model call: add them up for the run's total | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
 | `environment.setup` | The packages and the setup script of the agent's sandbox environment are being installed. This happens before the first run that needs them | `environment` (its name), `status` (`started`, `completed` or `failed`), and `durationMs` at the end |
+| `repository.checked_out` | A Git repository is ready in the agent's workspace. Sent when it was cloned, not on later runs that find it there | `repository` (its URL), `path` (the folder), `branch`, `commit`, `durationMs` |
+| `repository.pushed` | The agent pushed to a branch of one of its Git repositories | `repository`, `branch`, `commit`, `created` when the branch is new, or `deleted` instead of `commit` |
 | `run.resumed` | A [long-running](agent-spec.md) run goes on in a new sandbox because its last one stopped, or because the server or agent plane it ran on did. A tool call that was in progress gets no result, and the agent may make it again | `sandbox`, how many the run has had, and `newServer`, true when another server goes on with a run on the built-in cluster |
 | `message.user` | The user sent a message to a long-running run while it was working (`POST /v1/runs/{runId}/messages`) | `messageId`, `text` |
 | `run.completed` | The run finished | `finalText` |

@@ -49,7 +49,7 @@ func sandboxCopy(t *testing.T, url string) (Tree, State) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if _, err := box.Unpack(resp.Body, "", nil); err != nil {
+	if _, _, err := box.Unpack(resp.Body, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	st, err := box.State()
@@ -509,7 +509,7 @@ func TestUnpackReusesWhatIsThere(t *testing.T) {
 	if _, err := (Tree{"files": from}).Pack(&b, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (Tree{"files": to}).Unpack(&b, "", nil); err != nil {
+	if _, _, err := (Tree{"files": to}).Unpack(&b, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, text := range want {

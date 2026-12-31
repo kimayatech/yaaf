@@ -20,6 +20,7 @@ import (
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/egress"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/netguard"
 	"github.com/kimayatech/yaaf/runtime/workspace"
 	"github.com/kimayatech/yaaf/spec"
@@ -164,7 +165,7 @@ type Proxy struct {
 	addr         string
 	// Egress and Archive, if set before Start, serve sandboxes that have an environment: the
 	// way out, and what its setup made.
-	Egress, Archive http.Handler
+	Egress, Archive, Git http.Handler
 }
 
 func New(memory MemoryStore, auth AuthBroker, approval ApprovalBroker) *Proxy {
@@ -295,6 +296,9 @@ func (p *Proxy) Handler() http.Handler {
 		}
 	})
 	mux.HandleFunc(MessagesPath, p.handleMessages)
+	if p.Git != nil {
+		mux.Handle(gitproxy.Path, p.Git)
+	}
 	if p.Egress == nil {
 		return mux
 	}

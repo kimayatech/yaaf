@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -386,6 +387,7 @@ func (d *GKEgVisorDriver) sandboxCommand(cmd protocol.StartRunCommand) protocol.
 	if cmd.MessagesURL != "" {
 		cmd.MessagesURL = strings.TrimSuffix(cmd.MCPProxyURL, "/mcp") + cmd.MessagesURL[strings.LastIndex(cmd.MessagesURL, "/"):]
 	}
+	cmd.Git = gitAt(cmd.Git, func(string) string { return strings.TrimSuffix(cmd.MCPProxyURL, "/mcp") + gitproxy.Path })
 	env := make(map[string]string, len(cmd.ProviderEnv)+1)
 	for k, v := range cmd.ProviderEnv {
 		if d.Cfg.AdvertiseHost != "" {

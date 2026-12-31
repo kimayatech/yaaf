@@ -227,7 +227,7 @@ func (p *Plane) apply(r io.Reader) error {
 	changed := func(name string) bool {
 		return p.Tree.Stamp(name) != p.seen[name]
 	}
-	written, err := p.Tree.Unpack(r, p.Scratch, changed)
+	written, _, err := p.Tree.Unpack(r, p.Scratch, changed)
 	if p.seen == nil {
 		p.seen = State{}
 	}

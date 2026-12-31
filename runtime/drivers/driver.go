@@ -224,6 +224,9 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	}
 	dockerBin := d.bin()
 	image, interpreter := d.nodeWorkerImage(), "node"
+	if startCmd.Git != nil && d.Image == "" {
+		image = nodeGitImage
+	}
 	if strings.HasSuffix(entry, ".py") {
 		image, interpreter = d.PythonImage, "python3"
 		if image == "" {
@@ -263,6 +266,7 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	}
 	containerCmd.MCPProxyURL = reach(startCmd.MCPProxyURL)
 	containerCmd.MessagesURL = reach(startCmd.MessagesURL)
+	containerCmd.Git = gitAt(startCmd.Git, reach)
 
 	name := "yaaf-turn-" + strings.ToLower(rand.Text())
 	if startCmd.Agent.Runtime.LongRunning {

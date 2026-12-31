@@ -35,6 +35,8 @@ var relayScript string
 
 const (
 	nodeImage = "node:22-slim"
+	// nodeGitImage is the same with Git and tools to build with, for a run with repositories.
+	nodeGitImage = "node:22"
 	// nodeVolume holds nodeImage's Node, for images that have none.
 	nodeVolume = "yaaf-node-22"
 	relayDir   = "/run/yaaf-relay"
@@ -235,6 +237,7 @@ func (d *DockerDriver) environment(ctx context.Context, cmd protocol.StartRunCom
 		args = append(args, "-v", dir+":"+protocol.EnvironmentDir+mode)
 	}
 	cmd.MCPProxyURL, cmd.MessagesURL = inside(cmd.MCPProxyURL), inside(cmd.MessagesURL)
+	cmd.Git = gitAt(cmd.Git, inside)
 	env := map[string]string{}
 	for k, v := range cmd.ProviderEnv {
 		env[k] = inside(v)

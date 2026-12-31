@@ -1,0 +1,45 @@
+package spec
+
+import "testing"
+
+func TestRepositories(t *testing.T) {
+	good := []Repository{{URL: " https://GitHub.com/Acme/Shop.git/ "}, {URL: "https://git.example.com:8443/a/b/c", Path: "/libs/c/", Branch: "release/1.0", Push: []string{"yaaf/*", "main"}}}
+	if err := ValidateRepositories(good); err != nil {
+		t.Fatal(err)
+	}
+	if good[0].Path != "shop" || good[0].URL != "https://GitHub.com/Acme/Shop.git" || good[1].Path != "libs/c" {
+		t.Errorf("%+v", good)
+	}
+	for _, bad := range [][]Repository{
+		{{URL: "git@github.com:acme/shop"}}, {{URL: "https://github.com"}}, {{URL: "https://user:pass@github.com/a/b"}},
+		{{URL: "https://github.com/a/../b"}}, {{URL: "https://github.com/a/b?x=1"}}, {{URL: "https://github.com/a/%2e%2e/b"}}, {{URL: "file:///etc"}},
+		{{URL: "https://github.com/a/b", Path: "../x"}}, {{URL: "https://github.com/a/b", Path: ".git"}}, {{URL: "https://github.com/a/b", Path: "a/.claude"}},
+		{{URL: "https://github.com/a/b", Branch: "--upload-pack=x"}}, {{URL: "https://github.com/a/b", Branch: "a b"}},
+		{{URL: "https://github.com/a/b", Push: []string{""}}}, {{URL: "https://github.com/a/b", Push: []string{"refs heads"}}}, {{URL: "https://github.com/a/b", Depth: -1}},
+		{{URL: "https://github.com/a/b"}, {URL: "https://GITHUB.com/A/B.git", Path: "c"}},
+		{{URL: "https://github.com/a/b"}, {URL: "https://github.com/c/b"}},
+		{{URL: "https://github.com/a/b"}, {URL: "https://github.com/c/d", Path: "b/d"}},
+		make([]Repository, MaxRepositories+1),
+	} {
+		if err := ValidateRepositories(bad); err == nil {
+			t.Errorf("%+v is allowed", bad)
+		}
+	}
+}
+
+func TestMayPush(t *testing.T) {
+	for _, c := range []struct {
+		pattern, branch string
+		want            bool
+	}{
+		{"yaaf/*", "yaaf/a", true}, {"yaaf/*", "yaaf/a/b", true}, {"yaaf/*", "yaaf/", true}, {"yaaf/*", "yaaf", false}, {"yaaf/*", "x/yaaf/a", false},
+		{"main", "main", true}, {"main", "main2", false}, {"*", "main", true}, {"a*a", "a", false}, {"a*b*c", "a-b-c", true}, {"a*b*c", "acb", false}, {"a*bc*c", "abc", false},
+	} {
+		if got := (Repository{Push: []string{c.pattern}}).MayPush(c.branch); got != c.want {
+			t.Errorf("%s, %s: %v", c.pattern, c.branch, got)
+		}
+	}
+	if (Repository{}).MayPush("x") {
+		t.Error("without a pattern")
+	}
+}
