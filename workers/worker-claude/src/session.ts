@@ -11,6 +11,8 @@ export interface ClaudeNativeState {
   runId?: string;
   /** Its answer, and how many messages it got, if it was done when the state was saved. */
   done?: { finalText: string; received: number };
+  /** What the run answered so far. The user can go on while it works. */
+  answers?: string[];
   /** What the session was told of the thread when it began, null for nothing. */
   startedWith?: Handoff | null;
   /** How many of the thread's messages the session holds or was told. */

@@ -252,6 +252,8 @@ class TestCompatStreamChatCompletion(unittest.TestCase):
 
     def _worker_modules(self):
         py_worker_path = Path(worker.__file__).resolve().parent.parent / "worker-python" / "worker.py"
+        if str(py_worker_path.parent) not in sys.path:
+            sys.path.append(str(py_worker_path.parent))  # for the modules next to it
         spec = importlib.util.spec_from_file_location("yaaf_worker_python_under_test", py_worker_path)
         py_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(py_mod)
@@ -311,7 +313,7 @@ class TestCompatStreamChatCompletion(unittest.TestCase):
             url = f"http://127.0.0.1:{srv.server_address[1]}"
             for mod_name, mod in self._worker_modules():
                 emitter = mod.WorkerEmitter({"runId": "r1", "threadId": "t1", "agent": {"runtime": {}}})
-                text, tool_calls, tin, tout = mod.stream_chat_completion(
+                text, tool_calls, tin, tout, *_ = mod.stream_chat_completion(
                     url, "test-key", "gemini-3.8-flash", [{"role": "user", "content": "hi"}], [], emitter,
                 )
                 self.assertEqual(text, "")

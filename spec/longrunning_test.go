@@ -24,3 +24,15 @@ func TestLongRunningDefaults(t *testing.T) {
 		t.Errorf("a limit that was set became %d", got)
 	}
 }
+
+func TestLongRunningHarnesses(t *testing.T) {
+	for harness, ok := range map[string]bool{
+		HarnessClaudeAgentSDK: true, HarnessOpenAIAgents: true, HarnessPi: true, HarnessGoogleADK: true,
+		HarnessAntigravitySDK: false, HarnessDemo: false,
+	} {
+		a := AgentSpec{Metadata: AgentMetadata{Name: "a"}, Runtime: RuntimeSpec{Harness: harness, Model: "m", LongRunning: true}}
+		if err := a.Validate(); (err == nil) != ok {
+			t.Errorf("%s: %v", harness, err)
+		}
+	}
+}

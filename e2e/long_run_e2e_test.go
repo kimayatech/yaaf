@@ -37,6 +37,11 @@ type longRunLab struct {
 
 func newLongRunLab(t *testing.T, cfg dataplane.Config) *longRunLab {
 	t.Helper()
+	return newLongRunLabOn(t, cfg, spec.HarnessClaudeAgentSDK, "claude-sonnet-4-6")
+}
+
+func newLongRunLabOn(t *testing.T, cfg dataplane.Config, harness, model string) *longRunLab {
+	t.Helper()
 	sims := simulators.Start()
 	t.Cleanup(sims.Close)
 	repo, err := filepath.Abs("..")
@@ -50,7 +55,12 @@ func newLongRunLab(t *testing.T, cfg dataplane.Config) *longRunLab {
 	}
 	br := broker.New()
 	cfg.AllowPrivateProviderOverrides = true
-	cfg.ProviderEnv = map[string]string{"ANTHROPIC_BASE_URL": sims.AnthropicBaseURL(), "ANTHROPIC_API_KEY": "sk-ant-test"}
+	cfg.ProviderEnv = map[string]string{
+		"ANTHROPIC_BASE_URL": sims.AnthropicBaseURL(), "ANTHROPIC_API_KEY": "sk-ant-test",
+		"OPENAI_BASE_URL": sims.OpenAIBaseURL(), "OPENAI_API_KEY": "sk-test",
+		"PI_BASE_URL": sims.PiBaseURL(), "PI_API_KEY": "sk-pi-test",
+		"GOOGLE_ADK_BASE_URL": sims.GoogleADKBaseURL(), "GEMINI_API_KEY": "AIza-test-key",
+	}
 	cfg.MemoryStore, cfg.AuthBroker, cfg.ApprovalBroker = st, vault.New("long-e2e-vault-key", "http://127.0.0.1:8080"), br
 	dp, err := dataplane.New(cfg)
 	if err != nil {
@@ -60,7 +70,7 @@ func newLongRunLab(t *testing.T, cfg dataplane.Config) *longRunLab {
 	return &longRunLab{t: t, dp: dp, broker: br, dataDir: cfg.DataDir, thread: "thr_long", agent: spec.AgentSpec{
 		Metadata:     spec.AgentMetadata{ID: "agt_long", Name: "long-test"},
 		Instructions: spec.InstructionsSpec{System: "You are a test agent."},
-		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-sonnet-4-6", LongRunning: true},
+		Runtime:      spec.RuntimeSpec{Harness: harness, Model: model, LongRunning: true},
 		Tools:        spec.ToolsSpec{BuiltIn: spec.BuiltInToolsSpec{Workspace: spec.WorkspacePolicy{Enabled: true, Bash: true}}},
 		Policies:     spec.PoliciesSpec{DefaultAction: "allow"},
 	}}
@@ -273,6 +283,34 @@ func (l *longRunLab) asksAgainAfterALostSandbox(kill func() error) {
 	}
 }
 
+// otherLongHarnesses are the ones without sessions of their own.
+var otherLongHarnesses = []struct{ name, harness, model, program string }{
+	{"openai", spec.HarnessOpenAIAgents, "gpt-4.1", "node"},
+	{"pi", spec.HarnessPi, "gemini-2.5-flash", "node"},
+	{"google adk", spec.HarnessGoogleADK, "gemini-2.5-flash", "python3"},
+}
+
+func TestE2E_LongRunOnTheProcessDriverWithOtherHarnesses(t *testing.T) {
+	t.Setenv("YAAF_ALLOW_PROCESS_BASH", "1")
+	for _, h := range otherLongHarnesses {
+		t.Run(h.name, func(t *testing.T) {
+			l := newLongRunLabOn(t, dataplane.Config{DriverMode: "process"}, h.harness, h.model)
+			kill := func() error {
+				out, err := exec.Command("pkill", "-KILL", "-P", fmt.Sprint(os.Getpid()), h.program).CombinedOutput()
+				if err != nil {
+					return fmt.Errorf("%w: %s", err, out)
+				}
+				return nil
+			}
+			l.survivesALostSandbox(500*time.Millisecond, func(string) error { return kill() })
+			l.getsMessages()
+			l.stopsAtItsWorkingTime()
+			l.waitsForAPerson(7 * time.Second)
+			l.asksAgainAfterALostSandbox(kill)
+		})
+	}
+}
+
 func TestE2E_LongRunOnTheProcessDriver(t *testing.T) {
 	t.Setenv("YAAF_ALLOW_PROCESS_BASH", "1")
 	l := newLongRunLab(t, dataplane.Config{DriverMode: "process"})
@@ -303,6 +341,24 @@ func TestE2E_LongRunOnDocker(t *testing.T) {
 	l.waitsForAPerson(7 * time.Second)
 }
 
+func TestE2E_LongRunOnDockerWithOtherHarnesses(t *testing.T) {
+	if os.Getenv("YAAF_DOCKER_E2E") != "1" {
+		t.Skip("set YAAF_DOCKER_E2E=1 with a running Docker daemon to run this test")
+	}
+	if err := BuildSandboxBin(); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range otherLongHarnesses {
+		t.Run(h.name, func(t *testing.T) {
+			l := newLongRunLabOn(t, dataplane.Config{DriverMode: "docker"}, h.harness, h.model)
+			l.survivesALostSandbox(500*time.Millisecond, func(id string) error {
+				return exec.Command("docker", "kill", "yaaf-run-"+id).Run()
+			})
+			l.getsMessages()
+		})
+	}
+}
+
 // killSandbox kills it with SIGKILL on kind's node: nothing in the pod gets to save anything.
 func killSandbox(kubeCtx string) error {
 	program := "^/yaaf/bin/yaaf-sandbox"
@@ -326,4 +382,20 @@ func TestE2E_LongRunOnKubernetes(t *testing.T) {
 	l.getsMessages()
 	l.stopsAtItsWorkingTime()
 	l.waitsForAPerson(7 * time.Second)
+}
+
+func TestE2E_LongRunOnKubernetesWithOtherHarnesses(t *testing.T) {
+	cfg, kubeCtx, _ := k8sConfig(t)
+	if !strings.HasPrefix(kubeCtx, "kind-") {
+		t.Skip("needs a kind cluster, whose sandboxes can be killed")
+	}
+	t.Setenv("YAAF_CHECKPOINT_INTERVAL", "2s")
+	onEveryImage(t, cfg, func(t *testing.T, h shellHarness) {
+		if h.harness == spec.HarnessClaudeAgentSDK || h.harness == spec.HarnessAntigravitySDK {
+			t.Skip("it has a test of its own, or no long-running runs")
+		}
+		l := newLongRunLabOn(t, cfg, h.harness, h.model)
+		l.survivesALostSandbox(6*time.Second, func(string) error { return killSandbox(kubeCtx) })
+		l.getsMessages()
+	})
 }

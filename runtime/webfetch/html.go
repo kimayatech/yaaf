@@ -270,6 +270,10 @@ func (r *reader) start(e element, attrs map[string]string, closed bool) {
 		return
 	}
 
+	// A drawing or formula without its end tag ends where the page goes on.
+	if isBlock(e.tag) && r.count[atom.Svg]+r.count[atom.Math] > 0 {
+		r.close(anyOf(atom.Svg, atom.Math), atom.Foreignobject, atom.Desc, atom.AnnotationXml)
+	}
 	// Some elements end where the next one begins.
 	top := atom.Atom(0)
 	if len(r.open) > 0 {
