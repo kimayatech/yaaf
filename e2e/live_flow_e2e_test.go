@@ -210,14 +210,8 @@ func runLiveFlow(t *testing.T, h liveHarness) {
 			return
 		}
 		once.Do(func() {
-			resp, err := http.Get(fmt.Sprint(ev.Payload["connectUrl"]))
-			if err != nil {
+			if err := connectAccount(fmt.Sprint(ev.Payload["connectUrl"])); err != nil {
 				t.Errorf("connecting the account: %v", err)
-				return
-			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Errorf("connecting the account: %s", resp.Status)
 			}
 		})
 	})

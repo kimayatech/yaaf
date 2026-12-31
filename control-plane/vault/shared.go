@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-var errUnknownState = errors.New("unknown or expired oauth state")
+// ErrUnknownState means that a sign-in never existed, has expired or is finished.
+var ErrUnknownState = errors.New("unknown or expired oauth state")
 
 // With Postgres attached, several control-plane instances share the vault: one starts a
 // sign-in, another gets the user's browser, and the run that waits for it may be on a
@@ -58,13 +59,47 @@ func (v *Vault) saveState(st pendingOAuthState) error {
 	return v.StoreWorkspaceSecret(oauthStatePrefix+st.State, string(b), "Pending sign-in to "+st.Provider)
 }
 
+// updateState changes a pending sign-in, unless it has ended since it was loaded.
+func (v *Vault) updateState(ctx context.Context, st pendingOAuthState) error {
+	db := v.database()
+	if db == nil {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if _, ok := v.pendingStates[st.State]; !ok {
+			return ErrUnknownState
+		}
+		v.pendingStates[st.State] = st
+		return nil
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	ct, err := v.encrypt(b)
+	if err != nil {
+		return err
+	}
+	// Only in Postgres: sign-ins are never read from the copy in memory.
+	res, err := db.ExecContext(ctx, `UPDATE workspace_secrets SET ciphertext = $2, updated_at = $3 WHERE name = $1`,
+		oauthStatePrefix+st.State, ct, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrUnknownState
+	}
+	return nil
+}
+
 func (v *Vault) loadState(ctx context.Context, state string) (pendingOAuthState, error) {
 	if v.database() == nil {
 		v.mu.RLock()
 		defer v.mu.RUnlock()
 		st, ok := v.pendingStates[state]
 		if !ok {
-			return st, errUnknownState
+			return st, ErrUnknownState
 		}
 		return st, nil
 	}
@@ -74,7 +109,7 @@ func (v *Vault) loadState(ctx context.Context, state string) (pendingOAuthState,
 		return st, err
 	}
 	if !ok || json.Unmarshal([]byte(raw), &st) != nil || time.Since(st.CreatedAt) > oauthStateTTL {
-		return st, errUnknownState
+		return st, ErrUnknownState
 	}
 	return st, nil
 }
@@ -89,14 +124,14 @@ func (v *Vault) takeState(ctx context.Context, state string) (pendingOAuthState,
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if _, ok := v.pendingStates[state]; !ok {
-			return st, errUnknownState
+			return st, ErrUnknownState
 		}
 		delete(v.pendingStates, state)
 		return st, nil
 	}
 	ok, err := v.RemoveWorkspaceSecret(oauthStatePrefix + state)
 	if err == nil && !ok {
-		err = errUnknownState
+		err = ErrUnknownState
 	}
 	return st, err
 }
@@ -119,7 +154,7 @@ func (v *Vault) purgeStates(match func(scopedUser string, startedAt time.Time) b
 	}
 	for _, name := range names {
 		st, err := v.loadState(context.Background(), strings.TrimPrefix(name, oauthStatePrefix))
-		if err != nil && !errors.Is(err, errUnknownState) {
+		if err != nil && !errors.Is(err, ErrUnknownState) {
 			return err
 		}
 		if err == nil && !match(st.EndUserID, st.CreatedAt) {

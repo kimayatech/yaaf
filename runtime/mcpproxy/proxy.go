@@ -204,7 +204,7 @@ func allowPrivateCustomURLs() bool {
 	return v == "1" || v == "true" || v == "yes"
 }
 
-var errPrivateMCP = errors.New("MCP server address is not public; agent-defined MCP servers may only reach public addresses")
+var errPrivateMCP = errors.New("MCP server address is not public, or belongs to the machine yaaf runs on; agent-defined MCP servers may only reach public addresses")
 
 // newMCPClient builds the client for remote MCP calls. Neither client follows
 // redirects: Go would forward the server's bearer token to the redirect's

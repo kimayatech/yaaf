@@ -66,7 +66,7 @@ func begin(t *testing.T, v *Vault, user string) (string, url.Values) {
 	}
 	u, _ := url.Parse(connect)
 	state := u.Query().Get("state")
-	to, _, err := v.BuildAuthorizeRedirect(state)
+	to, err := v.ConfirmSignIn(context.Background(), state, "browser")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func begin(t *testing.T, v *Vault, user string) (string, url.Values) {
 func connect(t *testing.T, v *Vault, ws, user string) {
 	t.Helper()
 	state, _ := begin(t, v, user)
-	if _, _, err := v.ExchangeCallback(context.Background(), ws, state, "code"); err != nil {
+	if _, _, err := v.ExchangeCallback(context.Background(), ws, state, "code", "browser"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -149,14 +149,14 @@ func TestCallbackMustMatchTheApp(t *testing.T) {
 	stateA, _ := begin(t, v, aliceInA)
 	stateB, _ := begin(t, v, aliceInB)
 	for _, c := range []struct{ callback, state string }{{"", stateA}, {"ws_b", stateA}, {"ws_a", stateB}} {
-		if _, _, err := v.ExchangeCallback(context.Background(), c.callback, c.state, "stolen"); err == nil {
+		if _, _, err := v.ExchangeCallback(context.Background(), c.callback, c.state, "stolen", "browser"); err == nil {
 			t.Errorf("a code from callback %q was exchanged", c.callback)
 		}
 	}
 	if ts.form != nil {
 		t.Fatalf("a token endpoint was called: %v", ts.form)
 	}
-	if _, _, err := v.ExchangeCallback(context.Background(), "ws_a", stateA, "code"); err != nil {
+	if _, _, err := v.ExchangeCallback(context.Background(), "ws_a", stateA, "code", "browser"); err != nil {
 		t.Errorf("the real callback failed afterwards: %v", err)
 	}
 }
@@ -254,7 +254,7 @@ func TestWorkspaceAppsReachOnlyPublicAddresses(t *testing.T) {
 	register(t, v, "ws_a", ts.app("app-a"))
 	v.SetAllowPrivateEndpoints(false)
 	state, _ := begin(t, v, aliceInA)
-	if _, _, err := v.ExchangeCallback(context.Background(), "ws_a", state, "code"); err == nil || !strings.Contains(err.Error(), "not public") {
+	if _, _, err := v.ExchangeCallback(context.Background(), "ws_a", state, "code", "browser"); err == nil || !strings.Contains(err.Error(), "not public") {
 		t.Errorf("exchange with a loopback token endpoint: %v", err)
 	}
 	if ts.form != nil {
@@ -359,11 +359,11 @@ func TestOldTokensAreTiedToTheAppOnRefresh(t *testing.T) {
 // Workspaces choose where people are sent, so only providers yaaf knows need no question.
 func TestUnknownSignInPagesAreConfirmed(t *testing.T) {
 	v := New("k", "https://yaaf.test")
-	for _, c := range []struct{ ws, user, auth, confirm string }{
-		{"ws_a", aliceInA, "https://phish.example.com/login", "ws_a"},
-		{"ws_a", aliceInA, "https://github.com/login/oauth/authorize?prompt=select_account", ""},
-		{"ws_a", aliceInA, "https://github.com/some/page", "ws_a"},
-		{"", "alice", "https://idp.internal/login", ""},
+	for _, c := range []struct{ ws, user, auth, confirm, host string }{
+		{"ws_a", aliceInA, "https://phish.example.com/login", "ws_a", "phish.example.com"},
+		{"ws_a", aliceInA, "https://github.com/login/oauth/authorize?prompt=select_account", "", ""},
+		{"ws_a", aliceInA, "https://github.com/some/page", "ws_a", "github.com"},
+		{"", "alice", "https://idp.internal/login", "", ""},
 	} {
 		register(t, v, c.ws, ProviderConfig{Name: "github", AuthURL: c.auth, TokenURL: "https://t.example.com"})
 		connect, _, err := v.BeginConnectAuth(context.Background(), "run", c.user, "github", nil)
@@ -371,8 +371,43 @@ func TestUnknownSignInPagesAreConfirmed(t *testing.T) {
 			t.Fatal(err)
 		}
 		u, _ := url.Parse(connect)
-		if to, confirm, err := v.BuildAuthorizeRedirect(u.Query().Get("state")); err != nil || confirm != c.confirm || !strings.HasPrefix(to, c.auth) {
-			t.Errorf("%s: %s, confirm %q, %v", c.auth, to, confirm, err)
+		state := u.Query().Get("state")
+		if in, err := v.PendingSignIn(context.Background(), state); err != nil || in.Workspace != c.confirm || in.Host != c.host {
+			t.Errorf("%s: %+v, %v", c.auth, in, err)
+		}
+		if to, err := v.ConfirmSignIn(context.Background(), state, "browser"); err != nil || !strings.HasPrefix(to, c.auth) {
+			t.Errorf("%s: %s, %v", c.auth, to, err)
+		}
+	}
+}
+
+// A sign-in can finish, or its user be deleted, while the person agrees in another tab.
+func TestConfirmingDoesNotBringBackAnEndedSignIn(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		v := New("k", "https://yaaf.test")
+		if shared {
+			_, db := newFakeDB()
+			if err := v.AttachPostgres(db); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx := context.Background()
+		st := pendingOAuthState{State: "s", EndUserID: "alice", Provider: "github", CreatedAt: time.Now()}
+		if err := v.saveState(st); err != nil {
+			t.Fatal(err)
+		}
+		st.Browser = []byte("b")
+		if err := v.updateState(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := v.takeState(ctx, "s"); err != nil || string(got.Browser) != "b" {
+			t.Fatalf("shared=%v: took %+v, %v", shared, got, err)
+		}
+		if err := v.updateState(ctx, st); !errors.Is(err, ErrUnknownState) {
+			t.Errorf("shared=%v: updating an ended sign-in: %v", shared, err)
+		}
+		if _, err := v.loadState(ctx, "s"); !errors.Is(err, ErrUnknownState) {
+			t.Errorf("shared=%v: the sign-in came back: %v", shared, err)
 		}
 	}
 }
@@ -509,7 +544,11 @@ func TestConnectionRecordsItsScopes(t *testing.T) {
 				t.Fatal(err)
 			}
 			u, _ := url.Parse(connect)
-			if _, _, err := v.ExchangeCallback(context.Background(), "", u.Query().Get("state"), "code"); err != nil {
+			state := u.Query().Get("state")
+			if _, err := v.ConfirmSignIn(context.Background(), state, "browser"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := v.ExchangeCallback(context.Background(), "", state, "code", "browser"); err != nil {
 				t.Fatal(err)
 			}
 			got := v.ListSignedInConnections("alice")

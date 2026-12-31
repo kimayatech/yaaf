@@ -49,6 +49,9 @@ test("full end-to-end Studio + Chat UI: streaming, Connect OAuth popup, HITL app
   await page.getByTestId("connect-oauth-btn").click();
   const popup = await popupPromise;
   await popup.waitForLoadState("domcontentloaded");
+  // yaaf's own page asks first.
+  await expect(popup.locator("h1")).toContainText("Connect your github account?");
+  await popup.getByRole("button", { name: "Continue to github" }).click();
   await expect(popup.locator("h1")).toContainText("Authorize GitHub");
   await popup.locator("#oauth-grant-btn").click();
 

@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -97,7 +98,12 @@ type pendingOAuthState struct {
 	Provider  string
 	Scopes    []string
 	CreatedAt time.Time
+	// Browser is the SHA-256 of the secret held by the browser that confirmed the sign-in.
+	Browser []byte
 }
+
+// ErrOtherBrowser means that a sign-in wasn't confirmed in the browser that finishes it.
+var ErrOtherBrowser = errors.New("this sign-in wasn't confirmed in this browser")
 
 // Vault provides AES-256-GCM (or Cloud KMS) encrypted end-user OAuth token storage,
 // automatic refresh on expiry, optional Postgres persistence, and OAuth2 flow orchestration.
@@ -994,20 +1000,63 @@ func (v *Vault) BeginConnectAuth(ctx context.Context, runID, endUserID, provider
 	return connectURL, ch, nil
 }
 
-// BuildAuthorizeRedirect resolves a state token into the provider's OAuth2 authorization
-// URL. confirm is set when a workspace chose that address and it isn't a provider yaaf
-// knows: the workspace to name when asking the user whether to go there.
-func (v *Vault) BuildAuthorizeRedirect(state string) (redirect, confirm string, err error) {
-	st, err := v.loadState(context.Background(), state)
-	if err != nil {
-		return "", "", err
+// SignIn is what to tell a person before they connect an account.
+type SignIn struct {
+	Provider  string
+	EndUserID string // scoped
+	// Workspace and Host are set when a workspace chose the sign-in page and it isn't that
+	// of a provider yaaf knows: who chose it, and where it is.
+	Workspace string
+	Host      string
+}
+
+// signInProvider returns the OAuth app of a pending sign-in.
+func (v *Vault) signInProvider(ctx context.Context, st pendingOAuthState) (ProviderConfig, error) {
+	prov, ok, err := v.provider(ctx, st.EndUserID, st.Provider)
+	if err == nil && !ok {
+		err = fmt.Errorf("unknown oauth provider %q", st.Provider)
 	}
-	prov, ok, err := v.provider(context.Background(), st.EndUserID, st.Provider)
+	return prov, err
+}
+
+// PendingSignIn describes a sign-in that hasn't finished.
+func (v *Vault) PendingSignIn(ctx context.Context, state string) (SignIn, error) {
+	st, err := v.loadState(ctx, state)
 	if err != nil {
-		return "", "", err
+		return SignIn{}, err
 	}
-	if !ok {
-		return "", "", fmt.Errorf("unknown oauth provider %q", st.Provider)
+	prov, err := v.signInProvider(ctx, st)
+	if err != nil {
+		return SignIn{}, err
+	}
+	in := SignIn{Provider: st.Provider, EndUserID: st.EndUserID}
+	if prov.Workspace != "" && !knownAuthURL(prov.AuthURL) {
+		in.Workspace, in.Host = prov.Workspace, prov.AuthURL
+		if u, err := url.Parse(prov.AuthURL); err == nil {
+			in.Host = u.Host
+		}
+	}
+	return in, nil
+}
+
+// ConfirmSignIn ties a sign-in to the browser that holds the secret, and returns the
+// provider's OAuth2 authorization URL. Only that browser can finish it.
+func (v *Vault) ConfirmSignIn(ctx context.Context, state, browser string) (string, error) {
+	if browser == "" {
+		return "", ErrOtherBrowser
+	}
+	st, err := v.loadState(ctx, state)
+	if err != nil {
+		return "", err
+	}
+	prov, err := v.signInProvider(ctx, st)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(browser))
+	st.Browser = sum[:]
+	if err := v.updateState(ctx, st); err != nil {
+		return "", fmt.Errorf("saving the sign-in: %w", err)
 	}
 
 	scopes := st.Scopes
@@ -1026,28 +1075,27 @@ func (v *Vault) BuildAuthorizeRedirect(state string) (redirect, confirm string, 
 	if strings.Contains(prov.AuthURL, "?") {
 		sep = "&"
 	}
-	if !knownAuthURL(prov.AuthURL) {
-		confirm = prov.Workspace
-	}
-	return prov.AuthURL + sep + q.Encode(), confirm, nil
+	return prov.AuthURL + sep + q.Encode(), nil
 }
 
 // ExchangeCallback exchanges the OAuth2 authorization code at the provider's TokenURL,
 // encrypts the resulting token into the Vault, and wakes any waiting agent runs.
 // workspace is the one named in the callback's path, empty for a shared app. It must be
 // the app's own: otherwise one workspace could have the codes of another's app sent to a
-// token endpoint it controls.
-func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code string) (provider string, endUserID string, err error) {
+// token endpoint it controls. browser is the secret given to ConfirmSignIn.
+func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code, browser string) (provider string, endUserID string, err error) {
 	st, err := v.loadState(ctx, state)
 	if err != nil {
 		return "", "", err
 	}
-	prov, ok, err := v.provider(ctx, st.EndUserID, st.Provider)
+	// Checked before the sign-in is used up, so another browser can't end it.
+	sum := sha256.Sum256([]byte(browser))
+	if browser == "" || subtle.ConstantTimeCompare(sum[:], st.Browser) != 1 {
+		return "", "", ErrOtherBrowser
+	}
+	prov, err := v.signInProvider(ctx, st)
 	if err != nil {
 		return "", "", err
-	}
-	if !ok {
-		return "", "", fmt.Errorf("unknown oauth provider %q", st.Provider)
 	}
 	if prov.Workspace != workspace {
 		return "", "", errors.New("this sign-in was started with a different OAuth app; start it again")
