@@ -125,6 +125,22 @@ test("the starter's setup leaves alone what it didn't make, and picks up after a
     expect(agentId).not.toBe("agt_from_elsewhere");
     expect((await request.get(`/v1/agents/${agentId}`)).ok()).toBe(true);
 
+    // A .env written before setup saved where its things are still counts as its own.
+    const envPath = path.join(dir, ".env");
+    const old = fs.readFileSync(envPath, "utf8").split("\n").filter((l) => !l.startsWith("SETUP_")).join("\n");
+    fs.writeFileSync(envPath, old);
+    await setup();
+    expect(fs.readFileSync(envPath, "utf8")).toContain(`YAAF_AGENT_ID=${agentId}`);
+
+    // A secret saved for another yaaf isn't stored in this one.
+    const before = /ORDERS_TOOLS_SECRET=(\S+)/.exec(fs.readFileSync(envPath, "utf8"))![1];
+    fs.writeFileSync(envPath, fs.readFileSync(envPath, "utf8").replace(/SETUP_WORKSPACE=.*/, "SETUP_WORKSPACE=another"));
+    const other = await setup().catch((err: { stderr: string }) => err);
+    expect((other as { stderr: string }).stderr).toContain("that this script didn't make");
+    fs.writeFileSync(envPath, fs.readFileSync(envPath, "utf8").replace("SETUP_WORKSPACE=another\n", ""));
+    await setup();
+    expect(fs.readFileSync(envPath, "utf8")).toContain(`ORDERS_TOOLS_SECRET=${before}`);
+
     // The tool server was removed in Studio: setup still knows the secret is its own.
     const list = async () => ((await (await request.get("/v1/mcp-servers")).json()) as { servers: { id: string; name: string }[] }).servers.filter((x) => x.name === "orders");
     await request.delete(`/v1/mcp-servers/${(await list())[0].id}`);

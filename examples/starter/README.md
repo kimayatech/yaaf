@@ -35,7 +35,7 @@ Then switch to Grace at the top of the page. She has her own orders and her own 
 
 ### Settings
 
-`npm run setup` and `npm start` read these from the environment. Setup writes the ids of what it made, the address of the yaaf they are in and the tool server's secret to `.env`, which both read. It updates only those, and stops if the workspace already has a tool server or secret with the same name.
+`npm run setup` and `npm start` read these from the environment. Setup writes the ids of what it made, the yaaf and workspace they are in and the tool server's secret to `.env`, which both read. It updates only those, and stops if the workspace already has a tool server or secret with the same name.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
