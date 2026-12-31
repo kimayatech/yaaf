@@ -38,6 +38,8 @@ type GitAccess struct {
 	Repositories []string `json:"repositories"`
 	// Push names the branches that agents may push. Empty means none.
 	Push []string `json:"push"`
+	// PullRequests gives agents GitHub's tools for pull requests.
+	PullRequests bool `json:"pullRequests"`
 	// AppID is a GitHub App's id or client id.
 	AppID string `json:"appId,omitempty"`
 	// Username goes with a token, for a host that wants a certain one.

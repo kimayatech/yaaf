@@ -300,6 +300,10 @@
                 "description": "Folder in the workspace. If unset, the repository's name.",
                 "type": "string"
               },
+              "pullRequests": {
+                "description": "Set by the control plane in a run, from the workspace's Git access. Values in a stored spec are ignored.",
+                "type": "boolean"
+              },
               "push": {
                 "description": "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here.",
                 "items": {
@@ -309,7 +313,7 @@
               },
               "readOnly": {
                 "default": false,
-                "description": "The agent can't push to the repository.",
+                "description": "The agent can't push to the repository, or work with its pull requests.",
                 "type": "boolean"
               },
               "url": {
