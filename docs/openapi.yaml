@@ -1415,6 +1415,39 @@ paths:
       responses:
         "200": { description: Known servers, content: { application/json: { schema: { type: object, properties: { servers: { type: array, items: { $ref: "#/components/schemas/MCPGalleryEntry" } } } } } } }
         "401": { $ref: "#/components/responses/Error" }
+  /v1/bundles:
+    get:
+      operationId: listBundles
+      tags: [Workspace]
+      summary: List the bundles the workspace has applied
+      responses:
+        "200": { description: Applied bundles, content: { application/json: { schema: { type: object, properties: { bundles: { type: array, items: { $ref: "#/components/schemas/AppliedBundle" } } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/bundles/apply:
+    post:
+      operationId: applyBundle
+      tags: [Workspace]
+      summary: Create or update everything a bundle describes
+      description: Needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role. Agents are created and updated in dev. With dryRun, the answer lists the steps and nothing changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bundle]
+              properties:
+                bundle: { $ref: "#/components/schemas/Bundle" }
+                answers: { type: object, additionalProperties: { type: string }, description: "Answers to the bundle's questions, by key." }
+                runtime: { type: object, description: "The harness and model for agents whose spec names neither.", properties: { harness: { type: string }, model: { type: string } } }
+                dryRun: { type: boolean }
+      responses:
+        "200": { description: "What was done, or would be", content: { application/json: { schema: { $ref: "#/components/schemas/BundleApplyResult" } } } }
+        "400": { description: "The bundle is not valid, or a required question has no answer. Then missingAnswers lists the keys.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, missingAnswers: { type: array, items: { type: string } }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } } } } } } }
+        "500": { description: "The record could not be saved during the apply. If something was made that is not on record, made lists it and the error text names it too. Otherwise applying again finishes it.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } }, made: { type: object, properties: { agents: { type: object, additionalProperties: { type: object } }, schedules: { type: object, additionalProperties: { type: string } }, staleSchedules: { type: array, items: { type: string } } } } } } } } }
+        "503": { description: "The workspace's schedules, tool servers or the bundle's record could not be read or saved. Nothing was made.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/vault/rotate:
     post:
       operationId: rotateVault
@@ -1924,6 +1957,109 @@ components:
         connectedAt: { type: string, format: date-time }
         scopes: { type: array, items: { type: string } }
         providerRemoved: { type: boolean, description: "The OAuth app was deleted. An account from an app shared with every workspace stays in use until its token runs out or an admin disconnects it. One from the workspace's own app stops working at the next call." }
+    Bundle:
+      type: object
+      required: [name, version, agents]
+      properties:
+        name: { type: string, description: "Identifies the bundle in a workspace. Lower-case letters, digits and dashes." }
+        version: { type: string }
+        title: { type: string }
+        description: { type: string }
+        questions:
+          type: array
+          items:
+            type: object
+            required: [key, prompt]
+            properties:
+              key: { type: string, description: "An answer replaces {{key}} everywhere in the bundle." }
+              prompt: { type: string }
+              default: { type: string }
+              required: { type: boolean }
+        toolServers:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string }
+              gallery: { type: string, description: The key of a known server from GET /v1/mcp-gallery. Give this or url. }
+              url: { type: string }
+              auth: { type: object }
+              description: { type: string }
+        agents:
+          type: array
+          items:
+            type: object
+            required: [name, spec]
+            properties:
+              name: { type: string, description: How the rest of the bundle refers to the agent. }
+              spec: { type: object, description: An agent spec. }
+              toolServers: { type: array, items: { type: string }, description: Names of the bundle's tool servers the agent uses. }
+              delegates: { type: array, items: { type: string }, description: Names of the bundle's agents this one may hand work to. }
+        schedules:
+          type: array
+          items:
+            type: object
+            required: [name, agent, cron, prompt]
+            properties:
+              name: { type: string }
+              agent: { type: string }
+              cron: { type: string }
+              prompt: { type: string }
+              enabled: { type: boolean, description: Defaults to true. }
+        evals:
+          type: array
+          items:
+            type: object
+            required: [name, agent, cases]
+            properties:
+              name: { type: string }
+              agent: { type: string }
+              cases: { type: array, items: { type: object } }
+    BundleStep:
+      type: object
+      properties:
+        kind: { type: string, enum: [toolServer, agent, schedule, access, evals], description: "access lets an agent use a tool server. evals are the eval cases kept with the bundle." }
+        name: { type: string }
+        action: { type: string, enum: [create, update, unchanged, delete], description: "delete is only for a schedule that an earlier apply replaced and could not delete." }
+        id: { type: string }
+        changes: { type: array, items: { type: string }, description: "The fields an update changes, such as instructions.system." }
+        detail: { type: string }
+    BundleApplyResult:
+      type: object
+      properties:
+        name: { type: string }
+        version: { type: string }
+        applied: { type: boolean, description: False for a dry run. }
+        previous: { type: string, description: The version the workspace had applied before. }
+        incomplete: { type: boolean, description: "The last apply of this bundle stopped halfway. This one goes on from what it made." }
+        attempted: { type: string, description: "The version the apply that stopped was writing." }
+        steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } }
+        needs:
+          type: array
+          description: What the workspace still has to set up before the agents can use a tool server.
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [oauthApp, account, secret] }
+              name: { type: string }
+              toolServer: { type: string }
+    AppliedBundle:
+      type: object
+      properties:
+        name: { type: string }
+        version: { type: string }
+        title: { type: string }
+        answers: { type: object, additionalProperties: { type: string } }
+        agents: { type: object, additionalProperties: { type: object, properties: { id: { type: string }, version: { type: integer } } } }
+        schedules: { type: object, additionalProperties: { type: string } }
+        evals: { type: array, items: { type: object } }
+        incomplete: { type: boolean, description: "The last apply stopped halfway. version is then the last one that finished, or empty if none has. Apply again to finish." }
+        attempted: { type: string, description: "The version the apply that stopped was writing." }
+        staleSchedules: { type: array, items: { type: string }, description: "Schedules that a changed one replaced and that could not be deleted then. The next apply deletes them." }
+        appliedBy: { type: string }
+        appliedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
     MCPGalleryEntry:
       type: object
       properties:

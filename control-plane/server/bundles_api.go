@@ -1,0 +1,904 @@
+package server
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+// BundleStep is one thing that applying a bundle does, or would do.
+type BundleStep struct {
+	Kind   string `json:"kind"` // toolServer, agent, schedule
+	Name   string `json:"name"`
+	Action string `json:"action"` // create, update, unchanged
+	ID     string `json:"id,omitempty"`
+	// Changes names the fields an update changes, such as instructions.system.
+	Changes []string `json:"changes,omitempty"`
+	// Detail says what else to know about the step.
+	Detail string `json:"detail,omitempty"`
+}
+
+// BundleNeed is something the workspace has to set up before the bundle's agents can use a
+// tool server: an OAuth app, a connected account or a secret.
+type BundleNeed struct {
+	Kind       string `json:"kind"` // oauthApp, account, secret
+	Name       string `json:"name"`
+	ToolServer string `json:"toolServer"`
+}
+
+type bundleApplyRequest struct {
+	Bundle  enterprise.Bundle `json:"bundle"`
+	Answers map[string]string `json:"answers,omitempty"`
+	// Runtime is the harness and model for agents whose spec names neither.
+	Runtime *bundleRuntime `json:"runtime,omitempty"`
+	// DryRun answers with the steps and changes nothing.
+	DryRun bool `json:"dryRun,omitempty"`
+}
+
+type bundleRuntime struct {
+	Harness string `json:"harness"`
+	Model   string `json:"model"`
+}
+
+type bundleApplyResult struct {
+	Name    string       `json:"name"`
+	Version string       `json:"version"`
+	Applied bool         `json:"applied"`
+	Steps   []BundleStep `json:"steps"`
+	Needs   []BundleNeed `json:"needs,omitempty"`
+	// Previous is the version this workspace had applied before, if any.
+	Previous string `json:"previous,omitempty"`
+	// Incomplete says the last apply of this bundle stopped halfway, and Attempted names
+	// the version it was writing.
+	Incomplete bool   `json:"incomplete,omitempty"`
+	Attempted  string `json:"attempted,omitempty"`
+}
+
+// inner makes a request to this server's own API on behalf of the caller of r, so that a
+// bundle's parts go through the same checks as when they are made one by one.
+func (s *Server) inner(r *http.Request, method, path string, body any) (int, []byte) {
+	var raw []byte
+	if body != nil {
+		raw, _ = json.Marshal(body)
+	}
+	req := r.Clone(r.Context())
+	req.Method = method
+	u := *r.URL
+	u.Path, u.RawPath, u.RawQuery = path, "", ""
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		u.Path, u.RawQuery = path[:i], path[i+1:]
+	}
+	req.URL = &u
+	req.RequestURI = ""
+	req.Body = io.NopCloser(bytes.NewReader(raw))
+	req.ContentLength = int64(len(raw))
+	req.Header = r.Header.Clone()
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Del("Content-Length")
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.Bytes()
+}
+
+// innerErr is the error an inner request answered with.
+func innerErr(what string, code int, body []byte) error {
+	var e struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &e)
+	if e.Error == "" {
+		e.Error = strings.TrimSpace(string(body))
+	}
+	return &bundleStepError{code: code, msg: what + ": " + e.Error}
+}
+
+type bundleStepError struct {
+	code int
+	msg  string
+}
+
+func (e *bundleStepError) Error() string { return e.msg }
+
+func specHash(a spec.AgentSpec) string {
+	a.Metadata.Labels = nil // the server sets the workspace's label
+	raw, _ := json.Marshal(a)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// specChanges names the fields that differ between two specs, by their path in the JSON.
+func specChanges(was, now spec.AgentSpec) []string {
+	flat := func(a spec.AgentSpec) map[string]any {
+		a.Metadata.Labels = nil
+		raw, _ := json.Marshal(a)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		return m
+	}
+	var out []string
+	var walk func(path string, a, b any, depth int)
+	walk = func(path string, a, b any, depth int) {
+		am, aok := a.(map[string]any)
+		bm, bok := b.(map[string]any)
+		if aok && bok && depth < 3 {
+			keys := map[string]bool{}
+			for k := range am {
+				keys[k] = true
+			}
+			for k := range bm {
+				keys[k] = true
+			}
+			for k := range keys {
+				sub := k
+				if path != "" {
+					sub = path + "." + k
+				}
+				walk(sub, am[k], bm[k], depth+1)
+			}
+			return
+		}
+		x, _ := json.Marshal(a)
+		y, _ := json.Marshal(b)
+		if !bytes.Equal(x, y) {
+			out = append(out, path)
+		}
+	}
+	walk("", flat(was), flat(now), 0)
+	slices.Sort(out)
+	if len(out) > 12 {
+		out = append(out[:12], "…")
+	}
+	return out
+}
+
+// POST /v1/bundles/apply creates or updates everything a bundle describes, in dev.
+// GET /v1/bundles lists what the workspace has applied.
+func (s *Server) handleBundles(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorize(w, r, enterprise.RoleViewer)
+	if !ok {
+		return
+	}
+	all, err := s.Governance.AppliedBundles(s.ownTenant(p))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bundles": all})
+}
+
+func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorize(w, r, enterprise.RoleDeveloper)
+	if !ok {
+		return
+	}
+	tenant := s.ownTenant(p)
+	var req bundleApplyRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := req.Bundle.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	b, err := req.Bundle.Fill(req.Answers)
+	var missing *enterprise.MissingAnswersError
+	if errors.As(err, &missing) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "missingAnswers": missing.Keys})
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Again with the answers in: two names can become one, and an answer can leave a
+	// field empty.
+	if err := b.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, "with the answers filled in: "+err.Error())
+		return
+	}
+	// One apply of a bundle at a time in a workspace: two would each create the agents.
+	unlock, err := s.Broker.LockThread(r.Context(), "bundle:"+tenant+"/"+b.Name)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "another change to this bundle is under way; try again")
+		return
+	}
+	defer unlock()
+
+	prev, had, err := s.Governance.AppliedBundle(tenant, b.Name)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	res := bundleApplyResult{Name: b.Name, Version: b.Version, Steps: []BundleStep{}}
+	if had {
+		res.Previous, res.Incomplete, res.Attempted = prev.Version, prev.Incomplete, prev.Attempted
+	}
+	if rt := req.Runtime; rt != nil {
+		for i := range b.Agents {
+			if sp := &b.Agents[i].Spec; sp.Runtime.Harness == "" && sp.Runtime.Model == "" {
+				sp.Runtime.Harness, sp.Runtime.Model = rt.Harness, rt.Model
+			}
+		}
+	}
+	a := &bundleApply{s: s, r: r, p: p, tenant: tenant, b: b, prev: prev, dry: req.DryRun, res: &res, answers: req.Answers}
+	if err := a.run(); err != nil {
+		var step *bundleStepError
+		code := http.StatusBadRequest
+		if errors.As(err, &step) && step.code >= 400 {
+			code = step.code
+		}
+		// What was made before the failure stays, and is recorded, so that the next apply
+		// goes on from there instead of making it again.
+		out := map[string]any{"error": err.Error(), "steps": res.Steps}
+		switch {
+		case req.DryRun:
+		case a.changed:
+			a.incomplete = true
+			if saveErr := a.record(req.Answers); saveErr != nil {
+				a.unrecorded(out, err.Error(), saveErr)
+			}
+		case a.opened && !had:
+			// Nothing was made: the record that was opened for this apply goes again.
+			_ = s.Governance.ForgetAppliedBundle(tenant, b.Name)
+		case a.opened:
+			// Nothing was made: the record is as it was before this apply.
+			_ = s.Governance.SaveAppliedBundle(prev)
+		}
+		writeJSON(w, code, out)
+		return
+	}
+	if !req.DryRun {
+		if err := a.record(req.Answers); err != nil {
+			out := map[string]any{"steps": res.Steps}
+			a.unrecorded(out, "the bundle was applied", err)
+			writeJSON(w, http.StatusInternalServerError, out)
+			return
+		}
+		res.Applied = true
+		s.Governance.RecordAudit(p, "bundle.applied", b.Name, map[string]any{"version": b.Version, "previous": res.Previous})
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// bundleApply is one apply, or dry run, of a bundle.
+type bundleApply struct {
+	s      *Server
+	r      *http.Request
+	p      enterprise.Principal
+	tenant string
+	b      enterprise.Bundle
+	prev   enterprise.AppliedBundle
+	dry    bool
+	res    *bundleApplyResult
+
+	servers   map[string]enterprise.MCPServerRecord // the catalog's record, by the bundle's name for it
+	agents    map[string]enterprise.AppliedAgent
+	schedules map[string]string
+	changed   bool
+	// incomplete says the apply stopped halfway: the record keeps what was made, under
+	// the version that was there before.
+	incomplete bool
+	// stale are schedules that a changed one replaced and that are still to delete.
+	stale []string
+	// answers are the ones this apply was given, for the record.
+	answers map[string]string
+	// opened says the record was saved once before anything was made.
+	opened bool
+	// saved is the record as the last save that worked wrote it.
+	saved enterprise.AppliedBundle
+}
+
+// unrecorded fills the answer for an apply whose record could not be saved. The record
+// is saved as the apply goes, so most of what it made is on record. What the last save
+// that worked doesn't hold is named, in the error text too, for callers that show
+// only that.
+func (a *bundleApply) unrecorded(out map[string]any, what string, saveErr error) {
+	agents, schedules, stale := map[string]enterprise.AppliedAgent{}, map[string]string{}, []string{}
+	var ids []string
+	for _, name := range slices.Sorted(maps.Keys(a.agents)) {
+		if got := a.agents[name]; a.saved.Agents[name].ID != got.ID {
+			agents[name] = got
+			ids = append(ids, "agent "+name+" "+got.ID)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.schedules)) {
+		if id := a.schedules[name]; a.saved.Schedules[name] != id {
+			schedules[name] = id
+			ids = append(ids, "schedule "+name+" "+id)
+		}
+	}
+	for _, id := range a.stale {
+		if !slices.Contains(a.saved.StaleSchedules, id) {
+			stale = append(stale, id)
+			ids = append(ids, "replaced schedule "+id)
+		}
+	}
+	if len(ids) == 0 {
+		out["error"] = fmt.Sprintf("%s, but its record could not be saved (%v). Everything it made is on record from earlier in the apply: apply again to finish", what, saveErr)
+		return
+	}
+	out["error"] = fmt.Sprintf("%s. Its record could not be saved (%v), and these are not on record, so the next apply would make them again. Delete them by hand first: %s", what, saveErr, strings.Join(ids, ", "))
+	out["made"] = map[string]any{"agents": agents, "schedules": schedules, "staleSchedules": stale}
+}
+
+func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
+	a.res.Steps = append(a.res.Steps, BundleStep{Kind: kind, Name: name, Action: action, ID: id, Detail: detail, Changes: changes})
+	if action != "unchanged" && !a.dry {
+		a.changed = true
+	}
+}
+
+func (a *bundleApply) run() error {
+	a.servers = map[string]enterprise.MCPServerRecord{}
+	a.agents = map[string]enterprise.AppliedAgent{}
+	a.schedules = map[string]string{}
+	// The scheduler's list is this instance's copy. Another instance may have applied
+	// the bundle a moment ago, so it is read again before anything is decided from it.
+	// The same goes for the catalog of tool servers.
+	if err := a.s.Scheduler.Refresh(); err != nil {
+		return &bundleStepError{code: http.StatusServiceUnavailable, msg: "reading the workspace's schedules: " + err.Error()}
+	}
+	if err := a.s.Governance.Reload(); err != nil {
+		return &bundleStepError{code: http.StatusServiceUnavailable, msg: "reading the workspace's tool servers: " + err.Error()}
+	}
+	a.stale = slices.Clone(a.prev.StaleSchedules)
+	a.saved = a.prev
+	if err := a.check(); err != nil {
+		return err
+	}
+	// The record is saved once before anything is made: a store that can't save stops
+	// the apply here, and not after it has made what nothing would then remember.
+	if !a.dry {
+		for name, was := range a.prev.Agents {
+			a.agents[name] = was
+		}
+		for name, id := range a.prev.Schedules {
+			a.schedules[name] = id
+		}
+		if err := a.recordProgress(); err != nil {
+			a.agents, a.schedules = map[string]enterprise.AppliedAgent{}, map[string]string{}
+			return &bundleStepError{code: http.StatusServiceUnavailable, msg: err.Error()}
+		}
+		a.opened = true
+	}
+	if err := a.toolServers(); err != nil {
+		return err
+	}
+	if err := a.applyAgents(); err != nil {
+		return err
+	}
+	return a.applySchedules()
+}
+
+// check refuses a bundle whose agents or schedules the single calls would refuse, before
+// anything is made. A dry run that passes should mean the apply goes through.
+func (a *bundleApply) check() error {
+	s := a.s
+	for _, ba := range a.b.Agents {
+		sp := ba.Spec
+		if sp.Metadata.Name == "" {
+			sp.Metadata.Name = ba.Name
+		}
+		// The checks below take the workspace from this label, as the agent endpoints
+		// set it. What a bundle wrote there is never used.
+		sp.Metadata.Labels = maps.Clone(sp.Metadata.Labels)
+		if sp.Metadata.Labels == nil {
+			sp.Metadata.Labels = map[string]string{}
+		}
+		sp.Metadata.Labels["tenantId"] = a.tenant
+		if strings.TrimSpace(sp.Metadata.ID) != "" {
+			return fmt.Errorf("agent %s: leave metadata.id out; a bundle's agents get their ids when they are made", ba.Name)
+		}
+		if sp.Runtime.Harness == "" && sp.Runtime.Model == "" {
+			return fmt.Errorf("agent %s: its spec names no harness and model; give them in the spec, or as runtime beside the bundle", ba.Name)
+		}
+		if err := sp.Validate(); err != nil {
+			return fmt.Errorf("agent %s: %w", ba.Name, err)
+		}
+		if err := s.checkSandboxEnvironment(sp); err != nil {
+			return fmt.Errorf("agent %s: %w", ba.Name, err)
+		}
+		if err := s.checkRepositories(a.tenant, sp.Runtime.Repositories); err != nil {
+			return fmt.Errorf("agent %s: %w", ba.Name, err)
+		}
+	}
+	added := 0
+	has := map[string]bool{}
+	for _, sc := range s.Scheduler.List(a.tenant, "") {
+		// What an earlier apply replaced and still has to delete goes before
+		// anything is made, so it doesn't count.
+		if !slices.Contains(a.stale, sc.ID) {
+			has[sc.ID] = true
+		}
+	}
+	for _, bs := range a.b.Schedules {
+		// Every schedule, also one that only changes: the changed one replaces the old.
+		if err := s.checkScheduleInterval(a.tenant, bs.Cron); err != nil {
+			return fmt.Errorf("schedule %s: %w", bs.Name, err)
+		}
+		// One the last apply made and someone has since deleted is made again.
+		if id, ok := a.prev.Schedules[bs.Name]; !ok || !has[id] {
+			added++
+		}
+	}
+	if most := s.MaxSchedulesPerWorkspace; added > 0 && most > 0 && a.tenant != defaultTenant && len(has)+added > most {
+		return fmt.Errorf("the bundle adds %d schedules, and the workspace can have %d in all; delete some first", added, most)
+	}
+	// Tool servers the catalog doesn't have yet get the checks that adding one runs.
+	catalog := s.Governance.ListMCPServersForTenant(a.tenant)
+	for _, t := range a.b.ToolServers {
+		if slices.ContainsFunc(catalog, func(c enterprise.MCPServerRecord) bool { return strings.EqualFold(c.Name, t.Name) }) {
+			continue
+		}
+		want := wantedToolServer(t)
+		if err := validateTenantEndpointURL(want.URL, false, s.isOperator(a.p) || s.AllowPrivateProbes); err != nil {
+			return fmt.Errorf("tool server %s: url: %w", t.Name, err)
+		}
+		if _, err := enterprise.CheckMCPServer(want); err != nil {
+			return fmt.Errorf("tool server %s: %w", t.Name, err)
+		}
+	}
+	return nil
+}
+
+// toolServers puts the bundle's tool servers into the workspace's catalog. One that is
+// there under the same name is used as it is, if it has the same address.
+func (a *bundleApply) toolServers() error {
+	s := a.s
+	catalog := s.Governance.ListMCPServersForTenant(a.tenant)
+	isAdmin := s.Governance.RequireRole(a.p, enterprise.RoleAdmin)
+	providers := []string{}
+	if s.Vault != nil {
+		if list, err := s.Vault.ListProvidersFor(a.tenant); err == nil {
+			for _, pr := range list {
+				providers = append(providers, pr.Name)
+			}
+		}
+	}
+	for _, t := range a.b.ToolServers {
+		want := wantedToolServer(t)
+		// The catalog tells names apart without regard to case, so the lookup does too.
+		i := slices.IndexFunc(catalog, func(c enterprise.MCPServerRecord) bool { return strings.EqualFold(c.Name, t.Name) })
+		switch {
+		case i >= 0 && strings.TrimRight(catalog[i].URL, "/") != strings.TrimRight(want.URL, "/"):
+			return &bundleStepError{code: http.StatusBadRequest, msg: fmt.Sprintf("tool server %s: the workspace already has a tool server of that name at another address (%s). Rename that one under Integrations, or give the bundle's server another name", t.Name, catalog[i].URL)}
+		case i >= 0:
+			a.servers[t.Name] = catalog[i]
+			a.step("toolServer", t.Name, "unchanged", catalog[i].ID, "")
+		case !isAdmin:
+			return &bundleStepError{code: http.StatusForbidden, msg: fmt.Sprintf("tool server %s: adding a tool server to the workspace needs the admin role", t.Name)}
+		case a.dry:
+			a.servers[t.Name] = want
+			a.step("toolServer", t.Name, "create", "", "")
+		default:
+			code, body := s.inner(a.r, http.MethodPost, "/v1/mcp-servers", map[string]any{
+				"name": want.Name, "description": want.Description, "url": want.URL, "auth": want.Auth,
+			})
+			if code != http.StatusCreated {
+				return innerErr("tool server "+t.Name, code, body)
+			}
+			var made enterprise.MCPServerRecord
+			if err := json.Unmarshal(body, &made); err != nil {
+				return err
+			}
+			a.servers[t.Name] = made
+			a.step("toolServer", t.Name, "create", made.ID, "")
+		}
+		a.needs(t.Name, a.servers[t.Name].Auth, providers)
+	}
+	return nil
+}
+
+// wantedToolServer is the catalog record a bundle's tool server asks for.
+func wantedToolServer(t enterprise.BundleToolServer) enterprise.MCPServerRecord {
+	want := enterprise.MCPServerRecord{Name: t.Name, Description: t.Description, URL: t.URL}
+	if t.Auth != nil {
+		want.Auth = *t.Auth
+	}
+	if t.Gallery != "" {
+		for _, g := range enterprise.MCPGallery() {
+			if g.Key == t.Gallery {
+				want.URL, want.Auth = g.URL, g.Auth
+				if want.Description == "" {
+					want.Description = g.Description
+				}
+			}
+		}
+	}
+	if want.Auth.Type == "" {
+		want.Auth.Type = "none"
+	}
+	return want
+}
+
+// needs notes what the workspace still has to set up for a tool server's sign-in.
+func (a *bundleApply) needs(name string, auth spec.MCPAuthSpec, providers []string) {
+	s := a.s
+	need := func(kind, what string) {
+		a.res.Needs = append(a.res.Needs, BundleNeed{Kind: kind, Name: what, ToolServer: name})
+	}
+	switch auth.Type {
+	case "workspace-oauth", "end-user-oauth":
+		if !slices.Contains(providers, auth.Provider) {
+			need("oauthApp", auth.Provider)
+			return
+		}
+		if auth.Type == "workspace-oauth" && s.Vault != nil {
+			if _, _, err := s.Vault.ConnectionAccessToken(a.r.Context(), a.tenant, auth.Provider); err != nil {
+				need("account", auth.Provider)
+			}
+		}
+	case "workspace-secret":
+		if s.Vault == nil {
+			return
+		}
+		if _, ok, err := s.Vault.GetWorkspaceSecretForTenant(a.r.Context(), a.tenant, auth.SecretRef); err == nil && !ok {
+			need("secret", auth.SecretRef)
+		}
+	}
+}
+
+// desired is the spec the bundle wants an agent to have. ids names the agents that exist.
+func (a *bundleApply) desired(ba enterprise.BundleAgent, ids map[string]string) spec.AgentSpec {
+	sp := ba.Spec
+	if sp.Metadata.Name == "" {
+		sp.Metadata.Name = ba.Name
+	}
+	sp.Tools.MCPServers = slices.Clone(sp.Tools.MCPServers)
+	sp.Tools.BuiltIn.DelegateAgents = slices.Clone(sp.Tools.BuiltIn.DelegateAgents)
+	for _, name := range ba.ToolServers {
+		rec := a.servers[name]
+		if slices.ContainsFunc(sp.Tools.MCPServers, func(m spec.MCPServerSpec) bool { return m.Name == rec.Name }) {
+			continue
+		}
+		sp.Tools.MCPServers = append(sp.Tools.MCPServers, spec.MCPServerSpec{ID: rec.ID, Name: rec.Name, URL: rec.URL, Auth: rec.Auth})
+	}
+	for _, d := range ba.Delegates {
+		if id := ids[d]; id != "" {
+			sp.Tools.BuiltIn.DelegateAgents = append(sp.Tools.BuiltIn.DelegateAgents, id)
+		}
+	}
+	return sp
+}
+
+func (a *bundleApply) applyAgents() error {
+	s := a.s
+	ids := map[string]string{}
+	existing := map[string]store.AgentRecord{}
+	for _, ba := range a.b.Agents {
+		if was, ok := a.prev.Agents[ba.Name]; ok {
+			if rec, ok := s.Store.GetAgent(was.ID); ok && agentTenant(rec) == a.tenant && !rec.Archived {
+				ids[ba.Name], existing[ba.Name] = was.ID, rec
+				a.agents[ba.Name] = was
+			}
+		}
+	}
+	if !s.Governance.RequireRole(a.p, enterprise.RoleAdmin) {
+		for _, ba := range a.b.Agents {
+			for _, name := range ba.ToolServers {
+				if srv := a.servers[name]; srv.AccessMode != enterprise.MCPAccessAll && (ids[ba.Name] == "" || !slices.Contains(srv.AllowedAgentIDs, ids[ba.Name])) {
+					return &bundleStepError{code: http.StatusForbidden, msg: fmt.Sprintf("agent %s: letting an agent use tool server %s needs the admin role", ba.Name, name)}
+				}
+			}
+		}
+	}
+	// New agents first, so that every agent has an id for the others to name.
+	created := map[string]string{} // the hash each was created with
+	planned := map[string]bool{}   // a dry run's new agents
+	for _, ba := range a.b.Agents {
+		if ids[ba.Name] != "" {
+			continue
+		}
+		if a.dry {
+			a.step("agent", ba.Name, "create", "", "")
+			planned[ba.Name] = true
+			continue
+		}
+		sp := a.desired(ba, ids)
+		code, body := s.inner(a.r, http.MethodPost, "/v1/agents", sp)
+		if code != http.StatusCreated {
+			return innerErr("agent "+ba.Name, code, body)
+		}
+		var rec store.AgentRecord
+		if err := json.Unmarshal(body, &rec); err != nil {
+			return err
+		}
+		ids[ba.Name] = rec.ID
+		created[ba.Name] = specHash(sp)
+		a.agents[ba.Name] = enterprise.AppliedAgent{ID: rec.ID, Version: rec.LatestVersion, SpecHash: created[ba.Name], Spec: &sp}
+		a.step("agent", ba.Name, "create", rec.ID, "")
+		// Each new part is recorded as it is made, so a later failure can't orphan it.
+		if err := a.recordProgress(); err != nil {
+			return err
+		}
+	}
+	for _, ba := range a.b.Agents {
+		id := ids[ba.Name]
+		if planned[ba.Name] {
+			a.grants(ba, "")
+			continue
+		}
+		with := ids
+		if len(planned) > 0 {
+			// A dry run's new agents have no ids yet. They stand in the others' delegates
+			// under a made-up one, so that an agent that gains a delegate shows as an update.
+			with = maps.Clone(ids)
+			for name := range planned {
+				with[name] = "new:" + name
+			}
+		}
+		sp := a.desired(ba, with)
+		hash := specHash(sp)
+		was, old := a.prev.Agents[ba.Name]
+		rec, isOld := existing[ba.Name]
+		switch {
+		case created[ba.Name] == hash:
+		case created[ba.Name] != "" || !old || !isOld || was.SpecHash != hash:
+			detail := ""
+			var changes []string
+			if isOld && was.Spec != nil {
+				changes = specChanges(*was.Spec, sp)
+			}
+			if isOld && rec.LatestVersion != was.Version {
+				detail = fmt.Sprintf("the agent was changed after the bundle wrote version %d; the bundle's version goes on top, and the changes stay in the history", was.Version)
+			}
+			if a.dry {
+				a.step("agent", ba.Name, "update", id, detail, changes...)
+				break
+			}
+			code, body := s.inner(a.r, http.MethodPut, "/v1/agents/"+id, sp)
+			if code != http.StatusOK {
+				return innerErr("agent "+ba.Name, code, body)
+			}
+			var updated store.AgentRecord
+			if err := json.Unmarshal(body, &updated); err != nil {
+				return err
+			}
+			a.agents[ba.Name] = enterprise.AppliedAgent{ID: id, Version: updated.LatestVersion, SpecHash: hash, Spec: &sp}
+			if created[ba.Name] == "" {
+				a.step("agent", ba.Name, "update", id, detail, changes...)
+			}
+		default:
+			a.step("agent", ba.Name, "unchanged", id, "")
+		}
+		if err := a.grants(ba, id); err != nil {
+			return err
+		}
+	}
+	a.evals()
+	return nil
+}
+
+// grants lets an agent use the bundle's tool servers that it names. The catalog lets an
+// agent use a server only once the agent is named there. Each one that is missing is a
+// step, so that an apply that stopped before it is not taken for finished.
+func (a *bundleApply) grants(ba enterprise.BundleAgent, id string) error {
+	for _, name := range ba.ToolServers {
+		srv := a.servers[name]
+		if srv.AccessMode == enterprise.MCPAccessAll || (id != "" && slices.Contains(srv.AllowedAgentIDs, id)) {
+			continue
+		}
+		label := ba.Name + " uses " + name
+		if a.dry {
+			a.step("access", label, "create", "", "")
+			continue
+		}
+		code, body := a.s.inner(a.r, http.MethodPost, "/v1/mcp-servers/"+srv.ID+"/grant", map[string]any{"agentId": id})
+		if code != http.StatusOK {
+			return innerErr(fmt.Sprintf("letting agent %s use tool server %s", ba.Name, name), code, body)
+		}
+		a.step("access", label, "create", srv.ID, "")
+	}
+	return nil
+}
+
+// evals reports whether the eval cases kept with the bundle change.
+func (a *bundleApply) evals() {
+	if len(a.b.Evals) == 0 && len(a.prev.Evals) == 0 {
+		return
+	}
+	was, _ := json.Marshal(a.prev.Evals)
+	now, _ := json.Marshal(a.b.Evals)
+	action := "update"
+	switch {
+	case len(a.prev.Evals) == 0:
+		action = "create"
+	case bytes.Equal(was, now):
+		action = "unchanged"
+	}
+	a.step("evals", fmt.Sprintf("%d sets", len(a.b.Evals)), action, "", "")
+}
+
+func (a *bundleApply) applySchedules() error {
+	s := a.s
+	current := map[string]jobs.Schedule{}
+	for _, sc := range s.Scheduler.List(a.tenant, "") {
+		current[sc.ID] = sc
+	}
+	// What an earlier apply replaced and could not delete goes first.
+	left := []string{}
+	for _, id := range a.stale {
+		old, ok := current[id]
+		if !ok {
+			continue
+		}
+		if a.dry {
+			a.step("schedule", old.Name+" (replaced)", "delete", id, "an earlier apply replaced it and could not delete it")
+			left = append(left, id)
+			continue
+		}
+		if err := s.Scheduler.Delete(id); err != nil {
+			a.stale = append(left, a.stale[slices.Index(a.stale, id):]...)
+			return fmt.Errorf("schedule %s: an earlier apply replaced it, and it still can't be deleted: %w", id, err)
+		}
+		a.step("schedule", old.Name+" (replaced)", "delete", id, "an earlier apply replaced it and could not delete it")
+	}
+	a.stale = left
+	for _, bs := range a.b.Schedules {
+		agentID := a.agents[bs.Agent].ID
+		enabled := bs.Enabled == nil || *bs.Enabled
+		if old, ok := current[a.prev.Schedules[bs.Name]]; ok {
+			// Whether a schedule runs is the workspace's choice once it exists.
+			kept := ""
+			if old.Enabled != enabled {
+				kept = "stays switched off; a bundle doesn't change this once the schedule exists"
+				if old.Enabled {
+					kept = "stays switched on; a bundle doesn't change this once the schedule exists"
+				}
+			}
+			if old.AgentID == agentID && old.CronExpr == bs.Cron && old.Prompt == bs.Prompt {
+				a.schedules[bs.Name] = old.ID
+				a.step("schedule", bs.Name, "unchanged", old.ID, kept)
+				continue
+			}
+			var changes []string
+			if old.AgentID != agentID {
+				changes = append(changes, "agent")
+			}
+			if old.CronExpr != bs.Cron {
+				changes = append(changes, "cron")
+			}
+			if old.Prompt != bs.Prompt {
+				changes = append(changes, "prompt")
+			}
+			// A schedule can't be edited in place: the changed one replaces it.
+			if a.dry {
+				a.step("schedule", bs.Name, "update", old.ID, kept, changes...)
+				continue
+			}
+			// The new one is made before the old one goes, so a failure loses nothing.
+			// It is made here and not through the endpoint, whose limit on the number
+			// of schedules would count a replacement as one more.
+			next := old
+			next.ID, next.AgentID, next.CronExpr, next.Prompt = "", agentID, bs.Cron, bs.Prompt
+			next.Name, next.LastRunAt = bs.Name, time.Time{}
+			made, err := s.Scheduler.Create(next)
+			if err != nil {
+				return fmt.Errorf("schedule %s: %w", bs.Name, err)
+			}
+			a.schedules[bs.Name] = made.ID
+			a.changed = true
+			// The record learns of both before the old one goes. If the delete fails,
+			// and the store with it, the next apply still knows what to delete.
+			a.stale = append(a.stale, old.ID)
+			if err := a.recordProgress(); err != nil {
+				// Back to the old one. If the new one can't be deleted either, it is
+				// the one that is left over.
+				a.schedules[bs.Name] = old.ID
+				a.stale = a.stale[:len(a.stale)-1]
+				if delErr := s.Scheduler.Delete(made.ID); delErr != nil {
+					a.stale = append(a.stale, made.ID)
+					return fmt.Errorf("schedule %s: %w; the changed one (%s) was made and could not be deleted again: %v", bs.Name, err, made.ID, delErr)
+				}
+				return fmt.Errorf("schedule %s: %w", bs.Name, err)
+			}
+			if err := s.Scheduler.Delete(old.ID); err != nil {
+				return fmt.Errorf("schedule %s: the changed one is made, but the one it replaces (%s) could not be deleted: %w. Apply again to delete it", bs.Name, old.ID, err)
+			}
+			a.stale = a.stale[:len(a.stale)-1]
+			s.Governance.RecordAudit(a.p, "schedule.create", made.ID, map[string]any{"agentId": made.AgentID, "cronExpr": made.CronExpr, "replaces": old.ID})
+			id := made.ID
+			a.step("schedule", bs.Name, "update", id, kept, changes...)
+			continue
+		}
+		if a.dry {
+			a.step("schedule", bs.Name, "create", "", "")
+			continue
+		}
+		id, err := a.createSchedule(bs, agentID, enabled)
+		if err != nil {
+			return err
+		}
+		a.step("schedule", bs.Name, "create", id, "")
+	}
+	return nil
+}
+
+func (a *bundleApply) createSchedule(bs enterprise.BundleSchedule, agentID string, enabled bool) (string, error) {
+	code, body := a.s.inner(a.r, http.MethodPost, "/v1/schedules", map[string]any{
+		"agentId": agentID, "name": bs.Name, "cronExpr": bs.Cron, "prompt": bs.Prompt, "enabled": enabled,
+	})
+	if code != http.StatusCreated && code != http.StatusOK {
+		return "", innerErr("schedule "+bs.Name, code, body)
+	}
+	var made jobs.Schedule
+	if err := json.Unmarshal(body, &made); err != nil {
+		return "", err
+	}
+	a.schedules[bs.Name] = made.ID
+	a.changed = true
+	if err := a.recordProgress(); err != nil {
+		return "", err
+	}
+	return made.ID, nil
+}
+
+// recordProgress saves, in the middle of an apply, what it has made so far.
+func (a *bundleApply) recordProgress() error {
+	a.incomplete = true
+	defer func() { a.incomplete = false }()
+	if err := a.record(a.answers); err != nil {
+		// The store's fault, not the bundle's.
+		return &bundleStepError{code: http.StatusInternalServerError, msg: err.Error()}
+	}
+	return nil
+}
+
+// record saves what the workspace now has of the bundle.
+func (a *bundleApply) record(answers map[string]string) error {
+	rec := enterprise.AppliedBundle{
+		TenantID: a.tenant, Name: a.b.Name, Version: a.b.Version, Title: a.b.Title, Answers: answers,
+		Agents: maps.Clone(a.agents), Schedules: maps.Clone(a.schedules), Evals: a.b.Evals,
+		AppliedBy: a.p.Subject, AppliedAt: time.Now().UTC(), CreatedAt: a.prev.CreatedAt,
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = rec.AppliedAt
+	}
+	rec.StaleSchedules = slices.Clone(a.stale)
+	if a.incomplete {
+		// The version stays the last one that finished. The answers are this apply's,
+		// because the agents it reached were written with them.
+		rec.Incomplete, rec.Attempted = true, a.b.Version
+		rec.Version, rec.Title, rec.Evals = a.prev.Version, a.prev.Title, a.prev.Evals
+	}
+	// What an earlier apply made and this one didn't reach is still the bundle's.
+	for name, was := range a.prev.Agents {
+		if _, ok := rec.Agents[name]; !ok {
+			rec.Agents[name] = was
+		}
+	}
+	for name, id := range a.prev.Schedules {
+		if _, ok := rec.Schedules[name]; !ok {
+			rec.Schedules[name] = id
+		}
+	}
+	if err := a.s.Governance.SaveAppliedBundle(rec); err != nil {
+		return err
+	}
+	a.saved = rec
+	return nil
+}

@@ -44,10 +44,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "yaaf dev:", err)
 			os.Exit(1)
 		}
-	case "login", "logout", "cluster", "init", "push", "promote", "agents", "chat", "logs", "eval":
+	case "login", "logout", "cluster", "init", "push", "promote", "agents", "chat", "logs", "eval", "apply":
 		cmds := map[string]func([]string) error{
 			"init": runInit, "push": runPush, "promote": runPromote,
-			"agents": runAgents, "chat": runChat, "logs": runLogs, "eval": runEval,
+			"agents": runAgents, "chat": runChat, "logs": runLogs, "eval": runEval, "apply": runApply,
 			"login": runLogin, "logout": runLogout, "cluster": runCluster,
 		}
 		if err := cmds[os.Args[1]](os.Args[2:]); err != nil {
@@ -82,6 +82,7 @@ func usage() {
 	fmt.Println("  yaaf chat <agentId> [message]   Chat, streaming replies (-env prod, -thread id)")
 	fmt.Println("  yaaf logs [agentId]             Recent runs (-n 20, -status failed)")
 	fmt.Println("  yaaf eval <agentId> <cases.json> Compare versions, harnesses or models on a test set")
+	fmt.Println("  yaaf apply <bundle>             Create or update the agents, tool servers and schedules of a bundle (-dry-run, -answer k=v)")
 	fmt.Println()
 	fmt.Println("Run agents in your own cloud:")
 	fmt.Println("  yaaf cluster create <name>      Register a cluster and show how to install it (-apply runs Helm)")
