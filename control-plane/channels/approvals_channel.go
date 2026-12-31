@@ -131,8 +131,8 @@ func (g *Gateway) followRun(runID string) (stop func()) {
 }
 
 // Following says whether a Slack or Teams conversation on this instance follows the run
-// now, and so asks for its approvals there. A conversation stops following a long run
-// after a while.
+// now, and so asks for its approvals there. After a restart no conversation
+// follows the runs that went on.
 func (g *Gateway) Following(runID string) bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
