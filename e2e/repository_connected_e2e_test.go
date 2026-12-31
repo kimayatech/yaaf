@@ -2,7 +2,9 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -17,7 +19,8 @@ func TestE2E_RepositoriesOnAConnectedCluster(t *testing.T) {
 		t.Skip("set YAAF_DOCKER_E2E=1 with a running Docker daemon to run this test")
 	}
 	host, token, ref := e2e.GitHost(t)
-	in := connectedDocker(t, "YAAF_ALLOW_PRIVATE_EGRESS=1", "YAAF_ALLOW_PRIVATE_PROBES=1")
+	github := gitHubTools(t, token)
+	in := connectedDocker(t, "YAAF_ALLOW_PRIVATE_EGRESS=1", "YAAF_ALLOW_PRIVATE_PROBES=1", "YAAF_GITHUB_MCP_URL="+github)
 	access := map[string]any{"kind": "token", "repositories": []string{host + "/*"}, "token": "wrong"}
 	path := "/v1/git-access/" + in.postJSON("/v1/git-access", access, http.StatusCreated)["id"].(string)
 	try := func() map[string]any {
@@ -59,8 +62,58 @@ func TestE2E_RepositoriesOnAConnectedCluster(t *testing.T) {
 		t.Errorf("%q", text)
 	}
 
+	// Pull requests come from GitHub's tools, once the access allows them.
+	open := `call tool: github__create_pull_request {"owner":"acme","repo":"%s","title":"Two","head":"yaaf/one","base":"main"}`
+	ask := func(repo string) (string, []map[string]any) {
+		t.Helper()
+		id := in.postJSON("/v1/agents/"+agent+"/runs", map[string]any{"prompt": fmt.Sprintf(open, repo), "repositories": shop}, http.StatusAccepted)["id"].(string)
+		_, evs := in.ended(id)
+		if b, _ := json.Marshal(evs); strings.Contains(string(b), token) {
+			t.Error("the events show the token")
+		}
+		return finalTextOf(evs), e2e.EventsOf(evs, protocol.EventPullRequestOpened)
+	}
+	if text, opened := ask("shop"); len(opened) != 0 {
+		t.Errorf("without the permission: %q", text)
+	}
+	access["pullRequests"] = true
+	in.request(http.MethodPut, path, access, http.StatusOK)
+	if text, opened := ask("shop"); len(opened) != 1 || opened[0]["url"] != "https://github.example/acme/shop/pull/7" {
+		t.Errorf("%q %v", text, opened)
+	}
+	if text, opened := ask("other"); len(opened) != 0 || !strings.Contains(text, "only with those of acme/shop") {
+		t.Errorf("another repository: %q", text)
+	}
+
 	in.request(http.MethodDelete, path, nil, http.StatusNoContent)
 	if rec, _ := run(shop, "true"); rec["status"] != "failed" || !strings.Contains(rec["error"].(string), "the workspace has no Git access for it") {
 		t.Errorf("after the access was deleted: %v", rec)
 	}
+}
+
+// gitHubTools plays GitHub's tool server.
+func gitHubTools(t *testing.T, token string) string {
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "sign in", http.StatusUnauthorized)
+			return
+		}
+		var msg struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		result := `{"protocolVersion":"2025-06-18","capabilities":{}}`
+		switch msg.Method {
+		case "tools/list":
+			result = `{"tools":[{"name":"create_pull_request","description":"Open new pull request","inputSchema":{"type":"object","required":["owner","repo","title","head","base"],
+				"properties":{"owner":{"type":"string"},"repo":{"type":"string"},"title":{"type":"string"},"head":{"type":"string"},"base":{"type":"string"}}}}]}`
+		case "tools/call":
+			result = `{"content":[{"type":"text","text":"{\"id\":\"1\",\"url\":\"https://github.example/acme/shop/pull/7\"}"}]}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":%s}`, msg.ID, result)
+	}))
+	t.Cleanup(h.Close)
+	return h.URL
 }

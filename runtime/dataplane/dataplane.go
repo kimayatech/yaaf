@@ -599,6 +599,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		WorkspaceDir: t.wsDir,
 		Emit:         onEvent,
 		Files:        filesHandler,
+		GitHub:       ap.gitHubRepositories(t),
 	}
 	messagesURL := ""
 	if t.long != nil {

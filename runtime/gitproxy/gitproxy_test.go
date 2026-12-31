@@ -94,6 +94,10 @@ func write(t *testing.T, name, text string) {
 	}
 }
 
+func (l *lab) PullRequestCredential(context.Context, string, string) (Credential, error) {
+	return Credential{}, errors.New("not here")
+}
+
 func (l *lab) RepositoryCredential(_ context.Context, runID, url string, again bool) (Credential, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

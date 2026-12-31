@@ -2,12 +2,16 @@ package dataplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -42,7 +46,55 @@ func (ap *AgentPlane) checkRepositories(agent spec.AgentSpec, repos []spec.Repos
 	if agent.Runtime.Harness != spec.HarnessClaudeAgentSDK {
 		return fmt.Errorf("the agent has repositories, which need the %s harness", spec.HarnessClaudeAgentSDK)
 	}
+	for _, r := range repos {
+		if _, _, err := gitHubServerFor(r); r.PullRequests && err != nil {
+			return err
+		}
+	}
 	return ap.git.Check(repos)
+}
+
+// GitHubMCPURLEnv is the address of GitHub's tool server for repositories on a GitHub
+// Enterprise Server. GitHub runs it for github.com and ghe.com only.
+const GitHubMCPURLEnv = "YAAF_GITHUB_MCP_URL"
+
+// gitHubServerFor returns the tool server for a repository's pull requests, and the
+// repository's name there.
+func gitHubServerFor(r spec.Repository) (server, name string, err error) {
+	host, name, err := spec.ParseRepositoryURL(r.URL)
+	if err != nil {
+		return "", "", err
+	}
+	switch own := os.Getenv(GitHubMCPURLEnv); {
+	case host == "github.com":
+		return "https://api.githubcopilot.com/mcp/", name, nil
+	case strings.HasSuffix(host, ".ghe.com"):
+		return "https://copilot-api." + host + "/mcp", name, nil
+	case own != "":
+		return own, name, nil
+	}
+	return "", "", fmt.Errorf("agents can't work with pull requests of %s: the agent plane needs %s, the address of GitHub's tool server for that host. Or turn pull requests off in the workspace's Git access", r.URL, GitHubMCPURLEnv)
+}
+
+// gitHubRepositories are the ones whose pull requests the agent gets tools for.
+func (ap *AgentPlane) gitHubRepositories(t turn) (all []*mcpproxy.GitHubRepository) {
+	for _, r := range t.repos {
+		if !r.PullRequests {
+			continue
+		}
+		server, name, err := gitHubServerFor(r)
+		if err != nil {
+			continue // checkRepositories refused the run already
+		}
+		all = append(all, &mcpproxy.GitHubRepository{Repository: r.URL, Name: name, Server: server, Token: func(ctx context.Context) (string, time.Time, error) {
+			if ap.gitBroker == nil {
+				return "", time.Time{}, errors.New("this agent plane has no Git access")
+			}
+			c, err := ap.gitBroker.PullRequestCredential(ctx, t.runID, r.URL)
+			return c.Token, c.Expires, err
+		}})
+	}
+	return all
 }
 
 // gitSetup lets a run's sandbox reach its repositories, until end is called.
@@ -95,6 +147,16 @@ func aboutRepositories(system string, repos []spec.Repository) string {
 		} else {
 			fmt.Fprintf(&b, "You can push only to branches that match: %s. Create such a branch for your changes. Pushes to others are refused.\n", strings.Join(r.Push, ", "))
 		}
+		if r.PullRequests {
+			if _, name, err := gitHubServerFor(r); err == nil {
+				fmt.Fprintf(&b, "  To open a pull request in it, push your branch and use the tool github__create_pull_request with %s. The other github__ tools read, change and answer its pull requests.\n", ownerAndRepo(name))
+			}
+		}
 	}
 	return b.String()
+}
+
+func ownerAndRepo(name string) string {
+	owner, repo, _ := strings.Cut(name, "/")
+	return fmt.Sprintf("owner %q and repo %q", owner, repo)
 }

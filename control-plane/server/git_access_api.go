@@ -16,6 +16,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/fleet"
+	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -98,6 +99,7 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 		Kind         string   `json:"kind"`
 		Repositories []string `json:"repositories"`
 		Push         []string `json:"push"`
+		PullRequests bool     `json:"pullRequests"`
 		AppID        string   `json:"appId"`
 		Username     string   `json:"username"`
 		PrivateKey   string   `json:"privateKey"`
@@ -110,7 +112,7 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := enterprise.GitAccess{
-		ID: old.ID, Kind: in.Kind, Repositories: in.Repositories, Push: in.Push, AppID: in.AppID, Username: in.Username,
+		ID: old.ID, Kind: in.Kind, Repositories: in.Repositories, Push: in.Push, PullRequests: in.PullRequests, AppID: in.AppID, Username: in.Username,
 		TenantID: s.ownTenant(p), CreatedBy: p.Subject, CreatedAt: old.CreatedAt,
 	}
 	if old.ID != "" {
@@ -158,8 +160,8 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 		if old.ID != "" {
 			var err error
 			if before, _, err = s.Vault.GetWorkspaceSecretStrict(r.Context(), gitAccessSecretName(a.TenantID, a.ID)); err != nil {
-				s.gitAccessError(w, fmt.Errorf("reading the credential: %w", err))
-				return
+				// The new one may be the repair for this.
+				log.Printf("git access %s: reading the credential that is being replaced: %v", a.ID, err)
 			}
 		}
 		if err := s.Vault.StoreWorkspaceSecret(gitAccessSecretName(a.TenantID, a.ID), secret, ""); err != nil {
@@ -189,7 +191,7 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 		action, code = "git_access.created", http.StatusCreated
 	}
 	s.Governance.RecordAudit(p, action, a.ID, map[string]any{
-		"kind": a.Kind, "repositories": a.Repositories, "push": a.Push, "newCredential": secret != "",
+		"kind": a.Kind, "repositories": a.Repositories, "push": a.Push, "pullRequests": a.PullRequests, "newCredential": secret != "",
 	})
 	writeJSON(w, code, a)
 }
@@ -245,9 +247,14 @@ func (s *Server) handleGitAccessTest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) tryGitAccess(ctx context.Context, a enterprise.GitAccess, repo spec.Repository) error {
-	c, err := s.credentialOf(ctx, a, repo)
+	c, err := s.credentialOf(ctx, a, repo, false)
 	if err != nil {
 		return err
+	}
+	if a.PullRequests {
+		if _, err := s.credentialOf(ctx, a, repo, true); err != nil {
+			return err
+		}
 	}
 	service := "git-upload-pack"
 	if len(repo.Push) > 0 {
@@ -335,14 +342,13 @@ func (s *Server) withPushBranches(tenant string, repos []spec.Repository) ([]spe
 		return nil, errors.New("could not read the workspace's Git access; try again")
 	}
 	for i := range repos {
-		var allowed []string // a repository without an entry can only be read, if it is public
-		if a, ok := enterprise.GitAccessFor(all, repos[i].URL); ok {
-			allowed = a.Push
-		}
-		push, err := repos[i].NarrowPush(allowed)
+		// A repository without an entry can only be read, if it is public.
+		access, _ := enterprise.GitAccessFor(all, repos[i].URL)
+		push, err := repos[i].NarrowPush(access.Push)
 		if err != nil {
 			return nil, repositoriesRefused(err.Error())
 		}
+		repos[i].PullRequests = access.PullRequests && !repos[i].ReadOnly
 		repos[i].Push, repos[i].ReadOnly = push, false
 	}
 	return repos, nil
@@ -374,11 +380,19 @@ type gitRun struct {
 func (s *Server) RepositoryCredential(ctx context.Context, runID, url string, _ bool) (gitproxy.Credential, error) {
 	v, _ := s.gitRuns.Load(runID)
 	run, _ := v.(gitRun)
-	return s.credentialForRun(ctx, run.tenant, run.repos, url)
+	return s.credentialForRun(ctx, run.tenant, run.repos, url, false)
 }
 
-// credentialForRun returns the credential for one of a run's repositories.
-func (s *Server) credentialForRun(ctx context.Context, tenant string, repos []spec.Repository, url string) (gitproxy.Credential, error) {
+// PullRequestCredential implements gitproxy.Broker for the built-in agent plane.
+func (s *Server) PullRequestCredential(ctx context.Context, runID, url string) (gitproxy.Credential, error) {
+	v, _ := s.gitRuns.Load(runID)
+	run, _ := v.(gitRun)
+	return s.credentialForRun(ctx, run.tenant, run.repos, url, true)
+}
+
+// credentialForRun returns the credential for one of a run's repositories, or for its pull
+// requests.
+func (s *Server) credentialForRun(ctx context.Context, tenant string, repos []spec.Repository, url string, pulls bool) (gitproxy.Credential, error) {
 	i := slices.IndexFunc(repos, func(r spec.Repository) bool { return r.URL == url })
 	if i < 0 {
 		return gitproxy.Credential{}, errors.New("it isn't one of the run's repositories")
@@ -389,10 +403,13 @@ func (s *Server) credentialForRun(ctx context.Context, tenant string, repos []sp
 		return gitproxy.Credential{}, mayPass(errors.New("could not read the workspace's Git access"))
 	}
 	a, ok := enterprise.GitAccessFor(all, url)
+	if pulls && (!repos[i].PullRequests || !a.PullRequests) {
+		return gitproxy.Credential{}, errors.New("the workspace's Git access doesn't let agents work with its pull requests")
+	}
 	if !ok {
 		return gitproxy.Credential{Expires: time.Now().Add(credentialsFor)}, nil
 	}
-	return s.credentialOf(ctx, a, repos[i])
+	return s.credentialOf(ctx, a, repos[i], pulls)
 }
 
 // mayPass marks an error that can be over in a moment, so that a cluster asks again.
@@ -407,12 +424,12 @@ func (p passing) Unwrap() error      { return p.error }
 // After that it asks again, and gets none if an admin has removed the access.
 const credentialsFor = 30 * time.Minute
 
-func (s *Server) credentialOf(ctx context.Context, a enterprise.GitAccess, repo spec.Repository) (gitproxy.Credential, error) {
+func (s *Server) credentialOf(ctx context.Context, a enterprise.GitAccess, repo spec.Repository, pulls bool) (gitproxy.Credential, error) {
 	secret, ok, err := s.Vault.GetWorkspaceSecretStrict(ctx, gitAccessSecretName(a.TenantID, a.ID))
 	if err != nil || !ok {
 		log.Printf("git access %s: reading its credential: found %v, %v", a.ID, ok, err)
 		failed := errors.New("could not read the credential of the workspace's Git access")
-		if err != nil {
+		if err != nil && !errors.Is(err, vault.ErrWrongKey) {
 			failed = mayPass(failed)
 		}
 		return gitproxy.Credential{}, failed
@@ -420,5 +437,5 @@ func (s *Server) credentialOf(ctx context.Context, a enterprise.GitAccess, repo 
 	if a.Kind == enterprise.GitAccessToken {
 		return gitproxy.Credential{Username: a.Username, Token: secret, Expires: time.Now().Add(credentialsFor)}, nil
 	}
-	return s.gitHubToken(ctx, a, secret, repo)
+	return s.gitHubToken(ctx, a, secret, repo, pulls)
 }

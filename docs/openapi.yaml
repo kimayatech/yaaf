@@ -1598,6 +1598,7 @@ components:
         kind: { type: string, enum: [github_app, token] }
         repositories: { type: array, maxItems: 100, items: { type: string }, description: "All at one host. Such as github.com/acme/shop, or github.com/acme/* for all that begin so." }
         push: { type: array, items: { type: string }, default: ["yaaf/*"], description: Branches that agents may push. An empty list lets them only read. }
+        pullRequests: { type: boolean, default: false, description: "Gives agents GitHub's tools to open, read, change and answer pull requests. They can't merge or approve." }
         appId: { type: string, description: A GitHub App's ID or client ID }
         privateKey: { type: string, writeOnly: true, description: The app's .pem file }
         token: { type: string, writeOnly: true }
@@ -1609,6 +1610,7 @@ components:
         kind: { type: string, enum: [github_app, token] }
         repositories: { type: array, items: { type: string } }
         push: { type: array, items: { type: string } }
+        pullRequests: { type: boolean }
         appId: { type: string }
         username: { type: string }
         tenantId: { type: string }

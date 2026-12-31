@@ -110,6 +110,10 @@ func (h *gitHost) ref(repo, name string) string {
 
 func (h *gitHost) url(repo string) string { return "http://" + h.addr + "/acme/" + repo }
 
+func (h *gitHost) PullRequestCredential(ctx context.Context, runID, url string) (gitproxy.Credential, error) {
+	return h.RepositoryCredential(ctx, runID, url, false)
+}
+
 // RepositoryCredential makes the host its own broker.
 func (h *gitHost) RepositoryCredential(_ context.Context, runID, url string, _ bool) (gitproxy.Credential, error) {
 	if !strings.HasPrefix(url, "http://"+h.addr+"/") || runID == "" {
