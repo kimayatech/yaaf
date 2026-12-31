@@ -101,7 +101,7 @@ _REQUEST_TOO_LONG = re.compile(r"(prompt|input|request).{0,40}too (long|large)",
 _TOO_LONG = re.compile(
     r"context.{0,20}(length|window|size|limit)|maximum.{0,30}tokens|exceeds?.{0,40}(token|context)", re.IGNORECASE
 )
-_RATE_LIMIT = re.compile(r"^HTTP 429\b|rate.?limit", re.IGNORECASE)
+_RATE_LIMIT = re.compile(r"^HTTP 429\b|rate.?limit|per.?min|(retry|try again) (in|after) [\d.]+ ?s", re.IGNORECASE)
 
 
 def too_long(err: Exception) -> bool:
