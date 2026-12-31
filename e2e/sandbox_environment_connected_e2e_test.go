@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kimayatech/yaaf/e2e"
 	"github.com/kimayatech/yaaf/e2e/simulators"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/spec"
@@ -19,6 +20,9 @@ const environmentsPath = "/v1/sandbox-environments"
 // turns in Docker containers.
 func connectedDocker(t *testing.T, env ...string) *instance {
 	t.Helper()
+	if err := e2e.BuildSandboxBin(); err != nil {
+		t.Fatal(err)
+	}
 	sims := simulators.Start()
 	t.Cleanup(sims.Close)
 	addr := freeAddr(t)
