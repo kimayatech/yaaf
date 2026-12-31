@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { useWizardClose } from "../lib/useWizardClose";
 import type {
   DiscoveredMCPTool,
+  MCPGalleryEntry,
   MCPServerRecord,
   MCPServerSpec,
   ModelProviderConfig,
@@ -46,6 +47,7 @@ import {
   useDisconnectWorkspaceAccount,
   useConnectWorkspaceAccount,
   useOAuthTemplates,
+  useMCPGallery,
   useRegisterOAuthProvider,
   useSecrets,
   useSimulateToolPolicy,
@@ -1116,10 +1118,24 @@ const MCPServerWizard: React.FC<{
   const [accessMode, setAccessMode] = useState<"opt-in" | "all">("opt-in");
   const [allowedAgentIds, setAllowedAgentIds] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; latencyMs: number; tools: DiscoveredMCPTool[]; error?: string } | null>(null);
+  const gallery = useMCPGallery(state?.mode === "create");
+  const [known, setKnown] = useState<MCPGalleryEntry | null>(null);
+  const applyKnown = (g: MCPGalleryEntry) => {
+    setKnown(g);
+    setName(g.name);
+    setDescription(g.description);
+    setUrl(g.url);
+    setAuthType(g.auth.type);
+    setProvider(g.auth.provider ?? "");
+    setScopes((g.auth.scopes ?? []).join(", "));
+    setSecretRef(g.auth.secretRef ?? "");
+    setSendIdentity(false);
+  };
 
   useEffect(() => {
     if (!state) return;
     setTestResult(null);
+    setKnown(null);
     const s = state.server;
     if (s) {
       setName(s.name);
@@ -1308,6 +1324,39 @@ const MCPServerWizard: React.FC<{
     >
       {stepId === "server" && (
         <>
+          {!editing && (gallery.data ?? []).length > 0 && (
+            <div className="flex flex-col gap-1.5" data-testid="mcp-gallery">
+              <span className="text-xs font-medium text-fg-secondary">Start from a known server</span>
+              <div className="flex flex-wrap gap-1.5">
+                {(gallery.data ?? []).map((g) => (
+                  <Button
+                    key={g.key}
+                    size="sm"
+                    variant={known?.key === g.key ? "primary" : "secondary"}
+                    data-testid={`mcp-gallery-${g.key}`}
+                    aria-pressed={known?.key === g.key}
+                    onClick={() => applyKnown(g)}
+                  >
+                    {g.displayName}
+                  </Button>
+                ))}
+              </div>
+              {known && (
+                <p className="text-xs text-fg-muted" data-testid="mcp-gallery-note">
+                  {known.notes}{" "}
+                  {known.auth.type === "workspace-oauth" && known.auth.provider && !oauthProviders.includes(known.auth.provider) && (
+                    <span data-testid="mcp-gallery-missing">This workspace has no OAuth app named {known.auth.provider} yet. </span>
+                  )}
+                  {known.auth.type === "workspace-secret" && known.auth.secretRef && !secretNames.includes(known.auth.secretRef) && (
+                    <span data-testid="mcp-gallery-missing">This workspace has no secret named {known.auth.secretRef} yet. </span>
+                  )}
+                  <a className="underline" href={known.docsUrl} target="_blank" rel="noreferrer">
+                    {known.displayName}'s guide
+                  </a>
+                </p>
+              )}
+            </div>
+          )}
           <Field label="Server name" htmlFor="cat-mcp-name" hint="Letters, numbers, dashes. Tools appear as name:tool, e.g. github:create_issue.">
             <Input id="cat-mcp-name" data-testid="cat-mcp-name" className="font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="github" />
           </Field>

@@ -24,6 +24,8 @@ yaaf supports MCP over streamable HTTP. Each tool's name is prefixed with the se
 
 To share a server between agents, an admin adds it to the catalog under **Integrations** in Studio. yaaf connects, lists the server's tools, and by default gives access only to the agents you pick.
 
+For GitHub, Linear and Stripe, pick the server under **Start from a known server** when you add one. Studio fills in the address and the sign-in, and says which OAuth app or secret the workspace still needs. `GET /v1/mcp-gallery` returns the same list.
+
 ### Authentication
 
 | `auth.type` | What yaaf sends |

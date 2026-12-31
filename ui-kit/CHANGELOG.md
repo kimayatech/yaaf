@@ -4,6 +4,8 @@
 
 - `MCPServerSpec.auth.type` can be `"workspace-oauth"`: the server is called with one
   account that an admin connected for the whole workspace.
+- `YaafClient.listMCPGallery()` lists known tool servers with their address and
+  sign-in, as `MCPGalleryEntry[]`.
 - `YaafClient.listWorkspaceConnections()`, `connectWorkspaceAccount(provider, scopes?)`
   and `disconnectWorkspaceAccount(provider)`. New type `WorkspaceConnection`.
 - `YaafClient.listGitAccess()`, `saveGitAccess()`, `deleteGitAccess()` and `testGitAccess()`
