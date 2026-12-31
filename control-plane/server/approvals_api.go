@@ -67,7 +67,7 @@ func (s *Server) waitingApprovals(tenant string) []waitingApproval {
 			continue
 		}
 		open := map[string]protocol.CanonicalEvent{}
-		for _, ev := range s.Store.ListRunEvents(rec.ThreadID, rec.ID) {
+		for _, ev := range s.Store.ListRunEventsOfTypes(rec.ThreadID, rec.ID, protocol.EventApprovalRequired, protocol.EventApprovalResolved) {
 			id, _ := ev.Payload["callId"].(string)
 			switch ev.Type {
 			case protocol.EventApprovalRequired:
