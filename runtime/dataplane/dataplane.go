@@ -158,6 +158,9 @@ func New(cfg Config) (*AgentPlane, error) {
 	if cfg.DelegationBroker != nil {
 		proxy.SetDelegationBroker(cfg.DelegationBroker)
 	}
+	if wb, ok := cfg.ApprovalBroker.(mcpproxy.WorkBroker); ok { // a connected cluster's
+		proxy.SetWorkBroker(wb)
+	}
 	listenHost := proxyListenHost(cfg)
 	envs, err := newEnvironments(cfg.DataDir, listenHost)
 	if err != nil {
@@ -376,6 +379,13 @@ func (ap *AgentPlane) SetModelProviderResolver(r ModelProviderResolver) {
 func (ap *AgentPlane) SetDelegationBroker(d mcpproxy.DelegationBroker) {
 	if ap.mcpProxy != nil {
 		ap.mcpProxy.SetDelegationBroker(d)
+	}
+}
+
+// SetWorkBroker attaches the handler of the lead agent's task tools to the MCP proxy.
+func (ap *AgentPlane) SetWorkBroker(b mcpproxy.WorkBroker) {
+	if ap.mcpProxy != nil {
+		ap.mcpProxy.SetWorkBroker(b)
 	}
 }
 

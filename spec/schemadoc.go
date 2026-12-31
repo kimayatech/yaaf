@@ -135,7 +135,7 @@ func GenerateSchema() ([]byte, error) {
 
 func jsonName(f reflect.StructField) (string, bool) {
 	tag := f.Tag.Get("json")
-	if tag == "-" {
+	if tag == "-" || f.Tag.Get("yaaf") == "internal" { // internal: only the control plane sets it
 		return "", false
 	}
 	name, _, _ := strings.Cut(tag, ",")

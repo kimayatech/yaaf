@@ -1,0 +1,223 @@
+package work
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+var now = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+
+func newRecord(t *testing.T, l Limits) *Record {
+	t.Helper()
+	r, err := New(Record{ID: "work_1", AgentID: "agt_lead", Limits: l}, "Fix issue 7\nThe export is empty.", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// run has every step that can start get a run, and returns their ids.
+func run(t *testing.T, r *Record) (ids []string) {
+	t.Helper()
+	for _, st := range r.Steps {
+		if st.Status == Running && st.RunID == "" {
+			if !r.Begin(st.ID, "run_"+st.ID, "thr_"+st.TaskID, now) {
+				t.Fatalf("%s can't begin", st.ID)
+			}
+			ids = append(ids, st.ID)
+		}
+	}
+	return ids
+}
+
+func start(t *testing.T, r *Record, step, name string) Task {
+	t.Helper()
+	task, err := r.StartTask(step, "call-"+name, "agt_worker", name, "Do "+name, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+func done(text string) Outcome { return Outcome{Status: Completed, Text: text} }
+
+func TestTasksGoOnTogetherAndTheLeadGetsTheResults(t *testing.T) {
+	r := newRecord(t, Limits{MaxParallel: 2})
+	if r.Title != "Fix issue 7" || r.Status != StatusWorking || strings.Join(run(t, r), " ") != "lead-1" {
+		t.Fatalf("%+v", r)
+	}
+	if p := r.Prompt("lead-1"); p != "Fix issue 7\nThe export is empty." {
+		t.Errorf("prompt: %q", p)
+	}
+	a, b, c := start(t, r, "lead-1", "a"), start(t, r, "lead-1", "b"), start(t, r, "lead-1", "c")
+	if again := start(t, r, "lead-1", "a"); again.ID != a.ID || len(r.Tasks) != 3 {
+		t.Errorf("a repeated call made another task: %+v", r.Tasks)
+	}
+	if got := run(t, r); len(got) != 2 || r.Task(c.ID).Status != Queued {
+		t.Errorf("started %v, and c is %s", got, r.Task(c.ID).Status)
+	}
+	r.End("lead-1", done("Started three."), now)
+	if r.Status != StatusWorking {
+		t.Errorf("%s", r.Status)
+	}
+	r.End(a.ID+"-1", done("A is done"), now)
+	if got := run(t, r); len(got) != 1 || got[0] != c.ID+"-1" {
+		t.Errorf("after a: %v", got)
+	}
+	r.End(b.ID+"-1", Outcome{Status: Failed, Error: "no tests"}, now)
+	if got := run(t, r); len(got) != 0 {
+		t.Errorf("the lead started before the last task ended: %v", got)
+	}
+	if r.End(b.ID+"-1", done("late"), now) || r.Task(b.ID).Status != Failed {
+		t.Error("a step ended twice")
+	}
+	r.End(c.ID+"-1", done("C is done"), now)
+	if got := run(t, r); len(got) != 1 || got[0] != "lead-2" {
+		t.Fatalf("after the last task: %v", got)
+	}
+	for _, want := range []string{"A is done", "Error: no tests", "C is done", b.ID + ", failed", "No other task is going on"} {
+		if !strings.Contains(r.Prompt("lead-2"), want) {
+			t.Errorf("the lead isn't told %q:\n%s", want, r.Prompt("lead-2"))
+		}
+	}
+	d := start(t, r, "lead-2", "d")
+	run(t, r)
+	r.End("lead-2", done("Tried b again."), now)
+	r.End(d.ID+"-1", done("B works now"), now)
+	run(t, r)
+	if p := r.Prompt("lead-3"); strings.Contains(p, "A is done") || !strings.Contains(p, "B works now") {
+		t.Errorf("the third turn: %s", p)
+	}
+	r.End("lead-3", done("All fixed."), now)
+	if r.Status != StatusReady || r.Open != "" || r.Summary != "All fixed." {
+		t.Errorf("%s %q %q", r.Status, r.Open, r.Summary)
+	}
+	if _, err := r.StartTask("lead-3", "x", "agt_worker", "", "more", now); !errors.Is(err, ErrRefused) {
+		t.Errorf("a task after the turn: %v", err)
+	}
+}
+
+func TestWhatNeedsAPerson(t *testing.T) {
+	t.Run("a task that stays failed", func(t *testing.T) {
+		r := newRecord(t, Limits{})
+		run(t, r)
+		a := start(t, r, "lead-1", "a")
+		run(t, r)
+		r.End("lead-1", done(""), now)
+		r.End(a.ID+"-1", Outcome{Status: Failed, Error: "x"}, now)
+		run(t, r)
+		r.End("lead-2", done("It can't be done."), now)
+		if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "1 task failed") {
+			t.Errorf("%s %q", r.Status, r.Reason)
+		}
+		if err := r.Say("Try it with Go 1.26", "me", now); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, r); len(got) != 1 || r.Prompt(got[0]) != "Try it with Go 1.26" || r.Status != StatusWorking {
+			t.Errorf("%v %s", got, r.Status)
+		}
+	})
+	t.Run("a lead agent that can't start is told everything later", func(t *testing.T) {
+		r := newRecord(t, Limits{})
+		r.End("lead-1", Outcome{Status: Failed, Error: "archived", NotBegun: true}, now)
+		if r.Status != StatusNeedsYou || len(run(t, r)) != 0 {
+			t.Fatalf("%s", r.Status)
+		}
+		_ = r.Say("Again", "me", now)
+		if p := r.Prompt("lead-2"); p != "Fix issue 7\nThe export is empty.\n\nAgain" {
+			t.Errorf("%q", p)
+		}
+	})
+	t.Run("the cost limit", func(t *testing.T) {
+		r := newRecord(t, Limits{MaxCostUSD: 1})
+		run(t, r)
+		a := start(t, r, "lead-1", "a")
+		run(t, r)
+		r.End("lead-1", done(""), now)
+		r.AddCost(a.ID+"-1", 1.5)
+		r.End(a.ID+"-1", done("ok"), now)
+		if len(run(t, r)) != 0 || r.Status != StatusNeedsYou || r.Reason != "The work reached its cost limit of $1.00." {
+			t.Fatalf("%s %q", r.Status, r.Reason)
+		}
+		if err := r.SetLimits(Limits{MaxCostUSD: 5}, now); err != nil || len(run(t, r)) != 1 || r.CostUSD != 1.5 {
+			t.Errorf("%v %+v", err, r)
+		}
+	})
+}
+
+func TestARestartGoesOn(t *testing.T) {
+	r := newRecord(t, Limits{})
+	run(t, r)
+	a := start(t, r, "lead-1", "a")
+	run(t, r)
+	cut := Outcome{Status: Failed, Error: "restarted", CutOff: true}
+	r.End(a.ID+"-1", cut, now)
+	if got := run(t, r); len(got) != 1 || got[0] != a.ID+"-2" || r.Task(a.ID).Status != Running || !strings.Contains(r.Prompt(got[0]), "restarted") {
+		t.Fatalf("%v %q", got, r.Prompt(a.ID+"-2"))
+	}
+	cut.NotBegun = true
+	r.End("lead-1", cut, now)
+	if got := run(t, r); len(got) != 1 || r.Prompt(got[0]) != "Fix issue 7\nThe export is empty." {
+		t.Fatalf("%v %q", got, r.Prompt("lead-2"))
+	}
+	r.End(a.ID+"-2", cut, now)
+	if got := run(t, r); len(got) != 1 || r.Prompt(got[0]) != "Do a" {
+		t.Fatalf("%v", got)
+	}
+	r.End(a.ID+"-3", cut, now)
+	if len(run(t, r)) != 0 || r.Task(a.ID).Status != Failed {
+		t.Errorf("it is started over and over: %+v", r.Task(a.ID))
+	}
+	r.End("lead-2", cut, now)
+	run(t, r)
+	r.End("lead-3", cut, now)
+	if len(run(t, r)) != 0 || r.Status != StatusNeedsYou {
+		t.Errorf("the lead is started over and over: %s", r.Status)
+	}
+}
+
+func TestCloseWork(t *testing.T) {
+	r := newRecord(t, Limits{MaxParallel: 1})
+	run(t, r)
+	if err := r.Close(StatusDone, now); !errors.Is(err, ErrRefused) {
+		t.Errorf("done while it works: %v", err)
+	}
+	a, b := start(t, r, "lead-1", "a"), start(t, r, "lead-1", "b")
+	run(t, r)
+	if err := r.Close(StatusCancelled, now); err != nil {
+		t.Fatal(err)
+	}
+	if r.Task(b.ID).Status != StatusCancelled || r.Task(a.ID).Status != Running || r.Open == "" || r.Status != StatusCancelled {
+		t.Errorf("%+v", r)
+	}
+	r.End("lead-1", Outcome{Status: StatusCancelled}, now)
+	r.End(a.ID+"-1", Outcome{Status: Failed, CutOff: true}, now)
+	if len(run(t, r)) != 0 || r.Open != "" || r.Status != StatusCancelled {
+		t.Errorf("%+v", r)
+	}
+	if err := r.Say("go on", "me", now); !errors.Is(err, ErrRefused) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestLimitsAndTexts(t *testing.T) {
+	r := newRecord(t, Limits{MaxTasks: 1})
+	run(t, r)
+	start(t, r, "lead-1", "a")
+	if _, err := r.StartTask("lead-1", "b", "agt_worker", "b", "b", now); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "1 tasks") {
+		t.Errorf("%v", err)
+	}
+	for _, l := range []Limits{{MaxTasks: 101}, {MaxParallel: -1}, {MaxCostUSD: -1}} {
+		if err := l.Check(); err == nil {
+			t.Errorf("%+v is allowed", l)
+		}
+	}
+	if _, err := New(Record{}, " ", now); err == nil {
+		t.Error("an empty prompt is allowed")
+	}
+	if _, err := New(Record{}, strings.Repeat("x", MaxPrompt+1), now); err == nil {
+		t.Error("a huge prompt is allowed")
+	}
+}

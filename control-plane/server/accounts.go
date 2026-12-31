@@ -536,6 +536,13 @@ func (s *Server) deleteUserJobs(d userDeletion, until time.Time) error {
 	}); err != nil {
 		return err
 	}
+	fields := map[string]string{"tenantId": d.TenantID, "accountId": d.AccountID}
+	if d.UserID != "" {
+		fields["endUserId"] = d.UserID
+	}
+	if err := s.Governance.DeleteWork(fields, until); err != nil {
+		return err
+	}
 	if err := s.Jobs.DeleteUser(who, until); err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}

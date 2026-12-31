@@ -71,7 +71,8 @@ type streamInfo struct {
 	Environments bool `json:"environments,omitempty"`
 	Repositories bool `json:"repositories,omitempty"` // and runs with Git repositories
 	// Harnesses is what the agent plane can do on other harnesses than Claude's: 1 is
-	// environments and repositories, 2 also long-running runs.
+	// environments and repositories, 2 also long-running runs. 3 is lead agents of a piece of
+	// work, on any harness.
 	Harnesses int `json:"harnessLevel,omitempty"`
 	// EnvironmentsOnHarnesses is Harnesses >= 1, for instances of a version that knows only that.
 	EnvironmentsOnHarnesses bool `json:"harnesses,omitempty"`
@@ -549,7 +550,9 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 }
 
 func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
-	if n := needsHarnesses(cmd); n > 0 {
+	if n := needsHarnesses(cmd); n == 3 {
+		return fmt.Errorf("cluster %q runs a yaaf version from before work with tasks; upgrade it", clusterID)
+	} else if n > 0 {
 		what := "have Git repositories and sandbox environments"
 		if n == 2 {
 			what = "be long-running"
@@ -578,6 +581,8 @@ func canRun(s streamInfo, cmd DispatchRunCommand) bool {
 // needsHarnesses is the streamInfo.Harnesses that a command needs.
 func needsHarnesses(cmd DispatchRunCommand) int {
 	switch {
+	case len(cmd.Agent.Tools.BuiltIn.TaskAgents) > 0:
+		return 3
 	case cmd.Agent.Runtime.Harness == spec.HarnessClaudeAgentSDK:
 		return 0
 	case cmd.Agent.Runtime.LongRunning:
@@ -1054,6 +1059,16 @@ func (m *Manager) awaitApproval(ctx context.Context, ar *activeRemoteRun, req ap
 
 func (m *Manager) askApproval(ctx context.Context, req approvalCall) (ans approvalAnswer) {
 	var err error
+	if strings.HasPrefix(req.CallID, mcpproxy.WorkCallPrefix) {
+		if m.WorkBroker == nil {
+			return approvalAnswer{Error: "tasks are not available"}
+		}
+		res, err := m.WorkBroker.WorkTool(ctx, req.RunID, req.CallID, req.ToolName, req.Args)
+		if err != nil {
+			return approvalAnswer{Error: err.Error()}
+		}
+		return approvalAnswer{Action: &res}
+	}
 	if strings.HasPrefix(req.CallID, mcpproxy.ActionCallPrefix) {
 		ab, ok := m.approvalBroker.(mcpproxy.ActionBroker)
 		if !ok {

@@ -42,6 +42,8 @@ type Job struct {
 	ScheduleID  string    `json:"scheduleId,omitempty"`
 	TriggerID   string    `json:"triggerId,omitempty"`
 	Repository  string    `json:"repository,omitempty"` // what the run works in, in place of the agent's
+	WorkID      string    `json:"workId,omitempty"`     // the piece of work that the run is for
+	WorkStep    string    `json:"workStep,omitempty"`
 	Status      Status    `json:"status"`
 	Attempts    int       `json:"attempts"`
 	MaxAttempts int       `json:"maxAttempts"`

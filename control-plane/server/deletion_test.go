@@ -24,6 +24,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/persist"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
+	"github.com/kimayatech/yaaf/control-plane/work"
 	"github.com/kimayatech/yaaf/runtime/dataplane"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 )
@@ -239,6 +240,9 @@ func (st storage) customer(t *testing.T, name string) customer {
 			t.Fatal(err)
 		}
 		s.newTestTrigger(t, enterprise.Trigger{TenantID: ws, AgentID: agent, EndUserID: "u", Prompt: "an event for " + name})
+		if err := s.Governance.NewWork(&work.Record{TenantID: ws, AgentID: agent, EndUserID: "u", Title: "work for " + name}); err != nil {
+			t.Fatal(err)
+		}
 		s.Jobs.Enqueue(jobs.Job{TenantID: ws, AgentID: "agt_missing", ThreadID: "none", Prompt: "a job of " + name, MaxAttempts: 1})
 		if err := s.Store.PutMemory(mcpproxy.MemoryEntry{ID: "mem_" + ws, Scope: "tenant:" + ws + ":user:u", Key: "k", Value: "a memory of " + name}); err != nil {
 			t.Fatal(err)

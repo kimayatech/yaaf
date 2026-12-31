@@ -333,6 +333,7 @@ func main() {
 	// Last, because these start runs.
 	srv.RecoverRuns(bgCtx, pgDB != nil)
 	srv.Jobs.Start(bgCtx, 4)
+	srv.WatchWork(bgCtx)
 	srv.Scheduler.Start(bgCtx, 15*time.Second)
 
 	var handler http.Handler = srv.Handler()

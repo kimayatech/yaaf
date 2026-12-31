@@ -18,6 +18,7 @@ type waitingApproval struct {
 	AgentName string         `json:"agentName,omitempty"`
 	EndUserID string         `json:"endUserId,omitempty"`
 	AccountID string         `json:"accountId,omitempty"`
+	WorkID    string         `json:"workId,omitempty"`
 	ToolName  string         `json:"toolName"`
 	Args      map[string]any `json:"args,omitempty"`
 	// Reason is the tool rule's reason for asking.
@@ -92,7 +93,7 @@ func (s *Server) waitingApprovals(tenant string) []waitingApproval {
 			reason, _ := ev.Payload["reason"].(string)
 			waiting = append(waiting, waitingApproval{
 				RunID: rec.ID, CallID: id, ThreadID: rec.ThreadID, AgentID: rec.AgentID, AgentName: name,
-				EndUserID: rec.EndUserID, AccountID: rec.AccountID,
+				EndUserID: rec.EndUserID, AccountID: rec.AccountID, WorkID: rec.WorkID,
 				ToolName: tool, Args: args, Reason: reason, RequestedAt: ev.Timestamp,
 			})
 		}

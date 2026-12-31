@@ -1,0 +1,582 @@
+// Package work holds pieces of work that several agents do together: a lead agent, and the
+// tasks it hands to others.
+//
+// A Record changes only through its methods, and each change ends with Next, which says what
+// has to run. Whoever saves the record starts those steps. As a step's prompt follows from
+// the record, another instance can start it as well.
+package work
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	StatusWorking   = "working"
+	StatusNeedsYou  = "needs_you" // someone has to decide something
+	StatusReady     = "ready"     // the lead agent has nothing left to do
+	StatusDone      = "done"
+	StatusCancelled = "cancelled"
+
+	// Tasks and steps are also one of these.
+	Queued    = "queued"
+	Running   = "running"
+	Completed = "completed"
+	Failed    = "failed"
+
+	DefaultMaxTasks    = 20
+	DefaultMaxParallel = 5
+	limitTasks         = 100
+	limitParallel      = 20
+
+	MaxPrompt  = 32 << 10
+	maxTitle   = 200
+	maxResult  = 20 << 10
+	maxInbox   = 20  // messages that wait for the lead agent
+	maxKept    = 200 // messages in a record
+	maxRestart = 2   // times that a step cut off by a restart is started again
+)
+
+// Record is a piece of work.
+type Record struct {
+	ID          string `json:"id"`
+	TenantID    string `json:"tenantId"`
+	AgentID     string `json:"agentId"` // the lead agent
+	Environment string `json:"environment,omitempty"`
+	Title       string `json:"title"`
+	EndUserID   string `json:"endUserId"`
+	AccountID   string `json:"accountId,omitempty"`
+	CreatedBy   string `json:"createdBy,omitempty"`
+	ThreadID    string `json:"threadId,omitempty"` // the lead agent's
+	Limits      Limits `json:"limits"`
+
+	Status string `json:"status"`
+	// Reason says why Status is needs_you.
+	Reason string `json:"reason,omitempty"`
+	// Open is "true" while something may still have to be started, or may end.
+	Open    string  `json:"open,omitempty"`
+	CostUSD float64 `json:"costUsd"`
+	Summary string  `json:"summary,omitempty"` // what the lead agent said last
+
+	Messages []Message `json:"messages"`
+	Tasks    []Task    `json:"tasks"`
+	Steps    []Step    `json:"steps"`
+
+	// Trouble is why the lead agent isn't started again by itself.
+	Trouble   string    `json:"trouble,omitempty"`
+	Closed    string    `json:"closed,omitempty"` // done or cancelled
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Limits bound a piece of work.
+type Limits struct {
+	MaxTasks    int `json:"maxTasks"`
+	MaxParallel int `json:"maxParallel"`
+	// MaxCostUSD starts nothing more once the ended runs cost that much; 0 is no limit.
+	MaxCostUSD float64 `json:"maxCostUsd,omitempty"`
+}
+
+// Check fills the defaults.
+func (l *Limits) Check() error {
+	if l.MaxTasks == 0 {
+		l.MaxTasks = DefaultMaxTasks
+	}
+	if l.MaxParallel == 0 {
+		l.MaxParallel = DefaultMaxParallel
+	}
+	switch {
+	case l.MaxTasks < 1 || l.MaxTasks > limitTasks:
+		return fmt.Errorf("limits.maxTasks must be between 1 and %d", limitTasks)
+	case l.MaxParallel < 1 || l.MaxParallel > limitParallel:
+		return fmt.Errorf("limits.maxParallel must be between 1 and %d", limitParallel)
+	case !(l.MaxCostUSD >= 0 && l.MaxCostUSD <= 1e6):
+		return errors.New("limits.maxCostUsd must be between 0 and 1000000")
+	}
+	return nil
+}
+
+// Message is what someone asked of the lead agent. The first one is what the work is about.
+type Message struct {
+	ID   string    `json:"id"`
+	Text string    `json:"text"`
+	By   string    `json:"by,omitempty"`
+	At   time.Time `json:"at"`
+	Step string    `json:"step,omitempty"` // that told the lead agent
+}
+
+// Task is a part of the work that the lead agent gave to an agent.
+type Task struct {
+	ID       string `json:"id"`
+	AgentID  string `json:"agentId"`
+	Title    string `json:"title"`
+	Prompt   string `json:"prompt"`
+	Status   string `json:"status"` // queued, running, completed, failed or cancelled
+	ThreadID string `json:"threadId,omitempty"`
+	Result   string `json:"result,omitempty"`
+	Error    string `json:"error,omitempty"`
+	// StartedBy is the step that asked for it, and ToldIn the one that got its result.
+	StartedBy string     `json:"startedBy"`
+	ToldIn    string     `json:"toldIn,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	EndedAt   *time.Time `json:"endedAt,omitempty"`
+}
+
+func (t Task) ended() bool { return t.Status != Queued && t.Status != Running }
+
+// Step is one run of the lead agent, or of the agent of a task.
+type Step struct {
+	ID     string `json:"id"`
+	TaskID string `json:"taskId,omitempty"` // "" is the lead agent
+	RunID  string `json:"runId,omitempty"`  // once it is about to start
+	// Restarts counts the runs in a row that a restart of the server cut off.
+	Restarts  int        `json:"restarts,omitempty"`
+	GoesOn    bool       `json:"goesOn,omitempty"` // in a thread that has the prompt already
+	Status    string     `json:"status"`           // running, completed, failed or cancelled
+	Error     string     `json:"error,omitempty"`
+	CostUSD   float64    `json:"costUsd"` // with that of the agents it asked
+	CreatedAt time.Time  `json:"createdAt"`
+	EndedAt   *time.Time `json:"endedAt,omitempty"`
+}
+
+// Outcome is how a step's run ended.
+type Outcome struct {
+	Status string // completed, failed or cancelled
+	Text   string
+	Error  string
+	// CutOff is set if the server stopped while the run was working. NotBegun is set if the
+	// agent never got the prompt.
+	CutOff, NotBegun bool
+}
+
+// New makes a record from what is asked for.
+func New(r Record, prompt string, now time.Time) (*Record, error) {
+	if err := CheckText("prompt", prompt); err != nil {
+		return nil, err
+	}
+	if err := r.Limits.Check(); err != nil {
+		return nil, err
+	}
+	r.Title = strings.TrimSpace(r.Title)
+	if utf8.RuneCountInString(r.Title) > maxTitle {
+		return nil, fmt.Errorf("title can have at most %d characters", maxTitle)
+	}
+	if r.Title == "" {
+		r.Title = titleOf(prompt)
+	}
+	r.CreatedAt = now
+	r.Messages, r.Tasks, r.Steps = []Message{}, []Task{}, []Step{}
+	r.Messages = append(r.Messages, Message{ID: "msg-1", Text: prompt, By: r.CreatedBy, At: now})
+	r.next(now)
+	return &r, nil
+}
+
+// CheckText checks a prompt or a message.
+func CheckText(name, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("%s is required", name)
+	}
+	if len(text) > MaxPrompt {
+		return fmt.Errorf("%s can have at most %d KB", name, MaxPrompt>>10)
+	}
+	return nil
+}
+
+func titleOf(prompt string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")
+	if r := []rune(strings.TrimSpace(line)); len(r) > 80 {
+		return strings.TrimSpace(string(r[:80])) + "…"
+	}
+	return strings.TrimSpace(line)
+}
+
+// ErrRefused is wrapped by what the record doesn't allow now.
+var ErrRefused = errors.New("not allowed")
+
+func refuse(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrRefused, fmt.Sprintf(format, args...))
+}
+
+// Say passes a message to the lead agent, which starts again. Finished work goes on.
+func (r *Record) Say(text, by string, now time.Time) error {
+	if err := CheckText("text", text); err != nil {
+		return err
+	}
+	if r.Closed == StatusCancelled {
+		return refuse("the work was cancelled; start it anew")
+	}
+	waiting := 0
+	for _, m := range r.Messages {
+		if m.Step == "" {
+			waiting++
+		}
+	}
+	if waiting >= maxInbox || len(r.Messages) >= maxKept {
+		return refuse("the lead agent has too many messages already")
+	}
+	r.Closed, r.Trouble = "", ""
+	r.Messages = append(r.Messages, Message{ID: fmt.Sprintf("msg-%d", len(r.Messages)+1), Text: text, By: by, At: now})
+	r.next(now)
+	return nil
+}
+
+// Close ends the work as done or cancelled. The caller stops the runs of cancelled work,
+// which ends their steps.
+func (r *Record) Close(as string, now time.Time) error {
+	if r.Closed == as {
+		return nil
+	}
+	if r.Closed != "" {
+		return refuse("the work is already %s", r.Closed)
+	}
+	if as == StatusDone && r.Open != "" {
+		return refuse("the agents are still working; cancel the work or wait for them")
+	}
+	r.Closed = as
+	if as == StatusCancelled {
+		for i := range r.Steps {
+			if st := &r.Steps[i]; st.Status == Running && st.RunID == "" {
+				r.endStep(st, Outcome{Status: StatusCancelled}, now)
+			}
+		}
+		for i := range r.Tasks {
+			if t := &r.Tasks[i]; t.Status == Queued {
+				t.Status, t.EndedAt = StatusCancelled, &now
+			}
+		}
+	}
+	r.next(now)
+	return nil
+}
+
+// SetLimits changes the limits, which may let the work go on.
+func (r *Record) SetLimits(l Limits, now time.Time) error {
+	if err := l.Check(); err != nil {
+		return err
+	}
+	r.Limits = l
+	r.next(now)
+	return nil
+}
+
+// StartTask adds a task for the lead agent, which works in step. A call that comes again
+// gets the same task.
+func (r *Record) StartTask(step, callID, agentID, title, prompt string, now time.Time) (Task, error) {
+	st := r.Step(step)
+	if st == nil || st.TaskID != "" || st.Status != Running || r.Closed != "" {
+		return Task{}, refuse("this work takes no more tasks")
+	}
+	id := taskID(r.ID, callID)
+	if t := r.Task(id); t != nil {
+		return *t, nil
+	}
+	if err := CheckText("prompt", prompt); err != nil {
+		return Task{}, err
+	}
+	title = strings.TrimSpace(title)
+	if utf8.RuneCountInString(title) > maxTitle {
+		return Task{}, fmt.Errorf("title can have at most %d characters", maxTitle)
+	}
+	if title == "" {
+		title = titleOf(prompt)
+	}
+	if len(r.Tasks) >= r.Limits.MaxTasks {
+		return Task{}, refuse("this work already has %d tasks, the most it can have", len(r.Tasks))
+	}
+	r.Tasks = append(r.Tasks, Task{ID: id, AgentID: agentID, Title: title, Prompt: prompt, Status: Queued, StartedBy: step, CreatedAt: now})
+	r.next(now)
+	return *r.Task(id), nil
+}
+
+func taskID(record, callID string) string {
+	sum := sha256.Sum256([]byte(record + "\x00" + callID))
+	return "task_" + hex.EncodeToString(sum[:8])
+}
+
+// Begin notes the run that a step is about to be. It reports false if the step is over, or
+// has another run.
+func (r *Record) Begin(step, runID, threadID string, now time.Time) bool {
+	st := r.Step(step)
+	if st == nil || st.Status != Running || r.Closed != "" || (st.RunID != "" && st.RunID != runID) {
+		return false
+	}
+	st.RunID = runID
+	if t := r.Task(st.TaskID); t != nil {
+		t.ThreadID = threadID
+	} else {
+		r.ThreadID = threadID
+	}
+	r.UpdatedAt = now
+	return true
+}
+
+// End notes how a step's run ended. Of several calls the first one counts.
+func (r *Record) End(step string, o Outcome, now time.Time) bool {
+	st := r.Step(step)
+	if st == nil || st.Status != Running {
+		return false
+	}
+	r.endStep(st, o, now)
+	r.next(now)
+	return true
+}
+
+func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
+	st.Status, st.Error, st.EndedAt = o.Status, clip(o.Error, 2000), &now
+	ended := *st // r.Steps may move below
+	if ended.TaskID != "" {
+		t := r.Task(ended.TaskID)
+		if o.CutOff && ended.Restarts < maxRestart && r.Closed == "" {
+			r.addStep(ended.TaskID, &ended, o.NotBegun, now)
+			return
+		}
+		t.Status, t.Result, t.Error, t.EndedAt = o.Status, clip(o.Text, maxResult), clip(o.Error, 2000), &now
+		return
+	}
+	if o.NotBegun {
+		// Nobody told the agent, so whoever comes next has to.
+		for i := range r.Messages {
+			if r.Messages[i].Step == ended.ID {
+				r.Messages[i].Step = ""
+			}
+		}
+		for i := range r.Tasks {
+			if r.Tasks[i].ToldIn == ended.ID {
+				r.Tasks[i].ToldIn = ""
+			}
+		}
+	}
+	if o.CutOff && ended.Restarts < maxRestart && r.Closed == "" {
+		if !o.NotBegun {
+			r.addStep("", &ended, false, now)
+		} else if st := r.startLead(now); st != nil {
+			st.Restarts = ended.Restarts + 1
+		}
+		return
+	}
+	if o.Text != "" {
+		r.Summary = clip(o.Text, maxResult)
+	}
+	switch o.Status {
+	case Failed:
+		r.Trouble = "The lead agent failed: " + clip(o.Error, 500)
+	case StatusCancelled:
+		r.Trouble = "Someone stopped the lead agent."
+	default:
+		failed, more := 0, false
+		for _, t := range r.Tasks {
+			if t.ToldIn == ended.ID && t.Status == Failed {
+				failed++
+			}
+			more = more || t.StartedBy == ended.ID
+		}
+		if failed > 0 && !more {
+			r.Trouble = fmt.Sprintf("%d %s failed, and the lead agent started no other.", failed, plural(failed, "task", "tasks"))
+		}
+	}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// addStep starts a run of a task's agent, or of the lead agent for "". before is the step
+// that it takes the place of, if any.
+func (r *Record) addStep(task string, before *Step, again bool, now time.Time) *Step {
+	n := 1
+	for _, s := range r.Steps {
+		if s.TaskID == task {
+			n++
+		}
+	}
+	id := fmt.Sprintf("lead-%d", n)
+	if task != "" {
+		id = fmt.Sprintf("%s-%d", task, n)
+	}
+	st := Step{ID: id, TaskID: task, Status: Running, CreatedAt: now}
+	if before != nil {
+		st.Restarts, st.GoesOn = before.Restarts+1, !again
+	}
+	r.Steps = append(r.Steps, st)
+	return &r.Steps[len(r.Steps)-1]
+}
+
+// startLead starts the lead agent with all it wasn't told yet, if there is something.
+func (r *Record) startLead(now time.Time) *Step {
+	messages, results := false, false
+	for _, m := range r.Messages {
+		messages = messages || m.Step == ""
+	}
+	for _, t := range r.Tasks {
+		results = results || (t.ended() && t.ToldIn == "")
+	}
+	if !messages && !results {
+		return nil
+	}
+	st := r.addStep("", nil, false, now)
+	for i := range r.Messages {
+		if r.Messages[i].Step == "" {
+			r.Messages[i].Step = st.ID
+		}
+	}
+	for i := range r.Tasks {
+		if t := &r.Tasks[i]; t.ended() && t.ToldIn == "" {
+			t.ToldIn = st.ID
+		}
+	}
+	return st
+}
+
+// next starts the steps that can start now, and sets Status.
+func (r *Record) next(now time.Time) {
+	leading, working, queued := false, 0, 0
+	for _, s := range r.Steps {
+		if s.Status == Running && s.TaskID == "" {
+			leading = true
+		} else if s.Status == Running {
+			working++
+		}
+	}
+	atCost := r.Limits.MaxCostUSD > 0 && r.CostUSD >= r.Limits.MaxCostUSD
+	held := false // by the limit
+	for i := range r.Tasks {
+		t := &r.Tasks[i]
+		if t.Status != Queued {
+			continue
+		}
+		if r.Closed == "" && !atCost && working < r.Limits.MaxParallel {
+			t.Status = Running
+			r.addStep(t.ID, nil, false, now)
+			working++
+			continue
+		}
+		queued++
+		held = held || atCost
+	}
+	waiting := slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Step == "" })
+	untold := slices.ContainsFunc(r.Tasks, func(t Task) bool { return t.ended() && t.ToldIn == "" })
+	if !leading && r.Closed == "" && r.Trouble == "" && (waiting || (untold && working == 0 && queued == 0)) {
+		if atCost {
+			held = true
+		} else {
+			leading = r.startLead(now) != nil
+		}
+	}
+	r.Reason, r.Open = "", ""
+	busy := leading || working > 0
+	if busy {
+		r.Open = "true"
+	}
+	switch {
+	case r.Closed != "":
+		r.Status = r.Closed
+	case busy:
+		r.Status = StatusWorking
+	case r.Trouble != "":
+		r.Status, r.Reason = StatusNeedsYou, r.Trouble
+	case held:
+		r.Status = StatusNeedsYou
+		r.Reason = fmt.Sprintf("The work reached its cost limit of $%.2f.", r.Limits.MaxCostUSD)
+	default:
+		r.Status = StatusReady
+	}
+	r.UpdatedAt = now
+}
+
+// AddCost adds the cost of a run to its step.
+func (r *Record) AddCost(step string, usd float64) {
+	if st := r.Step(step); st != nil && usd > 0 {
+		st.CostUSD += usd
+		r.CostUSD += usd
+	}
+}
+
+// Step returns nil if there is no such step.
+func (r *Record) Step(id string) *Step {
+	if i := slices.IndexFunc(r.Steps, func(s Step) bool { return s.ID == id }); i >= 0 {
+		return &r.Steps[i]
+	}
+	return nil
+}
+
+// Task returns nil if there is no such task.
+func (r *Record) Task(id string) *Task {
+	if i := slices.IndexFunc(r.Tasks, func(t Task) bool { return t.ID == id }); i >= 0 {
+		return &r.Tasks[i]
+	}
+	return nil
+}
+
+// maxTold bounds the results that a prompt has, all together.
+const maxTold = 60 << 10
+
+// Prompt is what the agent of a step is told.
+func (r *Record) Prompt(step string) string {
+	st := r.Step(step)
+	if st == nil {
+		return ""
+	}
+	if st.GoesOn {
+		return "The server restarted while you were working, which cut your last turn off. See what is done already, then go on."
+	}
+	if t := r.Task(st.TaskID); t != nil {
+		return t.Prompt
+	}
+	var parts []string
+	for _, m := range r.Messages {
+		if m.Step == st.ID {
+			parts = append(parts, m.Text)
+		}
+	}
+	var told []Task
+	for _, t := range r.Tasks {
+		if t.ToldIn == st.ID {
+			told = append(told, t)
+		}
+	}
+	if len(told) > 0 {
+		var b strings.Builder
+		b.WriteString("These tasks that you started have ended:\n")
+		for _, t := range told {
+			fmt.Fprintf(&b, "\n## %s (%s, %s)\n", t.Title, t.ID, t.Status)
+			text := t.Result
+			if t.Error != "" {
+				text = strings.TrimSpace("Error: " + t.Error + "\n\n" + text)
+			}
+			if text == "" {
+				text = "(The agent said nothing.)"
+			}
+			b.WriteString(clip(text, maxTold/len(told)) + "\n")
+		}
+		open := 0
+		for _, t := range r.Tasks {
+			if !t.ended() {
+				open++
+			}
+		}
+		if open > 0 {
+			fmt.Fprintf(&b, "\n%d %s still going on.", open, plural(open, "task is", "tasks are"))
+		} else {
+			b.WriteString("\nNo other task is going on. Start more if something is missing. Otherwise say what the result of the whole work is.")
+		}
+		parts = append(parts, b.String())
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// clip shortens s to about n bytes.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "…"
+}

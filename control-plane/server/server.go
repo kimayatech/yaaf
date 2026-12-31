@@ -47,9 +47,14 @@ type RunRecord struct {
 	Version     int    `json:"version,omitempty"`
 	// Environment is the one whose deployed version this run was started on, dev or prod.
 	// Empty when the caller named none, which runs the latest version.
-	Environment  string  `json:"environment,omitempty"`
-	EndUserID    string  `json:"endUserId,omitempty"`
-	AccountID    string  `json:"accountId,omitempty"` // the end user's customer account
+	Environment string `json:"environment,omitempty"`
+	EndUserID   string `json:"endUserId,omitempty"`
+	AccountID   string `json:"accountId,omitempty"` // the end user's customer account
+	// WorkID is the piece of work that the run is for, and WorkStep its step there. The run
+	// of an agent that a step's agent asked for help is a WorkHelper.
+	WorkID       string  `json:"workId,omitempty"`
+	WorkStep     string  `json:"workStep,omitempty"`
+	WorkHelper   bool    `json:"workHelper,omitempty"`
 	Harness      string  `json:"harness"`
 	Model        string  `json:"model"`
 	ClusterID    string  `json:"clusterId,omitempty"`
@@ -309,6 +314,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		peers.Handle(recheckRuns, s.answerRecheck)
 		peers.Handle(forwardedRunMessage, s.answerRunMessage)
 	}
+	fl.WorkBroker = s
 	if br != nil {
 		br.OnApprovalRequested = s.onApprovalRequested
 		br.OnApprovalResolved = s.onApprovalResolved
@@ -331,6 +337,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	if dp != nil {
 		dp.SetModelProviderResolver(s)
 		dp.SetDelegationBroker(s)
+		dp.SetWorkBroker(s)
 	}
 	if br != nil {
 		s.limiter.counter = func() distributedCounter {
@@ -483,6 +490,7 @@ func (s *Server) routes() {
 	s.sandboxEnvironmentRoutes()
 	s.gitAccessRoutes()
 	s.triggerRoutes()
+	s.workRoutes()
 	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
 	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
@@ -1558,6 +1566,7 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
 	r.FromChannel, _ = ctx.Value(fromChannelKey{}).(bool)
 	r.LongRunning = agentSpec.Runtime.LongRunning
+	s.noteWork(ctx, &r, &agentSpec)
 	rec := &r
 	s.putRun(rec)
 
@@ -2246,6 +2255,9 @@ func (s *Server) finishRunRecord(runID, status, finalText, errMsg, webhookURL st
 			}
 			resp.Body.Close()
 		})
+	}
+	if ok && snapshot.WorkID != "" {
+		s.inBackground(func() { s.workRunEnded(snapshot) })
 	}
 	// Eval runs are internal: they never page webhook subscribers.
 	if ok && !snapshot.IsEval {

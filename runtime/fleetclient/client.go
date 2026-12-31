@@ -189,7 +189,7 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("repositories", "1") // and Git repositories
 	// Every harness can do all of that. The first is for control planes from before the second.
 	q.Set("harnesses", "1")
-	q.Set("harnessLevel", "2")
+	q.Set("harnessLevel", "3")
 	q.Set("plane", c.id)
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.
@@ -673,6 +673,19 @@ func (c *Client) RequestAction(ctx context.Context, runID, callID, toolName stri
 	}
 	if out.Action == nil {
 		return protocol.ActionResult{}, errors.New("app action: the control plane sent no result")
+	}
+	return *out.Action, nil
+}
+
+// WorkTool implements mcpproxy.WorkBroker, so a lead agent on a BYOC data plane can start
+// tasks.
+func (c *Client) WorkTool(ctx context.Context, runID, callID, tool string, args map[string]any) (protocol.ActionResult, error) {
+	out, err := c.askControlPlane(ctx, runID, callID, tool, args)
+	if err != nil {
+		return protocol.ActionResult{}, fmt.Errorf("%s: %w", tool, err)
+	}
+	if out.Action == nil {
+		return protocol.ActionResult{}, fmt.Errorf("%s: the control plane sent no result", tool)
 	}
 	return *out.Action, nil
 }

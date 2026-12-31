@@ -246,6 +246,11 @@ export interface RunRecord {
   environment?: "dev" | "prod";
   endUserId?: string;
   accountId?: string;
+  /** The piece of work that the run is for, and its step there. */
+  workId?: string;
+  workStep?: string;
+  /** An agent of the work asked this one for help. */
+  workHelper?: boolean;
   harness: string;
   model: string;
   clusterId?: string;
@@ -683,6 +688,8 @@ export interface WaitingApproval {
   agentName?: string;
   endUserId?: string;
   accountId?: string;
+  /** The piece of work that the run is for. */
+  workId?: string;
   toolName: string;
   args?: Record<string, unknown>;
   /** The tool rule's reason for asking. */
@@ -1039,6 +1046,81 @@ export interface AgentTriggerInput {
   enabled?: boolean;
 }
 
+export type WorkStatus = "working" | "needs_you" | "ready" | "done" | "cancelled";
+
+export interface WorkLimits {
+  maxTasks: number;
+  /** Tasks that go on at the same time. */
+  maxParallel: number;
+  /** No other run starts once the ended ones cost that much. Unset or 0 is no limit. */
+  maxCostUsd?: number;
+}
+
+/** A piece of work: a lead agent, and the tasks it gave to other agents. */
+export interface Work {
+  id: string;
+  /** The lead agent. */
+  agentId: string;
+  environment?: string;
+  title: string;
+  status: WorkStatus;
+  /** Why the status is `needs_you`. */
+  reason?: string;
+  /** What the lead agent said last. */
+  summary?: string;
+  costUsd: number;
+  limits: WorkLimits;
+  endUserId: string;
+  accountId?: string;
+  createdBy?: string;
+  /** The lead agent's thread. */
+  threadId?: string;
+  /** What the lead agent was asked. Empty in a list. */
+  messages: { id: string; text: string; by?: string; at: string }[];
+  tasks: WorkTask[];
+  /** The runs, in the order in which they started. Empty in a list. */
+  steps: WorkStep[];
+  approvals?: WaitingApproval[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkTask {
+  id: string;
+  agentId: string;
+  title: string;
+  /** Empty in a list, like `result`. */
+  prompt: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  threadId?: string;
+  result?: string;
+  error?: string;
+  createdAt: string;
+  endedAt?: string;
+}
+
+export interface WorkStep {
+  id: string;
+  /** Unset for the lead agent. */
+  taskId?: string;
+  runId?: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  error?: string;
+  costUsd: number;
+  createdAt: string;
+  endedAt?: string;
+}
+
+export interface WorkInput {
+  agentId: string;
+  prompt: string;
+  title?: string;
+  environment?: string;
+  endUserId?: string;
+  accountId?: string;
+  limits?: Partial<WorkLimits>;
+}
+
 export interface BackgroundJob {
   id: string;
   tenantId?: string;
@@ -1051,6 +1133,8 @@ export interface BackgroundJob {
   scheduleId?: string;
   triggerId?: string;
   repository?: string;
+  workId?: string;
+  workStep?: string;
   status: "queued" | "running" | "completed" | "dead_letter";
   attempts: number;
   maxAttempts: number;
@@ -1892,6 +1976,43 @@ export class YaafClient {
   /** Shows what an event would do, without starting the agent. */
   async testTrigger(id: string, event: unknown): Promise<{ starts: boolean; reason?: string; prompt?: string }> {
     return this.json(`/v1/triggers/${encodeURIComponent(id)}/test`, "POST", event);
+  }
+
+  async listWork(filter: { agentId?: string; status?: WorkStatus; limit?: number } = {}): Promise<Work[]> {
+    const q = new URLSearchParams();
+    if (filter.agentId) q.set("agentId", filter.agentId);
+    if (filter.status) q.set("status", filter.status);
+    if (filter.limit) q.set("limit", String(filter.limit));
+    const data = await this.json<{ work: Work[] }>(`/v1/work${q.size ? `?${q}` : ""}`);
+    return data.work ?? [];
+  }
+
+  async getWork(id: string): Promise<Work> {
+    return this.json<Work>(`/v1/work/${encodeURIComponent(id)}`);
+  }
+
+  /** Starts a lead agent, which can give tasks to other agents. */
+  async startWork(work: WorkInput): Promise<Work> {
+    return this.json<Work>("/v1/work", "POST", work);
+  }
+
+  /** Work that stopped at a limit goes on if there is room again. */
+  async setWorkLimits(id: string, limits: Partial<WorkLimits>): Promise<Work> {
+    return this.json<Work>(`/v1/work/${encodeURIComponent(id)}`, "PATCH", { limits });
+  }
+
+  /** Tells the lead agent something, which starts it again if it isn't working. */
+  async sendWorkMessage(id: string, text: string): Promise<Work> {
+    return this.json<Work>(`/v1/work/${encodeURIComponent(id)}/messages`, "POST", { text });
+  }
+
+  async finishWork(id: string): Promise<Work> {
+    return this.json<Work>(`/v1/work/${encodeURIComponent(id)}/done`, "POST");
+  }
+
+  /** Stops all of its runs. */
+  async cancelWork(id: string): Promise<Work> {
+    return this.json<Work>(`/v1/work/${encodeURIComponent(id)}/cancel`, "POST");
   }
 
   async listJobs(): Promise<BackgroundJob[]> {

@@ -182,6 +182,15 @@ type BuiltInToolsSpec struct {
 	Workspace      WorkspacePolicy `json:"workspace"`
 	DelegateAgents []string        `json:"delegateAgents,omitempty"` // opt-in allowlist of agent IDs this agent may delegate to
 	WebFetch       WebFetchPolicy  `json:"webFetch,omitzero"`
+	// TaskAgents are those that the lead agent of a piece of work can give tasks to. The
+	// control plane sets them for each run; what an agent's own spec says has no effect.
+	TaskAgents []TaskAgent `json:"taskAgents,omitempty" yaaf:"internal"`
+}
+
+type TaskAgent struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 // WebFetchPolicy lets an agent read web pages. The network rules of its sandbox environment

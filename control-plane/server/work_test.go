@@ -1,0 +1,289 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/work"
+	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+func (e *testEnv) getWork(t *testing.T, id string) (v workView) {
+	t.Helper()
+	b, _ := json.Marshal(e.want(t, http.StatusOK, http.MethodGet, "/v1/work/"+id, nil))
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func (e *testEnv) waitWork(t *testing.T, id, status string) workView {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		v := e.getWork(t, id)
+		if v.Status == status && v.Open == "" {
+			return v
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the work is %s (%s), want %s: %+v", v.Status, v.Reason, status, v)
+		}
+	}
+}
+
+func startTask(t *testing.T, e *testEnv, run, call string, args map[string]any) string {
+	t.Helper()
+	res, err := e.srv.WorkTool(context.Background(), run, call, mcpproxy.StartTaskTool, args)
+	if err != nil {
+		t.Error(err)
+	}
+	text, _ := res.Output.(string)
+	if res.IsError {
+		return "error: " + text
+	}
+	return text
+}
+
+func TestWorkWithTasks(t *testing.T) {
+	e, d := heldEnv(t)
+	d.say = "So far"
+	e.persistIn(enterprise.NewMemoryPersistence())
+	helper := e.tenantAgent("agt_helper", defaultTenant)
+	stranger := e.tenantAgent("agt_stranger", defaultTenant)
+	rec, err := e.srv.Store.CreateAgent(spec.AgentSpec{
+		Metadata: spec.AgentMetadata{ID: "agt_lead", Name: "lead", Labels: map[string]string{"tenantId": defaultTenant}},
+		Runtime:  spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-sonnet-4-6"},
+		// Only the control plane says whom a run can give tasks to.
+		Tools: spec.ToolsSpec{BuiltIn: spec.BuiltInToolsSpec{DelegateAgents: []string{helper.Metadata.ID, "agt_gone"}, TaskAgents: []spec.TaskAgent{{ID: stranger.Metadata.ID}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := rec.ActiveSpec()
+	prompts := make(chan protocol.StartRunCommand, 20)
+	d.during = func(ctx context.Context, cmd protocol.StartRunCommand) {
+		prompts <- cmd
+		agents := cmd.Agent.Tools.BuiltIn.TaskAgents
+		if strings.HasPrefix(cmd.Prompt, "Do ") {
+			if len(agents) != 0 {
+				t.Errorf("the agent of a task can start tasks: %+v", agents)
+			}
+			if got := startTask(t, e, cmd.RunID, "wrk_x", map[string]any{"agentId": helper.Metadata.ID, "prompt": "more"}); !strings.HasPrefix(got, "error: ") {
+				t.Errorf("it started one: %s", got)
+			}
+			return
+		}
+		if len(agents) != 2 || agents[0].ID != lead.Metadata.ID || agents[1].ID != helper.Metadata.ID {
+			t.Errorf("agents: %+v", agents)
+		}
+		if cmd.Prompt != "Split it" {
+			return
+		}
+		for i, agent := range []string{helper.Metadata.ID, helper.Metadata.ID, lead.Metadata.ID} {
+			args := map[string]any{"agentId": agent, "title": fmt.Sprint("part ", i), "prompt": fmt.Sprint("Do ", i)}
+			first := startTask(t, e, cmd.RunID, fmt.Sprint("wrk_", i), args)
+			if again := startTask(t, e, cmd.RunID, fmt.Sprint("wrk_", i), args); strings.HasPrefix(first, "error") || again[:22] != first[:22] {
+				t.Errorf("%s, then %s", first, again)
+			}
+		}
+		if got := startTask(t, e, cmd.RunID, "wrk_9", map[string]any{"agentId": stranger.Metadata.ID, "prompt": "x"}); !strings.Contains(got, "can't give tasks") {
+			t.Errorf("an agent that isn't allowed: %s", got)
+		}
+	}
+	made := e.want(t, http.StatusCreated, http.MethodPost, "/v1/work", map[string]any{"agentId": lead.Metadata.ID, "prompt": "Split it", "title": "The export"})
+	id := made["id"].(string)
+	for range 4 { // the lead and its three tasks, all at the same time
+		d.nextStart(t)
+	}
+	if v := e.getWork(t, id); v.Status != work.StatusWorking || len(v.Tasks) != 3 || v.EndUserID != "work:"+id {
+		t.Errorf("%+v", v)
+	}
+	if got := e.want(t, http.StatusConflict, http.MethodPost, "/v1/work/"+id+"/done", nil); !strings.Contains(fmt.Sprint(got["error"]), "still working") {
+		t.Errorf("%v", got)
+	}
+	close(d.finish)
+	v := e.waitWork(t, id, work.StatusReady)
+	if len(v.Steps) != 5 || v.Summary != "done" || v.ThreadID == "" {
+		t.Errorf("%+v", v)
+	}
+	cost := 0.0
+	for _, st := range v.Steps {
+		run, ok := e.srv.getRun(st.RunID)
+		if !ok || run.WorkID != id || run.WorkStep != st.ID || run.EndUserID != v.EndUserID || (run.AgentID == lead.Metadata.ID && run.CostUSD <= 0) {
+			t.Errorf("the run of %s: %+v", st.ID, run)
+		}
+		cost += run.CostUSD
+	}
+	if diff := v.CostUSD - cost; diff > 1e-9 || diff < -1e-9 {
+		t.Errorf("cost %f, its runs %f", v.CostUSD, cost)
+	}
+	threads := map[string]bool{v.ThreadID: true}
+	for _, task := range v.Tasks {
+		if task.Status != work.Completed || task.Result != "done" || threads[task.ThreadID] {
+			t.Errorf("%+v", task)
+		}
+		threads[task.ThreadID] = true
+	}
+	last := ""
+	for range 5 {
+		if cmd := <-prompts; !strings.HasPrefix(cmd.Prompt, "Do ") {
+			last = cmd.Prompt
+		}
+	}
+	if !strings.Contains(last, "part 0") || !strings.Contains(last, "part 2") {
+		t.Errorf("the lead's second prompt: %s", last)
+	}
+
+	e.want(t, http.StatusOK, http.MethodPost, "/v1/work/"+id+"/messages", map[string]any{"text": "One more thing"})
+	if v = e.waitWork(t, id, work.StatusReady); len(v.Steps) != 6 {
+		t.Errorf("after a message: %+v", v.Steps)
+	}
+	e.want(t, http.StatusOK, http.MethodPost, "/v1/work/"+id+"/done", nil)
+	list := e.want(t, http.StatusOK, http.MethodGet, "/v1/work?status=done&agentId="+lead.Metadata.ID, nil)["work"].([]any)
+	if len(list) != 1 || len(list[0].(map[string]any)["tasks"].([]any)) != 3 {
+		t.Errorf("%v", list)
+	}
+	if n := len(e.want(t, http.StatusOK, http.MethodGet, "/v1/work?status=ready", nil)["work"].([]any)); n != 0 {
+		t.Errorf("%d are ready", n)
+	}
+
+	// A user's or an agent's deletion takes the work along.
+	if err := e.srv.Governance.DeleteWork(map[string]string{"tenantId": defaultTenant, "accountId": "", "endUserId": "someone"}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	e.getWork(t, id)
+	e.want(t, http.StatusOK, http.MethodDelete, "/v1/agents/"+lead.Metadata.ID, nil)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if resp, _ := e.do(http.MethodGet, "/v1/work/"+id, "", nil); resp.StatusCode == http.StatusNotFound {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("the work of a deleted agent is still there")
+		}
+	}
+}
+
+func TestCancelWork(t *testing.T) {
+	e, d := heldEnv(t)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	lead := e.tenantAgent("agt_lead", defaultTenant)
+	d.during = func(ctx context.Context, cmd protocol.StartRunCommand) {
+		if cmd.Prompt == "Split it" {
+			for i := range 3 {
+				startTask(t, e, cmd.RunID, fmt.Sprint("wrk_", i), map[string]any{"agentId": lead.Metadata.ID, "prompt": "Do it"})
+			}
+		}
+	}
+	id := e.want(t, http.StatusCreated, http.MethodPost, "/v1/work", map[string]any{
+		"agentId": lead.Metadata.ID, "prompt": "Split it", "limits": map[string]any{"maxParallel": 2},
+	})["id"].(string)
+	for range 3 {
+		d.nextStart(t)
+	}
+	d.noStart(t, "two tasks go on already")
+	e.want(t, http.StatusOK, http.MethodPost, "/v1/work/"+id+"/cancel", nil)
+	v := e.waitWork(t, id, work.StatusCancelled)
+	for _, st := range v.Steps {
+		if run, _ := e.srv.getRun(st.RunID); run.Status != "cancelled" {
+			t.Errorf("%s: %+v", st.ID, run)
+		}
+	}
+	for _, task := range v.Tasks {
+		if task.Status != work.StatusCancelled {
+			t.Errorf("%+v", task)
+		}
+	}
+	d.noStart(t, "the work is cancelled")
+	e.want(t, http.StatusConflict, http.MethodPost, "/v1/work/"+id+"/messages", map[string]any{"text": "go on"})
+}
+
+func TestWorkGoesOnAfterItsInstanceDied(t *testing.T) {
+	e, d := heldEnv(t)
+	p := enterprise.NewMemoryPersistence()
+	e.persistIn(p)
+	lead := e.tenantAgent("agt_lead", defaultTenant)
+	id := e.want(t, http.StatusCreated, http.MethodPost, "/v1/work", map[string]any{"agentId": lead.Metadata.ID, "prompt": "Fix it"})["id"].(string)
+	d.nextStart(t)
+
+	next, d2 := e.restarted(t, p)
+	next.srv.RecoverRuns(t.Context(), false)
+	if got := d2.nextStart(t); got != lead.Metadata.ID {
+		t.Fatalf("%s started", got)
+	}
+	close(d2.finish)
+	v := next.waitWork(t, id, work.StatusReady)
+	if len(v.Steps) != 2 || v.Steps[0].Status != work.Failed || v.Steps[1].Restarts != 1 || v.Tasks == nil {
+		t.Errorf("%+v", v.Steps)
+	}
+
+	// One died after it saved the step, another after it named the run.
+	begin := func(prompt string, begun bool) string {
+		r, err := work.New(work.Record{TenantID: defaultTenant, AgentID: lead.Metadata.ID}, prompt, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if begun {
+			r.Begin("lead-1", "run_lost", "", time.Now().UTC())
+		}
+		if err := next.srv.Governance.NewWork(r); err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	for _, begun := range []bool{false, true} {
+		id := begin("Fix it", begun)
+		next.srv.sweepWork()
+		v := next.waitWork(t, id, work.StatusReady)
+		if msgs, _ := next.srv.Store.ThreadMessages(v.ThreadID); msgs[v.ThreadID][0].Content != "Fix it" {
+			t.Errorf("begun %v: %+v", begun, msgs)
+		}
+	}
+}
+
+func TestWorkThatCantStart(t *testing.T) {
+	e, d := heldEnv(t)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	close(d.finish)
+	lead := e.tenantAgent("agt_lead", defaultTenant)
+	if got := e.want(t, http.StatusConflict, http.MethodPost, "/v1/work", map[string]any{"agentId": lead.Metadata.ID, "prompt": "x", "environment": "prod"}); !strings.Contains(fmt.Sprint(got["error"]), "no version in prod") {
+		t.Errorf("%v", got)
+	}
+	for _, bad := range []map[string]any{
+		{"agentId": lead.Metadata.ID},
+		{"agentId": lead.Metadata.ID, "prompt": "x", "limits": map[string]any{"maxTasks": 1000}},
+		{"agentId": lead.Metadata.ID, "prompt": "x", "tasks": 3},
+		{"agentId": lead.Metadata.ID, "prompt": "x", "environment": "staging"},
+	} {
+		e.want(t, http.StatusBadRequest, http.MethodPost, "/v1/work", bad)
+	}
+	r, err := work.New(work.Record{TenantID: defaultTenant, AgentID: lead.Metadata.ID, Environment: "prod"}, "x", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.Governance.NewWork(r); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.sweepWork()
+	if v := e.waitWork(t, r.ID, work.StatusNeedsYou); !strings.Contains(v.Reason, "no version in prod") {
+		t.Errorf("%q", v.Reason)
+	}
+
+	// Others don't see it.
+	_, made := e.do(http.MethodPost, "/v1/api-keys", "", map[string]any{"name": "viewer", "role": "viewer"})
+	viewer, _ := made["secret"].(string)
+	if resp, _ := e.do(http.MethodPost, "/v1/work", viewer, map[string]any{"agentId": lead.Metadata.ID, "prompt": "x"}); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a viewer started work: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(http.MethodPost, "/v1/work/"+r.ID+"/cancel", viewer, nil); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a viewer cancelled work: %d", resp.StatusCode)
+	}
+	if e.getWork(t, r.ID).Status != work.StatusNeedsYou {
+		t.Error("it changed")
+	}
+}
