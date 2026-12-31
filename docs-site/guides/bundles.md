@@ -4,18 +4,41 @@ A bundle describes a whole setup in one JSON document: agents that hand work to 
 
 ## Start from a template
 
-yaaf comes with four bundles to start from:
+yaaf comes with five bundles to start from:
 
 | Template | What it sets up |
 | --- | --- |
 | `support-assistant` | One agent that answers your users inside your product, keeps what they tell it and asks before it acts for them |
 | `customer-support` | Four agents for your customers: a front desk that hands over to agents for orders, billing and bug reports. It asks for the address of your order system's tool server, and adds Stripe and Linear. Each call to the order server carries the customer's id in `X-Yaaf-End-User-Id` ([`sendIdentity`](customer-accounts.md)), and the server must answer for that customer only. Its lookups run without asking. Everything else waits for [your team](tool-rules.mdx#who-can-approve), not for the customer: a refund, a cancellation, a bug report, and every call to Stripe or Linear, which hold more than one customer's data. The team has 25 minutes to answer. After that the front desk tells the customer that nobody did, as long as it handed over in the first five minutes of its own 30. |
+| `software-factory` | Five agents that take an issue to a pull request in one GitHub repository. See [The software factory template](#the-software-factory-template). |
 | `ops-copilot` | One agent for a team's Slack channel, with GitHub and Linear. It reads without asking, and a person approves every other tool call. Tools named for deleting are blocked; a tool that deletes through one of its arguments asks for approval like any other change. |
 | `scheduled-reporter` | One agent that writes a report from Linear on a schedule. It can only read. The schedule is created switched off. |
 
 In Studio, open **Agents → New agent**, pick a template and answer its questions. Studio shows what it will create and which connections the workspace still needs, then sets it up. If the workspace has the template already, Studio sets up another one beside it, under a name of its own such as `scheduled-reporter-2`. To change the one you have instead, choose it in the list: the form starts from your earlier answers and from the harness and model its agent uses. A setup that stopped halfway is chosen for you, so that setting it up again finishes it. `GET /v1/bundle-templates` returns the same bundles as JSON, to apply with the API or to save and change.
 
 The templates' agents name no harness or model. You choose them when you apply one.
+
+## The software factory template
+
+`software-factory` sets up five agents for one repository:
+
+| Agent | Does | Starts on |
+| --- | --- | --- |
+| `planner` | Reads the issue and the code, posts a plan on the issue, and leads the [piece of work](work.md): it gives the plan to the coder and the pull request to the reviewer, three rounds at most | An issue gets the label you chose |
+| `coder` | Writes the change on its own branch, runs your test command as a [check](work.md#check-the-results) and opens the pull request | A task from the planner |
+| `reviewer` | Reviews the pull request against the plan and comments on it | A task from the planner |
+| `triage` | Comments on a new issue: what kind it is, how urgent it looks, what is missing | An issue is opened |
+| `release` | Writes a release note as a comment on the pull request | A pull request is merged |
+
+Before you set it up, the workspace needs [Git access](git-repositories.md) with a GitHub App for the repository that may push `yaaf/*`, has pull requests turned on and [receives events](triggers.mdx#events-from-github). Tick the events Issues and Pull requests in the app's settings on GitHub. The template asks for the repository, the id of that Git access, your test command and the label. The setup is refused, with nothing created, if the Git access is missing or receives no events. The agents need a harness with a shell and an agent plane that can run [repositories](git-repositories.md#what-you-need).
+
+What a person still does:
+
+- **Approve the plan.** The planner's `start_task` waits for [your team](tool-rules.mdx#who-can-approve). The plan is on the issue and in the call. Reject it with a reason, and the planner changes the plan and asks again. The planner's run lasts 30 minutes at most, so if nobody answers in that time the work shows as needing you. Send it a message on the **Work** page to go on.
+- **Merge.** No agent has a tool that merges, and the template doesn't add one.
+- **Switch the triggers on.** All three are created switched off and use the agents' `dev` versions. Turn them on under each agent's **Deploy** tab when you have read the agents' instructions.
+
+Each piece of work stops starting new runs once it has cost 25 US dollars, and has eight tasks at most. Change `work.limits` in the trigger to move that. In a public repository anyone can open an issue, so the triage agent reads text from strangers. It can read the repository and comment, and nothing else.
 
 ## Describe what you need
 

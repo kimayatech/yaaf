@@ -101,7 +101,7 @@ func TestBundleTemplates(t *testing.T) {
 	for _, b := range templates {
 		names = append(names, b.Name)
 	}
-	if want := []string{"support-assistant", "customer-support", "ops-copilot", "scheduled-reporter"}; !slices.Equal(names, want) {
+	if want := []string{"support-assistant", "customer-support", "software-factory", "ops-copilot", "scheduled-reporter"}; !slices.Equal(names, want) {
 		t.Fatalf("templates: %v, want %v", names, want)
 	}
 	for _, b := range templates {
@@ -120,6 +120,9 @@ func TestBundleTemplates(t *testing.T) {
 			if strings.HasSuffix(q.Key, "_url") {
 				answers[q.Key] = "https://tools.acme.example/mcp"
 			}
+			if q.Key == "repository" {
+				answers[q.Key] = "github.com/Acme/shop"
+			}
 		}
 		filled, err := b.Fill(answers)
 		if err != nil {
@@ -135,7 +138,7 @@ func TestBundleTemplates(t *testing.T) {
 			if err := sp.Validate(); err != nil {
 				t.Errorf("%s/%s: %v", b.Name, a.Name, err)
 			}
-			if strings.Contains(sp.Instructions.System, "{{") || !strings.Contains(sp.Metadata.Name, "Acme") {
+			if strings.Contains(sp.Instructions.System, "{{") || !strings.Contains(sp.Metadata.Name+sp.Instructions.System, "Acme") {
 				t.Errorf("%s/%s was not filled in: %q", b.Name, a.Name, sp.Metadata.Name)
 			}
 		}
@@ -279,5 +282,81 @@ func TestBundleTriggers(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestSoftwareFactoryTemplate(t *testing.T) {
+	var factory Bundle
+	for _, b := range BundleTemplates() {
+		if b.Name == "software-factory" {
+			factory = b
+		}
+	}
+	filled, err := factory.Fill(map[string]string{"repository": "github.com/acme/shop", "git_access": "git_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := filled.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	agents := map[string]spec.AgentSpec{}
+	for _, a := range filled.Agents {
+		sp := a.Spec
+		// As apply does: the runtime comes from beside the bundle.
+		sp.Runtime.Harness, sp.Runtime.Model = spec.HarnessClaudeAgentSDK, "claude-sonnet-4-6"
+		if err := sp.Validate(); err != nil {
+			t.Errorf("%s: %v", a.Name, err)
+		}
+		agents[a.Name] = sp
+		if !sp.StaffApprovals() {
+			t.Errorf("%s lets its own user answer approvals", a.Name)
+		}
+		repos := sp.Runtime.Repositories
+		if len(repos) != 1 || repos[0].URL != "https://github.com/acme/shop" || repos[0].ReadOnly == (a.Name == "coder") {
+			t.Errorf("%s works in %+v", a.Name, repos)
+		}
+	}
+	if d := filled.Agents[0].Delegates; filled.Agents[0].Name != "planner" || !slices.Equal(d, []string{"coder", "reviewer"}) {
+		t.Errorf("the planner gives tasks to %v", d)
+	}
+	if c := agents["coder"].Policies.Checks; len(c) != 1 || c[0].Command != "npm ci && npm test" {
+		t.Errorf("the coder's checks: %+v", c)
+	}
+	for _, c := range []struct{ agent, tool, want string }{
+		// A person reads the plan before anything is built.
+		{"planner", "start_task", "approve"},
+		{"planner", "list_tasks", "allow"},
+		{"planner", "github__add_issue_comment", "allow"},
+		{"planner", "github__create_pull_request", "approve"},
+		{"coder", "github__create_pull_request", "allow"},
+		{"coder", "github__pull_request_read", "allow"},
+		// No agent has a tool that merges. One that appeared would wait for the team.
+		{"coder", "github__merge_pull_request", "approve"},
+		{"reviewer", "github__add_issue_comment", "allow"},
+		{"reviewer", "github__update_pull_request", "approve"},
+		{"triage", "github__add_issue_comment", "allow"},
+		{"release", "github__create_pull_request", "approve"},
+	} {
+		a := agents[c.agent]
+		if got := spec.EvaluateToolCall([]string{c.tool}, nil, a, a.Policies.DefaultAction).Action; got != c.want {
+			t.Errorf("%s: %s is %s, want %s", c.agent, c.tool, got, c.want)
+		}
+	}
+	// Every trigger is for the one repository and Git access, starts switched off, and
+	// only the labelled issue starts a piece of work.
+	if len(filled.Triggers) != 3 {
+		t.Fatalf("triggers: %+v", filled.Triggers)
+	}
+	for _, bt := range filled.Triggers {
+		tr, err := bt.Trigger("acme", "agt_1")
+		if err != nil || tr.Enabled || tr.GitHub == nil || tr.GitHub.GitAccessID != "git_1" || !slices.Equal(tr.GitHub.Repositories, []string{"github.com/acme/shop"}) {
+			t.Errorf("trigger %s: %+v %v", bt.Name, tr, err)
+		}
+		if (tr.Work != nil) != (bt.Name == "labelled-issue") {
+			t.Errorf("trigger %s: work is %+v", bt.Name, tr.Work)
+		}
+	}
+	if c := filled.Triggers[0].Conditions; len(c) != 1 || c[0].Field != "label.name" || !slices.Equal(c[0].Values, []string{"agent"}) {
+		t.Errorf("the label that starts work: %+v", c)
 	}
 }

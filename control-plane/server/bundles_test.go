@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -263,13 +264,16 @@ func TestApplyBundleTemplates(t *testing.T) {
 	e := tenantEnv(t)
 	resp, out := e.do(http.MethodGet, "/v1/bundle-templates", "acme-dev", nil)
 	templates, _ := out["templates"].([]any)
-	if resp.StatusCode != http.StatusOK || len(templates) != 4 {
+	if resp.StatusCode != http.StatusOK || len(templates) != 5 {
 		t.Fatalf("templates: %d %v", resp.StatusCode, out)
 	}
 	runtime := map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}
 	agents := 0
 	for _, raw := range templates {
 		b := raw.(map[string]any)
+		if b["name"] == "software-factory" {
+			continue // needs a GitHub App: TestApplySoftwareFactoryTemplate
+		}
 		answers := map[string]string{}
 		for _, q := range b["questions"].([]any) {
 			q := q.(map[string]any)
@@ -1227,5 +1231,173 @@ func TestApplyBundleNeedsTheUsersIDOnAServerThatIsThere(t *testing.T) {
 	b["toolServers"].([]map[string]any)[0]["auth"] = map[string]any{"type": "workspace-secret", "secretRef": "crm-key"}
 	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": map[string]string{"company": "Acme"}, "dryRun": true}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("the same server without the need: %d %v", resp.StatusCode, out)
+	}
+}
+
+// The software factory applies as it comes once the workspace has a GitHub App that
+// receives events. A label on an issue then starts a piece of work with the planner in the
+// lead, and a new issue starts the triage agent on its own.
+func TestApplySoftwareFactoryTemplate(t *testing.T) {
+	e := newTestEnv(t)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	h, key := newGitHub(t, e)
+	started := make(chan jobs.Job, 10)
+	e.srv.Jobs = jobs.NewQueue(func(_ context.Context, j *jobs.Job) error { started <- *j; return nil }, 0)
+	e.srv.PublicURL = "https://yaaf.example.com"
+	var factory map[string]any
+	for _, raw := range e.want(t, 200, "GET", "/v1/bundle-templates", nil)["templates"].([]any) {
+		if b := raw.(map[string]any); b["name"] == "software-factory" {
+			factory = b
+		}
+	}
+	apply := func(code int, answers map[string]string) map[string]any {
+		t.Helper()
+		return e.want(t, code, "POST", "/v1/bundles/apply", map[string]any{
+			"bundle": factory, "answers": answers, "runtime": map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"},
+		})
+	}
+	// Without a Git access, and with one that receives no events yet, nothing is made.
+	if out := apply(400, map[string]string{"repository": "github.com/acme/shop", "git_access": "git_none"}); !strings.Contains(fmt.Sprint(out["error"]), "Git access") {
+		t.Errorf("without a Git access: %v", out)
+	}
+	access := e.want(t, 201, "POST", gitPath, map[string]any{"kind": "github_app", "appId": "42", "privateKey": key, "repositories": []string{"github.com/acme/*"}, "pullRequests": true})["id"].(string)
+	answers := map[string]string{"repository": "github.com/acme/shop", "git_access": access}
+	if out := apply(400, answers); !strings.Contains(fmt.Sprint(out["error"]), "doesn't receive events yet") {
+		t.Errorf("without events: %v", out)
+	}
+	if list := e.want(t, 200, "GET", "/v1/agents", nil)["agents"].([]any); len(list) != 0 {
+		t.Fatalf("a refused apply made agents: %v", list)
+	}
+	e.want(t, 200, "POST", gitPath+"/"+access+"/events", nil)
+
+	out := apply(200, answers)
+	steps := stepsOf(t, out)
+	for _, part := range []string{"agent/planner", "agent/coder", "agent/reviewer", "agent/triage", "agent/release", "trigger/labelled-issue", "trigger/new-issue", "trigger/merged-pull-request"} {
+		if steps[part] != "create" {
+			t.Errorf("%s is %q", part, steps[part])
+		}
+	}
+	for part, action := range stepsOf(t, apply(200, answers)) {
+		if action != "unchanged" {
+			t.Errorf("again: %s is %q", part, action)
+		}
+	}
+	ids, triggers := map[string]string{}, map[string]string{}
+	for _, raw := range out["steps"].([]any) {
+		switch s := raw.(map[string]any); s["kind"] {
+		case "agent":
+			ids[s["name"].(string)], _ = s["id"].(string)
+		case "trigger":
+			triggers[s["name"].(string)], _ = s["id"].(string)
+		}
+	}
+
+	// The triggers come switched off: an event starts nothing until someone turns them on.
+	labelled := `{"action":"labeled","issue":{"number":7,"title":"Export is empty","body":"No rows.","html_url":"https://github.com/acme/shop/issues/7"},"label":{"name":"agent"},"repository":{"full_name":"acme/shop"},"sender":{"login":"ann","type":"User"}}`
+	e.gitHubSends(t, access, h.hook["secret"], "issues", labelled, "d1")
+	select {
+	case j := <-started:
+		t.Fatalf("a switched-off trigger started %+v", j)
+	default:
+	}
+	for name, id := range triggers {
+		tr := e.want(t, 200, "GET", triggersPath+"/"+id, nil)
+		body := map[string]any{"agentId": tr["agentId"], "name": tr["name"], "prompt": tr["prompt"], "conditions": tr["conditions"], "github": tr["github"], "environment": tr["environment"], "runsPerDay": tr["runsPerDay"], "enabled": true}
+		if tr["work"] != nil {
+			body["work"] = tr["work"]
+		}
+		if (tr["work"] != nil) != (name == "labelled-issue") {
+			t.Errorf("trigger %s: work is %v", name, tr["work"])
+		}
+		e.want(t, 200, "PUT", triggersPath+"/"+id, body)
+	}
+
+	// Another label starts nothing. The label the template asked about starts a piece of
+	// work that the planner leads.
+	e.gitHubSends(t, access, h.hook["secret"], "issues", strings.Replace(labelled, `"name":"agent"`, `"name":"bug"`, 1), "d2")
+	if code, out := e.gitHubSends(t, access, h.hook["secret"], "issues", labelled, "d3"); code != 202 || !strings.Contains(fmt.Sprint(out), "started") {
+		t.Fatalf("the labelled issue: %d %v", code, out)
+	}
+	select {
+	case j := <-started:
+		if j.AgentID != ids["planner"] || j.WorkID == "" || j.WorkAbout != "https://github.com/acme/shop/issues/7" || !strings.Contains(j.WorkTitle, "Export is empty") || j.Environment != "dev" {
+			t.Errorf("the labelled issue started %+v", j)
+		}
+	default:
+		t.Fatal("the labelled issue started nothing")
+	}
+
+	// A new issue goes to triage as a single run, in the repository.
+	opened := `{"action":"opened","issue":{"number":8,"title":"Typo","body":"In the footer."},"repository":{"full_name":"acme/shop"},"sender":{"login":"bob","type":"User"}}`
+	if code, out := e.gitHubSends(t, access, h.hook["secret"], "issues", opened, "d4"); code != 202 {
+		t.Fatalf("the new issue: %d %v", code, out)
+	}
+	select {
+	case j := <-started:
+		if j.AgentID != ids["triage"] || j.WorkID != "" || !strings.Contains(j.Prompt, "Triage issue") || j.Repository != "" {
+			t.Errorf("the new issue started %+v", j)
+		}
+	default:
+		t.Error("the new issue didn't start the triage agent")
+	}
+
+	// A pull request that was closed without a merge starts nothing; a merged one starts
+	// the release agent.
+	closed := `{"action":"closed","pull_request":{"number":9,"title":"Fix the export","merged":false},"repository":{"full_name":"acme/shop"},"sender":{"login":"ann","type":"User"}}`
+	e.gitHubSends(t, access, h.hook["secret"], "pull_request", closed, "d5")
+	if len(started) != 0 {
+		t.Errorf("a pull request closed without a merge started %+v", <-started)
+	}
+	e.gitHubSends(t, access, h.hook["secret"], "pull_request", strings.Replace(closed, `"merged":false`, `"merged":true`, 1), "d6")
+	select {
+	case j := <-started:
+		if j.AgentID != ids["release"] || !strings.Contains(j.Prompt, "was merged") {
+			t.Errorf("the merged pull request started %+v", j)
+		}
+	default:
+		t.Error("the merged pull request started nothing")
+	}
+}
+
+// A step for a trigger says when its agent has no version where the trigger's runs are,
+// and only then: an apply always leaves the bundle's agents with one in dev.
+func TestApplyBundleTriggerWarnsOfAnUnpublishedAgent(t *testing.T) {
+	e := tenantEnv(t)
+	detail := func(b map[string]any, dry bool) string {
+		t.Helper()
+		resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": map[string]string{"company": "Acme"}, "dryRun": dry})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("apply: %d %v", resp.StatusCode, out)
+		}
+		for _, raw := range out["steps"].([]any) {
+			if s := raw.(map[string]any); s["kind"] == "trigger" {
+				return fmt.Sprint(s["detail"])
+			}
+		}
+		t.Fatal("no step for the trigger")
+		return ""
+	}
+	b := bundleBody("1.0.0", "Lead the desk.")
+	b["triggers"] = []map[string]any{{"name": "new-ticket", "agent": "lead", "prompt": "x", "source": "webhook"}}
+	// A new trigger in dev, for an agent the same apply makes: nothing to say, in the plan too.
+	for _, dry := range []bool{true, false} {
+		if d := detail(b, dry); strings.Contains(d, "no version") {
+			t.Errorf("dry %v: a new trigger in dev: %q", dry, d)
+		}
+	}
+	// The plan for a version that adds an agent and gives it the trigger, still in dev.
+	next := bundleBody("1.1.0", "Lead the desk.")
+	next["agents"] = append(next["agents"].([]map[string]any), map[string]any{"name": "triage", "spec": agentBodyWith("Acme triage", "Sort tickets.")})
+	next["triggers"] = []map[string]any{{"name": "new-ticket", "agent": "triage", "prompt": "x"}}
+	if d := detail(next, true); strings.Contains(d, "no version") {
+		t.Errorf("a trigger that moves to a new agent in dev: %q", d)
+	}
+	// A new trigger that names prod, where the bundle's agents have no version.
+	prod := bundleBody("1.2.0", "Lead the desk.")
+	prod["triggers"] = []map[string]any{{"name": "live", "agent": "lead", "prompt": "x", "environment": "prod"}}
+	for _, dry := range []bool{true, false} {
+		if d := detail(prod, dry); !strings.Contains(d, "runs use prod, where agent lead has no version yet") {
+			t.Errorf("dry %v: a new trigger in prod: %q", dry, d)
+		}
 	}
 }
