@@ -208,6 +208,9 @@ export interface FieldChange {
 const fmtList = (xs?: string[]) => (xs && xs.length ? xs.join(", ") : "—");
 const fmtBool = (b?: boolean) => (b ? "On" : "Off");
 
+/** An empty list of branches means that the agent may push none. */
+export const repositoryIsReadOnly = (r: { readOnly?: boolean; push?: string[] }) => !!r.readOnly || r.push?.length === 0;
+
 /** Human-readable changes between two specs, excluding the instructions text (diffed separately). */
 export function specFieldChanges(a: AgentSpec | undefined, b: AgentSpec | undefined): FieldChange[] {
   const A = normalizeSpec(a);
@@ -220,7 +223,7 @@ export function specFieldChanges(a: AgentSpec | undefined, b: AgentSpec | undefi
     ["Provider base URL", (s) => s.runtime.providerBaseUrl || "—"],
     ["Cluster", (s) => s.runtime.clusterId || "Automatic"],
     ["Sandbox environment", (s) => s.runtime.sandboxEnvironment || "None"],
-    ["Git repositories", (s) => fmtList((s.runtime.repositories ?? []).map((r) => `${r.url}${r.branch ? ` (${r.branch})` : ""}${r.readOnly ? " (read only)" : r.push?.length ? ` (pushes ${r.push.join(", ")})` : ""}`))],
+    ["Git repositories", (s) => fmtList((s.runtime.repositories ?? []).map((r) => `${r.url}${r.branch ? ` (${r.branch})` : ""}${repositoryIsReadOnly(r) ? " (read only)" : r.push?.length ? ` (pushes ${r.push.join(", ")})` : ""}`))],
     ["Long-running", (s) => fmtBool(s.runtime.longRunning)],
     ["Fallback", (s) => (s.runtime.fallback ? `${HARNESS_LABEL[s.runtime.fallback.harness] ?? s.runtime.fallback.harness} · ${s.runtime.fallback.model}` : "None")],
     ["Memory", (s) => fmtBool(s.tools.builtIn.memory)],

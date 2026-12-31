@@ -599,6 +599,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		WorkspaceDir: t.wsDir,
 		Emit:         onEvent,
 		Files:        filesHandler,
+		GitHub:       ap.gitHubRepositories(t),
 	}
 	messagesURL := ""
 	if t.long != nil {
@@ -723,7 +724,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 	defer endSetup()
 	git, endGit := ap.gitSetup(t)
 	defer endGit()
-	sandboxAgent.Instructions.System = aboutRepositories(sandboxAgent.Instructions.System, t.repos)
+	sandboxAgent.Instructions.System = aboutRepositories(sandboxAgent, t.repos)
 	startCmd := protocol.StartRunCommand{
 		RunID:             runID,
 		ThreadID:          threadID,

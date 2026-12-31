@@ -29,6 +29,7 @@ function summary(ev: CanonicalEvent): string {
   if (ev.type === "usage.metrics") return `${p.inputTokens ?? 0} in / ${p.outputTokens ?? 0} out`;
   if (ev.type === "environment.setup") return `${p.environment ?? "Sandbox"}: setup ${p.status ?? ""}`;
   if (ev.type === "repository.checked_out") return `${repoName(p.repository)}: checked out ${p.branch || String(p.commit ?? "").slice(0, 7)}`;
+  if (ev.type === "repository.pull_request_opened") return `${repoName(p.repository)}: opened ${p.url}`;
   if (ev.type === "repository.pushed") return `${repoName(p.repository)}: ${p.deleted ? "deleted" : "pushed"} ${p.branch}${p.commit ? ` at ${String(p.commit).slice(0, 7)}` : ""}`;
   if (ev.type === "run.resumed") return "Goes on in a new sandbox";
   if (ev.type === "message.user" || ev.type === "message.delta" || ev.type === "message.completed") {

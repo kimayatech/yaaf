@@ -29,8 +29,9 @@ func gitHubAPI(host string) string {
 }
 
 // gitHubToken makes a token that opens one repository for an hour, with a GitHub App's key.
-// It can only read if the agent may not push.
-func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key string, repo spec.Repository) (gitproxy.Credential, error) {
+// It can only read if the agent may not push. One for pull requests can't push either, so
+// that GitHub's tools are no way around the branches that agents may push.
+func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key string, repo spec.Repository, pulls bool) (gitproxy.Credential, error) {
 	none := gitproxy.Credential{}
 	private, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(key))
 	if err != nil {
@@ -55,7 +56,8 @@ func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key st
 	api := s.GitHubAPI(host)
 
 	var installation struct {
-		ID int64 `json:"id"`
+		ID          int64             `json:"id"`
+		Permissions map[string]string `json:"permissions"`
 	}
 	switch status, msg, err := s.callGitHub(ctx, http.MethodGet, api+"/repos/"+owner+"/"+short+"/installation", app, nil, &installation); {
 	case err != nil:
@@ -70,21 +72,28 @@ func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key st
 		return none, fmt.Errorf("GitHub answered %d: %s", status, msg)
 	}
 
-	contents := "read"
-	if len(repo.Push) > 0 {
-		contents = "write"
+	permissions, needs := map[string]string{"contents": "read"}, "Contents (read)"
+	if pulls {
+		permissions["pull_requests"], needs = "write", "Pull requests (write)"
+		for _, extra := range []string{"checks", "statuses"} { // the results of the tests, if the app may see them
+			if installation.Permissions[extra] != "" {
+				permissions[extra] = "read"
+			}
+		}
+	} else if len(repo.Push) > 0 {
+		permissions["contents"], needs = "write", "Contents (write)"
 	}
 	var token struct {
 		Token   string    `json:"token"`
 		Expires time.Time `json:"expires_at"`
 	}
-	ask := map[string]any{"repositories": []string{short}, "permissions": map[string]string{"contents": contents}}
+	ask := map[string]any{"repositories": []string{short}, "permissions": permissions}
 	status, msg, err := s.callGitHub(ctx, http.MethodPost, fmt.Sprintf("%s/app/installations/%d/access_tokens", api, installation.ID), app, ask, &token)
 	switch {
 	case err != nil:
 		return none, err
 	case status == http.StatusUnprocessableEntity:
-		return none, fmt.Errorf("the GitHub App needs the repository permission Contents (%s): %s", contents, msg)
+		return none, fmt.Errorf("the GitHub App needs the repository permission %s: %s", needs, msg)
 	case status != http.StatusCreated || token.Token == "" || token.Expires.IsZero():
 		return none, fmt.Errorf("GitHub made no token, and answered %d: %s", status, msg)
 	}
@@ -111,7 +120,11 @@ func (s *Server) callGitHub(ctx context.Context, method, target, bearer string, 
 	req.Header.Set("User-Agent", "yaaf")
 	resp, err := s.probeClient(false).Do(req)
 	if err != nil {
-		return 0, "", mayPass(fmt.Errorf("GitHub's API can't be reached: %w", withoutURL(err)))
+		err = fmt.Errorf("GitHub's API can't be reached: %w", withoutURL(err))
+		if errors.Is(err, errNotAllowed) {
+			return 0, "", err
+		}
+		return 0, "", mayPass(err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

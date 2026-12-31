@@ -245,6 +245,8 @@ func (s *Server) newWebhookClient() *http.Client {
 	return newGuardedClient(s.AllowPrivateWebhooks, "webhook", 10*time.Second)
 }
 
+var errNotAllowed = errors.New("is not allowed")
+
 // newGuardedClient returns a client for URLs that users choose (webhooks,
 // connection tests). Unless allowPrivate is set, its dialer refuses private,
 // loopback and link-local addresses after DNS resolution, so a public name
@@ -260,7 +262,7 @@ func newGuardedClient(allowPrivate bool, purpose string, timeout time.Duration) 
 				return err
 			}
 			if ip := net.ParseIP(host); ip == nil || isPrivateIP(ip) {
-				return fmt.Errorf("%s address %s is not allowed", purpose, host)
+				return fmt.Errorf("%s address %s %w", purpose, host, errNotAllowed)
 			}
 			return nil
 		}
