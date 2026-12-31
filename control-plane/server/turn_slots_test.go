@@ -31,6 +31,8 @@ type heldDriver struct {
 	during func(ctx context.Context, cmd protocol.StartRunCommand)
 	// say, when set, is written as the start of the reply before the turn waits.
 	say string
+	// emits is what else comes before the turn waits.
+	emits []protocol.CanonicalEvent
 	// name, when set, is that of a real driver, for what only some can do.
 	name string
 }
@@ -42,6 +44,9 @@ func (d *heldDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRunComma
 		onEvent(protocol.CanonicalEvent{Type: protocol.EventMessageDelta, Payload: map[string]any{"delta": d.say}})
 		// As a worker reports after each model call.
 		onEvent(protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(120), "outputTokens": float64(30)}})
+	}
+	for _, ev := range d.emits {
+		onEvent(ev)
 	}
 	d.started <- cmd.Agent.Metadata.ID
 	if d.during != nil {

@@ -327,7 +327,7 @@ const EventsDialog: React.FC<{ access: GitAccess; onClose: () => void }> = ({ ac
   return (
     <DialogContent
       title="Events for triggers"
-      description="A trigger can start an agent when something happens in these repositories, such as a new label on an issue."
+      description="A trigger can start an agent when something happens in these repositories, such as a new label on an issue. Agents that lead work also hear when checks of their pull requests fail."
       data-testid="git-events-dialog"
       footer={
         <>

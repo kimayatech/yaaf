@@ -30,20 +30,24 @@ const (
 )
 
 type Job struct {
-	ID          string    `json:"id"`
-	TenantID    string    `json:"tenantId,omitempty"`
-	AgentID     string    `json:"agentId"`
-	ThreadID    string    `json:"threadId"`
-	EndUserID   string    `json:"endUserId"`
-	AccountID   string    `json:"accountId,omitempty"` // the end user's customer account
-	Prompt      string    `json:"prompt"`
-	Environment string    `json:"environment,omitempty"`
-	WebhookURL  string    `json:"webhookUrl,omitempty"`
-	ScheduleID  string    `json:"scheduleId,omitempty"`
-	TriggerID   string    `json:"triggerId,omitempty"`
-	Repository  string    `json:"repository,omitempty"` // what the run works in, in place of the agent's
-	WorkID      string    `json:"workId,omitempty"`     // the piece of work that the run is for
-	WorkStep    string    `json:"workStep,omitempty"`
+	ID          string `json:"id"`
+	TenantID    string `json:"tenantId,omitempty"`
+	AgentID     string `json:"agentId"`
+	ThreadID    string `json:"threadId"`
+	EndUserID   string `json:"endUserId"`
+	AccountID   string `json:"accountId,omitempty"` // the end user's customer account
+	Prompt      string `json:"prompt"`
+	Environment string `json:"environment,omitempty"`
+	WebhookURL  string `json:"webhookUrl,omitempty"`
+	ScheduleID  string `json:"scheduleId,omitempty"`
+	TriggerID   string `json:"triggerId,omitempty"`
+	Repository  string `json:"repository,omitempty"` // what the run works in, in place of the agent's
+	WorkID      string `json:"workId,omitempty"`     // the piece of work that the run is for
+	WorkStep    string `json:"workStep,omitempty"`
+	// WorkAbout and WorkTitle say what an event is about that a piece of work takes in. Its job
+	// has no step.
+	WorkAbout   string    `json:"workAbout,omitempty"`
+	WorkTitle   string    `json:"workTitle,omitempty"`
 	Status      Status    `json:"status"`
 	Attempts    int       `json:"attempts"`
 	MaxAttempts int       `json:"maxAttempts"`

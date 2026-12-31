@@ -39,8 +39,8 @@ func (p *PostgresJobStore) SaveJob(job Job) error {
 	}
 	_, err := p.db.Exec(`
 		INSERT INTO background_jobs
-			(id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, $18, $19, $20)
+			(id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step, work_about, work_title)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
 		ON CONFLICT (id) DO UPDATE SET
 			thread_id = COALESCE(NULLIF(EXCLUDED.thread_id, ''), background_jobs.thread_id),
 			status = EXCLUDED.status,
@@ -50,7 +50,7 @@ func (p *PostgresJobStore) SaveJob(job Job) error {
 			last_error = EXCLUDED.last_error,
 			updated_at = EXCLUDED.updated_at
 	`, job.ID, tenant, job.AgentID, job.ThreadID, job.EndUserID, job.Prompt, job.Environment, job.WebhookURL,
-		storedStatus(job), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep)
+		storedStatus(job), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep, job.WorkAbout, job.WorkTitle)
 	return err
 }
 
@@ -67,11 +67,11 @@ func (p *PostgresJobStore) InsertJobIfAbsent(job Job) (bool, error) {
 	}
 	res, err := p.db.Exec(`
 		INSERT INTO background_jobs
-			(id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, $18, $19, $20)
+			(id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step, work_about, work_title)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
 		ON CONFLICT (id) DO NOTHING
 	`, job.ID, tenant, job.AgentID, job.ThreadID, job.EndUserID, job.Prompt, job.Environment, job.WebhookURL,
-		storedStatus(job), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep)
+		storedStatus(job), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep, job.WorkAbout, job.WorkTitle)
 	if err != nil {
 		return false, err
 	}
@@ -81,7 +81,7 @@ func (p *PostgresJobStore) InsertJobIfAbsent(job Job) (bool, error) {
 
 func (p *PostgresJobStore) GetJob(id string) (*Job, bool, error) {
 	row := p.db.QueryRow(`
-		SELECT id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step
+		SELECT id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step, work_about, work_title
 		FROM background_jobs WHERE id = $1
 	`, id)
 	j, err := scanJob(row)
@@ -99,12 +99,12 @@ func (p *PostgresJobStore) ListJobs(tenantID string) ([]Job, error) {
 	var err error
 	if tenantID == "" {
 		rows, err = p.db.Query(`
-			SELECT id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step
+			SELECT id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step, work_about, work_title
 			FROM background_jobs ORDER BY created_at DESC LIMIT 200
 		`)
 	} else {
 		rows, err = p.db.Query(`
-			SELECT id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step
+			SELECT id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step, work_about, work_title
 			FROM background_jobs WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 200
 		`, tenantID)
 	}
@@ -135,7 +135,7 @@ func (p *PostgresJobStore) ClaimNextJob(ctx context.Context, now time.Time) (*Jo
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
 		)
-		RETURNING id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step
+		RETURNING id, tenant_id, agent_id, thread_id, end_user_id, prompt, environment, webhook_url, status, attempts, max_attempts, run_after, last_error, created_at, updated_at, account_id, trigger_id, repository, work_id, work_step, work_about, work_title
 	`, now)
 	j, err := scanJob(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -170,7 +170,7 @@ func scanJob(r rowScanner) (*Job, error) {
 	if err := r.Scan(
 		&j.ID, &j.TenantID, &j.AgentID, &j.ThreadID, &j.EndUserID, &j.Prompt,
 		&j.Environment, &j.WebhookURL, &status, &j.Attempts, &j.MaxAttempts,
-		&j.RunAfter, &j.LastError, &j.CreatedAt, &j.UpdatedAt, &j.AccountID, &j.TriggerID, &j.Repository, &j.WorkID, &j.WorkStep,
+		&j.RunAfter, &j.LastError, &j.CreatedAt, &j.UpdatedAt, &j.AccountID, &j.TriggerID, &j.Repository, &j.WorkID, &j.WorkStep, &j.WorkAbout, &j.WorkTitle,
 	); err != nil {
 		return nil, err
 	}

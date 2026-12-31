@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { FlaskConical, KeyRound, Pencil, Plus, Trash2, Zap } from "lucide-react";
-import type { AgentTrigger, AgentTriggerInput, TriggerCondition } from "@yaaf-ai/react";
+import type { AgentTrigger, AgentTriggerInput, TriggerCondition, WorkTrigger } from "@yaaf-ai/react";
 import { useDeleteTrigger, useGitAccess, useRenewTriggerSecret, useSaveTrigger, useTestTrigger, useTriggers } from "../../api/hooks";
 import { API_BASE } from "../../api/client";
 import { useCan } from "../../auth";
@@ -19,6 +19,7 @@ const inputOf = (t: AgentTrigger): AgentTriggerInput => ({
   prompt: t.prompt,
   source: t.source,
   github: t.github,
+  work: t.work,
   environment: t.environment,
   conditions: t.conditions,
   endUserId: t.endUserId,
@@ -61,6 +62,11 @@ type Draft = {
   repositories: string;
   checkout: boolean;
   bots: boolean;
+  work: boolean;
+  about: string;
+  title: string;
+  /** What the dialog doesn't show. */
+  limits?: WorkTrigger["limits"];
 };
 const emptyDraft: Draft = {
   name: "",
@@ -74,6 +80,9 @@ const emptyDraft: Draft = {
   repositories: "",
   checkout: true,
   bots: false,
+  work: false,
+  about: "",
+  title: "",
 };
 
 export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = ({ agentId, inProd }) => {
@@ -115,6 +124,10 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
       repositories: (t.github?.repositories ?? []).join(", "),
       checkout: t.github?.checkout ?? false,
       bots: t.github?.bots ?? false,
+      work: !!t.work,
+      about: t.work?.about ?? "",
+      title: t.work?.title ?? "",
+      limits: t.work?.limits,
     });
     setEditing(t);
   };
@@ -135,6 +148,7 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
         github: github
           ? { gitAccessId: draft.gitAccessId, events: words(draft.events), repositories: words(draft.repositories), checkout: draft.checkout, bots: draft.bots }
           : undefined,
+        work: draft.work ? { about: draft.about.trim(), title: draft.title.trim(), limits: draft.limits } : undefined,
       },
       {
         onSuccess: (t) => {
@@ -180,6 +194,7 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
                     <span className="text-[13px] font-medium text-fg">{t.name}</span>
                     <EnvBadge env={t.environment} />
                     {!t.enabled && <Badge>Paused</Badge>}
+                    {t.work && <Badge title="Its events start pieces of work.">Work</Badge>}
                     {t.environment === "prod" && !inProd && (
                       <Badge tone="warning" title="Its runs fail until a version of this agent is in prod.">
                         Nothing in prod to run
@@ -347,6 +362,27 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
                   onCheckedChange={(bots) => set({ bots })}
                 />
               </>
+            )}
+            <SwitchRow
+              id="trigger-work"
+              label="Start a piece of work"
+              description={
+                github
+                  ? "The agent can split it into tasks for other agents. Later events on the same issue or pull request go to the same piece of work."
+                  : "The agent can split it into tasks for other agents."
+              }
+              checked={draft.work}
+              onCheckedChange={(work) => set({ work })}
+            />
+            {draft.work && !github && (
+              <div className="grid gap-3 md:grid-cols-2">
+                <Field label="Field that tells work apart" htmlFor="trigger-about" hint="Later events with the same value go to the same piece of work.">
+                  <Input id="trigger-about" className="font-mono text-xs" value={draft.about} onChange={(e) => set({ about: e.target.value })} placeholder="ticket.id" />
+                </Field>
+                <Field label="Field with the title" htmlFor="trigger-title">
+                  <Input id="trigger-title" className="font-mono text-xs" value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder="ticket.subject" />
+                </Field>
+              </div>
             )}
             <div className="grid gap-3 md:grid-cols-2">
               <Field

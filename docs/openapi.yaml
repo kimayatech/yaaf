@@ -1468,6 +1468,7 @@ paths:
       parameters:
         - { name: agentId, in: query, description: The lead agent, schema: { type: string } }
         - { name: status, in: query, schema: { $ref: "#/components/schemas/WorkStatus" } }
+        - { name: closed, in: query, description: "true lists only work that is done or cancelled, false only the rest", schema: { type: boolean } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
       responses:
         "200": { description: Work, content: { application/json: { schema: { type: object, properties: { work: { type: array, items: { $ref: "#/components/schemas/Work" } } } } } } }
@@ -2016,6 +2017,8 @@ components:
         accountId: { type: string, description: The end user's customer account }
         workId: { type: string, description: The piece of work that the run is for }
         workStep: { type: string }
+        workAbout: { type: string, description: What the event is about }
+        workTitle: { type: string }
         workHelper: { type: boolean, description: An agent of the work asked this one for help }
         harness: { type: string }
         model: { type: string }
@@ -2226,6 +2229,13 @@ components:
         repositories: { type: array, items: { type: string }, description: "Only these, such as `github.com/acme/shop` or `github.com/acme/*`" }
         checkout: { type: boolean, description: "The agent works in the event's repository, in place of its own ones" }
         bots: { type: boolean, description: Events that other apps caused count too. Those of the app itself never do }
+    WorkTrigger:
+      type: object
+      description: Has events start pieces of work instead of single runs. Later events about the same thing go to the same piece of work
+      properties:
+        about: { type: string, description: "The field that tells things apart, such as `ticket.id`. Without it, each event is a piece of work of its own. For GitHub it is the address of the issue or pull request by default" }
+        title: { type: string, description: The field with the title }
+        limits: { $ref: "#/components/schemas/WorkLimits" }
     TriggerInput:
       type: object
       required: [agentId, name, prompt]
@@ -2235,6 +2245,7 @@ components:
         environment: { $ref: "#/components/schemas/Environment" }
         source: { type: string, enum: [webhook, github], default: webhook }
         github: { $ref: "#/components/schemas/GitHubTrigger" }
+        work: { $ref: "#/components/schemas/WorkTrigger" }
         prompt: { type: string, description: "What the agent is told. `{{issue.title}}` stands for a field of the event, `{{.}}` for all of it" }
         conditions:
           type: array
@@ -2259,6 +2270,7 @@ components:
         environment: { $ref: "#/components/schemas/Environment" }
         source: { type: string, enum: [webhook, github], default: webhook }
         github: { $ref: "#/components/schemas/GitHubTrigger" }
+        work: { $ref: "#/components/schemas/WorkTrigger" }
         prompt: { type: string, description: "What the agent is told. `{{issue.title}}` stands for a field of the event, `{{.}}` for all of it" }
         conditions:
           type: array
@@ -2316,10 +2328,12 @@ components:
         accountId: { type: string, description: The end user's customer account }
         createdBy: { type: string }
         threadId: { type: string, description: The lead agent's thread }
+        about: { type: string, description: "What events are about that go to this piece of work, such as an issue's address" }
+        triggerId: { type: string, description: The trigger that started it }
         messages:
           type: array
           description: What the lead agent was asked
-          items: { type: object, properties: { id: { type: string }, text: { type: string }, by: { type: string }, at: { type: string, format: date-time }, step: { type: string } } }
+          items: { type: object, properties: { id: { type: string }, text: { type: string }, by: { type: string }, at: { type: string, format: date-time }, step: { type: string }, event: { type: string, description: The job of the event that sent it } } }
         tasks: { type: array, items: { $ref: "#/components/schemas/WorkTask" } }
         steps:
           type: array
@@ -2348,7 +2362,7 @@ components:
         pullRequests:
           type: array
           description: Those that agents of the work opened
-          items: { type: object, properties: { url: { type: string }, repository: { type: string }, title: { type: string }, taskId: { type: string, description: Left out if the lead agent opened it } } }
+          items: { type: object, properties: { url: { type: string }, repository: { type: string }, title: { type: string }, taskId: { type: string, description: Left out if the lead agent opened it }, state: { type: string, enum: [open, merged, closed], description: Stays open unless the GitHub App sends its events }, rounds: { type: integer, description: How often its failed checks sent the agent back }, failedAt: { type: string, description: The last commit whose checks failed }, gaveUp: { type: string, description: Why the agent isn't sent back any more } } }
         approvals:
           type: array
           description: Tool calls that wait for a person

@@ -10,6 +10,7 @@ import {
   GitBranch,
   Home,
   Inbox,
+  Kanban,
   MessagesSquare,
   Plug,
   Radio,
@@ -42,6 +43,7 @@ export const NAV: NavSection[] = [
     items: [
       { to: "/", label: "Home", icon: Home, key: "h", testId: "nav-home" },
       { to: "/approvals", label: "Approvals", icon: Inbox, key: "p", testId: "nav-approvals", minRole: "developer", count: "approvals" },
+      { to: "/work", label: "Work", icon: Kanban, key: "w", testId: "nav-work" },
     ],
   },
   {

@@ -18,8 +18,13 @@ const StateWork = "agent_work"
 // maxOpenWork is how many pieces of work can go on in a workspace at the same time.
 const maxOpenWork = 200
 
-// NewWork saves a record and gives it its id.
+// NewWork saves a record. It gives it an id, unless it has one: then ErrExists says that
+// there is such a piece of work already.
 func (g *Governance) NewWork(r *work.Record) error {
+	store, ok := g.appStore().(StateCreator)
+	if !ok {
+		return errors.New("this store can't save work safely")
+	}
 	mine, err := g.Work(r.TenantID)
 	if err != nil {
 		return err
@@ -33,7 +38,9 @@ func (g *Governance) NewWork(r *work.Record) error {
 	if open >= maxOpenWork {
 		return fmt.Errorf("%w: this workspace already has %d pieces of work going on, the most it can have", ErrConflict, open)
 	}
-	r.ID = newGovID("work")
+	if r.ID == "" {
+		r.ID = newGovID("work")
+	}
 	if r.EndUserID == "" {
 		r.EndUserID = "work:" + r.ID
 	}
@@ -41,8 +48,15 @@ func (g *Governance) NewWork(r *work.Record) error {
 	if err != nil {
 		return err
 	}
-	return g.appStore().SaveState(StateWork, r.ID, b)
+	created, err := store.CreateState(StateWork, r.ID, b)
+	if err == nil && !created {
+		err = ErrExists
+	}
+	return err
 }
+
+// ErrExists is for work whose id is taken.
+var ErrExists = errors.New("there is such a piece of work already")
 
 // Work lists a workspace's pieces of work, the newest first.
 func (g *Governance) Work(tenant string) ([]work.Record, error) {
@@ -52,6 +66,16 @@ func (g *Governance) Work(tenant string) ([]work.Record, error) {
 // OpenWork lists every workspace's pieces of work that go on.
 func (g *Governance) OpenWork() ([]work.Record, error) { return g.listWork("open", "true") }
 
+// UnfinishedWork lists a workspace's pieces of work that nobody closed, the newest first.
+func (g *Governance) UnfinishedWork(tenant string) ([]work.Record, error) {
+	return g.listWork("unfinished", tenant)
+}
+
+// WorkAwaitingPulls lists a workspace's pieces of work with an open pull request.
+func (g *Governance) WorkAwaitingPulls(tenant string) ([]work.Record, error) {
+	return g.listWork("awaitsPulls", tenant)
+}
+
 func (g *Governance) listWork(field, value string) ([]work.Record, error) {
 	all, err := ListStateWhere(g.appStore(), StateWork, field, value)
 	if err != nil {
@@ -59,9 +83,9 @@ func (g *Governance) listWork(field, value string) ([]work.Record, error) {
 	}
 	out := make([]work.Record, 0, len(all))
 	for id, raw := range all {
-		var r work.Record
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return nil, fmt.Errorf("reading work %s: %w", id, err)
+		r, err := parseWork(id, raw)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, r)
 	}
@@ -88,10 +112,20 @@ func (g *Governance) readWork(id string) (r work.Record, raw []byte, err error) 
 	if !found {
 		return r, nil, ErrNotFound
 	}
+	r, err = parseWork(id, raw)
+	return r, raw, err
+}
+
+func parseWork(id string, raw []byte) (r work.Record, err error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return r, nil, fmt.Errorf("reading work %s: %w", id, err)
+		return r, fmt.Errorf("reading work %s: %w", id, err)
 	}
-	return r, raw, nil
+	for i := range r.PullRequests {
+		if p := &r.PullRequests[i]; p.State == "" { // an earlier version saved it
+			p.State = work.PullOpen
+		}
+	}
+	return r, nil
 }
 
 // ErrUnchanged is returned by a change that has nothing to save.
