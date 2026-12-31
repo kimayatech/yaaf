@@ -210,7 +210,12 @@ func TestCustomerSupportTemplate(t *testing.T) {
 			t.Errorf("%s lets its own user answer approvals", a.Name)
 		}
 		// The team needs longer than the default two minutes to answer.
-		if a.Spec.Policies.Budgets.SandboxTimeoutSec != 1800 {
+		// The front desk outlasts the others, so that it can still answer when nobody did.
+		want := 1500
+		if a.Name == "front-desk" {
+			want = 1800
+		}
+		if a.Spec.Policies.Budgets.SandboxTimeoutSec != want {
 			t.Errorf("%s gives the team %d seconds", a.Name, a.Spec.Policies.Budgets.SandboxTimeoutSec)
 		}
 	}

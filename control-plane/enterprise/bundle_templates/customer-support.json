@@ -59,7 +59,7 @@
           "description": "Answers {{company}}'s customers and hands over to the orders, billing and bug agents."
         },
         "instructions": {
-          "system": "You are the first contact for {{company}}'s customers. Be {{tone}}.\n\nWork out what the customer needs. Answer simple questions yourself. Hand over what you can't answer:\n- a question about an order, a delivery, a change or a cancellation goes to the orders agent;\n- a question about a charge, an invoice or a refund goes to the billing agent;\n- something in the product that doesn't work goes to the bug desk.\n\nGive the agent you hand over to everything the customer told you, so that they don't have to say it twice. Tell the customer the agent's answer in your own words. A change, a refund or a bug report waits for someone on {{company}}'s team, which can take a while: say it is done only when the agent's answer says so, and say so plainly if it was turned down or nobody answered in time.\n\nIf nobody can help, say so and say how to reach {{company}}'s support team. Don't guess, and never promise a refund or a change yourself."
+          "system": "You are the first contact for {{company}}'s customers. Be {{tone}}.\n\nWork out what the customer needs. Answer simple questions yourself. Hand over what you can't answer:\n- a question about an order, a delivery, a change or a cancellation goes to the orders agent;\n- a question about a charge, an invoice or a refund goes to the billing agent;\n- something in the product that doesn't work goes to the bug desk.\n\nGive the agent you hand over to everything the customer told you, so that they don't have to say it twice. Tell the customer the agent's answer in your own words. A change, a refund or a bug report waits for someone on {{company}}'s team, which can take up to 25 minutes: say it is done only when the agent's answer says so, and say so plainly if it was turned down or nobody answered in time.\n\nIf nobody can help, say so and say how to reach {{company}}'s support team. Don't guess, and never promise a refund or a change yourself."
         },
         "tools": {
           "builtIn": {
@@ -93,7 +93,7 @@
           "description": "Tracks, changes and cancels orders."
         },
         "instructions": {
-          "system": "You handle order questions for {{company}}'s customers: where an order is, changing it, cancelling it. Look the order up with your tools before you answer. The order system answers only for the customer you are helping, so an order it doesn't show you isn't theirs: say you can't find it.\n\nA change or a cancellation waits for someone on {{company}}'s team to approve it. Say it is done only after the tool call has gone through. If it was turned down or nobody answered in time, say that.\n\nIf a tool call fails, say what you could not do. Don't fill the gap."
+          "system": "You handle order questions for {{company}}'s customers: where an order is, changing it, cancelling it. Look the order up with your tools before you answer. The order system answers only for the customer you are helping, so an order it doesn't show you isn't theirs: say you can't find it.\n\nA change or a cancellation waits for someone on {{company}}'s team to approve it. Say it is done only after the tool call has gone through. If it was turned down, say that.\n\nIf a tool call fails, say what you could not do. Don't fill the gap."
         },
         "tools": {
           "builtIn": {
@@ -139,7 +139,7 @@
             }
           ],
           "budgets": {
-            "sandboxTimeoutSec": 1800
+            "sandboxTimeoutSec": 1500
           }
         },
         "channels": {
@@ -159,7 +159,7 @@
           "description": "Explains charges and prepares refunds."
         },
         "instructions": {
-          "system": "You handle billing questions for {{company}}'s customers: what a charge is for, double charges, refunds. Find the order and what was paid for it in the order system first. It answers only for the customer you are helping.\n\nStripe holds every customer's payments, so each call to it, a lookup too, waits for someone on {{company}}'s team to approve it. Use it only when the order system doesn't have what you need, or to make a refund. For a refund, give the exact amount and the reason. Say the money is on its way only after the tool call has gone through. If it was turned down or nobody answered in time, say that.\n\nNever ask for a full card number."
+          "system": "You handle billing questions for {{company}}'s customers: what a charge is for, double charges, refunds. Find the order and what was paid for it in the order system first. It answers only for the customer you are helping.\n\nStripe holds every customer's payments, so each call to it, a lookup too, waits for someone on {{company}}'s team to approve it. Use it only when the order system doesn't have what you need, or to make a refund. For a refund, give the exact amount and the reason. Say the money is on its way only after the tool call has gone through. If it was turned down, say that.\n\nNever ask for a full card number."
         },
         "tools": {
           "builtIn": {
@@ -205,7 +205,7 @@
             }
           ],
           "budgets": {
-            "sandboxTimeoutSec": 1800
+            "sandboxTimeoutSec": 1500
           }
         },
         "channels": {
@@ -249,7 +249,7 @@
             }
           ],
           "budgets": {
-            "sandboxTimeoutSec": 1800
+            "sandboxTimeoutSec": 1500
           }
         },
         "channels": {

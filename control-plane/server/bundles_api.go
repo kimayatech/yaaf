@@ -676,6 +676,11 @@ func (a *bundleApply) check() error {
 			if strings.TrimRight(catalog[i].URL, "/") != strings.TrimRight(want.URL, "/") {
 				return toolServerNameTaken(t.Name, catalog[i].URL)
 			}
+			// The bundle's agents count on the server knowing which user a call is for.
+			// One that is there without it would answer for anyone.
+			if want.Auth.SendIdentity && !catalog[i].Auth.SendIdentity {
+				return fmt.Errorf("tool server %s: the workspace has it already, without sendIdentity. This bundle needs each call to carry the user's id, so that the server answers for that user only. Turn sendIdentity on for it under Integrations, then apply again", t.Name)
+			}
 			continue
 		}
 		if err := validateTenantEndpointURL(want.URL, false, s.isOperator(a.p) || s.AllowPrivateProbes); err != nil {

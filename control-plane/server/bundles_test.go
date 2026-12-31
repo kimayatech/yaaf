@@ -1176,3 +1176,31 @@ func TestApplyBundleTriggerRefusals(t *testing.T) {
 		t.Errorf("a refused bundle made agents: %v", list)
 	}
 }
+
+// A bundle that counts on a tool server being told which user a call is for is refused
+// when the workspace has that server without it: the server would answer for anyone.
+func TestApplyBundleNeedsTheUsersIDOnAServerThatIsThere(t *testing.T) {
+	e := tenantEnv(t)
+	server := map[string]any{"name": "crm", "url": "https://crm.example.com/mcp", "auth": map[string]any{"type": "workspace-secret", "secretRef": "crm-key"}}
+	resp, made := e.do(http.MethodPost, "/v1/mcp-servers", "acme-admin", server)
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("adding the server: %d %v", resp.StatusCode, made)
+	}
+	b := bundleBody("1.0.0", "Be kind.")
+	b["toolServers"] = []map[string]any{{"name": "crm", "url": "https://crm.example.com/mcp", "auth": map[string]any{"type": "workspace-secret", "secretRef": "crm-key", "sendIdentity": true}}}
+	b["agents"].([]map[string]any)[1]["toolServers"] = []string{"crm"}
+	for _, dry := range []bool{true, false} {
+		resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": map[string]string{"company": "Acme"}, "dryRun": dry})
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "without sendIdentity") {
+			t.Fatalf("dry %v: %d %v", dry, resp.StatusCode, out)
+		}
+	}
+	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != 0 {
+		t.Errorf("the refused bundle made agents: %v", list)
+	}
+	// The other way round is fine: a server that says more than the bundle asks for.
+	b["toolServers"].([]map[string]any)[0]["auth"] = map[string]any{"type": "workspace-secret", "secretRef": "crm-key"}
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": map[string]string{"company": "Acme"}, "dryRun": true}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the same server without the need: %d %v", resp.StatusCode, out)
+	}
+}
