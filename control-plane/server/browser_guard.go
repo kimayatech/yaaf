@@ -24,7 +24,7 @@ import (
 // neither are clients that aren't browsers, as long as they use a trusted Host.
 func (s *Server) withLocalBrowserGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/v1/healthz" || !s.actsAsLocalAdmin(r) {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/v1/healthz" || isTriggerEvent(r) || !s.actsAsLocalAdmin(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

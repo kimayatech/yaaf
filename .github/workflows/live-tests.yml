@@ -23,6 +23,9 @@ on:
         options: [claude, openai, pi, python]
       github_repository:
         description: Only test an agent that opens a pull request in this repository on GitHub, such as acme/yaaf-test
+      github_events:
+        type: boolean
+        description: With github_repository, test that an issue starts an agent. Someone has to put the label yaaf-live on the issue that it opens
 
 permissions:
   contents: read
@@ -83,12 +86,12 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
   # Needs a GitHub App that is installed on the repository, with Contents and Pull requests
-  # (read and write).
+  # (read and write). With github_events also Issues (read and write) and the event Issues.
   repository:
     name: Agent in a GitHub repository (live)
     if: github.repository == 'kimayatech/yaaf' && inputs.github_repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -109,10 +112,12 @@ jobs:
           YAAF_LIVE_GITHUB_APP_ID: ${{ secrets.LIVE_GITHUB_APP_ID }}
           YAAF_LIVE_GITHUB_APP_KEY: ${{ secrets.LIVE_GITHUB_APP_KEY }}
           YAAF_LIVE_GITHUB_REPOSITORY: ${{ inputs.github_repository }}
+          YAAF_LIVE_GITHUB_EVENTS: ${{ inputs.github_events && '1' || '' }}
+          LIVE_TEST: ${{ inputs.github_events && 'TestE2E_LiveGitHubEvent' || 'TestE2E_LiveRepository' }}
         run: |
           set -o pipefail
-          go test -v -count=1 -timeout 25m -run '^TestE2E_LiveRepository$' ./e2e | tee "$RUNNER_TEMP/live.txt"
-          grep -q "^--- PASS: TestE2E_LiveRepository " "$RUNNER_TEMP/live.txt"
+          go test -v -count=1 -timeout 28m -run "^$LIVE_TEST\$" ./e2e | tee "$RUNNER_TEMP/live.txt"
+          grep -q "^--- PASS: $LIVE_TEST " "$RUNNER_TEMP/live.txt"
   # The sandbox, the control plane and the agent plane are each killed once meanwhile.
   long-run:
     name: Long-running agent on ${{ matrix.driver }} (live)

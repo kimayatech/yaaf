@@ -221,6 +221,33 @@ func (g *Governance) GitAccessByID(tenant, id string) (GitAccess, error) {
 	return GitAccess{}, ErrNotFound
 }
 
+// GitAccessAnywhere finds an entry of any workspace.
+func (g *Governance) GitAccessAnywhere(id string) (a GitAccess, err error) {
+	g.mu.RLock()
+	p, mem := g.persist, g.gitAccess[id]
+	g.mu.RUnlock()
+	if p == nil {
+		if mem.ID == "" {
+			return a, ErrNotFound
+		}
+		return mem, nil
+	}
+	raw, found, err := p.GetState(StateGitAccess, id)
+	if err != nil {
+		return a, fmt.Errorf("reading the Git access %s: %w", id, err)
+	}
+	if !found {
+		return a, ErrNotFound
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return a, fmt.Errorf("reading the Git access %s: %w", id, err)
+	}
+	return a, nil
+}
+
+// Covers reports whether the entry is for a repository.
+func (a GitAccess) Covers(url string) bool { return a.covers(url) > 0 }
+
 // CheckGitAccess validates an entry and makes sure that no other one names the same
 // repositories, or that there are too many. A new entry gets its id.
 func (g *Governance) CheckGitAccess(a *GitAccess) error {

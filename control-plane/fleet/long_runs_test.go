@@ -353,6 +353,12 @@ func TestAMessageToAClusterThatIsAwayDidNotArrive(t *testing.T) {
 	leave()
 	for range runs { // until it is gone
 	}
+	for i := 0; len(b.connections(t.Context(), id)) > 0; i++ { // also for the servers
+		if i > 500 {
+			t.Fatal("the cluster is still connected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	err := b.SendMessage(ctx, id, cmd.RunID, protocol.UserMessage{ID: "m1", Text: "x"})

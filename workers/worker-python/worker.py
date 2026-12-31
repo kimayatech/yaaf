@@ -211,6 +211,16 @@ def _passes(status: int) -> bool:
     return status in (408, 409, 425, 429) or status >= 500
 
 
+def _stream_error(error: Any) -> RuntimeError:
+    """An error that came after the response had begun, so without a status of its own."""
+    fields = error if isinstance(error, dict) else {}
+    code, text = fields.get("code"), json.dumps(error)
+    status = f"HTTP {code}: " if isinstance(code, int) else ""
+    final = "insufficient_quota" in text or fields.get("type") in ("invalid_request_error", "authentication_error", "permission_error")
+    final = final or code == "invalid_api_key" or (isinstance(code, int) and not _passes(code))
+    return (RuntimeError if final else ModelUnavailable)(f"{status}The model stopped with an error: {text[:1000]}")
+
+
 def stream_chat_completion(
     base_url: str,
     api_key: str,
@@ -284,11 +294,7 @@ def stream_chat_completion(
             except ValueError as exc:
                 raise ModelUnavailable(f"The model sent something that is not JSON: {data_str[:200]}") from exc
             if chunk.get("error"):
-                error = chunk["error"]
-                code = error.get("code") if isinstance(error, dict) else None
-                text = json.dumps(error)
-                final = "insufficient_quota" in text or (isinstance(code, int) and not _passes(code))
-                raise (RuntimeError if final else ModelUnavailable)(f"The model stopped with an error: {text[:1000]}")
+                raise _stream_error(chunk["error"])
             usage = chunk.get("usage")
             if isinstance(usage, dict):
                 in_tokens = int(usage.get("prompt_tokens", in_tokens) or 0)
