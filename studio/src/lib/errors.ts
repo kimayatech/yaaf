@@ -54,6 +54,8 @@ export function friendlyError(err: unknown, what = "this"): FriendlyError {
       };
     case status === 400 || status === 422:
       return { title: "The request was rejected", message: "Some values aren't valid. Check the fields and try again.", details };
+    case status === 413 || status === 415:
+      return { title: "The file was rejected", message: "yaaf can't use this file.", details };
     case status === 429:
       return { title: "Too many requests", message: "A limit was reached. Wait a moment and try again.", details };
     case status !== undefined && status >= 500:
@@ -64,7 +66,7 @@ export function friendlyError(err: unknown, what = "this"): FriendlyError {
 }
 
 /** Statuses whose server message explains what to do (validation, limits, budget). */
-const REASON_STATUSES = new Set([400, 402, 409, 422, 429]);
+const REASON_STATUSES = new Set([400, 402, 409, 413, 415, 422, 429]);
 
 /** A Go regexp compile error for an eval case, e.g. "cases[0].expect.regex: error parsing regexp: missing closing ): `(a`". */
 const REGEX_VALIDATION = /^cases\[\d+\]\.expect\.regex: error parsing regexp: [^\n{}]+$/;

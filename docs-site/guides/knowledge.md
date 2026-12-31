@@ -6,7 +6,9 @@ A **collection** is a group of documents that agents can search. It has one or m
 
 ## Add documents
 
-Create a collection, then a source, then upload files to it. This needs a developer or admin key.
+In Studio, open **Knowledge**, create a collection, add a source to it and upload your files. You can also drop files on a source. This needs the developer or admin role.
+
+With the API:
 
 ```bash
 curl -X POST "$YAAF_URL/v1/knowledge" \
@@ -26,7 +28,7 @@ yaaf reads Markdown, HTML and other text files in UTF-8, such as CSV and JSON. `
 
 ## Let an agent search
 
-Name the collections in the agent's spec:
+Add the collections on the agent's Build tab in Studio, under **Knowledge**, or name them in its spec:
 
 ```json
 { "tools": { "builtIn": { "knowledge": ["kn_..."] } } }
@@ -51,7 +53,7 @@ With both, a run has to meet both. The limits apply to all documents of the sour
 
 yaaf checks the limits on the server for each call. It uses the account and the repositories of the run, so nothing that a user or a document tells the agent can widen the search. When you delete a customer account, its sources are deleted too.
 
-To see what a run would find, send a question to `POST /v1/knowledge/{id}/search`, with an `accountId` and `repositories` if you want to try the limits:
+To see what a run would find, use **Try a search** on the collection's page, or send a question to `POST /v1/knowledge/{id}/search`, with an `accountId` and `repositories` if you want to try the limits:
 
 ```json
 { "query": "How long can I return a lamp?", "accountId": "acme" }
