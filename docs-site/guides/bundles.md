@@ -2,6 +2,26 @@
 
 A bundle describes a whole setup in one JSON document: agents that hand work to each other, the tool servers they use, and their schedules and evals. Applying it to a workspace creates all of it in one call. Applying a newer version changes only what differs.
 
+## Start from a template
+
+yaaf comes with three bundles to start from:
+
+| Template | What it sets up |
+| --- | --- |
+| `support-assistant` | One agent that answers your users inside your product, keeps what they tell it and asks before it acts for them |
+| `ops-copilot` | One agent for a team's Slack channel, with GitHub and Linear. It reads without asking, and a person approves every other tool call. Tools named for deleting are blocked; a tool that deletes through one of its arguments asks for approval like any other change. |
+| `scheduled-reporter` | One agent that writes a report from Linear on a schedule. It can only read. The schedule is created switched off. |
+
+In Studio, open **Agents → New agent**, pick a template and answer its questions. Studio shows what it will create and which connections the workspace still needs, then sets it up. If the workspace has the template already, Studio sets up another one beside it, under a name of its own such as `scheduled-reporter-2`. To change the one you have instead, choose it in the list: the form starts from your earlier answers and from the harness and model its agent uses. A setup that stopped halfway is chosen for you, so that setting it up again finishes it. `GET /v1/bundle-templates` returns the same bundles as JSON, to apply with the API or to save and change.
+
+The templates' agents name no harness or model. You choose them when you apply one.
+
+## Describe what you need
+
+Studio's setup assistant writes a bundle for you. Open **Agents → New agent → Describe what you need**, choose the model it should use, and say what the agents are for. It asks what it needs to know, shows what it would create, and applies the bundle after you confirm. Before you confirm, Studio shows the address and sign-in of each new tool server, including the workspace secret it would be sent, when each schedule runs and whether it starts switched on, and whether each agent's tools wait for approval. If you stop the assistant, the question goes away and nothing is applied.
+
+The assistant is an agent in your workspace, called Setup assistant. Its only tools are [in-app actions](tools.md#in-app-actions) that Studio runs in your browser, so it can do nothing your own role doesn't allow, and it can't run from Slack, a schedule or the API. It never takes keys or passwords; those go in under Integrations. It needs a real model, so add a model key first.
+
 ## Write a bundle
 
 ```json
@@ -140,7 +160,7 @@ support-desk 1.1.0, now at 1.0.0
 
 Two more kinds of step can appear. `access` lets an agent use one of the bundle's tool servers, and `evals` are the eval cases kept with the bundle.
 
-A changed schedule replaces the old one, which doesn't count against the workspace's number of schedules. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so.
+A changed schedule replaces the old one, which doesn't count against the workspace's number of schedules. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so. A step that creates or updates something also has `facts`, read from the bundle with its answers and defaults filled in: a tool server's address and sign-in, a schedule's time, and an agent's default tool action. Show them to whoever confirms the apply.
 
 If someone changed an agent after the bundle wrote it, the step's `detail` says so. The bundle's version goes on top, and the hand-made changes stay in the agent's version history.
 
