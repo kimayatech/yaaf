@@ -136,6 +136,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `policies` | object |  | Governance for tool calls and spend. |
 | `policies.approvals` | object |  | Human-in-the-loop approvals. |
 | `policies.approvals.requireApprovalFor` | string[] |  | Tool patterns that pause for approval. Prefer `toolRules` with action `approve`. |
+| `policies.approvals.approvers` | string |  | Who may answer the agent's approvals. `anyone` (default): the person talking to the agent, and the workspace's team. `staff`: only the team, in Studio, with an API key or in the Slack approvals channel. One of `anyone`, `staff`. |
 | `policies.budgets` | object |  | Limits per run. |
 | `policies.budgets.maxTurnsPerRun` | integer |  | Maximum model turns in one run. With `runtime.longRunning` the limit is for each sandbox, the default is 1000, and 15 counts as not set. Without it, 1000 together with a `sandboxTimeoutSec` of 28800 counts as not set. Default `15`. |
 | `policies.budgets.sandboxTimeoutSec` | integer |  | Time limit for one run's sandbox, in seconds. With `runtime.longRunning` the default is 28800 (8 hours), 120 counts as not set, and time spent waiting for a person or the app doesn't count. Default `120`. |

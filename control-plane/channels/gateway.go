@@ -36,6 +36,8 @@ type RunStarter interface {
 	RunTenant(runID string) string
 	// RunOver reports whether a run has ended or is gone.
 	RunOver(runID string) bool
+	// RunStaffApprovals says only the workspace's team may answer the run's approvals.
+	RunStaffApprovals(runID string) bool
 }
 
 // DefaultWorkspace is the operator's workspace. Its Slack and Teams apps answer on the
@@ -880,9 +882,18 @@ func (g *Gateway) HandleSlackInteractions(w http.ResponseWriter, r *http.Request
 // resolveApproval answers an approval from a button in Slack or Teams. The request is
 // only proven to come from this workspace's own app, so it can't answer for the runs of
 // another workspace. The operator's app may serve agents of any workspace.
-func (g *Gateway) resolveApproval(ws, channel, user, runID, callID string, approved bool, reason string) error {
+// errStaffOnly refuses an answer that came from the conversation with the agent, for a
+// run whose approvals only the workspace's team may answer.
+var errStaffOnly = errors.New("only the workspace's team can answer this approval")
+
+// resolveApproval answers a waiting approval. fromTeam says the answer came from where
+// the workspace's team answers: its approvals channel.
+func (g *Gateway) resolveApproval(ws, channel, user, runID, callID string, approved bool, reason string, fromTeam bool) error {
 	if ws != DefaultWorkspace && g.starter.RunTenant(runID) != ws {
 		return errors.New("the run belongs to another workspace")
+	}
+	if !fromTeam && g.starter.RunStaffApprovals(runID) {
+		return errStaffOnly
 	}
 	err := g.broker.ResolveApproval(runID, callID, approved, reason)
 	if err == nil && g.OnChannelApproval != nil {
@@ -971,7 +982,11 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 			if len(parts) == 2 {
 				approved := act.ActionID == "yaaf_approve"
 				reason := slackReasonPrefix + payload.User.ID
-				err := g.resolveApproval(cfg.workspace, "slack", payload.User.ID, parts[0], parts[1], approved, reason)
+				fromTeam := cfg.ApprovalsChannel != "" && payload.Container.ChannelID == cfg.ApprovalsChannel
+				err := g.resolveApproval(cfg.workspace, "slack", payload.User.ID, parts[0], parts[1], approved, reason, fromTeam)
+				if errors.Is(err, errStaffOnly) {
+					g.postSlackEphemeral(*cfg, payload.Container.ChannelID, payload.User.ID, "Only the team can answer this one. It waits for them.")
+				}
 				if errors.Is(err, broker.ErrNotWaiting) && cfg.ApprovalsChannel != "" && payload.Container.ChannelID == cfg.ApprovalsChannel {
 					// A second press, or one from a client that still showed the buttons.
 					// If this instance knows how the request ended, the message says so
@@ -1050,6 +1065,10 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 			toolName, _ := ev.Payload["toolName"].(string)
 			args, _ := ev.Payload["args"].(map[string]any)
 			val := runID + "|" + callID
+			if ev.Payload["approvers"] == "staff" {
+				// The team answers, elsewhere. The conversation only hears of it.
+				return post("Waiting for the team to approve "+slackCode(toolName)+".", nil)
+			}
 			return post(
 				fmt.Sprintf("Approval required for %s", toolName),
 				[]map[string]any{
@@ -1247,7 +1266,7 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		if action, ok := act.Value["yaafAction"].(string); ok && (action == "approve" || action == "reject") {
 			runID, _ := act.Value["runId"].(string)
 			callID, _ := act.Value["callId"].(string)
-			_ = g.resolveApproval(cfg.workspace, "teams", act.From.ID, runID, callID, action == "approve", "Resolved in Microsoft Teams by "+act.From.ID)
+			_ = g.resolveApproval(cfg.workspace, "teams", act.From.ID, runID, callID, action == "approve", "Resolved in Microsoft Teams by "+act.From.ID, false)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -1340,6 +1359,9 @@ func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, sub subscr
 			callID, _ := ev.Payload["callId"].(string)
 			toolName, _ := ev.Payload["toolName"].(string)
 			args, _ := ev.Payload["args"].(map[string]any)
+			if ev.Payload["approvers"] == "staff" {
+				return send(map[string]any{"type": "message", "text": "Waiting for the team to approve " + toolName + "."})
+			}
 			return send(map[string]any{
 				"type": "message",
 				"text": "Approval required for " + toolName,

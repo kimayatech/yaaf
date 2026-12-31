@@ -352,6 +352,7 @@ paths:
       responses:
         "200": { description: Resolved, content: { application/json: { schema: { type: object } } } }
         "400": { $ref: "#/components/responses/Error" }
+        "403": { description: "The agent leaves its approvals to the workspace's team (`policies.approvals.approvers` is `staff`) and the request carries an end-user token. The code is `staff_approval`.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { $ref: "#/components/responses/Error" }
   /v1/runs/{runId}/actions/{callId}:
     parameters:

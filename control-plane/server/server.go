@@ -67,9 +67,12 @@ type RunRecord struct {
 	IsEval bool `json:"isEval,omitempty"`
 	// FromChannel marks a run that a message in Slack or Teams started. That conversation
 	// follows the run and asks for its approvals there.
-	FromChannel bool      `json:"fromChannel,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	FromChannel bool `json:"fromChannel,omitempty"`
+	// StaffApprovals says only the workspace's team may answer this run's approvals:
+	// its agent has policies.approvals.approvers "staff".
+	StaffApprovals bool      `json:"staffApprovals,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 func (r RunRecord) user() store.EndUser {
@@ -266,7 +269,8 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	s.Channels = channels.NewGateway(st, br, s)
 	s.Channels.OnChannelApproval = s.onChannelApproval
 	s.Channels.OnAskFailed = func(runID string, n channels.ApprovalNotice) {
-		if rec, ok := s.getRun(runID); ok {
+		// A run whose approvals only the team answers was posted there when it asked.
+		if rec, ok := s.getRun(runID); ok && !rec.StaffApprovals {
 			s.postApproval(rec, n)
 		}
 	}
@@ -1440,6 +1444,12 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 	accept(run)
 }
 
+// RunStaffApprovals implements channels.RunStarter.
+func (s *Server) RunStaffApprovals(runID string) bool {
+	rec, ok := s.getRun(runID)
+	return ok && rec.StaffApprovals
+}
+
 // RunTenant implements channels.RunStarter.
 func (s *Server) RunTenant(runID string) string {
 	rec, ok := s.getRun(runID)
@@ -1549,6 +1559,13 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	}
 	limitCustomerTurn(&agentSpec)
 	offerAppActions(ctx, &agentSpec)
+	if parent, _ := ctx.Value(parentRunKey{}).(string); parent != "" {
+		// A helper works for the run that asked it: where only the team answers that
+		// run's approvals, only the team answers the helper's.
+		if p, ok := s.getRun(parent); ok && p.StaffApprovals {
+			agentSpec.Policies.Approvals.Approvers = spec.ApproversStaff
+		}
+	}
 	var user store.EndUser
 	recorded := prompt
 	if tr, ok := s.Store.GetThread(threadID); ok {
@@ -1560,6 +1577,7 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
 	r.FromChannel, _ = ctx.Value(fromChannelKey{}).(bool)
 	r.LongRunning = agentSpec.Runtime.LongRunning
+	r.StaffApprovals = agentSpec.StaffApprovals()
 	rec := &r
 	s.putRun(rec)
 
@@ -2310,6 +2328,11 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		if body.EditedArgs == nil && body.ModifiedArgs != nil {
 			body.EditedArgs = body.ModifiedArgs
 		}
+		// The person the agent works for doesn't answer for the team.
+		if rec.StaffApprovals && endUserToken(r, false) != "" {
+			writeErrCode(w, http.StatusForbidden, codeStaffApproval, "only the workspace's team can answer this approval")
+			return
+		}
 		if channels.ReservedApprovalReason(body.Reason) {
 			writeErr(w, http.StatusBadRequest, "reason: this wording is kept for answers given in Slack; word it another way")
 			return
@@ -2742,6 +2765,7 @@ const (
 	codeActionAnswered = "action_answered"  // the app action no longer waits
 	codeRunEnded       = "run_ended"        // the run takes no more messages
 	codeNotLongRunning = "not_long_running" // the agent can't take messages while it works
+	codeStaffApproval  = "staff_approval"   // only the workspace's team answers this approval
 )
 
 func writeErrCode(w http.ResponseWriter, status int, code, msg string) {

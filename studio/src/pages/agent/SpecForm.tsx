@@ -438,6 +438,27 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(v) => set((d) => void (d.policies.approvals.requireApprovalFor = v))}
             />
           </Field>
+          <Field
+            label="Who can approve"
+            htmlFor="approvers-select"
+            hint="With your team only, the person talking to the agent sees that the call is waiting. Your team answers on the Approvals page or in the Slack approvals channel."
+          >
+            <Select
+              id="approvers-select"
+              data-testid="approvers-select"
+              value={spec.policies?.approvals?.approvers === "staff" ? "staff" : "anyone"}
+              disabled={ro}
+              onChange={(e) =>
+                set((d) => {
+                  if (e.target.value === "staff") d.policies.approvals.approvers = "staff";
+                  else delete d.policies.approvals.approvers;
+                })
+              }
+            >
+              <option value="anyone">The person talking to the agent, or your team</option>
+              <option value="staff">Your team only</option>
+            </Select>
+          </Field>
           <div className="grid gap-4 md:grid-cols-2">
             <Field label="Max turns per run" htmlFor="max-turns">
               <Input

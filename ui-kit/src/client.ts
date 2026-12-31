@@ -168,6 +168,8 @@ export interface AgentSpec {
   policies: {
     approvals: {
       requireApprovalFor?: string[];
+      /** Who may answer approvals. "staff": only the workspace's team, not the agent's own user. */
+      approvers?: "anyone" | "staff";
     };
     budgets?: {
       maxTurnsPerRun?: number;

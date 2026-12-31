@@ -25,6 +25,7 @@ type noRuns struct{}
 func (noRuns) StartThreadRun(string, string) (string, error) { return "", ErrNotDeployed }
 func (noRuns) RunTenant(string) string                       { return "" }
 func (noRuns) RunOver(string) bool                           { return true }
+func (noRuns) RunStaffApprovals(string) bool                 { return false }
 
 // fakeTeams is Microsoft's sign-in, signing keys and connector.
 type fakeTeams struct {

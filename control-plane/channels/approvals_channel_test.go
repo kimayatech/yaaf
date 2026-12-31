@@ -1,6 +1,7 @@
 package channels
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -392,5 +393,85 @@ func TestApprovalsShowTheWholeCall(t *testing.T) {
 	card, _ := json.Marshal(teamsArgs("Bash", long))
 	if blocks := teamsArgs("Bash", map[string]any{"command": "ls [a](b)"}); len(blocks) != 1 || !strings.Contains(string(card), "cut off") {
 		t.Errorf("%v\n%s", blocks, card)
+	}
+}
+
+type staffRuns struct{ noRuns }
+
+func (staffRuns) RunStaffApprovals(string) bool { return true }
+
+// A run whose approvals belong to the team is answered only in the approvals channel:
+// a press in the conversation with the agent is refused and the call keeps waiting.
+func TestStaffApprovalsAreAnsweredOnlyInTheApprovalsChannel(t *testing.T) {
+	srv, got := slackRecorder(t, nil)
+	b := broker.New()
+	g := NewGateway(nil, b, staffRuns{})
+	if _, err := g.ConfigureSlack(SlackConfig{SigningSecret: "s", BotToken: "xoxb", APIBaseURL: srv.URL, DefaultAgentID: "agt_1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetApprovalsChannel(DefaultWorkspace, "C0123ABCD"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := g.ConfigsFor(DefaultWorkspace)
+	cfg.workspace = DefaultWorkspace
+	press := func(channel string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"type": "block_actions", "user": map[string]any{"id": "U2"},
+			"actions":   []map[string]any{{"action_id": "yaaf_approve", "value": "run_1|call_1"}},
+			"container": map[string]any{"channel_id": channel, "message_ts": "17.42"},
+		})
+		if err := g.dispatchSlackInteractionPayload(cfg, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type answer struct {
+		approved bool
+		err      error
+	}
+	asked := make(chan answer, 1)
+	go func() {
+		ok, _, err := b.RequestApproval(context.Background(), "run_1", "call_1", "crm:delete", nil)
+		asked <- answer{ok, err}
+	}()
+
+	// In the conversation, until the call waits and the press is refused.
+	deadline := time.Now().Add(5 * time.Second)
+	for refused := false; !refused; {
+		press("D0DIRECT")
+		select {
+		case m := <-got:
+			if m["method"] != "chat.postEphemeral" || m["user"] != "U2" || !strings.Contains(m["text"].(string), "Only the team") {
+				t.Fatalf("Slack got %v", m)
+			}
+			refused = true
+		case a := <-asked:
+			t.Fatalf("a press in the conversation answered the call: %+v", a)
+		case <-time.After(20 * time.Millisecond):
+			if time.Now().After(deadline) {
+				t.Fatal("the press was never refused")
+			}
+		}
+	}
+	select {
+	case a := <-asked:
+		t.Fatalf("a refused press answered the call: %+v", a)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// In the approvals channel it counts.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		press("C0123ABCD")
+		select {
+		case a := <-asked:
+			if a.err != nil || !a.approved {
+				t.Fatalf("the team's answer: %+v", a)
+			}
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the team's press never answered the call")
+		}
 	}
 }

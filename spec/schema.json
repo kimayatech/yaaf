@@ -120,6 +120,14 @@
         "approvals": {
           "description": "Human-in-the-loop approvals.",
           "properties": {
+            "approvers": {
+              "description": "Who may answer the agent's approvals. `anyone` (default): the person talking to the agent, and the workspace's team. `staff`: only the team, in Studio, with an API key or in the Slack approvals channel.",
+              "enum": [
+                "anyone",
+                "staff"
+              ],
+              "type": "string"
+            },
             "requireApprovalFor": {
               "description": "Tool patterns that pause for approval. Prefer `toolRules` with action `approve`.",
               "items": {
