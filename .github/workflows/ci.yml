@@ -14,27 +14,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  go-and-ts:
-    name: Build and test (Go + TypeScript)
+  typescript:
+    name: TypeScript and Python
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # For the tests that run several control-plane instances.
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_PASSWORD: yaaf
-        ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports: ["6379:6379"]
-        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -65,25 +50,100 @@ jobs:
       - name: Python client tests
         working-directory: clients/python
         run: python -m unittest discover -s tests
-      - name: gofmt
+
+  # The Go tests, in parts that run at the same time. Every test is in one of them:
+  # e2e-1 and e2e-2 divide ./e2e by its list of tests, and "unit" has the other packages.
+  go:
+    name: Go (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit, e2e-1, e2e-2, docker]
+    # For the tests that run several control-plane instances.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: yaaf
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    env:
+      # Leaked e2e temp dirs (something still writing after its test
+      # ended) fail the run instead of only being logged.
+      YAAF_E2E_STRICT_CLEANUP: "1"
+      YAAF_REQUIRE_ANTIGRAVITY: "1"
+      YAAF_TEST_DATABASE_URL: postgres://postgres:yaaf@127.0.0.1:5432/postgres?sslmode=disable
+      YAAF_TEST_REDIS_ADDR: 127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          # Its cache has one key for every job, and the first to finish fills it:
+          # the Helm job, which builds next to nothing.
+          cache: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ matrix.part }}-${{ runner.os }}-
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Build the workers and Studio
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          make antigravity
+      - name: gofmt, vet and build
+        if: matrix.part == 'unit'
         run: |
           unformatted=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$unformatted" ]; then echo "Run gofmt -w on:"; echo "$unformatted"; exit 1; fi
-      - name: go vet
-        run: go vet ./...
-      - name: go build
-        run: make build-go
-      - name: go test (race)
+          go vet ./...
+          make build-go
+      - name: go test (race), all but e2e
+        if: matrix.part == 'unit'
+        run: go test -race -count=1 $(go list ./... | grep -v '/yaaf/e2e$')
+      - name: go test (race), part of e2e
+        if: startsWith(matrix.part, 'e2e-')
         env:
-          # Leaked e2e temp dirs (something still writing after its test
-          # ended) fail the run instead of only being logged.
-          YAAF_E2E_STRICT_CLEANUP: "1"
-          YAAF_REQUIRE_ANTIGRAVITY: "1"
-          YAAF_TEST_DATABASE_URL: postgres://postgres:yaaf@127.0.0.1:5432/postgres?sslmode=disable
-          YAAF_TEST_REDIS_ADDR: 127.0.0.1:6379
-        run: go test -race -count=1 ./...
+          PART: ${{ matrix.part }}
+        run: |
+          go test -race -c -o e2e/e2e.test ./e2e
+          cd e2e
+          ./e2e.test -test.list . > tests.txt
+          mine=$(awk -v part="${PART#e2e-}" 'NR % 2 == part % 2' tests.txt | paste -sd '|')
+          test -n "$mine"
+          ./e2e.test -test.v -test.timeout 10m -test.run "^($mine)\$"
       - name: Threads, long-running runs and environments with the docker driver
+        if: matrix.part == 'docker'
         run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run 'TestE2E_(DockerDriverKeeps|LongRunOnDocker|LongHaulOnDocker|RepositoriesOn(Docker|AConnectedCluster)|SandboxEnvironmentOn(Docker|AConnectedCluster))' ./e2e
+
+  # The check that branch rules require. It passes when all the parts above do.
+  go-and-ts:
+    name: Build and test (Go + TypeScript)
+    if: always()
+    needs: [typescript, go]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$TYPESCRIPT $GO" = "success success"
+        env:
+          TYPESCRIPT: ${{ needs.typescript.result }}
+          GO: ${{ needs.go.result }}
 
   browser:
     name: Browser end-to-end (Playwright)
@@ -271,7 +331,7 @@ jobs:
         run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run TestE2E_DockerDriverPython ./e2e
 
   worker-images:
-    name: Sandbox worker images build
+    name: Worker images
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -309,23 +369,76 @@ jobs:
           YAAF_DOCKER_E2E: "1"
           YAAF_SANDBOX_IMAGE_ANTIGRAVITY: yaaf-worker-antigravity:ci
         run: go test -count=1 -v -run TestE2E_DockerDriverPython ./e2e
-      - name: Threads, long-running runs and environments in Kubernetes pods
-        env:
-          YAAF_K8S_E2E: "1"
-          YAAF_KUBECTL_CONTEXT: kind-sandboxes
-          YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
+
+  # The tests in sandboxes on Kubernetes, each set with and without gVisor. "environments" is
+  # one long test; "threads" is every other one.
+  kubernetes:
+    name: Kubernetes (${{ matrix.tests }}, ${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [environments, threads]
+        runtime: [runc, gvisor]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build isolated Claude sandbox worker image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/Dockerfile.worker
+          build-args: HARNESS=claude
+          push: false
+          load: true
+          tags: yaaf-worker-claude:ci
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Create the cluster
         run: |
           kind create cluster --name sandboxes --wait 120s
           kind load docker-image yaaf-worker-claude:ci --name sandboxes
           gateway=$(docker network inspect kind | jq -r '[.[0].IPAM.Config[].Gateway | select(. != null and (contains(":") | not))][0]')
           echo "YAAF_PROXY_ADVERTISE_HOST=$gateway" >> "$GITHUB_ENV"
-          YAAF_PROXY_ADVERTISE_HOST=$gateway go test -count=1 -timeout 20m -v -run 'TestE2E_(KubernetesKeeps|LongRunOnKubernetes|LongHaulOnKubernetes|RepositoriesOnKubernetes|SandboxEnvironmentOnKubernetes|ThreadVolumes)' ./e2e
-      - name: Files and environments in gVisor sandboxes
+      - name: Add gVisor
+        if: matrix.runtime == 'gvisor'
+        run: |
+          e2e/kind-gvisor.sh sandboxes
+          echo "YAAF_SANDBOX_RUNTIME_CLASS=gvisor" >> "$GITHUB_ENV"
+      - name: Environments
+        if: matrix.tests == 'environments'
         env:
           YAAF_K8S_E2E: "1"
           YAAF_KUBECTL_CONTEXT: kind-sandboxes
           YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
-          YAAF_SANDBOX_RUNTIME_CLASS: gvisor
-        run: |
-          e2e/kind-gvisor.sh sandboxes
-          go test -count=1 -timeout 20m -v -run 'TestE2E_(KubernetesKeeps|RepositoriesOnKubernetes|SandboxEnvironmentOnKubernetes|ThreadVolumes)' ./e2e
+        run: go test -count=1 -timeout 20m -v -run 'TestE2E_SandboxEnvironmentOnKubernetes' ./e2e
+      - name: Files, threads and repositories
+        if: matrix.tests == 'threads'
+        env:
+          YAAF_K8S_E2E: "1"
+          YAAF_KUBECTL_CONTEXT: kind-sandboxes
+          YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
+        run: go test -count=1 -timeout 20m -v -run 'TestE2E_(KubernetesKeeps|RepositoriesOnKubernetes|ThreadVolumes)' ./e2e
+      # Not with gVisor.
+      - name: Long-running runs
+        if: matrix.tests == 'threads' && matrix.runtime == 'runc'
+        env:
+          YAAF_K8S_E2E: "1"
+          YAAF_KUBECTL_CONTEXT: kind-sandboxes
+          YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
+        run: go test -count=1 -timeout 20m -v -run 'TestE2E_(LongRunOnKubernetes|LongHaulOnKubernetes)' ./e2e
+
+  # The check that branch rules require. It passes when both jobs above do.
+  sandboxes:
+    name: Sandbox worker images build
+    if: always()
+    needs: [worker-images, kubernetes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$IMAGES $KUBERNETES" = "success success"
+        env:
+          IMAGES: ${{ needs.worker-images.result }}
+          KUBERNETES: ${{ needs.kubernetes.result }}
