@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -326,21 +327,29 @@ func (a *bundleApply) check() error {
 	}
 	added := 0
 	for _, bs := range a.b.Schedules {
-		if _, err := jobs.ParseCron(bs.Cron); err != nil {
+		// Every schedule, also one that only changes: the changed one replaces the old.
+		if err := s.checkScheduleInterval(a.tenant, bs.Cron); err != nil {
 			return fmt.Errorf("schedule %s: %w", bs.Name, err)
 		}
 		if _, ok := a.prev.Schedules[bs.Name]; !ok {
 			added++
 		}
 	}
-	if added > 0 {
-		for _, bs := range a.b.Schedules {
-			if err := s.checkScheduleLimits(a.tenant, bs.Cron); err != nil {
-				return fmt.Errorf("schedule %s: %w", bs.Name, err)
-			}
+	if most := s.MaxSchedulesPerWorkspace; added > 0 && most > 0 && a.tenant != defaultTenant && len(s.Scheduler.List(a.tenant, ""))+added > most {
+		return fmt.Errorf("the bundle adds %d schedules, and the workspace can have %d in all; delete some first", added, most)
+	}
+	// Tool servers the catalog doesn't have yet get the checks that adding one runs.
+	catalog := s.Governance.ListMCPServersForTenant(a.tenant)
+	for _, t := range a.b.ToolServers {
+		if slices.ContainsFunc(catalog, func(c enterprise.MCPServerRecord) bool { return strings.EqualFold(c.Name, t.Name) }) {
+			continue
 		}
-		if most := s.MaxSchedulesPerWorkspace; most > 0 && a.tenant != defaultTenant && len(s.Scheduler.List(a.tenant, ""))+added > most {
-			return fmt.Errorf("the bundle adds %d schedules, and the workspace can have %d in all; delete some first", added, most)
+		want := wantedToolServer(t)
+		if err := validateTenantEndpointURL(want.URL, false, s.isOperator(a.p) || s.AllowPrivateProbes); err != nil {
+			return fmt.Errorf("tool server %s: url: %w", t.Name, err)
+		}
+		if _, err := enterprise.CheckMCPServer(want); err != nil {
+			return fmt.Errorf("tool server %s: %w", t.Name, err)
 		}
 	}
 	return nil
@@ -361,24 +370,9 @@ func (a *bundleApply) toolServers() error {
 		}
 	}
 	for _, t := range a.b.ToolServers {
-		want := enterprise.MCPServerRecord{Name: t.Name, Description: t.Description, URL: t.URL}
-		if t.Auth != nil {
-			want.Auth = *t.Auth
-		}
-		if t.Gallery != "" {
-			for _, g := range enterprise.MCPGallery() {
-				if g.Key == t.Gallery {
-					want.URL, want.Auth = g.URL, g.Auth
-					if want.Description == "" {
-						want.Description = g.Description
-					}
-				}
-			}
-		}
-		if want.Auth.Type == "" {
-			want.Auth.Type = "none"
-		}
-		i := slices.IndexFunc(catalog, func(c enterprise.MCPServerRecord) bool { return c.Name == t.Name })
+		want := wantedToolServer(t)
+		// The catalog tells names apart without regard to case, so the lookup does too.
+		i := slices.IndexFunc(catalog, func(c enterprise.MCPServerRecord) bool { return strings.EqualFold(c.Name, t.Name) })
 		switch {
 		case i >= 0 && strings.TrimRight(catalog[i].URL, "/") != strings.TrimRight(want.URL, "/"):
 			return &bundleStepError{code: http.StatusBadRequest, msg: fmt.Sprintf("tool server %s: the workspace already has a tool server of that name at another address (%s). Rename that one under Integrations, or give the bundle's server another name", t.Name, catalog[i].URL)}
@@ -407,6 +401,28 @@ func (a *bundleApply) toolServers() error {
 		a.needs(t.Name, a.servers[t.Name].Auth, providers)
 	}
 	return nil
+}
+
+// wantedToolServer is the catalog record a bundle's tool server asks for.
+func wantedToolServer(t enterprise.BundleToolServer) enterprise.MCPServerRecord {
+	want := enterprise.MCPServerRecord{Name: t.Name, Description: t.Description, URL: t.URL}
+	if t.Auth != nil {
+		want.Auth = *t.Auth
+	}
+	if t.Gallery != "" {
+		for _, g := range enterprise.MCPGallery() {
+			if g.Key == t.Gallery {
+				want.URL, want.Auth = g.URL, g.Auth
+				if want.Description == "" {
+					want.Description = g.Description
+				}
+			}
+		}
+	}
+	if want.Auth.Type == "" {
+		want.Auth.Type = "none"
+	}
+	return want
 }
 
 // needs notes what the workspace still has to set up for a tool server's sign-in.
@@ -482,12 +498,14 @@ func (a *bundleApply) applyAgents() error {
 	}
 	// New agents first, so that every agent has an id for the others to name.
 	created := map[string]string{} // the hash each was created with
+	planned := map[string]bool{}   // a dry run's new agents
 	for _, ba := range a.b.Agents {
 		if ids[ba.Name] != "" {
 			continue
 		}
 		if a.dry {
 			a.step("agent", ba.Name, "create", "", "")
+			planned[ba.Name] = true
 			continue
 		}
 		sp := a.desired(ba, ids)
@@ -506,10 +524,20 @@ func (a *bundleApply) applyAgents() error {
 	}
 	for _, ba := range a.b.Agents {
 		id := ids[ba.Name]
-		if id == "" {
-			continue // a dry run's new agent
+		if planned[ba.Name] {
+			a.grants(ba, "")
+			continue
 		}
-		sp := a.desired(ba, ids)
+		with := ids
+		if len(planned) > 0 {
+			// A dry run's new agents have no ids yet. They stand in the others' delegates
+			// under a made-up one, so that an agent that gains a delegate shows as an update.
+			with = maps.Clone(ids)
+			for name := range planned {
+				with[name] = "new:" + name
+			}
+		}
+		sp := a.desired(ba, with)
 		hash := specHash(sp)
 		was, old := a.prev.Agents[ba.Name]
 		rec, isOld := existing[ba.Name]
@@ -543,20 +571,52 @@ func (a *bundleApply) applyAgents() error {
 		default:
 			a.step("agent", ba.Name, "unchanged", id, "")
 		}
-		// The catalog lets an agent use a server only once it is named there.
-		for _, name := range ba.ToolServers {
-			srv := a.servers[name]
-			if a.dry || srv.ID == "" || srv.AccessMode == enterprise.MCPAccessAll || slices.Contains(srv.AllowedAgentIDs, id) {
-				continue
-			}
-			code, body := s.inner(a.r, http.MethodPost, "/v1/mcp-servers/"+srv.ID+"/grant", map[string]any{"agentId": id})
-			if code != http.StatusOK {
-				return innerErr(fmt.Sprintf("letting agent %s use tool server %s", ba.Name, name), code, body)
-			}
-			a.changed = true
+		if err := a.grants(ba, id); err != nil {
+			return err
 		}
 	}
+	a.evals()
 	return nil
+}
+
+// grants lets an agent use the bundle's tool servers that it names. The catalog lets an
+// agent use a server only once the agent is named there. Each one that is missing is a
+// step, so that an apply that stopped before it is not taken for finished.
+func (a *bundleApply) grants(ba enterprise.BundleAgent, id string) error {
+	for _, name := range ba.ToolServers {
+		srv := a.servers[name]
+		if srv.AccessMode == enterprise.MCPAccessAll || (id != "" && slices.Contains(srv.AllowedAgentIDs, id)) {
+			continue
+		}
+		label := ba.Name + " uses " + name
+		if a.dry {
+			a.step("access", label, "create", "", "")
+			continue
+		}
+		code, body := a.s.inner(a.r, http.MethodPost, "/v1/mcp-servers/"+srv.ID+"/grant", map[string]any{"agentId": id})
+		if code != http.StatusOK {
+			return innerErr(fmt.Sprintf("letting agent %s use tool server %s", ba.Name, name), code, body)
+		}
+		a.step("access", label, "create", srv.ID, "")
+	}
+	return nil
+}
+
+// evals reports whether the eval cases kept with the bundle change.
+func (a *bundleApply) evals() {
+	if len(a.b.Evals) == 0 && len(a.prev.Evals) == 0 {
+		return
+	}
+	was, _ := json.Marshal(a.prev.Evals)
+	now, _ := json.Marshal(a.b.Evals)
+	action := "update"
+	switch {
+	case len(a.prev.Evals) == 0:
+		action = "create"
+	case bytes.Equal(was, now):
+		action = "unchanged"
+	}
+	a.step("evals", fmt.Sprintf("%d sets", len(a.b.Evals)), action, "", "")
 }
 
 func (a *bundleApply) applySchedules() error {
@@ -569,9 +629,17 @@ func (a *bundleApply) applySchedules() error {
 		agentID := a.agents[bs.Agent].ID
 		enabled := bs.Enabled == nil || *bs.Enabled
 		if old, ok := current[a.prev.Schedules[bs.Name]]; ok {
+			// Whether a schedule runs is the workspace's choice once it exists.
+			kept := ""
+			if old.Enabled != enabled {
+				kept = "stays switched off, as someone here set it"
+				if old.Enabled {
+					kept = "stays switched on, as someone here set it"
+				}
+			}
 			if old.AgentID == agentID && old.CronExpr == bs.Cron && old.Prompt == bs.Prompt {
 				a.schedules[bs.Name] = old.ID
-				a.step("schedule", bs.Name, "unchanged", old.ID, "")
+				a.step("schedule", bs.Name, "unchanged", old.ID, kept)
 				continue
 			}
 			var changes []string
@@ -586,7 +654,7 @@ func (a *bundleApply) applySchedules() error {
 			}
 			// A schedule can't be edited in place: the changed one replaces it.
 			if a.dry {
-				a.step("schedule", bs.Name, "update", old.ID, "", changes...)
+				a.step("schedule", bs.Name, "update", old.ID, kept, changes...)
 				continue
 			}
 			if code, body := s.inner(a.r, http.MethodDelete, "/v1/schedules/"+old.ID, nil); code >= 300 && code != http.StatusNotFound {
@@ -594,9 +662,16 @@ func (a *bundleApply) applySchedules() error {
 			}
 			id, err := a.createSchedule(bs, agentID, old.Enabled)
 			if err != nil {
+				// The old one is gone. Put it back as it was, so that a refused change
+				// doesn't leave the workspace without the schedule.
+				was := enterprise.BundleSchedule{Name: bs.Name, Cron: old.CronExpr, Prompt: old.Prompt}
+				if _, back := a.createSchedule(was, old.AgentID, old.Enabled); back != nil {
+					return fmt.Errorf("%w; the schedule it replaces could not be put back either: %v", err, back)
+				}
+				a.changed = true // its id is new
 				return err
 			}
-			a.step("schedule", bs.Name, "update", id, "", changes...)
+			a.step("schedule", bs.Name, "update", id, kept, changes...)
 			continue
 		}
 		if a.dry {

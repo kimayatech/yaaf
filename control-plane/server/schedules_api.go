@@ -136,17 +136,26 @@ func (s *Server) checkScheduleLimits(tenant, cronExpr string) error {
 	if tenant == defaultTenant {
 		return nil
 	}
+	if err := s.checkScheduleInterval(tenant, cronExpr); err != nil {
+		return err
+	}
+	if most := s.MaxSchedulesPerWorkspace; most > 0 && len(s.Scheduler.List(tenant, "")) >= most {
+		return fmt.Errorf("this workspace already has %d schedules, the most it can have; delete one first", most)
+	}
+	return nil
+}
+
+// checkScheduleInterval refuses a cron expression that runs more often than the
+// workspace may.
+func (s *Server) checkScheduleInterval(tenant, cronExpr string) error {
 	cron, err := jobs.ParseCron(cronExpr)
 	if err != nil {
 		return err
 	}
-	if least := s.MinScheduleInterval; least > 0 {
+	if least := s.MinScheduleInterval; tenant != defaultTenant && least > 0 {
 		if every := cron.MinInterval(); every > 0 && every < least {
 			return fmt.Errorf("schedules can run at most every %g minutes", least.Minutes())
 		}
-	}
-	if most := s.MaxSchedulesPerWorkspace; most > 0 && len(s.Scheduler.List(tenant, "")) >= most {
-		return fmt.Errorf("this workspace already has %d schedules, the most it can have; delete one first", most)
 	}
 	return nil
 }

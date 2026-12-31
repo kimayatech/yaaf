@@ -876,7 +876,8 @@ export interface Bundle {
 }
 
 export interface BundleStep {
-  kind: "toolServer" | "agent" | "schedule";
+  /** `access` lets an agent use a tool server; `evals` are the eval cases kept with the bundle. */
+  kind: "toolServer" | "agent" | "schedule" | "access" | "evals";
   name: string;
   action: "create" | "update" | "unchanged";
   id?: string;

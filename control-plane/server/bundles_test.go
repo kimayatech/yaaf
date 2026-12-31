@@ -251,3 +251,117 @@ func TestApplyBundleRefusals(t *testing.T) {
 		t.Errorf("the refused apply made agents: %v", list)
 	}
 }
+
+// What the review of the first version found: each case is an upgrade or a dry run that
+// used to say one thing and do another.
+func TestApplyBundleUpgradeEdges(t *testing.T) {
+	e := tenantEnv(t)
+	answers := map[string]string{"company": "Acme"}
+	apply := func(body map[string]any, dry bool) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": answers, "dryRun": dry})
+	}
+	schedules := func() []any {
+		_, out := e.do(http.MethodGet, "/v1/schedules", "acme-admin", nil)
+		list, _ := out["schedules"].([]any)
+		return list
+	}
+	v1 := bundleBody("1.0.0", "Be kind.")
+	resp, first := apply(v1, false)
+	if got := stepsOf(t, first); resp.StatusCode != http.StatusOK || got["access/billing uses stripe"] != "create" || got["evals/1 sets"] != "create" {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, first)
+	}
+	// Applying the same again finds nothing left to do, access included.
+	_, again := apply(v1, true)
+	for what, action := range stepsOf(t, again) {
+		if action != "unchanged" {
+			t.Errorf("second apply: %s is %s", what, action)
+		}
+	}
+
+	// A cron the workspace may not have is refused by the dry run and by the apply, and
+	// the schedule that was there stays.
+	fast := bundleBody("1.1.0", "Be kind.")
+	fast["schedules"].([]map[string]any)[0]["cron"] = "*/5 * * * *"
+	for _, dry := range []bool{true, false} {
+		if resp, out := apply(fast, dry); resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "every 15 minutes") {
+			t.Errorf("too frequent, dry %v: %d %v", dry, resp.StatusCode, out)
+		}
+	}
+	if list := schedules(); len(list) != 1 || list[0].(map[string]any)["cronExpr"] != "0 9 * * *" {
+		t.Fatalf("the schedule after a refused change: %v", list)
+	}
+
+	// A new agent that an existing one hands work to: the dry run shows the existing
+	// one as an update, as the apply then does.
+	more := bundleBody("1.2.0", "Be kind.")
+	agents := more["agents"].([]map[string]any)
+	more["agents"] = append(agents, map[string]any{"name": "refunds", "spec": agentBodyWith("{{company}} refunds", "Handle refunds.")})
+	more["agents"].([]map[string]any)[0]["delegates"] = []string{"billing", "refunds"}
+	_, plan := apply(more, true)
+	if got := stepsOf(t, plan); got["agent/refunds"] != "create" || got["agent/lead"] != "update" || got["agent/billing"] != "unchanged" {
+		t.Errorf("plan with a new delegate: %v", got)
+	}
+	resp, done := apply(more, false)
+	if got := stepsOf(t, done); resp.StatusCode != http.StatusOK || got["agent/lead"] != "update" {
+		t.Errorf("apply with a new delegate: %d %v", resp.StatusCode, got)
+	}
+
+	// Changed eval cases are a step, so that an apply without a new version isn't
+	// taken for nothing to do.
+	more["evals"].([]map[string]any)[0]["cases"] = []map[string]any{{"input": "hi"}, {"input": "hello"}}
+	_, plan = apply(more, true)
+	if got := stepsOf(t, plan); got["evals/1 sets"] != "update" {
+		t.Errorf("changed evals: %v", got)
+	}
+
+	// Switching a schedule off in a new version leaves it as the workspace has it, and says so.
+	off := false
+	more["schedules"].([]map[string]any)[0]["enabled"] = off
+	_, plan = apply(more, true)
+	said := false
+	for _, raw := range plan["steps"].([]any) {
+		if st := raw.(map[string]any); st["kind"] == "schedule" {
+			said = st["action"] == "unchanged" && strings.Contains(fmt.Sprint(st["detail"]), "stays switched on")
+		}
+	}
+	if !said {
+		t.Errorf("a changed enabled: %v", plan["steps"])
+	}
+}
+
+// A new tool server gets the catalog's checks before anything is made.
+func TestApplyBundleChecksNewToolServers(t *testing.T) {
+	e := tenantEnv(t)
+	apply := func(servers []map[string]any, dry bool) (*http.Response, map[string]any) {
+		body := bundleBody("1.0.0", "Be kind.")
+		body["toolServers"] = append([]map[string]any{{"name": "stripe", "gallery": "stripe"}}, servers...)
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"company": "Acme"}, "dryRun": dry})
+	}
+	for name, server := range map[string]map[string]any{
+		"private address": {"name": "crm", "url": "http://10.0.0.8/mcp"},
+		"unknown sign-in": {"name": "crm", "url": "https://crm.example.com/mcp", "auth": map[string]any{"type": "magic"}},
+		"no provider":     {"name": "crm", "url": "https://crm.example.com/mcp", "auth": map[string]any{"type": "workspace-oauth"}},
+	} {
+		for _, dry := range []bool{true, false} {
+			if resp, out := apply([]map[string]any{server}, dry); resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "tool server crm") {
+				t.Errorf("%s, dry %v: %d %v", name, dry, resp.StatusCode, out)
+			}
+		}
+	}
+	// The refused server came second: the first was not made.
+	if _, out := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(out["servers"].([]any)) != 0 {
+		t.Errorf("a refused apply left tool servers behind: %v", out["servers"])
+	}
+	// A name that differs only in case from one in the catalog is that server.
+	if resp, out := e.do(http.MethodPost, "/v1/mcp-servers", "acme-admin", map[string]any{"name": "CRM", "url": "https://crm.example.com/mcp"}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add a server: %d %v", resp.StatusCode, out)
+	}
+	resp, out := apply([]map[string]any{{"name": "crm", "url": "https://crm.example.com/mcp"}}, true)
+	if got := stepsOf(t, out); resp.StatusCode != http.StatusOK || got["toolServer/crm"] != "unchanged" {
+		t.Errorf("same server in another case: %d %v", resp.StatusCode, out)
+	}
+	resp, out = apply([]map[string]any{{"name": "crm", "url": "https://other.example.com/mcp"}}, true)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "another address") {
+		t.Errorf("same name in another case, other address: %d %v", resp.StatusCode, out)
+	}
+}

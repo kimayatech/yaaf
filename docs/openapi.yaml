@@ -1438,11 +1438,11 @@ paths:
               required: [bundle]
               properties:
                 bundle: { $ref: "#/components/schemas/Bundle" }
-                answers: { type: object, additionalProperties: { type: string }, description: Answers to the bundle's questions, by key. }
+                answers: { type: object, additionalProperties: { type: string }, description: "Answers to the bundle's questions, by key." }
                 runtime: { type: object, description: "The harness and model for agents whose spec names neither.", properties: { harness: { type: string }, model: { type: string } } }
                 dryRun: { type: boolean }
       responses:
-        "200": { description: What was done, or would be, content: { application/json: { schema: { $ref: "#/components/schemas/BundleApplyResult" } } } }
+        "200": { description: "What was done, or would be", content: { application/json: { schema: { $ref: "#/components/schemas/BundleApplyResult" } } } }
         "400": { description: "The bundle is not valid, or a required question has no answer. Then missingAnswers lists the keys.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, missingAnswers: { type: array, items: { type: string } }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } } } } } } }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -2017,7 +2017,7 @@ components:
     BundleStep:
       type: object
       properties:
-        kind: { type: string, enum: [toolServer, agent, schedule] }
+        kind: { type: string, enum: [toolServer, agent, schedule, access, evals], description: "access lets an agent use a tool server. evals are the eval cases kept with the bundle." }
         name: { type: string }
         action: { type: string, enum: [create, update, unchanged] }
         id: { type: string }

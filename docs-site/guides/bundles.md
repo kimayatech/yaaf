@@ -116,7 +116,7 @@ The answer lists each part and what happened to it:
 
 Everything is created in dev. Publishing an agent to prod stays a separate step.
 
-Applying needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role, so the first apply of a bundle with tool servers has to come from an admin. The request is refused before anything is created if the caller's role doesn't cover it, or if one of its agents or schedules isn't valid.
+Applying needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role, so the first apply of a bundle with tool servers has to come from an admin. The request is refused before anything is created if the caller's role doesn't cover it, or if one of its agents, schedules or new tool servers isn't valid.
 
 ## See what an apply would change
 
@@ -137,6 +137,10 @@ support-desk 1.1.0, now at 1.0.0
   unchanged  agent        billing
   unchanged  schedule     daily-summary
 ```
+
+Two more kinds of step can appear. `access` lets an agent use one of the bundle's tool servers, and `evals` are the eval cases kept with the bundle.
+
+A changed schedule replaces the old one. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so.
 
 If someone changed an agent after the bundle wrote it, the step's `detail` says so. The bundle's version goes on top, and the hand-made changes stay in the agent's version history.
 

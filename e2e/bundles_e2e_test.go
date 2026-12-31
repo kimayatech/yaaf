@@ -158,7 +158,7 @@ func TestE2E_CLI_ApplyBundle(t *testing.T) {
 		t.Fatalf("no -yes: %s", out)
 	}
 	out := cli(true, "apply", "desk", "-answer", "team=Ops", "-yes")
-	if !strings.Contains(out, "Applied to dev:") || strings.Count(out, "created") != 4 {
+	if !strings.Contains(out, "Applied to dev:") || strings.Count(out, "created") != 5 {
 		t.Fatalf("apply: %s", out)
 	}
 	if out := cli(true, "agents"); !strings.Contains(out, "Ops notes") || !strings.Contains(out, "Ops lead") {

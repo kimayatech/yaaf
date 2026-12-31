@@ -225,7 +225,7 @@ func printBundleSteps(out io.Writer, res bundleResult, planned bool) {
 	if planned {
 		verb = map[string]string{"create": "create", "update": "update", "unchanged": "unchanged"}
 	}
-	kind := map[string]string{"toolServer": "tool server", "agent": "agent", "schedule": "schedule"}
+	kind := map[string]string{"toolServer": "tool server", "agent": "agent", "schedule": "schedule", "access": "access", "evals": "evals"}
 	for _, s := range res.Steps {
 		line := fmt.Sprintf("  %-9s  %-11s  %s", verb[s.Action], kind[s.Kind], s.Name)
 		if s.ID != "" && !planned {
