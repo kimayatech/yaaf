@@ -204,7 +204,7 @@ A thread keeps its files and its Claude session from one turn to the next on `pr
 On Kubernetes, each pod copies them from the agent plane when it starts, through the MCP proxy's port, and sends back what changed when the turn ends. What to know:
 
 - A thread can keep 2 GiB, or 100 MB compressed if the control plane stores the files in Postgres. The run shows a warning when files couldn't be saved. The copying counts towards `sandboxTimeoutSec`. A turn that is stopped has 30 seconds to save.
-- The Claude session is in `/tmp`, which holds 512 MiB. Everything else in `/tmp`, and programs installed outside `/workspace`, are gone after the turn. Symbolic links aren't copied.
+- The Claude session is in `/tmp`, which holds 512 MiB. Everything else in `/tmp`, and programs installed outside `/workspace`, are gone after the turn. Symbolic links aren't copied, except those in the folders of [Git repositories](#git-repositories).
 - During a turn, yaaf's own file tools (`workspace_read_file` and the like) work on the agent plane's copy, and the agent's shell and built-in file tools on the pod's. If both change a file, the newer version keeps the name and the other is saved next to it, as `notes.older.txt`.
 - The sandbox images must have the agent plane's version. With older ones turns run, but nothing is kept and the agent plane logs a warning. If you build your own, start from `deploy/Dockerfile.worker` and keep its entrypoint, `/yaaf/bin/yaaf-sandbox`.
 
@@ -272,6 +272,14 @@ Without the charts, set `YAAF_THREAD_VOLUME_SIZE`, `YAAF_THREAD_VOLUME_CLASS` an
 - yaaf looks for idle volumes at most once an hour, when it creates a new one.
 - The warm pool is off, because a pod gets its volume when it starts.
 - You pay your cloud provider for the full size of each volume, so choose `size` and `keepDays` with the number of threads in mind.
+
+### Git repositories
+
+Admins of a workspace can give agents [Git repositories](../docs-site/guides/git-repositories.md) with `docker`, `gke-gvisor` and `kubernetes`. The other drivers refuse those agents. On an install where customers sign up themselves, their agents can only use repositories on clusters they connected.
+
+- The agent plane has to reach the Git host over HTTPS. For a host with a private address, or one without TLS, set `YAAF_ALLOW_PRIVATE_EGRESS=1` on the agent plane.
+- The control plane reaches GitHub's API to make tokens for a GitHub App, and the Git host when an admin tests an entry. For a host with a private address it needs `YAAF_ALLOW_PRIVATE_PROBES=1`, which lifts the same check for its other connection tests.
+- With `docker`, runs with repositories use the `node:22` image, which has Git, unless their sandbox environment names another.
 
 ### Google harnesses
 

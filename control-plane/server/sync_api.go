@@ -446,6 +446,13 @@ func (s *Server) workspaceInUse(id string) (string, error) {
 	if len(envs) > 0 {
 		parts = append(parts, fmt.Sprintf("%d sandbox environment(s)", len(envs)))
 	}
+	git, err := s.Governance.GitAccesses(id)
+	if err != nil {
+		return "", err
+	}
+	if len(git) > 0 {
+		parts = append(parts, fmt.Sprintf("%d Git access credential(s)", len(git)))
+	}
 	// A cluster's join token would keep working for a workspace that is gone.
 	clusters, err := s.Fleet.CountClustersOwnedBy(id)
 	if err != nil {

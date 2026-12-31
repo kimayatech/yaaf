@@ -19,8 +19,10 @@ type Repository struct {
 	// Path is the folder in the workspace. Empty means the repository's name.
 	Path string `json:"path,omitempty"`
 	// Push names the branches that the agent may push, such as yaaf/*. A * stands for any
-	// text. Empty means none.
-	Push []string `json:"push,omitempty"`
+	// text. In an agent and a thread, nil means those that the workspace's Git access allows,
+	// and an empty list or ReadOnly that there are none. In a run, Push has all of them.
+	Push     []string `json:"push,omitzero"`
+	ReadOnly bool     `json:"readOnly,omitempty"`
 }
 
 // MaxRepositories is how many one thread can have.
@@ -78,6 +80,12 @@ func (r *Repository) Validate() error {
 	if !repositoryPath.MatchString(r.Path) {
 		return fmt.Errorf("%q can't be the folder of a repository. Use letters, digits, -, _ and dots, and no hidden folders", r.Path)
 	}
+	if r.ReadOnly && len(r.Push) > 0 {
+		return errors.New("a repository can't be readOnly and have branches to push")
+	}
+	if r.Push != nil && len(r.Push) == 0 {
+		r.ReadOnly = true
+	}
 	return ValidateBranchPatterns(r.Push)
 }
 
@@ -92,6 +100,27 @@ func ValidateBranchPatterns(all []string) error {
 		}
 	}
 	return nil
+}
+
+// NarrowPush returns the branches that an agent may push where allowed is what the
+// workspace lets it: the ones that the repository names, or all of allowed.
+func (r Repository) NarrowPush(allowed []string) ([]string, error) {
+	if r.ReadOnly {
+		return nil, nil
+	}
+	if len(r.Push) == 0 {
+		return allowed, nil
+	}
+	for _, p := range r.Push {
+		// A pattern is within another one if that matches it as a name, * included.
+		if !(Repository{Push: allowed}).MayPush(p) {
+			if len(allowed) == 0 {
+				return nil, fmt.Errorf("agents may not push to %s in this workspace, but push names %s", r.URL, p)
+			}
+			return nil, fmt.Errorf("agents may push only %s to %s in this workspace, and %s goes beyond that", strings.Join(allowed, ", "), r.URL, p)
+		}
+	}
+	return r.Push, nil
 }
 
 func validBranch(form *regexp.Regexp, name string) bool {

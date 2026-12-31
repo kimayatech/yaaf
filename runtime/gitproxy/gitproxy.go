@@ -45,6 +45,14 @@ type Credential struct {
 	Expires  time.Time `json:"expires,omitzero"`   // zero if it doesn't
 }
 
+// User is the name that goes with the token.
+func (c Credential) User() string {
+	if c.Username == "" {
+		return "x-access-token"
+	}
+	return c.Username
+}
+
 // Broker finds the credential for a repository of a run. again says that the last one was
 // refused.
 type Broker interface {
@@ -313,11 +321,7 @@ func (p *Proxy) send(r *http.Request, method, target string, body io.Reader, len
 		req.ContentLength = length
 	}
 	if c.Token != "" {
-		user := c.Username
-		if user == "" {
-			user = "x-access-token"
-		}
-		req.SetBasicAuth(user, c.Token)
+		req.SetBasicAuth(c.User(), c.Token)
 	}
 	return p.transport.RoundTrip(req)
 }

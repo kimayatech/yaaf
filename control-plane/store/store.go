@@ -126,6 +126,8 @@ type ThreadRecord struct {
 	UpdatedAt   time.Time                   `json:"updatedAt"`
 	// Internal marks a thread that the end user didn't start: see CreateInternalThread.
 	Internal bool `json:"internal,omitempty"`
+	// Repositories take the place of the agent's, if there are any.
+	Repositories []spec.Repository `json:"repositories,omitempty"`
 }
 
 // User is the person the thread belongs to.
@@ -415,7 +417,7 @@ func (s *Store) CreateInternalThread(agentID, endUserID string) (ThreadRecord, e
 	return s.CreateUserThread(agentID, EndUser{ID: endUserID}, true)
 }
 
-func (s *Store) CreateUserThread(agentID string, u EndUser, internal bool) (ThreadRecord, error) {
+func (s *Store) CreateUserThread(agentID string, u EndUser, internal bool, repos ...spec.Repository) (ThreadRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Agents[agentID]; !ok {
@@ -434,6 +436,8 @@ func (s *Store) CreateUserThread(agentID string, u EndUser, internal bool) (Thre
 		Messages:  []protocol.CanonicalMessage{},
 		CreatedAt: now,
 		UpdatedAt: now,
+
+		Repositories: repos,
 	}
 	s.state.Threads[tr.ID] = tr
 	s.saveLocked()

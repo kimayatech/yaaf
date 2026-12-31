@@ -21,6 +21,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
@@ -60,6 +61,9 @@ type ClusterInfo struct {
 	LastSeenAt   time.Time         `json:"lastSeenAt"`
 }
 
+// ErrMayPass marks a failure that can be over in a moment.
+var ErrMayPass = errors.New("try again")
+
 // DispatchRunCommand is sent from the Control Plane down an outbound-only BYOC tunnel.
 type DispatchRunCommand struct {
 	RunID     string         `json:"runId"`
@@ -69,8 +73,10 @@ type DispatchRunCommand struct {
 	Agent     spec.AgentSpec `json:"agent"`
 	// SandboxEnvironment is what the agent's runtime.sandboxEnvironment names.
 	SandboxEnvironment *spec.SandboxEnvironment `json:"sandboxEnvironment,omitempty"`
-	Prompt             string                   `json:"prompt"`
-	Handoff            *protocol.HandoffContext `json:"handoff,omitempty"`
+	// Repositories are the run's, with the branches that the agent may push.
+	Repositories []spec.Repository        `json:"repositories,omitempty"`
+	Prompt       string                   `json:"prompt"`
+	Handoff      *protocol.HandoffContext `json:"handoff,omitempty"`
 	// Cancel tells the agent plane to end a run it was sent before. It goes out as the
 	// stream event cancel_run, which an agent plane from before it ignores.
 	Cancel bool `json:"cancel,omitempty"`
@@ -159,6 +165,8 @@ type Manager struct {
 	// PendingRuns, when set, lists a cluster's long-running runs in progress, also those
 	// that no server instance looks after.
 	PendingRuns func(clusterID string) ([]PendingRun, error)
+	// RepositoryCredential finds the credential for one of a run's repositories.
+	RepositoryCredential func(ctx context.Context, tenant string, repos []spec.Repository, url string) (gitproxy.Credential, error)
 
 	state          StateStore    // see shared.go
 	peers          *broker.Peers // nil when this is the only instance
@@ -1097,6 +1105,8 @@ func (m *Manager) DispatchRun(ctx context.Context, clusterID string, cmd Dispatc
 			AccountID: cmd.AccountID,
 			ThreadID:  cmd.ThreadID,
 			AgentID:   cmd.Agent.Metadata.ID,
+
+			Repositories: cmd.Repositories,
 		},
 		onEvent:   onEvent,
 		doneCh:    make(chan error, 1),
@@ -1298,7 +1308,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		http.Error(w, "the cluster store is unavailable; try again", http.StatusServiceUnavailable)
 		return
 	}
-	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
+	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", repositories: q.Get("repositories") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
 	rc := &remoteCluster{info: info, stream: stream, changed: time.Now()}
 	m.mu.Lock()
 	m.clusters[clusterID] = rc
@@ -1309,7 +1319,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		if peers == nil || unannounce != nil {
 			return
 		}
-		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Environments: stream.environments, Plane: stream.plane})
+		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Environments: stream.environments, Repositories: stream.repositories, Plane: stream.plane})
 		var err error
 		if unannounce, err = peers.Announce(r.Context(), streamList, clusterID+"|"+stream.id, string(b)); err != nil {
 			unannounce = nil // tried again on the next heartbeat
@@ -1530,6 +1540,34 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": tok, "found": ok})
+
+	case "repository/credential":
+		var req struct {
+			RunID string `json:"runId"`
+			URL   string `json:"url"`
+		}
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
+		run, ok := m.runForCaller(w, r, req.RunID)
+		if !ok {
+			return
+		}
+		if m.RepositoryCredential == nil {
+			http.Error(w, "this server has no Git access", http.StatusNotFound)
+			return
+		}
+		c, err := m.RepositoryCredential(r.Context(), normalizeFleetTenant(run.TenantID), run.Repositories, req.URL)
+		if err != nil {
+			code := http.StatusUnprocessableEntity
+			if errors.Is(err, ErrMayPass) {
+				code = http.StatusServiceUnavailable // the agent plane asks again
+			}
+			http.Error(w, err.Error(), code)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(c)
 
 	case "auth/begin":
 		var req struct {

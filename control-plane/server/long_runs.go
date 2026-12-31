@@ -63,6 +63,8 @@ type longRunRecord struct {
 	Takeovers   int                      `json:"takeovers,omitempty"`
 	// SandboxEnvironment is the one it began with, which can be changed or deleted meanwhile.
 	SandboxEnvironment *spec.SandboxEnvironment `json:"sandboxEnvironment,omitempty"`
+	// Repositories are those that it began with, with the branches it may push.
+	Repositories []spec.Repository `json:"repositories,omitempty"`
 }
 
 // longRun is one that this instance has.
