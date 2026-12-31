@@ -369,3 +369,23 @@ func (g *Gateway) setSlackMessage(cfg SlackConfig, channel, ts, text string) {
 		resp.Body.Close()
 	}
 }
+
+// latePressWait is how long a press on a message that no instance tracks waits before
+// the message is read. Two people can press at almost the same moment and reach two
+// instances: the wait lets the outcome that the other instance is about to show
+// arrive first, so that the note below never replaces who answered.
+var latePressWait = 3 * time.Second
+
+// closeStaleApprovalMessage handles a press on a request that no longer waits and that
+// no instance tracks. If the message still shows its buttons after the wait, they go
+// and a note is added below what it said. Otherwise only the person who pressed is
+// told.
+func (g *Gateway) closeStaleApprovalMessage(cfg SlackConfig, channel, ts, user string) {
+	const gone = "This request is no longer waiting for an answer."
+	time.Sleep(latePressWait)
+	if text, open := g.slackMessageWithButtons(cfg, channel, ts); open {
+		g.setSlackMessage(cfg, channel, ts, text+"\n_"+gone+"_")
+		return
+	}
+	g.postSlackEphemeral(cfg, channel, user, gone)
+}
