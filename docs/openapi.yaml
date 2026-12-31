@@ -839,6 +839,61 @@ paths:
         "200": { description: Result, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, error: { type: string } } } } } }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/git-access/{gitAccessId}/events:
+    parameters: [{ name: gitAccessId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getGitHubAppEvents
+      tags: [Git access]
+      summary: Whether a GitHub App sends its events to this server
+      description: Needs an admin key. Asks GitHub each time.
+      responses:
+        "200": { description: What the app does, content: { application/json: { schema: { $ref: "#/components/schemas/GitHubAppEvents" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { description: GitHub refused or can't be reached, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    post:
+      operationId: setGitHubAppEvents
+      tags: [Git access]
+      summary: Have a GitHub App send its events to this server
+      description: |
+        Needs an admin key. Sets the app's webhook address and a new secret on
+        GitHub, with the app's private key. Which events it sends is chosen in the
+        app's settings on GitHub.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                replace: { type: boolean, description: Replace another address that the app sends its events to }
+      responses:
+        "200": { description: What the app does now, content: { application/json: { schema: { $ref: "#/components/schemas/GitHubAppEvents" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: The app sends its events to another address, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "502": { description: GitHub refused or can't be reached, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/github-events/{gitAccessId}:
+    parameters: [{ name: gitAccessId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: receiveGitHubEvent
+      tags: [Triggers]
+      summary: Where a GitHub App sends its events. GitHub's signature authorizes them
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        "202":
+          description: What each trigger did with it
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ignored: { type: string, description: Why the event is for no trigger }
+                  triggers: { type: object, additionalProperties: { $ref: "#/components/schemas/TriggerDelivery" } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/trace-export:
     get:
       operationId: getTraceExport
@@ -1309,7 +1364,7 @@ paths:
     post:
       operationId: createTrigger
       tags: [Triggers]
-      summary: Create a trigger. The answer has its signing secret, which isn't shown again
+      summary: Create a trigger. The answer for a webhook has its signing secret, which isn't shown again
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/TriggerInput" } } }
@@ -2022,6 +2077,24 @@ components:
         lastJobId: { type: string }
         nextRunAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
+    GitHubAppEvents:
+      type: object
+      properties:
+        on: { type: boolean, description: The app sends its events to this server }
+        url: { type: string, format: uri }
+        otherUrl: { type: string, description: Where the app sends them instead }
+        app: { type: string }
+        appUrl: { type: string, format: uri }
+        events: { type: array, items: { type: string }, description: The events that are ticked in the app's settings }
+    GitHubTrigger:
+      type: object
+      required: [gitAccessId, events]
+      properties:
+        gitAccessId: { type: string, description: Git access with a GitHub App. Only events from its repositories count }
+        events: { type: array, items: { type: string }, description: "Such as `issues.labeled`, or `issues` for all of its actions" }
+        repositories: { type: array, items: { type: string }, description: "Only these, such as `github.com/acme/shop` or `github.com/acme/*`" }
+        checkout: { type: boolean, description: "The agent works in the event's repository, in place of its own ones" }
+        bots: { type: boolean, description: Events that other apps caused count too. Those of the app itself never do }
     TriggerInput:
       type: object
       required: [agentId, name, prompt]
@@ -2029,6 +2102,8 @@ components:
         agentId: { type: string }
         name: { type: string }
         environment: { $ref: "#/components/schemas/Environment" }
+        source: { type: string, enum: [webhook, github], default: webhook }
+        github: { $ref: "#/components/schemas/GitHubTrigger" }
         prompt: { type: string, description: "What the agent is told. `{{issue.title}}` stands for a field of the event, `{{.}}` for all of it" }
         conditions:
           type: array
@@ -2051,6 +2126,8 @@ components:
         agentId: { type: string }
         name: { type: string }
         environment: { $ref: "#/components/schemas/Environment" }
+        source: { type: string, enum: [webhook, github], default: webhook }
+        github: { $ref: "#/components/schemas/GitHubTrigger" }
         prompt: { type: string, description: "What the agent is told. `{{issue.title}}` stands for a field of the event, `{{.}}` for all of it" }
         conditions:
           type: array
@@ -2065,7 +2142,7 @@ components:
         accountId: { type: string, description: The end user's customer account }
         runsPerDay: { type: integer, minimum: 1, maximum: 100000, default: 200 }
         enabled: { type: boolean, default: true }
-        path: { type: string, description: Where events go on this server }
+        path: { type: string, description: Where the events of a webhook go on this server }
         url: { type: string, format: uri, description: "The whole address, if the server knows its public one" }
         secret: { type: string, description: Only when it is new }
         lastDelivery: { $ref: "#/components/schemas/TriggerDelivery" }
@@ -2092,6 +2169,7 @@ components:
         webhookUrl: { type: string }
         scheduleId: { type: string }
         triggerId: { type: string }
+        repository: { type: string, description: The repository of the event that started it }
         prompt: { type: string }
         status: { type: string, enum: [queued, running, completed, dead_letter] }
         attempts: { type: integer }

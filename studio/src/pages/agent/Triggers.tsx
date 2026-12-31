@@ -1,20 +1,24 @@
 import React, { useRef, useState } from "react";
 import { FlaskConical, KeyRound, Pencil, Plus, Trash2, Zap } from "lucide-react";
 import type { AgentTrigger, AgentTriggerInput, TriggerCondition } from "@yaaf-ai/react";
-import { useDeleteTrigger, useRenewTriggerSecret, useSaveTrigger, useTestTrigger, useTriggers } from "../../api/hooks";
+import { useDeleteTrigger, useGitAccess, useRenewTriggerSecret, useSaveTrigger, useTestTrigger, useTriggers } from "../../api/hooks";
 import { API_BASE } from "../../api/client";
 import { useCan } from "../../auth";
 import { RoleGate } from "../../components/app/common";
 import { friendlyMessage } from "../../lib/errors";
 import { relativeTime } from "../../lib/format";
-import { Badge, Button, Card, CopyButton, Dialog, DialogContent, EmptyState, EnvBadge, Field, Input, Select, Switch, Textarea, useToast } from "../../ui";
+import { Badge, Button, Card, CopyButton, Dialog, DialogContent, EmptyState, EnvBadge, Field, Input, Select, Switch, SwitchRow, Textarea, useToast } from "../../ui";
 
-const addressOf = (t: AgentTrigger) => t.url || new URL(t.path, API_BASE).href;
+const addressOf = (t: AgentTrigger) => t.url || new URL(t.path ?? "", API_BASE).href;
+
+const words = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 
 const inputOf = (t: AgentTrigger): AgentTriggerInput => ({
   agentId: t.agentId,
   name: t.name,
   prompt: t.prompt,
+  source: t.source,
+  github: t.github,
   environment: t.environment,
   conditions: t.conditions,
   endUserId: t.endUserId,
@@ -45,11 +49,36 @@ const deliveryText: Record<string, string> = {
   refused: "was refused",
 };
 
-type Draft = { name: string; prompt: string; conditions: string; environment: string; runsPerDay: string };
-const emptyDraft: Draft = { name: "", prompt: "", conditions: "", environment: "prod", runsPerDay: "200" };
+type Draft = {
+  name: string;
+  prompt: string;
+  conditions: string;
+  environment: string;
+  runsPerDay: string;
+  source: "webhook" | "github";
+  gitAccessId: string;
+  events: string;
+  repositories: string;
+  checkout: boolean;
+  bots: boolean;
+};
+const emptyDraft: Draft = {
+  name: "",
+  prompt: "",
+  conditions: "",
+  environment: "prod",
+  runsPerDay: "200",
+  source: "webhook",
+  gitAccessId: "",
+  events: "",
+  repositories: "",
+  checkout: true,
+  bots: false,
+};
 
 export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = ({ agentId, inProd }) => {
   const triggers = useTriggers(agentId);
+  const apps = (useGitAccess().data ?? []).filter((a) => a.kind === "github_app");
   const save = useSaveTrigger();
   const renew = useRenewTriggerSecret();
   const del = useDeleteTrigger();
@@ -64,7 +93,8 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
 
   const conditions = readConditions(draft.conditions);
   const runsPerDay = Number(draft.runsPerDay);
-  const ready = !!draft.name.trim() && !!draft.prompt.trim() && Array.isArray(conditions) && Number.isInteger(runsPerDay) && runsPerDay > 0;
+  const github = draft.source === "github";
+  const ready = (!github || (!!draft.gitAccessId && words(draft.events).length > 0)) && !!draft.name.trim() && !!draft.prompt.trim() && Array.isArray(conditions) && Number.isInteger(runsPerDay) && runsPerDay > 0;
   const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
   const failed = (title: string) => (e: unknown) => toast({ title, description: friendlyMessage(e), tone: "danger" });
 
@@ -73,7 +103,19 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
     setEditing("new");
   };
   const openEdit = (t: AgentTrigger) => {
-    setDraft({ name: t.name, prompt: t.prompt, conditions: showConditions(t.conditions), environment: t.environment, runsPerDay: String(t.runsPerDay) });
+    setDraft({
+      name: t.name,
+      prompt: t.prompt,
+      conditions: showConditions(t.conditions),
+      environment: t.environment,
+      runsPerDay: String(t.runsPerDay),
+      source: t.source,
+      gitAccessId: t.github?.gitAccessId ?? "",
+      events: (t.github?.events ?? []).join(", "),
+      repositories: (t.github?.repositories ?? []).join(", "),
+      checkout: t.github?.checkout ?? false,
+      bots: t.github?.bots ?? false,
+    });
     setEditing(t);
   };
   const submit = () => {
@@ -88,6 +130,10 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
         environment: draft.environment,
         runsPerDay,
         conditions,
+        source: draft.source,
+        github: github
+          ? { gitAccessId: draft.gitAccessId, events: words(draft.events), repositories: words(draft.repositories), checkout: draft.checkout, bots: draft.bots }
+          : undefined,
       },
       {
         onSuccess: (t) => {
@@ -105,7 +151,7 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-fg">Triggers</h2>
-          <p className="text-xs text-fg-muted">Start this agent when another service sends a signed event.</p>
+          <p className="text-xs text-fg-muted">Start this agent when something happens on GitHub, or when another service sends a signed event.</p>
         </div>
         <RoleGate min="developer">
           <Button size="sm" onClick={openNew} data-testid="new-trigger-btn">
@@ -122,7 +168,7 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
             <EmptyState
               icon={<Zap />}
               title={triggers.isPending ? "Loading triggers" : "No triggers yet"}
-              description={triggers.isPending ? undefined : "A trigger gives you an address and a secret for the service that sends the events."}
+              description={triggers.isPending ? undefined : "Add one for a GitHub App that the workspace uses, or for any service that can sign its events."}
               className="py-8"
             />
           ) : (
@@ -141,8 +187,14 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
                   </div>
                   <p className="mt-0.5 truncate text-xs text-fg-secondary">{t.prompt}</p>
                   <p className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-fg-muted">
-                    <span className="truncate font-mono">{addressOf(t)}</span>
-                    <CopyButton value={addressOf(t)} label={`Copy the address of ${t.name}`} />
+                    {t.github ? (
+                      <span className="truncate font-mono">GitHub: {t.github.events.join(", ")}</span>
+                    ) : (
+                      <>
+                        <span className="truncate font-mono">{addressOf(t)}</span>
+                        <CopyButton value={addressOf(t)} label={`Copy the address of ${t.name}`} />
+                      </>
+                    )}
                   </p>
                   <p className="mt-0.5 text-[11px] text-fg-muted" data-testid={`trigger-delivery-${t.id}`}>
                     {t.lastDelivery
@@ -166,9 +218,11 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
                       <Button size="sm" variant="ghost" title="Edit" aria-label={`Edit trigger ${t.name}`} onClick={() => openEdit(t)}>
                         <Pencil className="size-3.5" />
                       </Button>
-                      <Button size="sm" variant="ghost" title="New secret" aria-label={`New secret for ${t.name}`} onClick={() => setRenewing(t)}>
-                        <KeyRound className="size-3.5" />
-                      </Button>
+                      {!t.github && (
+                        <Button size="sm" variant="ghost" title="New secret" aria-label={`New secret for ${t.name}`} onClick={() => setRenewing(t)}>
+                          <KeyRound className="size-3.5" />
+                        </Button>
+                      )}
                       <Button size="sm" variant="ghost" title="Delete" aria-label={`Delete trigger ${t.name}`} onClick={() => setDeleting(t)}>
                         <Trash2 className="size-3.5" />
                       </Button>
@@ -199,14 +253,56 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
         >
           <div className="flex flex-col gap-3">
             <Field label="Name" htmlFor="trigger-name">
-              <Input id="trigger-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="New support tickets" />
+              <Input id="trigger-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder={github ? "Issues for the agent" : "New support tickets"} />
             </Field>
+            {editing === "new" && apps.length > 0 && (
+              <Field label="Events from" htmlFor="trigger-source">
+                <Select
+                  id="trigger-source"
+                  value={draft.source}
+                  onChange={(e) => set({ source: e.target.value as Draft["source"], gitAccessId: draft.gitAccessId || apps[0].id })}
+                >
+                  <option value="webhook">Another service, by webhook</option>
+                  <option value="github">GitHub</option>
+                </Select>
+              </Field>
+            )}
+            {github && (
+              <>
+                {(apps.length > 1 || !apps.some((a) => a.id === draft.gitAccessId)) && (
+                  <Field label="Git access" htmlFor="trigger-git" hint="The GitHub App whose events count.">
+                    <Select id="trigger-git" value={draft.gitAccessId} onChange={(e) => set({ gitAccessId: e.target.value })}>
+                      {!apps.some((a) => a.id === draft.gitAccessId) && <option value={draft.gitAccessId}>Deleted</option>}
+                      {apps.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.repositories.join(", ")}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
+                <div className="grid gap-3 md:grid-cols-2">
+                  <Field label="Events" htmlFor="trigger-events" hint="Separated by commas. Tick them in the app's settings on GitHub too.">
+                    <Input id="trigger-events" className="font-mono text-xs" value={draft.events} onChange={(e) => set({ events: e.target.value })} placeholder="issues.labeled" />
+                  </Field>
+                  <Field label="Only in these repositories" htmlFor="trigger-repositories" hint="Empty means all of the app's.">
+                    <Input
+                      id="trigger-repositories"
+                      className="font-mono text-xs"
+                      value={draft.repositories}
+                      onChange={(e) => set({ repositories: e.target.value })}
+                      placeholder="github.com/acme/shop"
+                    />
+                  </Field>
+                </div>
+              </>
+            )}
             <Field
               label="Prompt"
               htmlFor="trigger-prompt"
               hint={
                 <>
-                  <span className="font-mono">{"{{ticket.subject}}"}</span> stands for a field of the event, and <span className="font-mono">{"{{.}}"}</span> for all of it.
+                  <span className="font-mono">{github ? "{{issue.title}}" : "{{ticket.subject}}"}</span> stands for a field of the event, and <span className="font-mono">{"{{.}}"}</span> for all of it.
                 </>
               }
             >
@@ -215,7 +311,7 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
                 rows={4}
                 value={draft.prompt}
                 onChange={(e) => set({ prompt: e.target.value })}
-                placeholder={"Answer ticket {{ticket.id}}.\n\n{{ticket.description}}"}
+                placeholder={github ? "Work on issue {{issue.number}}: {{issue.title}}\n\n{{issue.body}}" : "Answer ticket {{ticket.id}}.\n\n{{ticket.description}}"}
               />
             </Field>
             <Field
@@ -230,9 +326,27 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
                 className="font-mono text-xs"
                 value={draft.conditions}
                 onChange={(e) => set({ conditions: e.target.value })}
-                placeholder="ticket.priority = high, urgent"
+                placeholder={github ? "label.name = agent" : "ticket.priority = high, urgent"}
               />
             </Field>
+            {github && (
+              <>
+                <SwitchRow
+                  id="trigger-checkout"
+                  label="Work in the event's repository"
+                  description="The agent gets this repository in place of its own ones."
+                  checked={draft.checkout}
+                  onCheckedChange={(checkout) => set({ checkout })}
+                />
+                <SwitchRow
+                  id="trigger-bots"
+                  label="Let other apps start it"
+                  description="Events that the app itself caused never start the agent."
+                  checked={draft.bots}
+                  onCheckedChange={(bots) => set({ bots })}
+                />
+              </>
+            )}
             <div className="grid gap-3 md:grid-cols-2">
               <Field
                 label="Environment"

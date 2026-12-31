@@ -27,7 +27,7 @@ Use the test button in the list to check an entry on one of its repositories.
 
 ### Set up a GitHub App
 
-1. On GitHub, open your organization's **Settings**, **Developer settings**, **GitHub Apps**, and create an app. Turn the webhook off, because yaaf doesn't use it.
+1. On GitHub, open your organization's **Settings**, **Developer settings**, **GitHub Apps**, and create an app. Turn the webhook off, unless [events from GitHub](triggers.mdx#events-from-github) should start agents.
 2. Under **Repository permissions**, set **Contents** to **Read and write**, and also **Pull requests** if agents should [open them](#pull-requests). With **Checks** and **Commit statuses** set to **Read-only**, agents can see how the tests of a pull request went. yaaf's tokens never include the **Workflows** permission, so GitHub refuses pushes that change files in `.github/workflows`.
 3. Create a private key. GitHub downloads it as a `.pem` file.
 4. Install the app on the repositories that agents work in.

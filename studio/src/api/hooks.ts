@@ -780,6 +780,17 @@ export function useTestGitAccess() {
   return useMutation({ mutationFn: ({ id, repository }: { id: string; repository: string }) => client.testGitAccess(id, repository) });
 }
 
+export const useGitHubAppEvents = (id: string) =>
+  useQuery({ queryKey: ["git-access-events", id], queryFn: () => client.getGitHubAppEvents(id), retry: false });
+
+export function useSetGitHubAppEvents() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, replace }: { id: string; replace: boolean }) => client.setGitHubAppEvents(id, replace),
+    onSuccess: () => inv(["git-access-events"], ["audit"]),
+  });
+}
+
 export const useTraceExport = () => useQuery({ queryKey: qk.traceExport, queryFn: () => client.getTraceExport() });
 
 export function useUpdateTraceExport() {

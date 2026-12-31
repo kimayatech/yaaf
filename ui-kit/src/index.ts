@@ -62,6 +62,8 @@ export type {
   AgentSchedule,
   AgentTrigger,
   AgentTriggerInput,
+  GitHubAppEvents,
+  GitHubTrigger,
   TriggerCondition,
   TriggerDelivery,
   BackgroundJob,

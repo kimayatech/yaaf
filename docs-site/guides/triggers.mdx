@@ -2,7 +2,9 @@
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-A trigger starts an agent when another service sends an event, such as a new support ticket or a failed build. Each trigger has its own address and signing secret. yaaf turns the event into the agent's prompt and runs the agent in the background.
+A trigger starts an agent when another service sends an event, such as a new support ticket, or when something happens on GitHub, such as a new label on an issue. yaaf turns the event into the agent's prompt and runs the agent in the background.
+
+A trigger for GitHub uses a GitHub App that the workspace has already. Every other service gets an address and a signing secret for each trigger.
 
 ## Create a trigger
 
@@ -27,6 +29,7 @@ The answer has the trigger's `id`, its address and its `secret`. The secret is s
 | `conditions` | The event must meet all of them. A condition is met when the field has one of the values. When it is a list, one item is enough: `ticket.tags.name` looks at the name of every tag. Without conditions, every event starts the agent. |
 | `environment` | `prod` (the default) or `dev`. If the agent has no version there, the run fails. |
 | `endUserId`, `accountId` | The user the runs are for. By default each trigger has a user of its own. |
+| `source`, `github` | For [events from GitHub](#events-from-github). |
 | `runsPerDay` | The most runs it starts in a day. Default 200. |
 | `enabled` | `false` pauses the trigger. |
 
@@ -97,6 +100,37 @@ yaaf answers before the agent has finished:
 
 When you send an event again because the first try failed, keep its `webhook-id` and sign it with the current time. It then starts the agent at most once.
 
+## Events from GitHub
+
+You need [Git access](git-repositories.md) with a GitHub App, and a server that GitHub can reach over https. If you run your own server, `YAAF_PUBLIC_URL` has to be its address.
+
+1. In Studio, an admin opens **Integrations → Git access** and chooses **Events for triggers** next to the app, then **Turn on events**. yaaf sets its address and a new secret on the app, with the app's private key. An app has one address for its events, so yaaf asks before it replaces another one.
+2. In the app's settings on GitHub, under **Permissions & events**, tick the events you need. Under **General**, **Active** has to be ticked for the webhook. For issues, the app needs the repository permission Issues (read). GitHub asks the owner of each installation to accept a new permission.
+3. Create a trigger with **Events from** set to GitHub, or with the API:
+
+```json
+{
+  "agentId": "agt_...",
+  "name": "Issues for the agent",
+  "source": "github",
+  "github": { "gitAccessId": "git_...", "events": ["issues.labeled"], "checkout": true },
+  "conditions": [{ "field": "label.name", "values": ["agent"] }],
+  "prompt": "Work on issue {{issue.number}}: {{issue.title}}\n\n{{issue.body}}\n\nOpen a pull request when you are done."
+}
+```
+
+| Field of `github` | What it does |
+| --- | --- |
+| `gitAccessId` | The Git access with the app. Only events from its repositories count. |
+| `events` | Names from GitHub's [list of events](https://docs.github.com/en/webhooks/webhook-events-and-payloads), with the action after a dot. `issues` stands for all actions of `issues`. |
+| `repositories` | Only these repositories, such as `github.com/acme/shop` or `github.com/acme/*`. |
+| `checkout` | The agent works in the event's repository, in place of its own ones. So one agent can serve many repositories. |
+| `bots` | Lets events count that other apps caused. |
+
+Events that the app itself caused never start an agent. Otherwise an agent's own label or branch could start it again. GitHub's signature covers no time, so yaaf recognizes a repeated delivery by its content.
+
+In a public repository anyone can open an issue, but only people with access can label one. A label is therefore a safer start than a new issue or a comment.
+
 ## Try it out
 
 `POST /v1/triggers/{id}/test` with an example event shows whether it would start the agent, and with which prompt. Nothing starts, and the event needs no signature. In Studio, choose the flask next to the trigger.
@@ -109,7 +143,7 @@ Anyone who can open a ticket decides what its text says, and that text can try t
 
 ## Change the secret
 
-`POST /v1/triggers/{id}/secret`, or the key icon in Studio, makes a new secret. The old one stops working at once, so events signed with it are refused until the sender has the new one.
+`POST /v1/triggers/{id}/secret`, or the key icon in Studio, makes a new secret for a trigger that has one. The old one stops working at once, so events signed with it are refused until the sender has the new one. For GitHub, an admin sends `POST /v1/git-access/{id}/events`, which also sets the new secret on the app.
 
 ## Get the result
 

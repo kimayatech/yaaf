@@ -458,6 +458,18 @@ export interface GitAccess {
   updatedAt: string;
 }
 
+/** Whether a GitHub App sends its events to the server. */
+export interface GitHubAppEvents {
+  on: boolean;
+  url?: string;
+  /** Where the app sends them instead. */
+  otherUrl?: string;
+  app: string;
+  appUrl?: string;
+  /** The events that are ticked in the app's settings on GitHub. */
+  events: string[];
+}
+
 /** Where a workspace sends its runs' traces. Header values can't be read back. */
 export interface TraceExport {
   /** The full URL traces are posted to, ending in /v1/traces. */
@@ -959,6 +971,19 @@ export interface AgentSchedule {
   createdAt: string;
 }
 
+/** Which events of a GitHub App start an agent. */
+export interface GitHubTrigger {
+  /** Git access with a GitHub App. Only events from its repositories count. */
+  gitAccessId: string;
+  /** Such as `issues.labeled`, or `issues` for all of its actions. */
+  events: string[];
+  repositories?: string[];
+  /** The agent works in the event's repository, in place of its own ones. */
+  checkout?: boolean;
+  /** Events that other apps caused count too. */
+  bots?: boolean;
+}
+
 /** What starts an agent when another service sends a signed event. */
 export interface AgentTrigger {
   id: string;
@@ -974,8 +999,10 @@ export interface AgentTrigger {
   accountId?: string;
   runsPerDay: number;
   enabled: boolean;
-  /** Where events go on the server, and the whole address if the server knows its own. */
-  path: string;
+  source: "webhook" | "github";
+  github?: GitHubTrigger;
+  /** Where a webhook's events go on the server, and the whole address if the server knows its own. */
+  path?: string;
   url?: string;
   /** Only in the answer that made it. */
   secret?: string;
@@ -1001,6 +1028,9 @@ export interface AgentTriggerInput {
   agentId: string;
   name: string;
   prompt: string;
+  /** `webhook` if unset. */
+  source?: "webhook" | "github";
+  github?: GitHubTrigger;
   environment?: string;
   conditions?: TriggerCondition[];
   endUserId?: string;
@@ -1020,6 +1050,7 @@ export interface BackgroundJob {
   webhookUrl?: string;
   scheduleId?: string;
   triggerId?: string;
+  repository?: string;
   status: "queued" | "running" | "completed" | "dead_letter";
   attempts: number;
   maxAttempts: number;
@@ -1677,6 +1708,16 @@ export class YaafClient {
     return this.json(`/v1/git-access/${encodeURIComponent(id)}/test`, "POST", { repository });
   }
 
+  /** Whether the GitHub App of an entry sends its events here. Needs the admin role. */
+  async getGitHubAppEvents(id: string): Promise<GitHubAppEvents> {
+    return this.json(`/v1/git-access/${encodeURIComponent(id)}/events`);
+  }
+
+  /** Has the GitHub App send its events here. `replace` takes the place of another address. */
+  async setGitHubAppEvents(id: string, replace = false): Promise<GitHubAppEvents> {
+    return this.json(`/v1/git-access/${encodeURIComponent(id)}/events`, "POST", { replace });
+  }
+
   /** Where this workspace sends its runs' traces, or null. */
   async getTraceExport(): Promise<TraceExport | null> {
     return (await this.json<{ traceExport: TraceExport | null }>("/v1/trace-export")).traceExport;
@@ -1830,7 +1871,7 @@ export class YaafClient {
     return data.triggers ?? [];
   }
 
-  /** The answer has the trigger's signing secret, which isn't shown again. */
+  /** The answer for a webhook has the trigger's signing secret, which isn't shown again. */
   async createTrigger(trigger: AgentTriggerInput): Promise<AgentTrigger> {
     return this.json<AgentTrigger>("/v1/triggers", "POST", trigger);
   }

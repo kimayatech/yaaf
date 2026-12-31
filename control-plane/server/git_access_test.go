@@ -190,6 +190,8 @@ func TestAgentsAndThreadsWithRepositories(t *testing.T) {
 
 // gitHub plays GitHub's API and one of its repositories.
 type gitHub struct {
+	hook      map[string]string // where the app sends its events
+	hookFails bool
 	*httptest.Server
 	mu    sync.Mutex
 	asked []string // what tokens were asked for
@@ -221,6 +223,20 @@ func newGitHub(t *testing.T, e *testEnv) (*gitHub, string) {
 			answer(200, map[string]any{"id": 7, "permissions": map[string]string{"contents": "write", "pull_requests": "write", "checks": "write"}})
 		case r.Method == "GET" && r.URL.Path == "/repos/acme/readable/installation":
 			answer(200, map[string]any{"id": 8})
+		case r.Method == "GET" && r.URL.Path == "/app":
+			answer(200, map[string]any{"slug": "acme-agents", "html_url": "https://github.com/apps/acme-agents", "events": []string{"issues"}})
+		case r.URL.Path == "/app/hook/config":
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.hookFails {
+				answer(404, map[string]any{"message": "Not Found"})
+				return
+			}
+			if r.Method == "PATCH" {
+				h.hook = map[string]string{}
+				_ = json.NewDecoder(r.Body).Decode(&h.hook)
+			}
+			answer(200, map[string]any{"url": h.hook["url"], "secret": "********"})
 		case r.Method == "GET":
 			answer(404, map[string]any{"message": "Not Found"})
 		default:

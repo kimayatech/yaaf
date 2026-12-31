@@ -39,9 +39,12 @@ func (s *Server) triggerRoutes() {
 	s.mux.HandleFunc("POST /v1/triggers/{id}/events", s.handleTriggerEvent)
 }
 
-// isTriggerEvent reports whether a request is a delivery to a trigger. Only its signature
-// counts, whoever sends it.
+// isTriggerEvent reports whether a request is a delivery to a trigger, or from GitHub. Only
+// its signature counts, whoever sends it.
 func isTriggerEvent(r *http.Request) bool {
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, gitHubEventsPath) {
+		return true
+	}
 	id, ok := strings.CutPrefix(r.URL.Path, "/v1/triggers/")
 	return ok && r.Method == http.MethodPost && strings.HasSuffix(id, "/events")
 }
@@ -68,16 +71,19 @@ func (s *Server) triggerError(w http.ResponseWriter, err error) {
 // new.
 type triggerView struct {
 	enterprise.Trigger
-	Path         string                      `json:"path"`
+	Path         string                      `json:"path,omitempty"`
 	URL          string                      `json:"url,omitempty"`
 	Secret       string                      `json:"secret,omitempty"`
 	LastDelivery *enterprise.TriggerDelivery `json:"lastDelivery,omitempty"`
 }
 
 func (s *Server) viewTrigger(t enterprise.Trigger) triggerView {
-	v := triggerView{Trigger: t, Path: "/v1/triggers/" + t.ID + "/events"}
-	if base := strings.TrimRight(s.PublicURL, "/"); base != "" {
-		v.URL = base + v.Path
+	v := triggerView{Trigger: t}
+	if t.Source == enterprise.TriggerWebhook {
+		v.Path = "/v1/triggers/" + t.ID + "/events"
+		if base := strings.TrimRight(s.PublicURL, "/"); base != "" {
+			v.URL = base + v.Path
+		}
 	}
 	last, err := s.Governance.LastTriggerDelivery(t.ID)
 	if err != nil {
@@ -127,15 +133,17 @@ func (s *Server) triggerFor(w http.ResponseWriter, r *http.Request, role enterpr
 // readTrigger takes what a request sets on a trigger, and checks it.
 func (s *Server) readTrigger(w http.ResponseWriter, r *http.Request, t *enterprise.Trigger) bool {
 	in := struct {
-		AgentID     string               `json:"agentId"`
-		Name        string               `json:"name"`
-		Environment string               `json:"environment"`
-		Prompt      string               `json:"prompt"`
-		Conditions  []triggers.Condition `json:"conditions"`
-		EndUserID   string               `json:"endUserId"`
-		AccountID   string               `json:"accountId"`
-		RunsPerDay  int                  `json:"runsPerDay"`
-		Enabled     *bool                `json:"enabled"`
+		AgentID     string                    `json:"agentId"`
+		Name        string                    `json:"name"`
+		Source      string                    `json:"source"`
+		GitHub      *enterprise.GitHubTrigger `json:"github"`
+		Environment string                    `json:"environment"`
+		Prompt      string                    `json:"prompt"`
+		Conditions  []triggers.Condition      `json:"conditions"`
+		EndUserID   string                    `json:"endUserId"`
+		AccountID   string                    `json:"accountId"`
+		RunsPerDay  int                       `json:"runsPerDay"`
+		Enabled     *bool                     `json:"enabled"`
 	}{AgentID: t.AgentID, EndUserID: t.EndUserID, AccountID: t.AccountID}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	dec.DisallowUnknownFields()
@@ -157,8 +165,21 @@ func (s *Server) readTrigger(w http.ResponseWriter, r *http.Request, t *enterpri
 	}
 	t.AgentID, t.Name, t.Environment, t.Prompt, t.Conditions = in.AgentID, in.Name, in.Environment, in.Prompt, in.Conditions
 	t.EndUserID, t.AccountID, t.RunsPerDay, t.Enabled = in.EndUserID, in.AccountID, in.RunsPerDay, in.Enabled == nil || *in.Enabled
+	was, before := t.Source, t.GitHub
+	t.Source, t.GitHub = in.Source, in.GitHub
+	if in.Source == "" {
+		t.Source = was
+	}
 	if err := t.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	if was != "" && t.Source != was {
+		writeErr(w, http.StatusBadRequest, "a trigger keeps its source; create another one")
+		return false
+	}
+	// One that is there already can still be paused if the app is gone.
+	if t.GitHub != nil && (before == nil || before.GitAccessID != t.GitHub.GitAccessID || before.Checkout != t.GitHub.Checkout) && !s.allowGitHubTrigger(w, r, *t, rec) {
 		return false
 	}
 	_, ok := s.namedUser(w, t.TenantID, t.AccountID, t.EndUserID)
@@ -182,10 +203,13 @@ func (s *Server) handleTriggerCreate(w http.ResponseWriter, r *http.Request) {
 		s.triggerError(w, err)
 		return
 	}
-	secret := triggers.NewSecret()
-	if err := s.Vault.StoreWorkspaceSecret(triggerSecretName(t), secret, ""); err != nil {
-		s.triggerError(w, fmt.Errorf("saving the secret of %s: %w", t.ID, err))
-		return
+	secret := ""
+	if t.Source == enterprise.TriggerWebhook {
+		secret = triggers.NewSecret()
+		if err := s.Vault.StoreWorkspaceSecret(triggerSecretName(t), secret, ""); err != nil {
+			s.triggerError(w, fmt.Errorf("saving the secret of %s: %w", t.ID, err))
+			return
+		}
 	}
 	t, err := s.Governance.SaveTrigger(t, false)
 	if err != nil {
@@ -260,6 +284,10 @@ func (s *Server) deleteTriggers(match func(enterprise.Trigger) bool) error {
 func (s *Server) handleTriggerSecret(w http.ResponseWriter, r *http.Request) {
 	t, p, ok := s.triggerFor(w, r, enterprise.RoleDeveloper)
 	if !ok {
+		return
+	}
+	if t.Source != enterprise.TriggerWebhook {
+		writeErr(w, http.StatusBadRequest, "only a webhook trigger has a secret")
 		return
 	}
 	secret := triggers.NewSecret()
@@ -347,7 +375,18 @@ func (s *Server) handleTriggerEvent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.fireTrigger(w, t, id, event)
+	d, wait, err := s.fireTrigger(t, id, event, "")
+	switch {
+	case err != nil:
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+	case d.Status == "refused":
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		writeErr(w, http.StatusTooManyRequests, d.Reason+"; try again later")
+	case d.Status == "started":
+		writeJSON(w, http.StatusAccepted, d)
+	default:
+		writeJSON(w, http.StatusOK, d)
+	}
 }
 
 func (s *Server) rememberDelivery(t enterprise.Trigger, d enterprise.TriggerDelivery) {
@@ -365,60 +404,55 @@ func triggerJobID(t enterprise.Trigger, delivery string) string {
 	return "job_" + hex.EncodeToString(sum[:12])
 }
 
+// errNotSaved is for a delivery that the sender should send again.
+var errNotSaved = errors.New("try again")
+
 // fireTrigger starts the agent for a delivery that is genuine, unless the event doesn't count
-// or came before.
-func (s *Server) fireTrigger(w http.ResponseWriter, t enterprise.Trigger, delivery string, event any) {
-	answer := func(code int, d enterprise.TriggerDelivery) {
-		d.At = time.Now().UTC()
-		s.rememberDelivery(t, d)
-		writeJSON(w, code, d)
-	}
+// or came before. It works in the repository, if there is one. wait is for a trigger that has
+// started as many runs as it may.
+func (s *Server) fireTrigger(t enterprise.Trigger, delivery string, event any, repository string) (d enterprise.TriggerDelivery, wait time.Duration, err error) {
+	defer func() {
+		if err == nil {
+			d.At = time.Now().UTC()
+			s.rememberDelivery(t, d)
+		}
+	}()
 	if !t.Enabled {
-		answer(http.StatusOK, enterprise.TriggerDelivery{Status: "ignored", Reason: "the trigger is paused"})
-		return
+		return enterprise.TriggerDelivery{Status: "ignored", Reason: "the trigger is paused"}, 0, nil
 	}
 	if why := triggers.Unmet(t.Conditions, event); why != "" {
-		answer(http.StatusOK, enterprise.TriggerDelivery{Status: "ignored", Reason: why})
-		return
+		return enterprise.TriggerDelivery{Status: "ignored", Reason: why}, 0, nil
 	}
 	user := store.EndUser{AccountID: t.AccountID, ID: t.EndUserID}
 	if gone, err := s.userGone(t.TenantID, user, t.CreatedAt); err != nil {
 		log.Printf("triggers: %s: %v", t.ID, err)
-		writeErr(w, http.StatusServiceUnavailable, "try again")
-		return
+		return d, 0, errNotSaved
 	} else if gone { // it is swept away soon
-		answer(http.StatusOK, enterprise.TriggerDelivery{Status: "ignored", Reason: errUserDeleted.Error()})
-		return
+		return enterprise.TriggerDelivery{Status: "ignored", Reason: errUserDeleted.Error()}, 0, nil
 	}
 	id := triggerJobID(t, delivery)
 	if _, found := s.Jobs.Get(id); found {
-		answer(http.StatusOK, enterprise.TriggerDelivery{Status: "duplicate", JobID: id})
-		return
+		return enterprise.TriggerDelivery{Status: "duplicate", JobID: id}, 0, nil
 	}
 	ok, wait, giveBack := s.limiter.take("trigger\x00"+t.ID, triggerRunsPerMinute, t.RunsPerDay)
 	if !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		s.rememberDelivery(t, enterprise.TriggerDelivery{Status: "refused", Reason: "the trigger started as many runs as it may"})
-		writeErr(w, http.StatusTooManyRequests, "the trigger started as many runs as it may; try again later")
-		return
+		return enterprise.TriggerDelivery{Status: "refused", Reason: "the trigger started as many runs as it may"}, wait, nil
 	}
 	_, created, err := s.Jobs.EnqueueOnce(jobs.Job{
 		ID: id, TenantID: t.TenantID, AgentID: t.AgentID, EndUserID: t.EndUserID, AccountID: t.AccountID,
-		Environment: t.Environment, Prompt: triggers.Render(t.Prompt, event), TriggerID: t.ID,
+		Environment: t.Environment, Prompt: triggers.Render(t.Prompt, event), TriggerID: t.ID, Repository: repository,
 	})
 	if err != nil {
 		giveBack()
 		log.Printf("triggers: %s: %v", t.ID, err)
-		writeErr(w, http.StatusServiceUnavailable, "try again")
-		return
+		return d, 0, errNotSaved
 	}
 	if !created { // another copy was faster
 		giveBack()
-		answer(http.StatusOK, enterprise.TriggerDelivery{Status: "duplicate", JobID: id})
-		return
+		return enterprise.TriggerDelivery{Status: "duplicate", JobID: id}, 0, nil
 	}
 	s.stayAwake()
-	answer(http.StatusAccepted, enterprise.TriggerDelivery{Status: "started", JobID: id})
+	return enterprise.TriggerDelivery{Status: "started", JobID: id}, 0, nil
 }
 
 // refusals keeps deliveries with a wrong signature, which anyone can send, from writing to

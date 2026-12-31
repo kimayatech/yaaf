@@ -12,6 +12,9 @@
   `renewTriggerSecret()` and `testTrigger()` manage what starts an agent when another
   service sends an event. New types `AgentTrigger`, `AgentTriggerInput`,
   `TriggerCondition` and `TriggerDelivery`.
+- A trigger with the source `github` starts an agent on a GitHub App's events.
+  `YaafClient.getGitHubAppEvents()` and `setGitHubAppEvents()` have the app send them.
+  New types `GitHubTrigger` and `GitHubAppEvents`.
 
 ## 0.2.0-alpha.5
 

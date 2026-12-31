@@ -161,6 +161,15 @@ func scalar(value any) (string, bool) {
 	return "", false
 }
 
+// Text returns a field's value if it is a string, a number or a boolean.
+func Text(event any, path string) (string, bool) {
+	v, found := lookup(event, path)
+	if !found || v == nil {
+		return "", false
+	}
+	return scalar(v)
+}
+
 // lookup finds a field such as issue.labels.0.name. issue.labels.name is the name of each
 // label, as a list.
 func lookup(event any, path string) (any, bool) {

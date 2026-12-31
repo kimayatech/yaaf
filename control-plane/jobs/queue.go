@@ -41,6 +41,7 @@ type Job struct {
 	WebhookURL  string    `json:"webhookUrl,omitempty"`
 	ScheduleID  string    `json:"scheduleId,omitempty"`
 	TriggerID   string    `json:"triggerId,omitempty"`
+	Repository  string    `json:"repository,omitempty"` // what the run works in, in place of the agent's
 	Status      Status    `json:"status"`
 	Attempts    int       `json:"attempts"`
 	MaxAttempts int       `json:"maxAttempts"`

@@ -1,0 +1,387 @@
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/control-plane/triggers"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+// gitHubEventsPath is where a GitHub App's events go, before the id of its Git access. An app
+// has one address for all of its events.
+const gitHubEventsPath = "/v1/github-events/"
+
+func (s *Server) gitHubEventRoutes() {
+	s.mux.HandleFunc("GET /v1/git-access/{id}/events", s.handleGitHubHook)
+	s.mux.HandleFunc("POST /v1/git-access/{id}/events", s.handleGitHubHookSet)
+	s.mux.HandleFunc("POST "+gitHubEventsPath+"{id}", s.handleGitHubEvent)
+}
+
+// gitHubHook is what yaaf set on a GitHub App so that its events arrive. The vault has it.
+type gitHubHook struct {
+	AppID  string `json:"appId"`
+	Slug   string `json:"slug"`
+	URL    string `json:"url"`
+	Secret string `json:"secret"`
+	// Previous still counts while GitHub may not have the new secret yet.
+	Previous string `json:"previous,omitempty"`
+}
+
+func gitHubHookName(a enterprise.GitAccess) string {
+	return gitAccessSecretName(a.TenantID, a.ID) + ":events"
+}
+
+// gitHubHookOf returns nil if events aren't on, or were for another app.
+func (s *Server) gitHubHookOf(ctx context.Context, a enterprise.GitAccess) (*gitHubHook, error) {
+	raw, found, err := s.Vault.GetWorkspaceSecretStrict(ctx, gitHubHookName(a))
+	if err != nil || !found {
+		return nil, err
+	}
+	var h gitHubHook
+	if err := json.Unmarshal([]byte(raw), &h); err != nil {
+		return nil, fmt.Errorf("reading what was set on the app: %w", err)
+	}
+	if a.Kind != enterprise.GitAccessGitHubApp || h.AppID != a.AppID {
+		return nil, nil
+	}
+	return &h, nil
+}
+
+func (s *Server) saveGitHubHook(a enterprise.GitAccess, h gitHubHook) error {
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	return s.Vault.StoreWorkspaceSecret(gitHubHookName(a), string(b), "")
+}
+
+// gitHubApp is a GitHub App as GitHub describes it.
+type gitHubApp struct {
+	Slug        string            `json:"slug"`
+	HTMLURL     string            `json:"html_url"`
+	Events      []string          `json:"events"`
+	Permissions map[string]string `json:"permissions"`
+	hookURL     string
+}
+
+// askGitHubApp reads the app of an entry, and where its events go.
+func (s *Server) askGitHubApp(ctx context.Context, a enterprise.GitAccess) (app gitHubApp, api, token string, err error) {
+	key, ok, err := s.Vault.GetWorkspaceSecretStrict(ctx, gitAccessSecretName(a.TenantID, a.ID))
+	if err != nil || !ok {
+		log.Printf("git access %s: reading its credential: found %v, %v", a.ID, ok, err)
+		return app, "", "", errors.New("could not read the app's private key")
+	}
+	if token, err = signInAsApp(a, key); err != nil {
+		return app, "", "", err
+	}
+	api = s.GitHubAPI(gitHost(a))
+	status, msg, err := s.callGitHub(ctx, http.MethodGet, api+"/app", token, nil, &app)
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("GitHub answered %d: %s", status, msg)
+	}
+	if err == nil && app.Slug == "" {
+		err = errors.New("GitHub didn't say what the app is called")
+	}
+	if err != nil {
+		return app, "", "", err
+	}
+	var config struct {
+		URL string `json:"url"`
+	}
+	switch status, msg, err := s.callGitHub(ctx, http.MethodGet, api+"/app/hook/config", token, nil, &config); {
+	case err != nil:
+		return app, "", "", err
+	case status != http.StatusOK && status != http.StatusNotFound: // it has none yet
+		return app, "", "", fmt.Errorf("GitHub answered %d: %s", status, msg)
+	}
+	app.hookURL = config.URL
+	return app, api, token, nil
+}
+
+// gitHubHookView says whether events arrive, and what is left to do on GitHub.
+type gitHubHookView struct {
+	// On says that the app sends its events to this server.
+	On  bool   `json:"on"`
+	URL string `json:"url,omitempty"`
+	// OtherURL is where the app sends them instead.
+	OtherURL string `json:"otherUrl,omitempty"`
+	App      string `json:"app"`
+	AppURL   string `json:"appUrl,omitempty"`
+	// Events are those that someone ticked in the app's settings. GitHub sends no other ones.
+	Events []string `json:"events"`
+}
+
+func viewGitHubHook(app gitHubApp, h *gitHubHook, url string) gitHubHookView {
+	v := gitHubHookView{URL: url, App: app.Slug, AppURL: app.HTMLURL, Events: app.Events}
+	if v.Events == nil {
+		v.Events = []string{}
+	}
+	v.On = h != nil && app.hookURL == h.URL
+	if app.hookURL != url && !v.On {
+		v.OtherURL = app.hookURL
+	}
+	return v
+}
+
+func (s *Server) gitHubAppFor(w http.ResponseWriter, r *http.Request) (enterprise.GitAccess, enterprise.Principal, bool) {
+	a, p, ok := s.gitAccessFor(w, r)
+	if ok && a.Kind != enterprise.GitAccessGitHubApp {
+		writeErr(w, http.StatusBadRequest, "events need Git access with a GitHub App")
+		ok = false
+	}
+	return a, p, ok
+}
+
+func (s *Server) gitHubEventsURL(a enterprise.GitAccess) string {
+	if s.PublicURL == "" {
+		return ""
+	}
+	return strings.TrimRight(s.PublicURL, "/") + gitHubEventsPath + a.ID
+}
+
+func (s *Server) handleGitHubHook(w http.ResponseWriter, r *http.Request) {
+	a, _, ok := s.gitHubAppFor(w, r)
+	if !ok {
+		return
+	}
+	h, err := s.gitHubHookOf(r.Context(), a)
+	if err != nil {
+		s.gitAccessError(w, err)
+		return
+	}
+	app, _, _, err := s.askGitHubApp(r.Context(), a)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, viewGitHubHook(app, h, s.gitHubEventsURL(a)))
+}
+
+// handleGitHubHookSet has a GitHub App send its events here, signed with a new secret.
+func (s *Server) handleGitHubHookSet(w http.ResponseWriter, r *http.Request) {
+	a, p, ok := s.gitHubAppFor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Replace bool `json:"replace"` // another address that the app has
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	url := s.gitHubEventsURL(a)
+	if !strings.HasPrefix(url, "https://") {
+		writeErr(w, http.StatusBadRequest, "GitHub needs an https address of this server. Set YAAF_PUBLIC_URL to it")
+		return
+	}
+	old, err := s.gitHubHookOf(r.Context(), a)
+	if err != nil {
+		s.gitAccessError(w, err)
+		return
+	}
+	app, api, token, err := s.askGitHubApp(r.Context(), a)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if app.hookURL != "" && app.hookURL != url && (old == nil || app.hookURL != old.URL) && !in.Replace {
+		writeErr(w, http.StatusConflict, "the app sends its events to "+app.hookURL+" already. Use an app of its own for yaaf, or replace that address")
+		return
+	}
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	h := gitHubHook{AppID: a.AppID, Slug: app.Slug, URL: url, Secret: hex.EncodeToString(b)}
+	if old != nil {
+		h.Previous = old.Secret
+	}
+	if err := s.saveGitHubHook(a, h); err != nil {
+		s.gitAccessError(w, err)
+		return
+	}
+	var set struct{}
+	status, msg, err := s.callGitHub(r.Context(), http.MethodPatch, api+"/app/hook/config", token,
+		map[string]string{"url": url, "content_type": "json", "insecure_ssl": "0", "secret": h.Secret}, &set)
+	switch {
+	case err == nil && status == http.StatusNotFound:
+		err = errors.New("the app has no webhook. In its settings on GitHub, tick Active under Webhook, enter " + url + " as the address, and try again")
+	case err == nil && status != http.StatusOK:
+		err = fmt.Errorf("GitHub answered %d: %s", status, msg)
+	}
+	if err != nil {
+		// GitHub may have taken it before the error. So both secrets count until the next try.
+		writeErr(w, http.StatusBadGateway, "could not set the address on the app: "+err.Error())
+		return
+	}
+	h.Previous = ""
+	if err := s.saveGitHubHook(a, h); err != nil {
+		s.gitAccessError(w, err)
+		return
+	}
+	s.Governance.RecordAudit(p, "git_access.events_on", a.ID, map[string]any{"app": app.Slug, "url": url})
+	app.hookURL = url
+	writeJSON(w, http.StatusOK, viewGitHubHook(app, &h, url))
+}
+
+// allowGitHubTrigger checks what a trigger for GitHub's events needs, and answers the request
+// if something is missing.
+func (s *Server) allowGitHubTrigger(w http.ResponseWriter, r *http.Request, t enterprise.Trigger, rec store.AgentRecord) bool {
+	a, err := s.Governance.GitAccessByID(t.TenantID, t.GitHub.GitAccessID)
+	if err != nil {
+		s.gitAccessError(w, err)
+		return false
+	}
+	h, err := s.gitHubHookOf(r.Context(), a)
+	if err != nil {
+		s.gitAccessError(w, err)
+		return false
+	}
+	if h == nil {
+		writeErr(w, http.StatusConflict, "this Git access doesn't receive events yet. An admin can turn them on")
+		return false
+	}
+	sp := rec.ActiveSpec()
+	if in, ok := rec.SpecFor(t.Environment); ok {
+		sp = in
+	}
+	if t.GitHub.Checkout && sp.Runtime.Harness == spec.HarnessDemo {
+		writeErr(w, http.StatusBadRequest, "agents with the "+spec.HarnessDemo+" harness can't work in repositories")
+		return false
+	}
+	return true
+}
+
+func signedByGitHub(h *gitHubHook, header string, body []byte) bool {
+	got, err := hex.DecodeString(strings.TrimPrefix(header, "sha256="))
+	if err != nil || !strings.HasPrefix(header, "sha256=") {
+		return false
+	}
+	return slices.ContainsFunc([]string{h.Secret, h.Previous}, func(secret string) bool {
+		if secret == "" {
+			return false
+		}
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write(body)
+		return hmac.Equal(got, mac.Sum(nil))
+	})
+}
+
+// handleGitHubEvent takes an event of a GitHub App, and gives it to the workspace's triggers.
+func (s *Server) handleGitHubEvent(w http.ResponseWriter, r *http.Request) {
+	body, ok := readEvent(w, r)
+	if !ok {
+		return
+	}
+	a, err := s.Governance.GitAccessAnywhere(r.PathValue("id"))
+	var h *gitHubHook
+	if err == nil {
+		h, err = s.gitHubHookOf(r.Context(), a)
+	}
+	if err != nil && !errors.Is(err, enterprise.ErrNotFound) {
+		log.Printf("github events: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "try again")
+		return
+	}
+	if h == nil || !signedByGitHub(h, r.Header.Get("X-Hub-Signature-256"), body) {
+		writeErr(w, http.StatusUnauthorized, "events don't arrive here, or the signature is wrong")
+		return
+	}
+	event, err := triggers.ParseEvent(body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error()+". In the app's settings, the webhook's content type must be application/json")
+		return
+	}
+	out, err := s.gitHubEvent(a, h, r.Header.Get("X-GitHub-Event"), body, event)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "try again")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, out)
+}
+
+type gitHubEventAnswer struct {
+	// Ignored is why the event is for no trigger at all.
+	Ignored  string                                `json:"ignored,omitempty"`
+	Triggers map[string]enterprise.TriggerDelivery `json:"triggers,omitempty"`
+}
+
+func (s *Server) gitHubEvent(a enterprise.GitAccess, h *gitHubHook, name string, body []byte, event any) (gitHubEventAnswer, error) {
+	none := func(why string) (gitHubEventAnswer, error) { return gitHubEventAnswer{Ignored: why}, nil }
+	action, _ := triggers.Text(event, "action")
+	full, _ := triggers.Text(event, "repository.full_name")
+	sender, _ := triggers.Text(event, "sender.login")
+	kind, _ := triggers.Text(event, "sender.type")
+	if full == "" {
+		return none("it has no repository")
+	}
+	url := "https://" + gitHost(a) + "/" + full
+	if !a.Covers(url) {
+		return none("the Git access isn't for " + full)
+	}
+	// Else an agent's own comment, label or branch would start it again.
+	if strings.EqualFold(sender, h.Slug+"[bot]") {
+		return none("the app itself caused it")
+	}
+	all, err := s.Governance.Triggers(func(t enterprise.Trigger) bool {
+		return t.TenantID == a.TenantID && t.GitHub != nil && t.GitHub.GitAccessID == a.ID && t.GitHub.Unmet(name, action, url) == ""
+	})
+	if err != nil {
+		log.Printf("github events: %v", err)
+		return gitHubEventAnswer{}, errNotSaved
+	}
+	// GitHub signs neither a time nor the delivery's id. So the event itself says whether it
+	// came before.
+	sum := sha256.Sum256(body)
+	out := gitHubEventAnswer{Triggers: map[string]enterprise.TriggerDelivery{}}
+	var failed error
+	for _, t := range all {
+		if kind == "Bot" && !t.GitHub.Bots {
+			d := enterprise.TriggerDelivery{Status: "ignored", Reason: "a bot caused it"}
+			s.rememberDelivery(t, d)
+			out.Triggers[t.ID] = d
+			continue
+		}
+		repository := ""
+		if t.GitHub.Checkout {
+			repository = url
+		}
+		d, _, err := s.fireTrigger(t, hex.EncodeToString(sum[:]), event, repository)
+		if err != nil {
+			failed = err
+			continue
+		}
+		out.Triggers[t.ID] = d
+	}
+	if len(all) == 0 {
+		return none("no trigger is for it")
+	}
+	return out, failed
+}
+
+// jobRepositories is what a job's thread works in, if not in what its agent does. The agent's
+// own settings for the repository count.
+func jobRepositories(sp spec.AgentSpec, url string) []spec.Repository {
+	if url == "" {
+		return nil
+	}
+	for _, r := range sp.Runtime.Repositories {
+		if strings.EqualFold(r.URL, url) {
+			return []spec.Repository{r}
+		}
+	}
+	return []spec.Repository{{URL: url}}
+}

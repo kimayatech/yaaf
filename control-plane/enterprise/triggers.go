@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,16 +22,24 @@ const (
 
 	DefaultTriggerRunsPerDay = 200
 	maxTriggerRunsPerDay     = 100_000
+
+	TriggerWebhook = "webhook" // any service that signs its events
+	TriggerGitHub  = "github"  // a GitHub App
+
+	maxGitHubEvents = 50
 )
 
-// Trigger starts an agent when another service sends an event. Its signing secret is in the
-// vault.
+// Trigger starts an agent when another service sends an event. The signing secret of a
+// webhook trigger is in the vault.
 type Trigger struct {
 	ID          string `json:"id"`
 	TenantID    string `json:"tenantId"`
 	AgentID     string `json:"agentId"`
 	Name        string `json:"name"`
 	Environment string `json:"environment"`
+	// Source is where the events come from.
+	Source string         `json:"source"`
+	GitHub *GitHubTrigger `json:"github,omitempty"`
 	// Prompt is a template over the event, and Conditions say which events count.
 	Prompt     string               `json:"prompt"`
 	Conditions []triggers.Condition `json:"conditions,omitempty"`
@@ -42,6 +51,64 @@ type Trigger struct {
 	CreatedBy  string    `json:"createdBy,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// GitHubTrigger says which events of a GitHub App count.
+type GitHubTrigger struct {
+	// GitAccessID is the workspace's Git access with the app. Only events from its repositories
+	// count.
+	GitAccessID string `json:"gitAccessId"`
+	// Events are names such as issues.labeled, or issues for all of its actions.
+	Events []string `json:"events"`
+	// Repositories narrow it to some of the entry's, in the same form.
+	Repositories []string `json:"repositories,omitempty"`
+	// Checkout has the agent work in the event's repository, in place of its own ones.
+	Checkout bool `json:"checkout,omitempty"`
+	// Bots lets events count that other apps caused. Those of the app itself never do.
+	Bots bool `json:"bots,omitempty"`
+}
+
+var gitHubEvent = regexp.MustCompile(`^[a-z][a-z_]*(\.[a-z][a-z_]*)?$`)
+
+func (g *GitHubTrigger) validate() error {
+	if g.GitAccessID == "" {
+		return errors.New("github.gitAccessId is required")
+	}
+	if len(g.Events) == 0 || len(g.Events) > maxGitHubEvents {
+		return fmt.Errorf("github.events needs 1 to %d names, such as issues.labeled", maxGitHubEvents)
+	}
+	for _, e := range g.Events {
+		if !gitHubEvent.MatchString(e) {
+			return fmt.Errorf("%q isn't the name of a GitHub event, such as issues.labeled or push", e)
+		}
+	}
+	if len(g.Repositories) > maxGitAccessPattern {
+		return fmt.Errorf("github.repositories can name at most %d", maxGitAccessPattern)
+	}
+	for i, raw := range g.Repositories {
+		p, err := parseRepositoryPattern(raw)
+		if err != nil {
+			return err
+		}
+		g.Repositories[i] = strings.TrimPrefix(p, "https://")
+	}
+	return nil
+}
+
+// Unmet returns why an event of GitHub doesn't count, or "". action is empty for events that
+// have none.
+func (g *GitHubTrigger) Unmet(event, action, repository string) string {
+	name := event
+	if action != "" {
+		name += "." + action
+	}
+	if !slices.Contains(g.Events, event) && !slices.Contains(g.Events, name) {
+		return "it isn't for " + name
+	}
+	if len(g.Repositories) > 0 && (GitAccess{Repositories: g.Repositories}).covers(repository) == 0 {
+		return "it isn't for " + strings.TrimPrefix(repository, "https://")
+	}
+	return ""
 }
 
 // TriggerDelivery is what became of a delivery.
@@ -67,6 +134,21 @@ func (t *Trigger) Validate() error {
 	}
 	if t.RunsPerDay < 1 || t.RunsPerDay > maxTriggerRunsPerDay {
 		return fmt.Errorf("runsPerDay must be between 1 and %d", maxTriggerRunsPerDay)
+	}
+	if t.Source == "" {
+		t.Source = TriggerWebhook
+	}
+	switch {
+	case t.Source == TriggerWebhook && t.GitHub != nil:
+		return errors.New("github is for triggers with the source github")
+	case t.Source == TriggerGitHub && t.GitHub == nil:
+		return errors.New("github is required: it says which events count")
+	case t.Source == TriggerGitHub:
+		if err := t.GitHub.validate(); err != nil {
+			return err
+		}
+	case t.Source != TriggerWebhook:
+		return fmt.Errorf("source must be %q or %q", TriggerWebhook, TriggerGitHub)
 	}
 	if err := triggers.CheckPrompt(t.Prompt); err != nil {
 		return err
