@@ -7,9 +7,9 @@ import { useAnswerApproval, useApprovals } from "../api/hooks";
 import { useCan } from "../auth";
 import { Badge, Button, Card, EmptyState, Input, Skeleton, useToast } from "../ui";
 import { relativeTime } from "../lib/format";
-import { friendlyMessage } from "../lib/errors";
+import { errorStatus, friendlyMessage } from "../lib/errors";
 import { ReadOnlyNotice } from "../components/app/common";
-import { RefreshError } from "../components/app/ErrorState";
+import { RefreshError, tableError } from "../components/app/ErrorState";
 
 const ApprovalCard: React.FC<{ approval: WaitingApproval }> = ({ approval: a }) => {
   const answer = useAnswerApproval();
@@ -21,8 +21,13 @@ const ApprovalCard: React.FC<{ approval: WaitingApproval }> = ({ approval: a }) 
       { runId: a.runId, callId: a.callId, approved, reason: approved ? "" : reason.trim() },
       {
         onSuccess: () => toast({ title: approved ? `Approved ${a.toolName}` : `Rejected ${a.toolName}`, tone: "success" }),
-        // Someone else answered it, or the run ended while it waited.
-        onError: (err) => toast({ title: "This approval is no longer waiting", description: friendlyMessage(err), tone: "danger" }),
+        onError: (err) =>
+          toast({
+            // A 404 means someone else answered it, or the run ended while it waited.
+            title: errorStatus(err) === 404 ? "This approval is no longer waiting" : "Couldn't send your answer",
+            description: friendlyMessage(err),
+            tone: "danger",
+          }),
       },
     );
   const args = a.args && Object.keys(a.args).length > 0 ? JSON.stringify(a.args, null, 2) : "";
@@ -105,14 +110,18 @@ export const ApprovalsPage: React.FC = () => {
           <ReadOnlyNotice min="developer" what="that approvals are answered by developers and admins" />
         ) : approvals.isLoading ? (
           <Skeleton className="h-32" />
-        ) : approvals.isError && !approvals.data ? (
-          <RefreshError q={approvals} what="approvals" />
-        ) : approvals.data && approvals.data.length > 0 ? (
+        ) : approvals.data === undefined ? (
+          tableError(approvals, "approvals")
+        ) : approvals.data.length > 0 ? (
           <div className="flex flex-col gap-3" data-testid="approvals-list">
+            <RefreshError q={approvals} what="approvals" />
             {approvals.data.map((a) => (
               <ApprovalCard key={`${a.runId}/${a.callId}`} approval={a} />
             ))}
           </div>
+        ) : approvals.isError ? (
+          // The last list was empty, but it may be out of date.
+          <RefreshError q={approvals} what="approvals" />
         ) : (
           <div data-testid="approvals-empty">
             <EmptyState

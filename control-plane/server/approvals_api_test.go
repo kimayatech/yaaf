@@ -1,9 +1,11 @@
 package server
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/protocol"
 )
 
@@ -46,4 +48,54 @@ func TestApprovalsListsWhatWaits(t *testing.T) {
 		t.Errorf("args = %v", got["args"])
 	}
 
+}
+
+func TestApprovalsStayInTheirWorkspace(t *testing.T) {
+	e := tenantEnv(t)
+	e.srv.Governance.RegisterAPIKey("acme-viewer", enterprise.Principal{TenantID: "acme", Subject: "viewer@acme.io", Role: enterprise.RoleViewer})
+	resp, agent := e.do(http.MethodPost, "/v1/agents", "acme-dev", agentBody("acme-bot"))
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("agent: %d %v", resp.StatusCode, agent)
+	}
+	agentID := agent["id"].(string)
+	_, thread := e.do(http.MethodPost, "/v1/threads", "acme-dev", map[string]any{"agentId": agentID, "endUserId": "u1"})
+	threadID := thread["id"].(string)
+	e.srv.putRun(&RunRecord{ID: "run_acme", ThreadID: threadID, AgentID: agentID, TenantID: "acme", Status: "running", CreatedAt: time.Now()})
+	e.srv.Store.AppendEvent(protocol.CanonicalEvent{ThreadID: threadID, RunID: "run_acme", Type: protocol.EventApprovalRequired, Timestamp: time.Now(),
+		Payload: map[string]any{"callId": "c1", "toolName": "orders:refund_order", "args": map[string]any{"id": "secret-order"}}})
+
+	count := func(key string, hdr ...string) int {
+		t.Helper()
+		resp, out := e.do(http.MethodGet, "/v1/approvals", key, nil, hdr...)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d %v", key, resp.StatusCode, out)
+		}
+		return len(out["approvals"].([]any))
+	}
+	if n := count("acme-dev"); n != 1 {
+		t.Errorf("acme's developer sees %d, want 1", n)
+	}
+	if n := count("globex-admin"); n != 0 {
+		t.Errorf("another workspace sees %d of acme's approvals", n)
+	}
+	// The operator sees a workspace's calls only when working in it.
+	if n := count("root"); n != 0 {
+		t.Errorf("the operator's own workspace lists %d of acme's approvals", n)
+	}
+	if n := count("root", WorkspaceHeader, "acme"); n != 1 {
+		t.Errorf("the operator in acme's workspace sees %d, want 1", n)
+	}
+	if resp, _ := e.do(http.MethodGet, "/v1/approvals", "acme-viewer", nil); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a viewer got %d, want 403", resp.StatusCode)
+	}
+
+	// An answer shows at once, not after the reading has aged.
+	e.srv.Store.AppendEvent(protocol.CanonicalEvent{ThreadID: threadID, RunID: "run_acme", Type: protocol.EventApprovalResolved, Timestamp: time.Now(), Payload: map[string]any{"callId": "c1", "approved": true}})
+	if n := count("acme-dev"); n != 1 {
+		t.Errorf("a reading was not reused: %d", n)
+	}
+	e.srv.approvalReadings.Delete("acme")
+	if n := count("acme-dev"); n != 0 {
+		t.Errorf("an answered call still waits: %d", n)
+	}
 }

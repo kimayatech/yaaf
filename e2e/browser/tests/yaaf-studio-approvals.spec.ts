@@ -63,6 +63,16 @@ test("a background run's tool call is approved, and another rejected, from the A
     const resolved = events.events.find((e) => e.type === "interrupt.approval_resolved");
     expect(resolved?.payload).toMatchObject({ approved: false, reason: "Not a fact about the customer" });
 
+    // A failed load says so and offers a retry, and so does a failed refresh of an empty list.
+    await page.route("**/v1/approvals", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
+    await expect(page.getByTestId("refresh-error-banner")).toContainText("approvals");
+    await expect(page.getByTestId("approvals-empty")).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("error-state")).toContainText("The server had a problem");
+    await page.unroute("**/v1/approvals");
+    await page.getByTestId("error-retry").click();
+    await expect(page.getByTestId("approvals-empty")).toBeVisible();
+
     // The page opens from the keyboard and by its address.
     await page.goto("/approvals?api=http://127.0.0.1:18080");
     await expect(page.getByRole("heading", { name: "Approvals" })).toBeVisible();

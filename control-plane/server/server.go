@@ -75,19 +75,21 @@ func (r RunRecord) user() store.EndUser {
 }
 
 type Server struct {
-	Store      store.Repository
-	Vault      *vault.Vault
-	Broker     *broker.Broker
-	DataPlane  *dataplane.AgentPlane
-	Channels   *channels.Gateway
-	Fleet      *fleet.Manager
-	Governance *enterprise.Governance
-	announced  announced
-	Jobs       *jobs.Queue
-	Scheduler  *jobs.Scheduler
-	JWTSecret  []byte
-	OIDC       *enterprise.OIDCClient
-	SAML       *enterprise.SAMLProvider
+	// approvalReadings caches GET /v1/approvals by workspace, see waitingApprovals.
+	approvalReadings sync.Map
+	Store            store.Repository
+	Vault            *vault.Vault
+	Broker           *broker.Broker
+	DataPlane        *dataplane.AgentPlane
+	Channels         *channels.Gateway
+	Fleet            *fleet.Manager
+	Governance       *enterprise.Governance
+	announced        announced
+	Jobs             *jobs.Queue
+	Scheduler        *jobs.Scheduler
+	JWTSecret        []byte
+	OIDC             *enterprise.OIDCClient
+	SAML             *enterprise.SAMLProvider
 	// OrgOIDC and OrgSAML sign people in through the identity providers that
 	// organizations set up themselves. They reach only public https addresses.
 	OrgOIDC *enterprise.OIDCClient
@@ -2211,6 +2213,7 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, err.Error())
 			return
 		}
+		s.approvalReadings.Delete(tenantOfRun(rec))
 		actor := enterprise.Principal{TenantID: rec.TenantID, Subject: "end-user:" + rec.EndUserID}
 		if p, ok := s.Governance.Authenticate(r); ok && endUserToken(r, false) == "" {
 			actor = p

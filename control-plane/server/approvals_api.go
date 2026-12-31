@@ -38,10 +38,32 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": s.waitingApprovals(s.ownTenant(p))})
+}
+
+// approvalsFor is how long one reading of a workspace's waiting approvals is reused. Studio
+// asks every few seconds from every open page, and a reading goes through the events of each
+// running run.
+const approvalsFor = 3 * time.Second
+
+type approvalsReading struct {
+	at   time.Time
+	list []waitingApproval
+}
+
+// waitingApprovals lists what waits in one workspace. Someone working in the operator's
+// workspace sees that workspace's calls here, not every workspace's, so that nobody answers
+// a call without knowing whose it is.
+func (s *Server) waitingApprovals(tenant string) []waitingApproval {
+	if got, ok := s.approvalReadings.Load(tenant); ok {
+		if r := got.(approvalsReading); time.Since(r.at) < approvalsFor {
+			return r.list
+		}
+	}
 	waiting := []waitingApproval{}
 	names := map[string]string{}
 	for _, rec := range s.listRuns() {
-		if rec.Status != "running" || rec.IsEval || !s.runVisible(p, rec) {
+		if rec.Status != "running" || rec.IsEval || tenantOfRun(rec) != tenant {
 			continue
 		}
 		open := map[string]protocol.CanonicalEvent{}
@@ -81,5 +103,13 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 		}
 		return waiting[i].RunID+waiting[i].CallID < waiting[j].RunID+waiting[j].CallID
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"approvals": waiting})
+	s.approvalReadings.Store(tenant, approvalsReading{at: time.Now(), list: waiting})
+	return waiting
+}
+
+func tenantOfRun(rec RunRecord) string {
+	if rec.TenantID == "" {
+		return defaultTenant
+	}
+	return rec.TenantID
 }
