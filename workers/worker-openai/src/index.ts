@@ -2,6 +2,7 @@ import OpenAI from "openai";
 import {
   type AgentInputItem,
   Agent,
+  MaxTurnsExceededError,
   Runner,
   setDefaultOpenAIClient,
   setTracingDisabled,
@@ -67,7 +68,6 @@ async function main(): Promise<void> {
     await mcp.initialize();
     const mcpTools = await mcp.listTools();
 
-    let called = false; // whether the model used a tool
     let running: (tool: string, args: unknown) => void = () => {};
     // Bridge every MCP proxy tool into native OpenAI Agents SDK FunctionTools.
     const sdkTools = mcpTools.map((t) =>
@@ -83,7 +83,6 @@ async function main(): Promise<void> {
           additionalProperties: true,
         } as never,
         execute: async (input: unknown, _ctx, details) => {
-          called = true;
           const callId = details?.toolCall?.callId ?? `call_${Date.now()}`;
           const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
           emitter.toolStarted(callId, t.name, args);
@@ -108,7 +107,6 @@ async function main(): Promise<void> {
       await runLong<AgentInputItem>(cmd, emitter, {
         user: (text) => ({ type: "message", role: "user", content: text }),
         step: async (system, history, onCall) => {
-          called = false;
           running = onCall;
           // The turn ends after the tools, so that yaaf can save it and add what the user sent.
           const agent = new Agent({
@@ -116,8 +114,18 @@ async function main(): Promise<void> {
             toolUseBehavior: () => ({ isFinalOutput: true, isInterrupted: undefined, finalOutput: "" }),
           });
           const result = await runner.run(agent, history, { stream: true, maxTurns: 1 });
-          const text = await streamText(result, emitter);
-          const inputTokens = count(result.state?.usage);
+          let text = "";
+          let inputTokens = 0;
+          try {
+            text = await streamText(result, emitter);
+          } catch (err) {
+            // The SDK would take another turn after a response with no text and no tool call.
+            throw err instanceof MaxTurnsExceededError ? new Error("the model sent an empty response") : err;
+          } finally {
+            inputTokens = count(result.state?.usage);
+          }
+          // Also a call that the SDK answered itself, for example because its arguments were not JSON.
+          const called = result.newItems.some((item) => item.type === "tool_call_item" || item.type === "tool_call_output_item");
           return { history: result.history, answer: called ? undefined : text, inputTokens };
         },
         ask: async (prompt) => {

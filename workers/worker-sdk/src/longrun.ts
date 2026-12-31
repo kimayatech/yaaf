@@ -125,6 +125,21 @@ export function tooLong(err: unknown): boolean {
 }
 
 /**
+ * How long to wait before each time the model is asked again, about ten minutes in all. Models
+ * are busy or away for a moment now and then, which must not end hours of work.
+ */
+const MODEL_RETRY_SEC = (process.env.YAAF_MODEL_RETRY_SEC || "1,2,5,10,20,30,60,60,120,120,120").split(",").map(Number);
+
+/** Errors of models that asking again can solve. Some libraries leave only the text. */
+export function passing(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err);
+  if (tooLong(err) || /insufficient_quota|billing/i.test(text)) return false;
+  const status = Number((err as { status?: unknown } | undefined)?.status) || Number(/^\D{0,20}\b([45]\d\d)\b/.exec(text)?.[1]);
+  if (status) return status >= 500 || [408, 409, 425, 429].includes(status);
+  return /connection|network|socket|terminated|fetch failed|premature|ECONN|EPIPE|EAI_AGAIN|tim(ed|e) ?out|ended (without|before)|cut off|empty response|overloaded|server.?error|try again/i.test(text);
+}
+
+/**
  * Works on a long-running run step by step. After each one it saves the history, from which
  * another sandbox goes on if this one is lost, and tells the agent what the user sent.
  */
@@ -175,8 +190,19 @@ async function work<T>(cmd: StartRunCommand, emitter: WorkerEmitter, harness: Lo
 
   const limit = cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 1000;
   const answers: string[] = [];
+  const patiently = async <R>(ask: () => Promise<R>, started = () => false): Promise<R> => {
+    for (let i = 0; ; i++) {
+      try {
+        return await ask();
+      } catch (err) {
+        if (started() || i >= MODEL_RETRY_SEC.length || !passing(err)) throw err;
+        console.error(`asking the model again in ${MODEL_RETRY_SEC[i]} s:`, err instanceof Error ? err.message : err);
+        await new Promise((ok) => setTimeout(ok, MODEL_RETRY_SEC[i]! * 1000));
+      }
+    }
+  };
   const shorten = async () => {
-    const text = await harness.ask(summaryPrompt(JSON.stringify(state.history, null, 1)));
+    const text = await patiently(() => harness.ask(summaryPrompt(JSON.stringify(state.history, null, 1))));
     save({ inputTokens: 0, history: [harness.user(goOnPrompt(state.asked, text))] });
   };
   for (let turns = 0; ; turns++) {
@@ -184,10 +210,14 @@ async function work<T>(cmd: StartRunCommand, emitter: WorkerEmitter, harness: Lo
     if (state.inputTokens > ROOM) await shorten();
     const running: string[] = [];
     const step = () =>
-      harness.step(system, state.history, (tool, args) => {
-        running.push(`${tool} ${JSON.stringify(args)}`.slice(0, 2000));
-        save({ running });
-      });
+      patiently(
+        () =>
+          harness.step(system, state.history, (tool, args) => {
+            running.push(`${tool} ${JSON.stringify(args)}`.slice(0, 2000));
+            save({ running });
+          }),
+        () => running.length > 0, // a tool must not run twice
+      );
     const result = await step().catch(async (err: unknown) => {
       if (!tooLong(err) || state.history.length < 2 || running.length > 0) throw err;
       await shorten();

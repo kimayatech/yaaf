@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -161,5 +162,30 @@ func TestOldAgentPlaneDoesLessForOtherHarnesses(t *testing.T) {
 				t.Errorf("%+v", got)
 			}
 		})
+	}
+}
+
+// Versions whose "harnesses" was yes or no share their streams with this one during an upgrade.
+func TestStreamsOfAnotherVersion(t *testing.T) {
+	var old struct {
+		Harnesses bool `json:"harnesses"`
+	}
+	b, _ := json.Marshal(streamInfo{Harnesses: 2, EnvironmentsOnHarnesses: true})
+	if err := json.Unmarshal(b, &old); err != nil || !old.Harnesses {
+		t.Errorf("%s: %v", b, err)
+	}
+	var s streamInfo
+	if err := json.Unmarshal([]byte(`{"harnesses":true,"environments":true,"long":true}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	cmd := testCommand("run_1")
+	cmd.Agent.Runtime.Harness = spec.HarnessPi
+	cmd.SandboxEnvironment = &spec.SandboxEnvironment{Name: "tools"}
+	if !canRun(s, cmd) {
+		t.Error("it has environments on other harnesses")
+	}
+	cmd.Agent.Runtime.LongRunning = true
+	if canRun(s, cmd) {
+		t.Error("it has no long runs on other harnesses")
 	}
 }

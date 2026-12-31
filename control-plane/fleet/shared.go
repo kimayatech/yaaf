@@ -72,7 +72,9 @@ type streamInfo struct {
 	Repositories bool `json:"repositories,omitempty"` // and runs with Git repositories
 	// Harnesses is what the agent plane can do on other harnesses than Claude's: 1 is
 	// environments and repositories, 2 also long-running runs.
-	Harnesses int `json:"harnesses,omitempty"`
+	Harnesses int `json:"onHarnesses,omitempty"`
+	// EnvironmentsOnHarnesses is Harnesses >= 1, for instances of a version that knows only that.
+	EnvironmentsOnHarnesses bool `json:"harnesses,omitempty"`
 	// Plane is the agent plane's process.
 	Plane string `json:"plane,omitempty"`
 }
@@ -569,7 +571,8 @@ func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
 // canRun reports whether an agent plane is new enough for a command.
 func canRun(s streamInfo, cmd DispatchRunCommand) bool {
 	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long) && (cmd.SandboxEnvironment == nil || s.Environments) &&
-		(len(cmd.Repositories) == 0 || s.Repositories) && s.Harnesses >= needsHarnesses(cmd)
+		(len(cmd.Repositories) == 0 || s.Repositories) &&
+		(s.Harnesses >= needsHarnesses(cmd) || s.EnvironmentsOnHarnesses && needsHarnesses(cmd) == 1)
 }
 
 // needsHarnesses is the streamInfo.Harnesses that a command needs.
@@ -679,7 +682,7 @@ func (m *Manager) connections(ctx context.Context, clusterID string) []announced
 }
 
 func (s *clusterStream) announced(clusterID string) announcedStream {
-	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Harnesses: s.harnesses, Plane: s.plane}, clusterID, s.id}
+	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Harnesses: s.harnesses, EnvironmentsOnHarnesses: s.harnesses > 0, Plane: s.plane}, clusterID, s.id}
 }
 
 // SendMessage passes a user's message to a long-running run on a cluster. The run's

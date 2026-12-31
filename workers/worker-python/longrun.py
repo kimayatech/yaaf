@@ -12,6 +12,8 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 RETRY_SEC = [0.5, 1, 2, 5, 10, 10]
+# How long to wait before each time the model is asked again, about ten minutes in all.
+MODEL_RETRY_SEC = [float(s) for s in (os.environ.get("YAAF_MODEL_RETRY_SEC") or "1,2,5,10,20,30,60,60,120,120,120").split(",")]
 # From here on the start of the history is replaced by a summary.
 ROOM = int(os.environ.get("YAAF_CONTEXT_TOKENS") or 120_000)
 # How much of the history the summary is made from.
@@ -103,6 +105,10 @@ def too_long(err: Exception) -> bool:
     return bool(_TOO_LONG.search(str(err)))
 
 
+class ModelUnavailable(RuntimeError):
+    """The model didn't answer, or not to the end. Asking again can solve it."""
+
+
 def summary_prompt(history: str) -> str:
     if len(history) > SUMMARY_FROM:
         head = SUMMARY_FROM // 5
@@ -187,8 +193,20 @@ def run_long(
         first += "\n\nThese tool calls had begun. Nobody knows how far they got:\n" + "\n".join(state["running"])
     save(history=state["history"] + [_user(first)], running=[])
 
+    def patiently(call: Callable[[], Any], started: List[str]) -> Any:
+        for wait in MODEL_RETRY_SEC:
+            try:
+                return call()
+            except ModelUnavailable as exc:
+                if started or too_long(exc):  # a tool must not run twice
+                    raise
+                print(f"asking the model again in {wait:g} s:", exc, file=sys.stderr, flush=True)
+            time.sleep(wait)
+        return call()
+
     def shorten() -> None:
-        text = ask(summary_prompt(json.dumps(state["history"], indent=1, ensure_ascii=False)))
+        prompt = summary_prompt(json.dumps(state["history"], indent=1, ensure_ascii=False))
+        text = patiently(lambda: ask(prompt), [])
         save(inputTokens=0, history=[_user(go_on_prompt(asked, text))])
 
     budgets = ((cmd.get("agent") or {}).get("policies") or {}).get("budgets") or {}
@@ -207,13 +225,16 @@ def run_long(
             running.append(f"{tool} {json.dumps(args, ensure_ascii=False)}"[:2000])
             save(running=running)
 
+        def ask_model() -> Tuple[List[Message], Optional[str], int]:
+            return patiently(lambda: step(system, state["history"], on_call), running)
+
         try:
-            history, answer, tokens = step(system, state["history"], on_call)
+            history, answer, tokens = ask_model()
         except Exception as exc:
             if not too_long(exc) or len(state["history"]) < 2 or running:
                 raise
             shorten()
-            history, answer, tokens = step(system, state["history"], on_call)
+            history, answer, tokens = ask_model()
         news = messages.meanwhile() if answer is None else messages.finish()
         if answer:
             answers.append(answer)

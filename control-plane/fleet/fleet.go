@@ -1359,7 +1359,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		if peers == nil || unannounce != nil {
 			return
 		}
-		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Environments: stream.environments, Repositories: stream.repositories, Harnesses: stream.harnesses, Plane: stream.plane})
+		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Environments: stream.environments, Repositories: stream.repositories, Harnesses: stream.harnesses, EnvironmentsOnHarnesses: stream.harnesses > 0, Plane: stream.plane})
 		var err error
 		if unannounce, err = peers.Announce(r.Context(), streamList, clusterID+"|"+stream.id, string(b)); err != nil {
 			unannounce = nil // tried again on the next heartbeat

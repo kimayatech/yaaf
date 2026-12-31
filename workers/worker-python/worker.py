@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import http.client
 import importlib.util
 import inspect
 import json
@@ -26,7 +27,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
-from longrun import run_long
+from longrun import ModelUnavailable, run_long
 
 
 class WorkerEmitter:
@@ -198,6 +199,13 @@ def build_system_prompt(cmd: Dict[str, Any]) -> str:
     return "\n\n".join(parts)
 
 
+def _lines(resp: Any) -> Any:
+    try:
+        yield from resp
+    except (OSError, http.client.HTTPException) as exc:
+        raise ModelUnavailable(f"The connection to the model was lost: {exc}") from exc
+
+
 def stream_chat_completion(
     base_url: str,
     api_key: str,
@@ -246,17 +254,30 @@ def stream_chat_completion(
             detail = str(exc.reason)
         if len(detail) > 1000:
             detail = detail[:1000] + "..."
-        raise RuntimeError(f"HTTP {exc.code} {exc.reason}: {detail}" if detail else f"HTTP {exc.code} {exc.reason}") from exc
+        passing = exc.code in (408, 409, 425, 429) or exc.code >= 500
+        if "insufficient_quota" in detail or "billing" in detail.lower():
+            passing = False
+        kind = ModelUnavailable if passing else RuntimeError
+        raise kind(f"HTTP {exc.code} {exc.reason}: {detail}" if detail else f"HTTP {exc.code} {exc.reason}") from exc
+    except OSError as exc:
+        raise ModelUnavailable(f"The model can't be reached: {exc}") from exc
 
+    ended = False
     with resp_ctx as resp:
-        for raw_line in resp:
+        for raw_line in _lines(resp):
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):
                 continue
             data_str = line[5:].strip()
+            ended = ended or data_str == "[DONE]"
             if not data_str or data_str == "[DONE]":
                 continue
-            chunk = json.loads(data_str)
+            try:
+                chunk = json.loads(data_str)
+            except ValueError as exc:
+                raise ModelUnavailable(f"The model sent something that is not JSON: {data_str[:200]}") from exc
+            if chunk.get("error"):
+                raise ModelUnavailable(f"The model stopped with an error: {json.dumps(chunk['error'])[:1000]}")
             usage = chunk.get("usage")
             if isinstance(usage, dict):
                 in_tokens = int(usage.get("prompt_tokens", in_tokens) or 0)
@@ -265,6 +286,7 @@ def stream_chat_completion(
             choices = chunk.get("choices") or []
             if not choices:
                 continue
+            ended = ended or bool(choices[0].get("finish_reason"))
             delta = choices[0].get("delta") or {}
             content = delta.get("content")
             if isinstance(content, str) and content:
@@ -297,6 +319,8 @@ def stream_chat_completion(
                 if fn.get("arguments"):
                     entry["function"]["arguments"] += fn["arguments"]
 
+    if not ended:
+        raise ModelUnavailable("The model's response was cut off")
     ordered_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]
     emitter.cache_read_tokens += cached
     return "".join(text_chunks), ordered_calls, in_tokens, out_tokens
