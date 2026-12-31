@@ -428,7 +428,7 @@ func shutdownGrace() time.Duration {
 //	                              other origins that may use the API while authentication is off
 //	YAAF_ENVIRONMENT=production   name shown in Studio's header (production, staging, ...)
 //	YAAF_ALLOW_PRIVATE_WEBHOOKS=1 let run webhooks target private addresses (dev only)
-//	YAAF_ALLOW_PRIVATE_PROBES=1   let connection tests, and OAuth apps of workspaces, reach private addresses (dev only)
+//	YAAF_ALLOW_PRIVATE_PROBES=1   let connection tests, OAuth apps of workspaces and replies to a local Teams emulator reach private addresses (dev only)
 func configureIdentity(srv *server.Server) {
 	g := srv.Governance
 	enforce := authEnforcedByEnv()

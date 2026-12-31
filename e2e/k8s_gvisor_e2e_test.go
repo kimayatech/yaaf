@@ -136,9 +136,9 @@ func TestE2E_KubernetesGVisorAndNetworkPolicy(t *testing.T) {
 			},
 			ProviderEnv: map[string]string{
 				"ANTHROPIC_BASE_URL":  sims.AnthropicBaseURL(),
-				"ANTHROPIC_API_KEY":   "sk-ant-real-secret-must-not-enter-k8s-pod",
+				"ANTHROPIC_API_KEY":   "placeholder-anthropic-key-must-not-enter-k8s-pod",
 				"GOOGLE_ADK_BASE_URL": sims.GoogleADKBaseURL(),
-				"GEMINI_API_KEY":      "AIza-real-secret-must-not-enter-k8s-pod",
+				"GEMINI_API_KEY":      "placeholder-gemini-key-must-not-enter-k8s-pod",
 			},
 			MemoryStore:    st,
 			AuthBroker:     v,
@@ -445,7 +445,7 @@ print(json.dumps({
 			},
 			ProviderEnv: map[string]string{
 				"GOOGLE_ADK_BASE_URL": sims.GoogleADKBaseURL(),
-				"GEMINI_API_KEY":      "AIza-real-secret-must-not-enter-warm-pod",
+				"GEMINI_API_KEY":      "placeholder-gemini-key-must-not-enter-warm-pod",
 			},
 			MemoryStore:    st,
 			AuthBroker:     v,

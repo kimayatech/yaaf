@@ -24,6 +24,7 @@ import os
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
@@ -230,15 +231,19 @@ def should_use_antigravity_sdk(base_url: str, overrides: Dict[str, Any]) -> bool
     # Always use native Antigravity SDK when Vertex AI / service account mode is configured.
     if _is_vertex_requested(overrides):
         return True
-    lower = (base_url or "").lower()
-    if (
-        not lower
-        or "/llm/gemini" in lower
-        or "generativelanguage.googleapis.com" in lower
-        or "aiplatform.googleapis.com" in lower
-    ):
-        return True
-    return False
+    return not base_url or "/llm/gemini" in base_url.lower() or _is_google_model_host(base_url)
+
+
+def _is_google_model_host(base_url: str) -> bool:
+    """Whether a URL's host is Google's Gemini API or Vertex AI (also a regional one)."""
+    url = base_url if "://" in base_url else "//" + base_url
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    return host in ("generativelanguage.googleapis.com", "aiplatform.googleapis.com") or host.endswith(
+        ("-aiplatform.googleapis.com", ".aiplatform.googleapis.com")
+    )
 
 
 async def run_with_antigravity_sdk(

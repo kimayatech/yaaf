@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
@@ -347,8 +348,19 @@ def should_use_google_adk(base_url: str) -> bool:
 
 
 def _is_direct_google_endpoint(base_url: str) -> bool:
-    lower = (base_url or "").lower()
-    return not lower or "generativelanguage.googleapis.com" in lower or "aiplatform.googleapis.com" in lower
+    return not base_url or _is_google_model_host(base_url)
+
+
+def _is_google_model_host(base_url: str) -> bool:
+    """Whether a URL's host is Google's Gemini API or Vertex AI (also a regional one)."""
+    url = base_url if "://" in base_url else "//" + base_url
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    return host in ("generativelanguage.googleapis.com", "aiplatform.googleapis.com") or host.endswith(
+        ("-aiplatform.googleapis.com", ".aiplatform.googleapis.com")
+    )
 
 
 def _json_schema_to_py_type(schema: Dict[str, Any]) -> Any:
