@@ -194,3 +194,30 @@ func TestStreamsOfAnotherVersion(t *testing.T) {
 		t.Error("it has no long runs on other harnesses")
 	}
 }
+
+// It would leave out the tools for tasks, or not run the checks.
+func TestOldAgentPlaneGetsNoWork(t *testing.T) {
+	for name, set := range map[string]func(*spec.AgentSpec){
+		"tasks":  func(a *spec.AgentSpec) { a.Tools.BuiltIn.TaskAgents = []spec.TaskAgent{{ID: "agt_helper"}} },
+		"checks": func(a *spec.AgentSpec) { a.Policies.Checks = []spec.Check{{Name: "Tests", Command: "make test"}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFleets(t, 1)
+			id, token := f[0].join(t, "prod")
+			old := f[0].connectWith(t, id, token, "&long=1&harnesses=2")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := testCommand("run_" + randHex(6))
+			set(&cmd.Agent)
+			if err := f[0].DispatchRun(ctx, id, cmd, nil); err == nil || !strings.Contains(err.Error(), "before tasks and checks") {
+				t.Errorf("%v", err)
+			}
+			noRun(t, old, "it knows neither")
+			upgraded := f[0].connectWith(t, id, token, "&long=1&harnesses=3")
+			go func() { _ = f[0].DispatchRun(ctx, id, cmd, func(protocol.CanonicalEvent) {}) }()
+			if got := nextRun(t, upgraded); got.RunID != cmd.RunID {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}

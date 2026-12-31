@@ -526,6 +526,9 @@ func (ap *AgentPlane) RunTurn(
 		return err
 	}
 	repos := repositoriesOf(ctx)
+	if len(agent.Policies.Checks) > 0 && !ap.SupportsEnvironments() {
+		return fmt.Errorf("the agent has checks, which need the docker, kubernetes or gke-gvisor driver. This agent plane uses %s", ap.driver.Name())
+	}
 	if err := ap.checkRepositories(agent, repos); err != nil {
 		return err
 	}

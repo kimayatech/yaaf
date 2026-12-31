@@ -331,7 +331,7 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		script = environmentScript + script
 	}
 	command := []string{interpreter, "/yaaf/" + filepath.ToSlash(relEntry)}
-	if startCmd.SandboxTools || startCmd.Git != nil || python && closed != nil {
+	if startCmd.SandboxTools || startCmd.Git != nil || len(startCmd.Agent.Policies.Checks) > 0 || python && closed != nil {
 		mounts, bin, err := d.sandboxBin(ctx)
 		if err != nil {
 			return err

@@ -48,8 +48,10 @@ const (
 	EventRepositoryPushed     = "repository.pushed"
 	// EventPullRequestOpened has the address of a pull request that the agent opened.
 	EventPullRequestOpened = "repository.pull_request_opened"
-	EventRunFailed         = "run.failed"
-	EventRunCancelled      = "run.cancelled"
+	// EventCheckCompleted has the result of one of the agent's checks.
+	EventCheckCompleted = "check.completed"
+	EventRunFailed      = "run.failed"
+	EventRunCancelled   = "run.cancelled"
 )
 
 // WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.

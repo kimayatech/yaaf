@@ -23,7 +23,7 @@ func run(t *testing.T, r *Record) (ids []string) {
 	t.Helper()
 	for _, st := range r.Steps {
 		if st.Status == Running && st.RunID == "" {
-			if !r.Begin(st.ID, "run_"+st.ID, "thr_"+st.TaskID, now) {
+			if !r.Begin(st.ID, "run_"+st.ID, "thr_"+st.TaskID, 0, now) {
 				t.Fatalf("%s can't begin", st.ID)
 			}
 			ids = append(ids, st.ID)
@@ -219,5 +219,60 @@ func TestLimitsAndTexts(t *testing.T) {
 	}
 	if _, err := New(Record{}, strings.Repeat("x", MaxPrompt+1), now); err == nil {
 		t.Error("a huge prompt is allowed")
+	}
+}
+
+func TestFailedChecksSendTheAgentBack(t *testing.T) {
+	begin := func(r *Record, step string) {
+		t.Helper()
+		if !r.Begin(step, "run_"+step, "thr", 2, now) {
+			t.Fatalf("%s can't begin", step)
+		}
+	}
+	bad := Outcome{Status: Completed, Text: "Finished", Checks: []Check{{Name: "Tests", Output: "1 test failed"}, {Name: "Types", Passed: true, Output: "fine"}},
+		PullRequests: []PullRequest{{URL: "https://github.com/acme/shop/pull/7", Repository: "https://github.com/acme/shop"}}}
+	good := Outcome{Status: Completed, Text: "Fixed", Checks: []Check{{Name: "Tests", Passed: true}, {Name: "Types", Passed: true}}}
+
+	r := newRecord(t, Limits{MaxRounds: 1})
+	begin(r, "lead-1")
+	a := start(t, r, "lead-1", "a")
+	r.End("lead-1", Outcome{Status: Completed, Checks: bad.Checks}, now) // its checks don't matter while a task is open
+	begin(r, a.ID+"-1")
+	r.End(a.ID+"-1", bad, now)
+	if r.Task(a.ID).Status != Running || len(r.Steps) != 3 {
+		t.Fatalf("after failed checks: %+v", r)
+	}
+	if p := r.Prompt(a.ID + "-2"); !strings.Contains(p, "1 test failed") || strings.Contains(p, "fine") || strings.Contains(p, "Do a") {
+		t.Errorf("the agent is told: %s", p)
+	}
+	// A restart in between keeps the count.
+	begin(r, a.ID+"-2")
+	r.End(a.ID+"-2", Outcome{Status: Failed, CutOff: true}, now)
+	begin(r, a.ID+"-3")
+	if p := r.Prompt(a.ID + "-3"); !strings.Contains(p, "restarted") {
+		t.Errorf("after a restart: %s", p)
+	}
+	r.End(a.ID+"-3", bad, now)
+	if task := r.Task(a.ID); task.Status != Failed || !strings.Contains(task.Error, "Checks still fail after 1 more turn: Tests") {
+		t.Errorf("%+v", task)
+	}
+	if len(r.PullRequests) != 1 || r.PullRequests[0].TaskID != a.ID {
+		t.Errorf("%+v", r.PullRequests)
+	}
+
+	// The lead agent has checks as well.
+	begin(r, "lead-2")
+	r.End("lead-2", bad, now)
+	begin(r, "lead-3")
+	r.End("lead-3", good, now)
+	if r.Status != StatusReady || r.Summary != "Fixed" {
+		t.Errorf("%s %q", r.Status, r.Reason)
+	}
+
+	r = newRecord(t, Limits{})
+	begin(r, "lead-1")
+	r.End("lead-1", Outcome{Status: Completed, Checks: good.Checks[:1]}, now)
+	if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "didn't run") {
+		t.Errorf("without a check's result: %s %q", r.Status, r.Reason)
 	}
 }

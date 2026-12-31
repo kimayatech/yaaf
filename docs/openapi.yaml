@@ -1490,6 +1490,11 @@ paths:
                 environment: { $ref: "#/components/schemas/Environment" }
                 endUserId: { type: string, description: The user that all runs are for. By default one of the work's own }
                 accountId: { type: string, description: The end user's customer account. Needs endUserId }
+                repositories:
+                  type: array
+                  maxItems: 10
+                  items: { $ref: "#/components/schemas/GitRepository" }
+                  description: What all agents of the work have, in place of their own
                 limits: { $ref: "#/components/schemas/WorkLimits" }
       responses:
         "201": { description: Started, content: { application/json: { schema: { $ref: "#/components/schemas/Work" } } } }
@@ -2267,6 +2272,7 @@ components:
         maxTasks: { type: integer, minimum: 1, maximum: 100, default: 20 }
         maxParallel: { type: integer, minimum: 1, maximum: 20, default: 5, description: Tasks that go on at the same time }
         maxCostUsd: { type: number, minimum: 0, description: No other run starts once the ended ones cost that much. 0 is no limit }
+        maxRounds: { type: integer, minimum: 1, maximum: 10, default: 3, description: How often an agent goes on because its checks failed }
     Work:
       type: object
       properties:
@@ -2300,12 +2306,23 @@ components:
               taskId: { type: string, description: Left out for the lead agent }
               runId: { type: string }
               status: { type: string, enum: [running, completed, failed, cancelled] }
+              round: { type: integer, description: Runs before it whose checks failed }
+              expects: { type: integer, description: How many checks its agent has }
+              checks:
+                type: array
+                description: What they said
+                items: { type: object, properties: { name: { type: string }, passed: { type: boolean }, output: { type: string }, durationMs: { type: integer } } }
               restarts: { type: integer, description: Runs before it that a restart of the server cut off }
               goesOn: { type: boolean }
               error: { type: string }
               costUsd: { type: number }
               createdAt: { type: string, format: date-time }
               endedAt: { type: string, format: date-time }
+        repositories: { type: array, items: { $ref: "#/components/schemas/GitRepository" } }
+        pullRequests:
+          type: array
+          description: Those that agents of the work opened
+          items: { type: object, properties: { url: { type: string }, repository: { type: string }, title: { type: string }, taskId: { type: string, description: Left out if the lead agent opened it } } }
         approvals:
           type: array
           description: Tool calls that wait for a person
@@ -2322,6 +2339,7 @@ components:
         title: { type: string }
         prompt: { type: string }
         status: { type: string, enum: [queued, running, completed, failed, cancelled] }
+        branch: { type: string, description: The branch that its agent can push }
         threadId: { type: string }
         result: { type: string, description: What the agent said at the end }
         error: { type: string }

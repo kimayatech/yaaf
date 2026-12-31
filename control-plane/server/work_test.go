@@ -229,7 +229,7 @@ func TestWorkGoesOnAfterItsInstanceDied(t *testing.T) {
 			t.Fatal(err)
 		}
 		if begun {
-			r.Begin("lead-1", "run_lost", "", time.Now().UTC())
+			r.Begin("lead-1", "run_lost", "", 0, time.Now().UTC())
 		}
 		if err := next.srv.Governance.NewWork(r); err != nil {
 			t.Fatal(err)
@@ -285,5 +285,45 @@ func TestWorkThatCantStart(t *testing.T) {
 	}
 	if e.getWork(t, r.ID).Status != work.StatusNeedsYou {
 		t.Error("it changed")
+	}
+}
+
+func TestEachTaskHasABranch(t *testing.T) {
+	e, _ := heldEnv(t)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	for _, a := range []enterprise.GitAccess{
+		{ID: "git_1", Kind: "token", TenantID: defaultTenant, Repositories: []string{"github.com/acme/*"}, Push: []string{"release", "yaaf/*", "*-fix"}},
+		{ID: "git_2", Kind: "token", TenantID: defaultTenant, Repositories: []string{"gitlab.com/acme/*"}, Push: []string{"agents"}},
+	} {
+		if _, err := e.srv.Governance.SaveGitAccess(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := work.Record{ID: "work_0123456789abcdef", TenantID: defaultTenant, Repositories: []spec.Repository{
+		{URL: "https://github.com/acme/shop"},
+		{URL: "https://github.com/acme/web", Push: []string{"yaaf/web-*"}},
+		{URL: "https://github.com/acme/docs", ReadOnly: true},
+		{URL: "https://gitlab.com/acme/api"},
+		{URL: "https://example.com/public/lib"},
+	}}
+	repos, branch, err := e.srv.taskRepositories(rec, "task_fedcba9876543210", spec.AgentSpec{})
+	if err != nil || branch != "yaaf/01234567-fedcba98" {
+		t.Fatalf("%q %v", branch, err)
+	}
+	may, err := e.srv.withPushBranches(defaultTenant, repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"yaaf/01234567-fedcba98", "yaaf/web-01234567-fedcba98", "", "agents", ""} {
+		if got := strings.Join(may[i].Push, " "); got != want {
+			t.Errorf("%s: may push %q, want %q", repos[i].URL, got, want)
+		}
+	}
+	if len(rec.Repositories[0].Push) != 0 {
+		t.Error("the record changed")
+	}
+	rec.Repositories = []spec.Repository{{URL: "https://github.com/acme/shop", Push: []string{"main"}}}
+	if _, _, err := e.srv.taskRepositories(rec, "task_1", spec.AgentSpec{}); err == nil {
+		t.Error("a branch that the workspace doesn't allow")
 	}
 }

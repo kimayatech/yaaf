@@ -3,6 +3,7 @@ package spec
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -214,6 +215,47 @@ type WorkspacePolicy struct {
 	Bash        bool   `json:"bash,omitempty"`
 }
 
+// Check is a command that shows whether an agent did a task of a piece of work right.
+type Check struct {
+	Name    string `json:"name"`
+	Command string `json:"command"`
+	// Path is the folder in the workspace. Empty means the repository's, if there is exactly
+	// one, or else the workspace itself.
+	Path       string `json:"path,omitempty"`
+	TimeoutSec int    `json:"timeoutSec,omitempty"`
+}
+
+const (
+	maxChecks              = 10
+	maxCheckCommand        = 8 << 10
+	DefaultCheckTimeoutSec = 600
+	maxCheckTimeoutSec     = 3600
+)
+
+// ValidateChecks refuses checks that couldn't run.
+func ValidateChecks(checks []Check) error {
+	if len(checks) > maxChecks {
+		return fmt.Errorf("policies.checks can have at most %d checks", maxChecks)
+	}
+	names := map[string]bool{}
+	for _, c := range checks {
+		switch {
+		case strings.TrimSpace(c.Name) == "" || len(c.Name) > 100:
+			return errors.New("every check in policies.checks needs a name of at most 100 characters")
+		case names[c.Name]:
+			return fmt.Errorf("two checks in policies.checks have the name %q", c.Name)
+		case strings.TrimSpace(c.Command) == "" || len(c.Command) > maxCheckCommand:
+			return fmt.Errorf("the check %q needs a command of at most %d KB", c.Name, maxCheckCommand>>10)
+		case c.Path != "" && !filepath.IsLocal(c.Path):
+			return fmt.Errorf("the path of the check %q must be a folder in the workspace, such as shop/web", c.Name)
+		case c.TimeoutSec < 0 || c.TimeoutSec > maxCheckTimeoutSec:
+			return fmt.Errorf("timeoutSec of the check %q must be between 1 and %d", c.Name, maxCheckTimeoutSec)
+		}
+		names[c.Name] = true
+	}
+	return nil
+}
+
 type PoliciesSpec struct {
 	Approvals     ApprovalPolicy   `json:"approvals"`
 	Budgets       BudgetPolicy     `json:"budgets"`
@@ -221,6 +263,9 @@ type PoliciesSpec struct {
 	AllowedTools  []string         `json:"allowedTools,omitempty"`
 	BlockedTools  []string         `json:"blockedTools,omitempty"`
 	DefaultAction string           `json:"defaultAction,omitempty"` // allow | warn | approve | block
+	// Checks run in the sandbox after a turn for a task of a piece of work. If one fails, the
+	// agent goes on. In other runs they do nothing.
+	Checks []Check `json:"checks,omitempty"`
 	// WorkspaceDefaultAction is set by the control plane at run time from
 	// workspace governance. It is a floor: agent allow rules cannot drop
 	// below it. Values in a stored agent spec are ignored.
@@ -378,6 +423,9 @@ func (a *AgentSpec) Validate() error {
 		return err
 	}
 	if err := ValidateToolRules(a.Policies.ToolRules); err != nil {
+		return err
+	}
+	if err := ValidateChecks(a.Policies.Checks); err != nil {
 		return err
 	}
 	if a.Policies.DefaultAction != "" && !ValidPolicyAction(a.Policies.DefaultAction) {

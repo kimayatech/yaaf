@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kimayatech/yaaf/spec"
 )
 
 const (
@@ -32,15 +34,18 @@ const (
 
 	DefaultMaxTasks    = 20
 	DefaultMaxParallel = 5
+	DefaultMaxRounds   = 3
 	limitTasks         = 100
+	limitRounds        = 10
 	limitParallel      = 20
 
 	MaxPrompt  = 32 << 10
 	maxTitle   = 200
 	maxResult  = 20 << 10
-	maxInbox   = 20  // messages that wait for the lead agent
-	maxKept    = 200 // messages in a record
-	maxRestart = 2   // times that a step cut off by a restart is started again
+	maxOutput  = 8 << 10 // of a check
+	maxInbox   = 20      // messages that wait for the lead agent
+	maxKept    = 200     // messages in a record
+	maxRestart = 2       // times that a step cut off by a restart is started again
 )
 
 // Record is a piece of work.
@@ -54,7 +59,9 @@ type Record struct {
 	AccountID   string `json:"accountId,omitempty"`
 	CreatedBy   string `json:"createdBy,omitempty"`
 	ThreadID    string `json:"threadId,omitempty"` // the lead agent's
-	Limits      Limits `json:"limits"`
+	// Repositories are what all agents of the work have, in place of their own.
+	Repositories []spec.Repository `json:"repositories,omitempty"`
+	Limits       Limits            `json:"limits"`
 
 	Status string `json:"status"`
 	// Reason says why Status is needs_you.
@@ -67,6 +74,8 @@ type Record struct {
 	Messages []Message `json:"messages"`
 	Tasks    []Task    `json:"tasks"`
 	Steps    []Step    `json:"steps"`
+	// PullRequests are those that agents of the work opened.
+	PullRequests []PullRequest `json:"pullRequests"`
 
 	// Trouble is why the lead agent isn't started again by itself.
 	Trouble   string    `json:"trouble,omitempty"`
@@ -81,6 +90,8 @@ type Limits struct {
 	MaxParallel int `json:"maxParallel"`
 	// MaxCostUSD starts nothing more once the ended runs cost that much; 0 is no limit.
 	MaxCostUSD float64 `json:"maxCostUsd,omitempty"`
+	// MaxRounds is how often an agent goes on because its checks failed, for each task.
+	MaxRounds int `json:"maxRounds"`
 }
 
 // Check fills the defaults.
@@ -91,7 +102,12 @@ func (l *Limits) Check() error {
 	if l.MaxParallel == 0 {
 		l.MaxParallel = DefaultMaxParallel
 	}
+	if l.MaxRounds == 0 {
+		l.MaxRounds = DefaultMaxRounds
+	}
 	switch {
+	case l.MaxRounds < 1 || l.MaxRounds > limitRounds:
+		return fmt.Errorf("limits.maxRounds must be between 1 and %d", limitRounds)
 	case l.MaxTasks < 1 || l.MaxTasks > limitTasks:
 		return fmt.Errorf("limits.maxTasks must be between 1 and %d", limitTasks)
 	case l.MaxParallel < 1 || l.MaxParallel > limitParallel:
@@ -113,10 +129,12 @@ type Message struct {
 
 // Task is a part of the work that the lead agent gave to an agent.
 type Task struct {
-	ID       string `json:"id"`
-	AgentID  string `json:"agentId"`
-	Title    string `json:"title"`
-	Prompt   string `json:"prompt"`
+	ID      string `json:"id"`
+	AgentID string `json:"agentId"`
+	Title   string `json:"title"`
+	Prompt  string `json:"prompt"`
+	// Branch is the only one that the task's agent can push, in each of its repositories.
+	Branch   string `json:"branch,omitempty"`
 	Status   string `json:"status"` // queued, running, completed, failed or cancelled
 	ThreadID string `json:"threadId,omitempty"`
 	Result   string `json:"result,omitempty"`
@@ -136,13 +154,34 @@ type Step struct {
 	TaskID string `json:"taskId,omitempty"` // "" is the lead agent
 	RunID  string `json:"runId,omitempty"`  // once it is about to start
 	// Restarts counts the runs in a row that a restart of the server cut off.
-	Restarts  int        `json:"restarts,omitempty"`
-	GoesOn    bool       `json:"goesOn,omitempty"` // in a thread that has the prompt already
-	Status    string     `json:"status"`           // running, completed, failed or cancelled
+	Restarts int  `json:"restarts,omitempty"`
+	GoesOn   bool `json:"goesOn,omitempty"` // in a thread that has the prompt already
+	// Round counts the runs before it whose checks failed. Expects is how many checks the
+	// run's agent has, and Checks what became of them.
+	Round     int        `json:"round,omitempty"`
+	Expects   int        `json:"expects,omitempty"`
+	Checks    []Check    `json:"checks,omitempty"`
+	Status    string     `json:"status"` // running, completed, failed or cancelled
 	Error     string     `json:"error,omitempty"`
 	CostUSD   float64    `json:"costUsd"` // with that of the agents it asked
 	CreatedAt time.Time  `json:"createdAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
+}
+
+// Check is the result of one of an agent's checks.
+type Check struct {
+	Name       string `json:"name"`
+	Passed     bool   `json:"passed"`
+	Output     string `json:"output,omitempty"` // without the middle, if it is long
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// PullRequest is one that an agent of the work opened.
+type PullRequest struct {
+	URL        string `json:"url"`
+	Repository string `json:"repository"`
+	Title      string `json:"title,omitempty"`
+	TaskID     string `json:"taskId,omitempty"` // "" if the lead agent opened it
 }
 
 // Outcome is how a step's run ended.
@@ -153,6 +192,8 @@ type Outcome struct {
 	// CutOff is set if the server stopped while the run was working. NotBegun is set if the
 	// agent never got the prompt.
 	CutOff, NotBegun bool
+	Checks           []Check
+	PullRequests     []PullRequest // TaskID is filled in
 }
 
 // New makes a record from what is asked for.
@@ -171,7 +212,7 @@ func New(r Record, prompt string, now time.Time) (*Record, error) {
 		r.Title = titleOf(prompt)
 	}
 	r.CreatedAt = now
-	r.Messages, r.Tasks, r.Steps = []Message{}, []Task{}, []Step{}
+	r.Messages, r.Tasks, r.Steps, r.PullRequests = []Message{}, []Task{}, []Step{}, []PullRequest{}
 	r.Messages = append(r.Messages, Message{ID: "msg-1", Text: prompt, By: r.CreatedBy, At: now})
 	r.next(now)
 	return &r, nil
@@ -301,12 +342,12 @@ func taskID(record, callID string) string {
 
 // Begin notes the run that a step is about to be. It reports false if the step is over, or
 // has another run.
-func (r *Record) Begin(step, runID, threadID string, now time.Time) bool {
+func (r *Record) Begin(step, runID, threadID string, checks int, now time.Time) bool {
 	st := r.Step(step)
 	if st == nil || st.Status != Running || r.Closed != "" || (st.RunID != "" && st.RunID != runID) {
 		return false
 	}
-	st.RunID = runID
+	st.RunID, st.Expects = runID, checks
 	if t := r.Task(st.TaskID); t != nil {
 		t.ThreadID = threadID
 	} else {
@@ -329,12 +370,32 @@ func (r *Record) End(step string, o Outcome, now time.Time) bool {
 
 func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 	st.Status, st.Error, st.EndedAt = o.Status, clip(o.Error, 2000), &now
+	for _, c := range o.Checks {
+		c.Output = middle(c.Output, maxOutput)
+		st.Checks = append(st.Checks, c)
+	}
+	for _, pr := range o.PullRequests {
+		if !slices.ContainsFunc(r.PullRequests, func(p PullRequest) bool { return p.URL == pr.URL }) {
+			pr.TaskID = st.TaskID
+			r.PullRequests = append(r.PullRequests, pr)
+		}
+	}
 	ended := *st // r.Steps may move below
 	if ended.TaskID != "" {
 		t := r.Task(ended.TaskID)
 		if o.CutOff && ended.Restarts < maxRestart && r.Closed == "" {
-			r.addStep(ended.TaskID, &ended, o.NotBegun, now)
+			next := r.addStep(ended.TaskID, now)
+			next.Restarts, next.GoesOn, next.Round = ended.Restarts+1, !o.NotBegun, ended.Round
 			return
+		}
+		again, why := r.verdict(ended)
+		if again {
+			next := r.addStep(ended.TaskID, now)
+			next.GoesOn, next.Round = true, ended.Round+1
+			return
+		}
+		if why != "" {
+			o.Status, o.Error = Failed, why
 		}
 		t.Status, t.Result, t.Error, t.EndedAt = o.Status, clip(o.Text, maxResult), clip(o.Error, 2000), &now
 		return
@@ -354,7 +415,8 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 	}
 	if o.CutOff && ended.Restarts < maxRestart && r.Closed == "" {
 		if !o.NotBegun {
-			r.addStep("", &ended, false, now)
+			next := r.addStep("", now)
+			next.Restarts, next.GoesOn, next.Round = ended.Restarts+1, true, ended.Round
 		} else if st := r.startLead(now); st != nil {
 			st.Restarts = ended.Restarts + 1
 		}
@@ -374,13 +436,53 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 			if t.ToldIn == ended.ID && t.Status == Failed {
 				failed++
 			}
-			more = more || t.StartedBy == ended.ID
+			more = more || t.StartedBy == ended.ID || !t.ended()
 		}
-		if failed > 0 && !more {
+		if more {
+			return // what its checks say doesn't matter yet
+		}
+		again, why := r.verdict(ended)
+		if again {
+			next := r.addStep("", now)
+			next.GoesOn, next.Round = true, ended.Round+1
+			return
+		}
+		if why != "" {
+			r.Trouble = why
+		} else if failed > 0 {
 			r.Trouble = fmt.Sprintf("%d %s failed, and the lead agent started no other.", failed, plural(failed, "task", "tasks"))
 		}
 	}
 }
+
+// verdict says what the checks of a completed step mean: that the agent goes on, or why the
+// step failed after all, or neither.
+func (r *Record) verdict(st Step) (again bool, why string) {
+	if st.Status != Completed || st.Expects == 0 {
+		return false, ""
+	}
+	var failed []string
+	for _, c := range st.Checks {
+		if !c.Passed {
+			failed = append(failed, c.Name)
+		}
+	}
+	switch {
+	case len(failed) == 0 && len(st.Checks) < st.Expects:
+		return false, "The checks didn't run, so nobody knows whether the work is right."
+	case len(failed) == 0:
+		return false, ""
+	case r.Closed != "":
+		return false, "Checks failed: " + strings.Join(failed, ", ")
+	case r.atCost():
+		return false, "Checks failed, and the cost limit is reached: " + strings.Join(failed, ", ")
+	case st.Round >= r.Limits.MaxRounds:
+		return false, fmt.Sprintf("Checks still fail after %d more %s: %s", st.Round, plural(st.Round, "turn", "turns"), strings.Join(failed, ", "))
+	}
+	return true, ""
+}
+
+func (r *Record) atCost() bool { return r.Limits.MaxCostUSD > 0 && r.CostUSD >= r.Limits.MaxCostUSD }
 
 func plural(n int, one, many string) string {
 	if n == 1 {
@@ -389,9 +491,8 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// addStep starts a run of a task's agent, or of the lead agent for "". before is the step
-// that it takes the place of, if any.
-func (r *Record) addStep(task string, before *Step, again bool, now time.Time) *Step {
+// addStep starts a run of a task's agent, or of the lead agent for "".
+func (r *Record) addStep(task string, now time.Time) *Step {
 	n := 1
 	for _, s := range r.Steps {
 		if s.TaskID == task {
@@ -402,11 +503,7 @@ func (r *Record) addStep(task string, before *Step, again bool, now time.Time) *
 	if task != "" {
 		id = fmt.Sprintf("%s-%d", task, n)
 	}
-	st := Step{ID: id, TaskID: task, Status: Running, CreatedAt: now}
-	if before != nil {
-		st.Restarts, st.GoesOn = before.Restarts+1, !again
-	}
-	r.Steps = append(r.Steps, st)
+	r.Steps = append(r.Steps, Step{ID: id, TaskID: task, Status: Running, CreatedAt: now})
 	return &r.Steps[len(r.Steps)-1]
 }
 
@@ -422,7 +519,7 @@ func (r *Record) startLead(now time.Time) *Step {
 	if !messages && !results {
 		return nil
 	}
-	st := r.addStep("", nil, false, now)
+	st := r.addStep("", now)
 	for i := range r.Messages {
 		if r.Messages[i].Step == "" {
 			r.Messages[i].Step = st.ID
@@ -446,7 +543,7 @@ func (r *Record) next(now time.Time) {
 			working++
 		}
 	}
-	atCost := r.Limits.MaxCostUSD > 0 && r.CostUSD >= r.Limits.MaxCostUSD
+	atCost := r.atCost()
 	held := false // by the limit
 	for i := range r.Tasks {
 		t := &r.Tasks[i]
@@ -455,7 +552,7 @@ func (r *Record) next(now time.Time) {
 		}
 		if r.Closed == "" && !atCost && working < r.Limits.MaxParallel {
 			t.Status = Running
-			r.addStep(t.ID, nil, false, now)
+			r.addStep(t.ID, now)
 			working++
 			continue
 		}
@@ -525,6 +622,9 @@ func (r *Record) Prompt(step string) string {
 	if st == nil {
 		return ""
 	}
+	if before := r.before(st); st.GoesOn && before != nil && before.Status == Completed {
+		return fixPrompt(before.Checks)
+	}
 	if st.GoesOn {
 		return "The server restarted while you were working, which cut your last turn off. See what is done already, then go on."
 	}
@@ -571,6 +671,38 @@ func (r *Record) Prompt(step string) string {
 		parts = append(parts, b.String())
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// before is the step that st goes on with.
+func (r *Record) before(st *Step) (before *Step) {
+	for i := range r.Steps {
+		if r.Steps[i].ID == st.ID {
+			return before
+		}
+		if r.Steps[i].TaskID == st.TaskID {
+			before = &r.Steps[i]
+		}
+	}
+	return nil
+}
+
+func fixPrompt(checks []Check) string {
+	var b strings.Builder
+	b.WriteString("Your work isn't finished, because these checks failed after your last turn. Find out why and fix it. If you push your work, push the fix to the same branch.\n")
+	for _, c := range checks {
+		if !c.Passed {
+			fmt.Fprintf(&b, "\n## %s\n%s\n", c.Name, c.Output)
+		}
+	}
+	return b.String()
+}
+
+// middle shortens s to about n bytes by leaving out its middle.
+func middle(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n/2], "") + "\n[…]\n" + strings.ToValidUTF8(s[len(s)-n/2:], "")
 }
 
 // clip shortens s to about n bytes.

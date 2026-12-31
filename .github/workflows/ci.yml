@@ -433,7 +433,7 @@ jobs:
           YAAF_SANDBOX_IMAGE_PI: yaaf-worker-pi:ci
           YAAF_SANDBOX_IMAGE_PYTHON: yaaf-worker-python:ci
           YAAF_SANDBOX_IMAGE_ANTIGRAVITY: yaaf-worker-antigravity:ci
-        run: go test -count=1 -timeout 20m -v -run 'TestE2E_(KubernetesKeeps|RepositoriesOnKubernetes|ShellOnKubernetes|ThreadVolumes)' ./e2e
+        run: go test -count=1 -timeout 20m -v -run 'TestE2E_(KubernetesKeeps|RepositoriesOnKubernetes|ShellOnKubernetes|ThreadVolumes|WorkOnKubernetes)' ./e2e
       # Not with gVisor.
       - name: Long-running runs
         if: matrix.tests == 'threads' && matrix.runtime == 'runc'

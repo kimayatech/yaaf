@@ -153,6 +153,36 @@
           },
           "type": "object"
         },
+        "checks": {
+          "description": "Commands that yaaf runs in the sandbox when the agent is finished with a task of a [piece of work](../docs-site/guides/work.md), such as the tests. If one fails, the agent gets its output and goes on. Other runs don't use them. They need the `docker`, `kubernetes` or `gke-gvisor` driver.",
+          "items": {
+            "properties": {
+              "command": {
+                "description": "A shell command. It passes if it exits with 0.",
+                "type": "string"
+              },
+              "name": {
+                "description": "What the check is called.",
+                "type": "string"
+              },
+              "path": {
+                "description": "The folder in the workspace to run it in. By default the repository's folder if the agent has exactly one, or else the workspace.",
+                "type": "string"
+              },
+              "timeoutSec": {
+                "default": 600,
+                "description": "Seconds after which the check is stopped and counts as failed, 3600 at most. The run's `sandboxTimeoutSec` still applies.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "defaultAction": {
           "default": "allow",
           "description": "Action for tools no rule matches. The workspace default applies if it is stricter.",

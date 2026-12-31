@@ -551,7 +551,7 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 
 func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
 	if n := needsHarnesses(cmd); n == 3 {
-		return fmt.Errorf("cluster %q runs a yaaf version from before work with tasks; upgrade it", clusterID)
+		return fmt.Errorf("cluster %q runs a yaaf version from before tasks and checks; upgrade it", clusterID)
 	} else if n > 0 {
 		what := "have Git repositories and sandbox environments"
 		if n == 2 {
@@ -581,7 +581,7 @@ func canRun(s streamInfo, cmd DispatchRunCommand) bool {
 // needsHarnesses is the streamInfo.Harnesses that a command needs.
 func needsHarnesses(cmd DispatchRunCommand) int {
 	switch {
-	case len(cmd.Agent.Tools.BuiltIn.TaskAgents) > 0:
+	case len(cmd.Agent.Tools.BuiltIn.TaskAgents) > 0 || len(cmd.Agent.Policies.Checks) > 0:
 		return 3
 	case cmd.Agent.Runtime.Harness == spec.HarnessClaudeAgentSDK:
 		return 0

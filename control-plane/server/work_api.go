@@ -55,6 +55,9 @@ func withWorkStep(ctx context.Context, st workStep) context.Context {
 func (s *Server) noteWork(ctx context.Context, r *RunRecord, sp *spec.AgentSpec) {
 	st, _ := ctx.Value(workStepKey{}).(workStep)
 	sp.Tools.BuiltIn.TaskAgents = st.Agents
+	if st.Work == "" {
+		sp.Policies.Checks = nil // nobody would send the agent back
+	}
 	r.WorkID, r.WorkStep = st.Work, st.Step
 	if parent, _ := ctx.Value(parentRunKey{}).(string); parent != "" {
 		if p, ok := s.getRun(parent); ok {
@@ -196,6 +199,8 @@ func (s *Server) handleWorkCreate(w http.ResponseWriter, r *http.Request) {
 		EndUserID   string      `json:"endUserId"`
 		AccountID   string      `json:"accountId"`
 		Limits      work.Limits `json:"limits"`
+		// Repositories take the place of the agents' own.
+		Repositories []spec.Repository `json:"repositories"`
 	}
 	if !readWorkBody(w, r, &in) {
 		return
@@ -218,8 +223,12 @@ func (s *Server) handleWorkCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.allowRepositories(w, tenant, sp, in.Repositories, false) {
+		return
+	}
 	rec, err := work.New(work.Record{
-		TenantID: tenant, AgentID: in.AgentID, Environment: in.Environment, Title: noNUL(in.Title),
+		Repositories: in.Repositories,
+		TenantID:     tenant, AgentID: in.AgentID, Environment: in.Environment, Title: noNUL(in.Title),
 		EndUserID: in.EndUserID, AccountID: in.AccountID, CreatedBy: p.Subject, Limits: in.Limits,
 	}, noNUL(in.Prompt), time.Now().UTC())
 	if err != nil {
@@ -248,6 +257,7 @@ func (s *Server) handleWorkUpdate(w http.ResponseWriter, r *http.Request) {
 			MaxTasks    *int     `json:"maxTasks"`
 			MaxParallel *int     `json:"maxParallel"`
 			MaxCostUSD  *float64 `json:"maxCostUsd"`
+			MaxRounds   *int     `json:"maxRounds"`
 		} `json:"limits"`
 	}
 	if !readWorkBody(w, r, &in) {
@@ -262,6 +272,9 @@ func (s *Server) handleWorkUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Limits.MaxCostUSD != nil {
 			l.MaxCostUSD = *in.Limits.MaxCostUSD
+		}
+		if in.Limits.MaxRounds != nil {
+			l.MaxRounds = *in.Limits.MaxRounds
 		}
 		return l
 	}
@@ -446,9 +459,22 @@ func (s *Server) executeWorkJob(ctx context.Context, job *jobs.Job) error {
 		threadID = job.ThreadID // from a try before
 	}
 	if threadID == "" {
-		tr, err := s.Store.CreateUserThread(agent.ID, user, true)
+		repos, branch := rec.Repositories, ""
+		if st.TaskID != "" {
+			if repos, branch, err = s.taskRepositories(rec, st.TaskID, sp); errors.Is(err, errRepositoriesRefused) {
+				return refuse(err)
+			} else if err != nil {
+				return err
+			}
+		}
+		tr, err := s.Store.CreateUserThread(agent.ID, user, true, repos...)
 		if err != nil {
 			return err
+		}
+		if branch != "" {
+			if _, err := s.Governance.ChangeWork(rec.ID, func(r *work.Record) error { r.Task(st.TaskID).Branch = branch; return nil }); err != nil {
+				return err
+			}
 		}
 		threadID = tr.ID
 	}
@@ -464,7 +490,7 @@ func (s *Server) executeWorkJob(ctx context.Context, job *jobs.Job) error {
 	// The record names the run before it starts, so cancelling the work finds it.
 	begun := false
 	rec, err = s.Governance.ChangeWork(rec.ID, func(r *work.Record) error {
-		if begun = r.Begin(job.WorkStep, runID, threadID, time.Now().UTC()); !begun {
+		if begun = r.Begin(job.WorkStep, runID, threadID, len(sp.Policies.Checks), time.Now().UTC()); !begun {
 			return enterprise.ErrUnchanged
 		}
 		return nil
@@ -480,6 +506,38 @@ func (s *Server) executeWorkJob(ctx context.Context, job *jobs.Job) error {
 	runCtx = withChatMessage(runCtx, chatMessage{RunID: runID})
 	s.launchRunCtx(runCtx, threadID, sp, rec.Prompt(job.WorkStep), "", false)
 	return nil
+}
+
+// taskRepositories are what the agent of a task works in, each with one branch to push,
+// which no other task has. A repository whose branches the workspace names one by one keeps
+// them, and one that agents may only read stays so.
+func (s *Server) taskRepositories(rec work.Record, task string, sp spec.AgentSpec) (repos []spec.Repository, branch string, err error) {
+	all := rec.Repositories
+	if len(all) == 0 {
+		all = sp.Runtime.Repositories
+	}
+	repos = slices.Clone(all)
+	may, err := s.withPushBranches(rec.TenantID, all)
+	if err != nil {
+		return nil, "", err
+	}
+	name := fmt.Sprintf("%.8s-%.8s", strings.TrimPrefix(rec.ID, "work_"), strings.TrimPrefix(task, "task_"))
+	for i := range repos {
+		for _, pattern := range may[i].Push {
+			if before, after, any := strings.Cut(pattern, "*"); any {
+				own := before + name + strings.ReplaceAll(after, "*", "")
+				if spec.ValidateBranchPatterns([]string{own}) != nil {
+					continue
+				}
+				repos[i].Push = []string{own}
+				if branch == "" {
+					branch = own
+				}
+				break
+			}
+		}
+	}
+	return repos, branch, nil
 }
 
 // taskAgents are the agents that a lead agent can give tasks to: itself, and those that it
@@ -516,6 +574,7 @@ func (s *Server) workRunEnded(run RunRecord) {
 			return enterprise.ErrUnchanged
 		}
 		o := work.Outcome{Status: run.Status, Text: noNUL(run.FinalText), Error: noNUL(run.Error)}
+		o.Checks, o.PullRequests = s.resultsOf(run)
 		if run.Status == work.Failed {
 			o.CutOff = run.Error == errTurnInterrupted.Error()
 			o.NotBegun = len(s.Store.ListRunEventsOfTypes(run.ThreadID, run.ID, protocol.EventRunStarted)) == 0
@@ -531,6 +590,28 @@ func (s *Server) workRunEnded(run RunRecord) {
 	if err != nil && !errors.Is(err, enterprise.ErrNotFound) {
 		log.Printf("work %s: noting the end of run %s: %v; it is tried again soon", run.WorkID, run.ID, err)
 	}
+}
+
+// resultsOf reads what a run's checks said, and which pull requests it opened.
+func (s *Server) resultsOf(run RunRecord) (checks []work.Check, prs []work.PullRequest) {
+	for _, ev := range s.Store.ListRunEventsOfTypes(run.ThreadID, run.ID, protocol.EventCheckCompleted, protocol.EventPullRequestOpened) {
+		text := func(name string) string { v, _ := ev.Payload[name].(string); return noNUL(v) }
+		if ev.Type == protocol.EventPullRequestOpened {
+			prs = append(prs, work.PullRequest{URL: text("url"), Repository: text("repository"), Title: text("title")})
+			continue
+		}
+		c := work.Check{Name: text("name"), Output: text("output")}
+		c.Passed, _ = ev.Payload["passed"].(bool)
+		took, _ := ev.Payload["durationMs"].(float64)
+		c.DurationMs = int64(took)
+		// A run that lost its sandbox during the checks did them again.
+		if i := slices.IndexFunc(checks, func(o work.Check) bool { return o.Name == c.Name }); i >= 0 {
+			checks[i] = c
+		} else {
+			checks = append(checks, c)
+		}
+	}
+	return checks, prs
 }
 
 // workSweep is how often watchWork looks.

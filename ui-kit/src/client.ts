@@ -174,6 +174,8 @@ export interface AgentSpec {
       sandboxTimeoutSec?: number;
     };
     toolRules?: ToolPolicyRule[];
+    /** Commands that show whether the agent did a task of a piece of work right. */
+    checks?: { name: string; command: string; path?: string; timeoutSec?: number }[];
     allowedTools?: string[];
     blockedTools?: string[];
     defaultAction?: ToolPolicyAction;
@@ -1054,6 +1056,8 @@ export interface WorkLimits {
   maxParallel: number;
   /** No other run starts once the ended ones cost that much. Unset or 0 is no limit. */
   maxCostUsd?: number;
+  /** How often an agent goes on because its checks failed, for each task. */
+  maxRounds: number;
 }
 
 /** A piece of work: a lead agent, and the tasks it gave to other agents. */
@@ -1080,6 +1084,10 @@ export interface Work {
   tasks: WorkTask[];
   /** The runs, in the order in which they started. Empty in a list. */
   steps: WorkStep[];
+  /** What all agents of the work have, in place of their own. */
+  repositories?: GitRepository[];
+  /** Those that agents of the work opened. `taskId` is unset for the lead agent's. */
+  pullRequests: { url: string; repository: string; title?: string; taskId?: string }[];
   approvals?: WaitingApproval[];
   createdAt: string;
   updatedAt: string;
@@ -1091,6 +1099,8 @@ export interface WorkTask {
   title: string;
   /** Empty in a list, like `result`. */
   prompt: string;
+  /** The branch that its agent can push. */
+  branch?: string;
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   threadId?: string;
   result?: string;
@@ -1106,6 +1116,9 @@ export interface WorkStep {
   runId?: string;
   status: "running" | "completed" | "failed" | "cancelled";
   error?: string;
+  /** Runs before it whose checks failed. */
+  round?: number;
+  checks?: { name: string; passed: boolean; output?: string; durationMs?: number }[];
   costUsd: number;
   createdAt: string;
   endedAt?: string;
@@ -1118,6 +1131,7 @@ export interface WorkInput {
   environment?: string;
   endUserId?: string;
   accountId?: string;
+  repositories?: GitRepository[];
   limits?: Partial<WorkLimits>;
 }
 
