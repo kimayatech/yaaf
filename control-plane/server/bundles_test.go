@@ -244,7 +244,7 @@ func TestApplyBundleRefusals(t *testing.T) {
 	if resp, out := e.do(http.MethodPost, "/v1/mcp-servers", "acme-admin", map[string]any{"name": "stripe", "url": "https://tools.example.com/mcp", "auth": map[string]any{"type": "none"}}); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("adding a server: %d %v", resp.StatusCode, out)
 	}
-	if resp, out := apply("acme-admin", bundleBody("1.0.0", "x")); resp.StatusCode != http.StatusConflict {
+	if resp, out := apply("acme-admin", bundleBody("1.0.0", "x")); resp.StatusCode != http.StatusBadRequest || !strings.Contains(out["error"].(string), "another address") {
 		t.Errorf("name taken: %d %v", resp.StatusCode, out)
 	}
 	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != 0 {

@@ -381,7 +381,7 @@ func (a *bundleApply) toolServers() error {
 		i := slices.IndexFunc(catalog, func(c enterprise.MCPServerRecord) bool { return c.Name == t.Name })
 		switch {
 		case i >= 0 && strings.TrimRight(catalog[i].URL, "/") != strings.TrimRight(want.URL, "/"):
-			return &bundleStepError{code: http.StatusConflict, msg: fmt.Sprintf("tool server %s: the workspace already has a tool server of that name at another address (%s)", t.Name, catalog[i].URL)}
+			return &bundleStepError{code: http.StatusBadRequest, msg: fmt.Sprintf("tool server %s: the workspace already has a tool server of that name at another address (%s). Rename that one under Integrations, or give the bundle's server another name", t.Name, catalog[i].URL)}
 		case i >= 0:
 			a.servers[t.Name] = catalog[i]
 			a.step("toolServer", t.Name, "unchanged", catalog[i].ID, "")

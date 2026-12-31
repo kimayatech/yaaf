@@ -49,7 +49,7 @@ A bundle describes a whole setup in one JSON document: agents that hand work to 
 
 - `name` identifies the bundle in a workspace. Applying a bundle with the same name again updates what the first apply created.
 - `questions` are asked before the bundle is applied. An answer replaces `{{key}}` everywhere in the bundle. A question with no answer uses its `default`; a `required` question with neither stops the apply.
-- `toolServers` are added to the workspace's catalog. `gallery` names one of the [known servers](tools.md) by its key; otherwise give `url` and `auth`. A server the catalog already has under that name is used as it is.
+- `toolServers` are added to the workspace's catalog. `gallery` names one of the [known servers](tools.md) by its key; otherwise give `url` and `auth`. A server the catalog already has under that name and address is used as it is. If the name is taken by a server at another address, the apply is refused.
 - Each agent's `spec` is an ordinary [agent spec](../../docs/agent-spec.md). `toolServers` and `delegates` refer to the bundle's own tool servers and agents by name, so a spec in a bundle never contains ids.
 - An agent's spec can leave out `runtime.harness` and `runtime.model`. Then whoever applies the bundle chooses them: `"runtime": { "harness": "…", "model": "…" }` beside `bundle` in the API call, or `-harness` and `-model` with `yaaf apply`. This lets one bundle work in workspaces with different model keys.
 - `schedules` name their agent the same way. Set `"enabled": false` to create one switched off.

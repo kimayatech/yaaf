@@ -1446,7 +1446,6 @@ paths:
         "400": { description: "The bundle is not valid, or a required question has no answer. Then missingAnswers lists the keys.", content: { application/json: { schema: { type: object, properties: { error: { type: string }, missingAnswers: { type: array, items: { type: string } }, steps: { type: array, items: { $ref: "#/components/schemas/BundleStep" } } } } } } }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
   /v1/vault/rotate:
     post:
       operationId: rotateVault
