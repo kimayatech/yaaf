@@ -83,9 +83,9 @@ func (g *Governance) listWork(field, value string) ([]work.Record, error) {
 	}
 	out := make([]work.Record, 0, len(all))
 	for id, raw := range all {
-		var r work.Record
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return nil, fmt.Errorf("reading work %s: %w", id, err)
+		r, err := parseWork(id, raw)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, r)
 	}
@@ -112,10 +112,20 @@ func (g *Governance) readWork(id string) (r work.Record, raw []byte, err error) 
 	if !found {
 		return r, nil, ErrNotFound
 	}
+	r, err = parseWork(id, raw)
+	return r, raw, err
+}
+
+func parseWork(id string, raw []byte) (r work.Record, err error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return r, nil, fmt.Errorf("reading work %s: %w", id, err)
+		return r, fmt.Errorf("reading work %s: %w", id, err)
 	}
-	return r, raw, nil
+	for i := range r.PullRequests {
+		if p := &r.PullRequests[i]; p.State == "" { // an earlier version saved it
+			p.State = work.PullOpen
+		}
+	}
+	return r, nil
 }
 
 // ErrUnchanged is returned by a change that has nothing to save.

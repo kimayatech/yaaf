@@ -565,4 +565,22 @@ func TestEventsAboutOneThingGoToOnePieceOfWork(t *testing.T) {
 	if r, err := e.srv.Governance.WorkByID(about.WorkID + "-1"); err != nil || len(r.Messages) != 1 {
 		t.Errorf("%+v %v", r, err)
 	}
+
+	// It also waits while the workspace has too much work going on.
+	for i := 0; ; i++ {
+		err := e.srv.Governance.NewWork(&work.Record{TenantID: defaultTenant, Open: "true"})
+		if errors.Is(err, enterprise.ErrConflict) {
+			break
+		} else if err != nil || i > 300 {
+			t.Fatal(i, err)
+		}
+	}
+	next.ID, next.WorkID = "job_another", "work_another"
+	if err := e.srv.executeBackgroundJob(context.Background(), &next); !errors.Is(err, jobs.ErrLater) {
+		t.Errorf("too much work: %v", err)
+	}
+	next.CreatedAt = time.Now().Add(-25 * time.Hour)
+	if err := e.srv.executeBackgroundJob(context.Background(), &next); !errors.Is(err, enterprise.ErrConflict) {
+		t.Errorf("after a day: %v", err)
+	}
 }

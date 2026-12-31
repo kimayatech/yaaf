@@ -723,6 +723,7 @@ func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
 		}
 		return r.Hear(job.ID, job.Prompt, time.Now().UTC())
 	}
+	tryLater := time.Since(job.CreatedAt) < 24*time.Hour
 	const most = 100 // about the same thing
 	for n := range most {
 		id := job.WorkID
@@ -745,6 +746,9 @@ func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
 				s.startSteps(*made)
 				return nil
 			}
+			if errors.Is(err, enterprise.ErrConflict) && tryLater {
+				return jobs.ErrLater // the workspace has too much work going on
+			}
 			if errors.Is(err, enterprise.ErrExists) { // another event was faster
 				rec, err = s.Governance.WorkByID(id)
 			}
@@ -760,7 +764,7 @@ func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
 		if errors.Is(err, work.ErrLong) {
 			continue // the next one goes on
 		}
-		if errors.Is(err, work.ErrFull) && time.Since(job.CreatedAt) < 24*time.Hour {
+		if errors.Is(err, work.ErrFull) && tryLater {
 			return jobs.ErrLater
 		}
 		return err
