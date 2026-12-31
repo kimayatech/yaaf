@@ -41,6 +41,7 @@ export type {
   DeployClusterResult,
   DeploymentJob,
   DiscoveredMCPTool,
+  MCPGalleryEntry,
   HarnessBinding,
   HarnessCatalogEntry,
   HarnessName,

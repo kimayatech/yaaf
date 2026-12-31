@@ -67,6 +67,7 @@ export const qk = {
   workspaces: ["workspaces"] as const,
   sso: ["sso"] as const,
   oauthTemplates: ["oauth-templates"] as const,
+  mcpGallery: ["mcp-gallery"] as const,
   schedules: (agentId = "") => ["schedules", agentId] as const,
   jobs: ["jobs"] as const,
 };
@@ -820,6 +821,14 @@ export const useOAuthTemplates = () =>
     queryKey: qk.oauthTemplates,
     queryFn: () => client.listOAuthTemplates(),
     staleTime: 10 * 60_000,
+  });
+
+export const useMCPGallery = (enabled = true) =>
+  useQuery({
+    queryKey: qk.mcpGallery,
+    queryFn: () => client.listMCPGallery(),
+    staleTime: 10 * 60_000,
+    enabled,
   });
 
 export const useSchedules = (agentId = "") =>

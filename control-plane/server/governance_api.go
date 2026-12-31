@@ -736,3 +736,16 @@ func moreRestrictiveAction(a, b string) string {
 	}
 	return strings.ToLower(strings.TrimSpace(b))
 }
+
+// handleMCPGallery lists the tool servers yaaf knows the address and sign-in of. The list is
+// the same for every workspace.
+func (s *Server) handleMCPGallery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if _, ok := s.authorizeUnscoped(w, r, enterprise.RoleViewer); !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"servers": enterprise.MCPGallery()})
+}

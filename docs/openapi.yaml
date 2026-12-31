@@ -1405,6 +1405,15 @@ paths:
       summary: List built-in starter OAuth provider templates (GitHub, Google, Slack, Linear, Notion, Jira, Microsoft 365)
       responses:
         "200": { description: Templates, content: { application/json: { schema: { type: object, properties: { templates: { type: array, items: { $ref: "#/components/schemas/OAuthTemplate" } } } } } } }
+  /v1/mcp-gallery:
+    get:
+      operationId: listMCPGallery
+      tags: [Workspace]
+      summary: List known tool servers with their address and sign-in filled in
+      description: The list is the same for every workspace. Add an entry to the catalog with POST /v1/mcp-servers.
+      responses:
+        "200": { description: Known servers, content: { application/json: { schema: { type: object, properties: { servers: { type: array, items: { $ref: "#/components/schemas/MCPGalleryEntry" } } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
   /v1/vault/rotate:
     post:
       operationId: rotateVault
@@ -1914,6 +1923,23 @@ components:
         connectedAt: { type: string, format: date-time }
         scopes: { type: array, items: { type: string } }
         providerRemoved: { type: boolean, description: "The OAuth app was deleted. An account from an app shared with every workspace stays in use until its token runs out or an admin disconnects it. One from the workspace's own app stops working at the next call." }
+    MCPGalleryEntry:
+      type: object
+      properties:
+        key: { type: string, description: Names the entry and doesn't change. }
+        name: { type: string, description: The name the server gets in the catalog. }
+        displayName: { type: string }
+        description: { type: string }
+        category: { type: string }
+        url: { type: string }
+        auth:
+          type: object
+          properties:
+            type: { type: string, enum: [none, end-user-oauth, workspace-oauth, workspace-secret] }
+            provider: { type: string }
+            secretRef: { type: string }
+        docsUrl: { type: string }
+        notes: { type: string }
     OAuthTemplate:
       type: object
       properties:
