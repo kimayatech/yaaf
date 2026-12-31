@@ -283,6 +283,7 @@ func TestE2E_TeamsChannel_AdaptiveCardHITLApproval(t *testing.T) {
 	// Channels and end users run the production deployment.
 	env.postJSON("/v1/agents/"+agentID+"/promote", map[string]any{"environment": "prod", "version": 1}, http.StatusOK)
 
+	env.server.AllowPrivateProbes = true // the Teams mock is on loopback, and nothing signs its requests
 	env.postJSON("/v1/channels/teams/config", map[string]any{
 		"appId":          "teams-app-id",
 		"defaultAgentId": agentID,
