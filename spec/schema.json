@@ -390,6 +390,24 @@
               "description": "Long-term memory per end user (`memory_store`, `memory_search`).",
               "type": "boolean"
             },
+            "webFetch": {
+              "description": "Reading web pages, with the tool `web_fetch`. yaaf fetches the page and gives the agent its text.",
+              "properties": {
+                "allowedHosts": {
+                  "description": "The hosts it can read from, such as `docs.example.com`, `*.example.com` or `example.com:8443`. Empty means any public host. If the agent has a sandbox environment, that one's network rules apply too.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "enabled": {
+                  "default": false,
+                  "description": "Give the agent the tool.",
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
             "workspace": {
               "description": "A file workspace for the run, confined to the thread's workspace directory (`claude-agent-sdk` uses its own file tools; other harnesses get yaaf's workspace tools).",
               "properties": {

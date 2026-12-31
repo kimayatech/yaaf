@@ -79,20 +79,27 @@ func startGitHost(t *testing.T) *gitHost {
 	if got := h.sh(gitHostSetup); !strings.Contains(got, "ready") {
 		t.Fatalf("set up the Git server: %s", got)
 	}
-	out, err = exec.Command("docker", "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", h.id).Output()
-	h.addr = net.JoinHostPort(strings.TrimSpace(string(out)), "8000")
+	h.addr = waitForContainer(t, h.id)
+	return h
+}
+
+// waitForContainer returns the address of a server on port 8000 of a container, once it answers.
+func waitForContainer(t *testing.T, id string) string {
+	t.Helper()
+	out, err := exec.Command("docker", "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", id).Output()
+	addr := net.JoinHostPort(strings.TrimSpace(string(out)), "8000")
 	for start := time.Now(); err == nil; time.Sleep(100 * time.Millisecond) {
 		var conn net.Conn
-		if conn, err = net.DialTimeout("tcp", h.addr, time.Second); err == nil {
+		if conn, err = net.DialTimeout("tcp", addr, time.Second); err == nil {
 			conn.Close()
-			return h
+			return addr
 		}
 		if time.Since(start) < 15*time.Second {
 			err = nil
 		}
 	}
-	t.Fatalf("the Git server at %s: %v", h.addr, err)
-	return nil
+	t.Fatalf("the server at %s: %v", addr, err)
+	return ""
 }
 
 // GitHost starts a Git server for package e2e_test, with the repositories shop and other.
