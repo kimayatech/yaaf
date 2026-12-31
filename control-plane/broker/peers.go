@@ -582,11 +582,13 @@ func readRESP(r *bufio.Reader) (any, error) {
 			}
 			return string(buf[:n]), nil
 		}
-		out := make([]any, n)
-		for i := range out {
-			if out[i], err = readRESP(r); err != nil {
+		out := make([]any, 0, min(n, 1024)) // the length is only a claim until the items arrive
+		for range n {
+			item, err := readRESP(r)
+			if err != nil {
 				return nil, err
 			}
+			out = append(out, item)
 		}
 		return out, nil
 	}
