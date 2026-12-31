@@ -344,7 +344,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   if (long && answers.length > 0) finalText = answers.join("\n\n");
   saveNativeState(cmd.nativeStatePath, {
     ...session.next(capturedSessionId, cmd.agent.runtime.model, finalText !== "", long?.received),
-    ...(long ? { runId: cmd.runId, done: { finalText, received: long.received } } : {}),
+    ...(long ? { runId: cmd.runId, done: { finalText, received: long.received }, answers } : {}),
   });
   emitter.completed(finalText);
 }
