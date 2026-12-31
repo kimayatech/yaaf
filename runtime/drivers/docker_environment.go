@@ -182,12 +182,18 @@ func (d *DockerDriver) fillNodeVolume(ctx context.Context) error {
 	if d.relay.node {
 		return nil
 	}
-	out, err := exec.CommandContext(ctx, d.bin(), "run", "--rm", "--network", "none", "-v", nodeVolume+":/usr/local", "--entrypoint", "node", nodeImage, "--version").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("prepare Node for the image: %w (%s)", err, bytes.TrimSpace(out))
+	for try := 1; ; try++ {
+		out, err := exec.CommandContext(ctx, d.bin(), "run", "--rm", "--network", "none", "-v", nodeVolume+":/usr/local", "--entrypoint", "node", nodeImage, "--version").CombinedOutput()
+		if err == nil {
+			d.relay.node = true
+			return nil
+		}
+		// Another agent plane on this machine may be filling it: until then Node isn't there.
+		if try == 10 || ctx.Err() != nil {
+			return fmt.Errorf("prepare Node for the image: %w (%s)", err, bytes.TrimSpace(out))
+		}
+		time.Sleep(time.Second)
 	}
-	d.relay.node = true
-	return nil
 }
 
 // environment returns the command as a container with an environment needs it, the docker
