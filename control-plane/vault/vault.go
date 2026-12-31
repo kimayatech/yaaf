@@ -1060,11 +1060,11 @@ func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code str
 	}
 
 	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
-		Scope        string `json:"scope"`
+		AccessToken  string  `json:"access_token"`
+		RefreshToken string  `json:"refresh_token"`
+		TokenType    string  `json:"token_type"`
+		ExpiresIn    int     `json:"expires_in"`
+		Scope        *string `json:"scope"`
 	}
 	if err := json.Unmarshal(body, &tokenResp); err != nil {
 		return "", "", fmt.Errorf("decode oauth token response: %w", err)
@@ -1073,13 +1073,14 @@ func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code str
 		return "", "", fmt.Errorf("oauth provider returned empty access_token")
 	}
 
-	// What the provider says it granted, or else what was asked for.
-	granted := strings.FieldsFunc(tokenResp.Scope, func(r rune) bool { return r == ' ' || r == ',' })
-	if len(granted) == 0 {
-		granted = st.Scopes
-	}
+	// What the provider says it granted, which may be nothing: a GitHub App's token has no
+	// scopes. Only an answer that doesn't say means that all that was asked for was granted.
+	granted := st.Scopes
 	if len(granted) == 0 {
 		granted = prov.Scopes
+	}
+	if tokenResp.Scope != nil {
+		granted = strings.FieldsFunc(*tokenResp.Scope, func(r rune) bool { return r == ' ' || r == ',' })
 	}
 	rec := TokenRecord{
 		AccessToken:  tokenResp.AccessToken,

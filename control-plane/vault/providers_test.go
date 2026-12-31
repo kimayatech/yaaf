@@ -493,9 +493,10 @@ func TestConnectionRecordsItsScopes(t *testing.T) {
 		asked  []string
 		want   string
 	}{
-		"the provider says":   {`{"access_token":"t","scope":"repo,read:user"}`, []string{"repo"}, "repo read:user"},
-		"asked by name":       {`{"access_token":"t"}`, []string{"gist"}, "gist"},
-		"the app's own scope": {`{"access_token":"t"}`, nil, "repo"},
+		"the provider says":      {`{"access_token":"t","scope":"repo,read:user"}`, []string{"repo"}, "repo read:user"},
+		"the provider says none": {`{"access_token":"t","scope":""}`, []string{"repo"}, ""},
+		"asked by name":          {`{"access_token":"t"}`, []string{"gist"}, "gist"},
+		"the app's own scope":    {`{"access_token":"t"}`, nil, "repo"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, c.answer) }))
