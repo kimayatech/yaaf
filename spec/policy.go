@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -168,6 +169,35 @@ func ServerAllowsTool(srv MCPServerSpec, remoteToolName string) (bool, string) {
 //
 // Most restrictive matching rule wins (`block` > `approve` > `warn` > `allow`).
 func EvaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent AgentSpec, defaultAction string) ToolPolicyDecision {
+	return evaluateToolPolicy(toolName, workspaceRules, agent, defaultAction, false)
+}
+
+// EvaluateToolPolicyAny evaluates several names for one tool call, such as Claude's "Bash" and
+// yaaf's "workspace_bash", so that a rule for either applies. The most restrictive decision
+// wins among the names that some rule decided. If none did, the default action applies.
+func EvaluateToolPolicyAny(names []string, agent AgentSpec, defaultAction string) ToolPolicyDecision {
+	// allowedTools admits the call when any of its names is listed.
+	if list := agent.Policies.AllowedTools; len(list) > 0 && !slices.ContainsFunc(names, func(name string) bool {
+		return slices.ContainsFunc(list, func(pat string) bool { return MatchToolPattern(pat, name) })
+	}) {
+		return ToolPolicyDecision{
+			Action: PolicyActionBlock,
+			Reason: fmt.Sprintf("Tool %q is not in agent allowedTools", CanonicalToolName(names[0])),
+			Source: "agent",
+		}
+	}
+	var out ToolPolicyDecision
+	for _, name := range names {
+		d := evaluateToolPolicy(name, nil, agent, defaultAction, true)
+		decided, had := d.Source != "default", out.Source != "" && out.Source != "default"
+		if out.Source == "" || decided && !had || decided == had && policySeverity(d.Action) > policySeverity(out.Action) {
+			out = d
+		}
+	}
+	return out
+}
+
+func evaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent AgentSpec, defaultAction string, skipAllowList bool) ToolPolicyDecision {
 	canon := CanonicalToolName(toolName)
 
 	// 1. Per-MCP-server tool allow/block filters.
@@ -197,7 +227,7 @@ func EvaluateToolPolicy(toolName string, workspaceRules []ToolPolicyRule, agent 
 			}
 		}
 	}
-	if len(agent.Policies.AllowedTools) > 0 {
+	if len(agent.Policies.AllowedTools) > 0 && !skipAllowList {
 		allowed := false
 		for _, pat := range agent.Policies.AllowedTools {
 			if MatchToolPattern(pat, toolName) {

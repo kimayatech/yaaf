@@ -188,6 +188,7 @@ export function builtInToolPolicy(tool: string, agent: PolicyAgent): ToolPolicyD
 
 export type PermissionDecision =
   | { behavior: "allow"; updatedInput: Record<string, unknown> }
+  | { behavior: "approve"; updatedInput: Record<string, unknown> }
   | { behavior: "deny"; message: string };
 
 export interface PolicyEventSink {
@@ -196,8 +197,8 @@ export interface PolicyEventSink {
 
 /**
  * The canUseTool decision for one call: only enabled tools, the agent's tool
- * policies (block denies; approve denies too, since a built-in call cannot
- * pause for a human here), then workspace confinement with canonical paths.
+ * policies, then workspace confinement with canonical paths. "approve" means
+ * that a person has to agree first: see permit.
  * yaaf's own MCP tools are governed (and approved) by the MCP proxy.
  */
 export function decideToolUse(
@@ -221,19 +222,42 @@ export function decideToolUse(
     opts.emit?.("policy.blocked", eventPayload);
     return { behavior: "deny", message: `Tool execution blocked by policy: ${decision.reason}` };
   }
-  if (decision.action === "approve") {
-    opts.emit?.("policy.blocked", { ...eventPayload, action: "block", reason: `${decision.reason} (built-in tools cannot wait for approval)` });
-    return {
-      behavior: "deny",
-      message:
-        `${tool} needs human approval (${decision.reason}), and Claude Code's built-in tools cannot pause for it. ` +
-        "Use yaaf's workspace tools (mcp__yaaf__workspace_read_file, mcp__yaaf__workspace_write_file, mcp__yaaf__workspace_list_files), which ask for approval.",
-    };
-  }
   const confined = confineToolInput(tool, input, opts.workspaceDir);
   if (!confined.ok) return { behavior: "deny", message: confined.reason };
+  if (decision.action === "approve") return { behavior: "approve", updatedInput: confined.updatedInput };
   if (decision.action === "warn") opts.emit?.("policy.warning", eventPayload);
   return { behavior: "allow", updatedInput: confined.updatedInput };
+}
+
+/** The agent plane's answer about a call: protocol.Verdict in Go. */
+export interface Verdict {
+  allowed: boolean;
+  message?: string;
+  args?: Record<string, unknown>;
+}
+
+/**
+ * decideToolUse, and then what the person says if the call needs approval.
+ * ask has the agent plane put the call to them, under each name that rules can
+ * have for the tool. They can change the input, which is confined again.
+ */
+export async function permit(
+  tool: string,
+  input: Record<string, unknown>,
+  opts: Parameters<typeof decideToolUse>[2],
+  ask: (names: string[], input: Record<string, unknown>) => Promise<Verdict>,
+): Promise<Exclude<PermissionDecision, { behavior: "approve" }>> {
+  const decision = decideToolUse(tool, input, opts);
+  if (decision.behavior !== "approve") return decision;
+  let verdict: Verdict;
+  try {
+    verdict = await ask([tool, ...(POLICY_ALIASES[tool] ?? [])], decision.updatedInput);
+  } catch (err) {
+    return { behavior: "deny", message: `${tool} needs approval, and asking for it failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (!verdict.allowed) return { behavior: "deny", message: verdict.message || `${tool} was not approved` };
+  const confined = confineToolInput(tool, verdict.args ?? decision.updatedInput, opts.workspaceDir);
+  return confined.ok ? { behavior: "allow", updatedInput: confined.updatedInput } : { behavior: "deny", message: confined.reason };
 }
 
 /** The PreToolUse hook answer this worker gives (a subset of the SDK's SyncHookJSONOutput). */
@@ -254,7 +278,8 @@ export type PreToolUseAnswer =
  * without asking canUseTool (Read/Glob/Grep in the cwd, read-only Bash), so
  * this is where policy and confinement are enforced first. A denied call is
  * refused here; an allowed built-in call is answered "ask" with the
- * canonical input, which sends it on to canUseTool as a second check instead
+ * canonical input, which sends it on to canUseTool as a second check, and to
+ * wait for a person's approval, which a hook has no time for, instead
  * of letting Claude Code's own read-only allowance skip it. yaaf's MCP tools
  * are left to the normal flow (the MCP proxy governs them).
  */
@@ -281,8 +306,7 @@ export function preToolUseDecision(
 /**
  * Built-in tools the agent's policy blocks whatever their input, so they can
  * be listed in disallowedTools and never offered to the model. Tools that
- * need approval stay offered: their denial tells the model to use yaaf's
- * workspace tools, which can wait for a human.
+ * need approval stay offered.
  */
 export function staticallyBlockedTools(tools: string[], agent: PolicyAgent): string[] {
   return tools.filter((t) => builtInToolPolicy(t, agent).action === "block");

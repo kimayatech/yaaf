@@ -11,6 +11,7 @@ import {
   confineToolInput,
   decideToolUse,
   globStaticPrefix,
+  permit,
   preToolUseDecision,
   staticallyBlockedTools,
 } from "../dist/confine.js";
@@ -130,9 +131,9 @@ test("tool policies govern built-in tools", () => {
     assert.equal(decideToolUse("Read", read, opts({ toolRules: [{ pattern: "Read", action: "block", enabled: false }] })).behavior, "allow", "disabled rules are skipped");
 
     const approve = decideToolUse("Write", { file_path: "b" }, opts({ approvals: { requireApprovalFor: ["Write"] } }));
-    assert.equal(approve.behavior, "deny");
-    assert.match(approve.message, /approval/);
-    assert.equal(decideToolUse("Write", { file_path: "b" }, opts({ toolRules: [{ pattern: "workspace_*", action: "approve" }] })).behavior, "deny");
+    assert.equal(approve.behavior, "approve");
+    assert.equal(decideToolUse("Write", { file_path: "b" }, opts({ toolRules: [{ pattern: "workspace_*", action: "approve" }] })).behavior, "approve");
+    assert.equal(decideToolUse("Write", { file_path: "../b" }, opts({ approvals: { requireApprovalFor: ["Write"] } })).behavior, "deny", "nobody is asked about what can't be done");
 
     // The workspace default is a floor an agent allow rule cannot loosen.
     assert.equal(
@@ -225,4 +226,33 @@ test("statically blocked built-in tools are disallowed up front", () => {
   assert.deepEqual(staticallyBlockedTools(tools, agentWith({ blockedTools: ["workspace:read_file"] })), ["Read", "Grep"]);
   assert.deepEqual(staticallyBlockedTools(tools, agentWith({ toolRules: [{ pattern: "Write", action: "approve" }] })), [], "approval is not a static block");
   assert.deepEqual(staticallyBlockedTools(tools, agentWith({ defaultAction: "block", workspaceDefaultAction: "allow" })), tools);
+});
+
+test("a call that needs approval waits for the agent plane's answer", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yaaf-permit-"));
+  try {
+    const root = fs.realpathSync(dir);
+    const asked = [];
+    const opts = { enabledTools: ["Bash", "Write"], workspaceDir: dir, agent: agentWith({ approvals: { requireApprovalFor: ["workspace_bash", "Write"] } }) };
+    const say = (verdict) => async (names, input) => {
+      asked.push([names, input]);
+      if (verdict instanceof Error) throw verdict;
+      return verdict;
+    };
+    const bash = { command: "make" };
+    assert.deepEqual(await permit("Bash", bash, opts, say({ allowed: true })), { behavior: "allow", updatedInput: bash });
+    assert.deepEqual(asked, [[["Bash", "workspace_bash"], bash]]);
+    assert.deepEqual(await permit("Bash", bash, opts, say({ allowed: true, args: { command: "make -n" } })), { behavior: "allow", updatedInput: { command: "make -n" } });
+    assert.deepEqual(await permit("Bash", bash, opts, say({ allowed: false, message: "not today" })), { behavior: "deny", message: "not today" });
+    assert.match((await permit("Bash", bash, opts, say(new Error("gone")))).message, /asking for it failed: gone/);
+    const write = { file_path: "a.txt", content: "x" };
+    assert.deepEqual((await permit("Write", write, opts, say({ allowed: true }))).updatedInput, { ...write, file_path: path.join(root, "a.txt") });
+    assert.equal((await permit("Write", write, opts, say({ allowed: true, args: { ...write, file_path: "/etc/passwd" } }))).behavior, "deny", "an edited path is confined too");
+    asked.length = 0;
+    assert.equal((await permit("Bash", bash, { ...opts, agent: agentWith({}) }, say({ allowed: false }))).behavior, "allow");
+    assert.equal((await permit("Bash", bash, { ...opts, agent: agentWith({ blockedTools: ["Bash"] }) }, say({ allowed: true }))).behavior, "deny");
+    assert.deepEqual(asked, [], "only asked when the rules want approval");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

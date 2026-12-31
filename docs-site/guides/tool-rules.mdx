@@ -2,7 +2,7 @@
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-A tool rule matches tool names and says what happens when an agent calls one. yaaf checks rules in its own proxy, outside the worker, so they hold whichever harness or model made the call.
+A tool rule matches tool names and says what happens when an agent calls one. yaaf checks rules in its own proxy, outside the worker, so they hold whichever harness or model made the call. [Shell and file tools](#rules-for-the-shell) are the exception: they run in the agent's sandbox.
 
 ```json
 {
@@ -33,6 +33,16 @@ A tool rule matches tool names and says what happens when an agent calls one. ya
 Order doesn't matter. When several rules match, the strictest wins: `block`, then `approve`, then `warn`, then `allow`. So an `allow` rule can't make an exception to a broader `block`.
 
 To permit only a known set of tools, list them in `policies.allowedTools`. Anything else is blocked.
+
+## Rules for the shell
+
+Match an agent's [shell](tools.md#shell) as `workspace:bash`, whichever harness it uses. With `approve`, the run pauses before each command. The person sees the command, and can change it before they approve it.
+
+```json
+{ "pattern": "workspace:bash", "action": "approve" }
+```
+
+A rule for the shell guards against mistakes. It doesn't contain an agent. Commands run in the sandbox, and so does the program that asks yaaf for permission, so an agent that may run any command could find a way around the question. A rule for `workspace:write_file` doesn't stop a command that writes a file either. What an agent must never reach has to be out of its sandbox's reach: use a driver that isolates runs, and a [sandbox environment](sandbox-environments.md) with network rules.
 
 ## Workspace rules
 

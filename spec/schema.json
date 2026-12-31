@@ -390,7 +390,7 @@
               "description": "A file workspace for the run, confined to the thread's workspace directory (`claude-agent-sdk` uses its own file tools; other harnesses get yaaf's workspace tools).",
               "properties": {
                 "bash": {
-                  "description": "Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. `claude-agent-sdk` and `antigravity-sdk` only; `antigravity-sdk` leaves it off when the agent has tool rules.",
+                  "description": "Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. Rules call the tool `workspace:bash`, on `claude-agent-sdk` also `Bash`.",
                   "type": "boolean"
                 },
                 "enabled": {

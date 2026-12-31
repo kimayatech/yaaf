@@ -79,7 +79,7 @@ var fieldDocs = map[string]fieldDoc{
 	"tools.builtIn.workspace":             {Desc: "A file workspace for the run, confined to the thread's workspace directory (`claude-agent-sdk` uses its own file tools; other harnesses get yaaf's workspace tools)."},
 	"tools.builtIn.workspace.enabled":     {Desc: "Give the agent file tools (read, write, edit, search), confined to the workspace directory."},
 	"tools.builtIn.workspace.persistence": {Desc: "How long files live. Today the workspace is always kept per thread.", Enum: []string{"none", "thread", "user"}, Reserved: true},
-	"tools.builtIn.workspace.bash":        {Desc: "Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. `claude-agent-sdk` and `antigravity-sdk` only; `antigravity-sdk` leaves it off when the agent has tool rules."},
+	"tools.builtIn.workspace.bash":        {Desc: "Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. Rules call the tool `workspace:bash`, on `claude-agent-sdk` also `Bash`."},
 	"tools.builtIn.delegateAgents":        {Desc: "Ids of the agents in the same workspace that this agent may call with the built-in `delegate_to_agent` MCP tool. It can't call any others."},
 
 	"tools.appActions":             {Desc: "Functions of the app the agent is embedded in, such as opening a record. The agent calls them as `app__name` tools, and the app runs them through [`@yaaf-ai/client`](../clients/js/README.md). They're offered only in turns sent by an app that handles them, so never in Slack, Teams, schedules or evals. Tool rules apply to them as `app:name`."},

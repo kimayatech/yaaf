@@ -102,6 +102,29 @@ type StartRunCommand struct {
 	Environment *SandboxSetup `json:"environment,omitempty"`
 	// Git is set for a run with repositories.
 	Git *GitSetup `json:"git,omitempty"`
+	// SandboxTools has yaaf-sandbox add a shell and file tools to the ones that the worker
+	// finds at MCPProxyURL. They are for harnesses without their own.
+	SandboxTools bool `json:"sandboxTools,omitempty"`
+}
+
+// AuthorizePath is where a sandbox asks about a tool call that it makes itself, beside the
+// MCP proxy. It posts a ToolCheck and gets a Verdict, which can take as long as a person
+// needs to approve the call.
+const AuthorizePath = "/authorize"
+
+// ToolCheck is a tool call to apply the agent's rules to. Tools are the names of the tool:
+// its own first, then what rules can call it as well.
+type ToolCheck struct {
+	Tools []string       `json:"tools"`
+	Args  map[string]any `json:"args"`
+}
+
+// Verdict says whether a tool call may be made. Message tells the model why not. Args, if
+// set, are what the person who approved the call changed the arguments to.
+type Verdict struct {
+	Allowed bool           `json:"allowed"`
+	Message string         `json:"message,omitempty"`
+	Args    map[string]any `json:"args,omitempty"`
 }
 
 // GitSetup is what the worker has to know to check out a run's repositories.

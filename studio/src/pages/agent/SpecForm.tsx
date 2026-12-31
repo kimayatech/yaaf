@@ -287,7 +287,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               <SwitchRow
                 id="tool-bash"
                 label="Shell access"
-                description="Allow bash inside the sandbox."
+                description="Let the agent run commands in its sandbox."
                 checked={!!spec.tools.builtIn?.workspace?.bash}
                 disabled={ro}
                 onCheckedChange={(v) => set((d) => void (d.tools.builtIn.workspace.bash = v))}

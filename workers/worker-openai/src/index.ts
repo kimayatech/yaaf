@@ -42,6 +42,7 @@ async function main(): Promise<void> {
           type: "object",
           properties:
             ((t.inputSchema?.properties as Record<string, unknown>) ?? {}),
+          required: (t.inputSchema?.required as string[]) ?? [],
           additionalProperties: true,
         } as never,
         execute: async (input: unknown, _ctx, details) => {
