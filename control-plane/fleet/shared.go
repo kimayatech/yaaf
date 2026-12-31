@@ -70,6 +70,7 @@ type streamInfo struct {
 	// Environments: the agent plane knows sandbox environments.
 	Environments bool `json:"environments,omitempty"`
 	Repositories bool `json:"repositories,omitempty"` // and runs with Git repositories
+	Harnesses    bool `json:"harnesses,omitempty"`    // both also on other harnesses than Claude's
 	// Plane is the agent plane's process.
 	Plane string `json:"plane,omitempty"`
 }
@@ -362,6 +363,7 @@ type clusterStream struct {
 	long         bool
 	environments bool
 	repositories bool
+	harnesses    bool
 	plane        string
 	cmds         chan streamCommand
 	gone         chan struct{} // closed when the connection ends
@@ -543,6 +545,9 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 }
 
 func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
+	if needsHarnesses(cmd) {
+		return fmt.Errorf("cluster %q runs a yaaf version in which only claude-agent-sdk agents can have Git repositories and sandbox environments; upgrade it", clusterID)
+	}
 	if len(cmd.Repositories) > 0 {
 		return fmt.Errorf("cluster %q runs a yaaf version from before Git repositories; upgrade it", clusterID)
 	}
@@ -558,7 +563,12 @@ func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
 // canRun reports whether an agent plane is new enough for a command.
 func canRun(s streamInfo, cmd DispatchRunCommand) bool {
 	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long) && (cmd.SandboxEnvironment == nil || s.Environments) &&
-		(len(cmd.Repositories) == 0 || s.Repositories)
+		(len(cmd.Repositories) == 0 || s.Repositories) && (s.Harnesses || !needsHarnesses(cmd))
+}
+
+// needsHarnesses reports whether a command is for a sandbox that only Claude had at first.
+func needsHarnesses(cmd DispatchRunCommand) bool {
+	return cmd.Agent.Runtime.Harness != spec.HarnessClaudeAgentSDK && (cmd.SandboxEnvironment != nil || len(cmd.Repositories) > 0)
 }
 
 var (
@@ -655,7 +665,7 @@ func (m *Manager) connections(ctx context.Context, clusterID string) []announced
 }
 
 func (s *clusterStream) announced(clusterID string) announcedStream {
-	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Plane: s.plane}, clusterID, s.id}
+	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Harnesses: s.harnesses, Plane: s.plane}, clusterID, s.id}
 }
 
 // SendMessage passes a user's message to a long-running run on a cluster. The run's

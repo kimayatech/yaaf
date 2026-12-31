@@ -132,3 +132,31 @@ func TestOldAgentPlaneGetsNoRepositories(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// It would run the agent without its repositories, or with an open network.
+func TestOldAgentPlaneGetsNoRepositoriesForOtherHarnesses(t *testing.T) {
+	for name, set := range map[string]func(*DispatchRunCommand){
+		"repositories": func(c *DispatchRunCommand) { c.Repositories = []spec.Repository{{URL: "https://github.com/acme/shop"}} },
+		"environment":  func(c *DispatchRunCommand) { c.SandboxEnvironment = &spec.SandboxEnvironment{Name: "tools"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFleets(t, 1)
+			id, token := f[0].join(t, "prod")
+			old := f[0].connectWith(t, id, token, "&environments=1&repositories=1")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := testCommand("run_" + randHex(6))
+			cmd.Agent.Runtime.Harness = spec.HarnessPi
+			set(&cmd)
+			if err := f[0].DispatchRun(ctx, id, cmd, nil); err == nil || !strings.Contains(err.Error(), "only claude-agent-sdk agents") {
+				t.Errorf("%v", err)
+			}
+			noRun(t, old, "it has them for Claude only")
+			upgraded := f[0].connectWith(t, id, token, "&environments=1&repositories=1&harnesses=1")
+			go func() { _ = f[0].DispatchRun(ctx, id, cmd, func(protocol.CanonicalEvent) {}) }()
+			if got := nextRun(t, upgraded); got.RunID != cmd.RunID {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
