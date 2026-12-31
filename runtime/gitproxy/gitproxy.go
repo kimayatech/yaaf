@@ -247,8 +247,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			push.answer(w, "yaaf: this agent may only push "+strings.Join(repo.Push, ", "))
 			return
 		}
-		if slices.Contains(push.caps, "push-options") {
-			// They come after the list, and are commands to some hosts: GitLab merges with them.
+		if push.options {
 			s.refuse(repo, "The agent tried to push to "+repo.URL+" with push options.")
 			_, _ = io.CopyN(io.Discard, body, maxDrained)
 			push.answer(w, "yaaf: push options don't work through yaaf. Push without -o")

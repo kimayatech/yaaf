@@ -181,7 +181,8 @@ export function gitEnv(git: GitSetup, have?: string): Record<string, string> {
     const address = `${scheme}://${host}/${name}`;
     set(key, address);
     // Git compares only the begin of an address, and the longest match wins. So this leaves
-    // shop-api and shop.github.io alone when the run has shop.
+    // shop-api and shop.github.io alone when the run has shop. It would take too many settings
+    // to do so for every name, such as shop2.
     for (const other of ["-", "_", ".", ".gith"]) set(`url.${address}${other}.insteadOf`, address + other);
     set(`${key.replace(/\.insteadOf$/, "")}.git.insteadOf`, `${address}.git`);
     if (!host.includes(":")) {

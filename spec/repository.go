@@ -59,10 +59,13 @@ func ParseRepositoryURL(raw string) (host, repo string, err error) {
 // Validate checks a repository and fills in its folder.
 func (r *Repository) Validate() error {
 	r.URL = strings.TrimSuffix(strings.TrimSpace(r.URL), "/")
-	_, repo, err := ParseRepositoryURL(r.URL)
+	host, repo, err := ParseRepositoryURL(r.URL)
 	if err != nil {
 		return err
 	}
+	// One form of each address, because others compare them as texts.
+	scheme, rest, _ := strings.Cut(r.URL, "://")
+	r.URL = strings.ToLower(scheme) + "://" + host + rest[strings.IndexByte(rest, '/'):]
 	if r.Branch = strings.TrimSpace(r.Branch); r.Branch != "" && !validBranch(branchName, r.Branch) {
 		return fmt.Errorf("%q is not a branch's name", r.Branch)
 	}

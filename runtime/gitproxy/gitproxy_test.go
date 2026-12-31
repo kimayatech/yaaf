@@ -248,6 +248,23 @@ func TestWhatASandboxCantReach(t *testing.T) {
 			}
 		}
 	}
+	// What a server takes that isn't how Git writes it.
+	change := strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " refs/heads/x\x00"
+	for caps, want := range map[string]string{
+		" report-status push-options": "ng refs/heads/x yaaf: push options", " report-status push-options=1": "ng refs/heads/x yaaf: push options", " report-status push-options\x00x": "push", " report-status\tpush-options": "push",
+		" report-status\x00push-options": "push", "report-status new-thing": "new-thing", " quiet": "report", "": "report",
+	} {
+		req, _ := http.NewRequest(http.MethodPost, l.proxy.URL+Path+strings.TrimPrefix(l.host.URL, "http://")+"/acme/none/git-receive-pack", strings.NewReader(packet(change+caps)+"0000"+packet("merge_request.create")+"0000"))
+		req.Header.Set("Authorization", strings.TrimPrefix(env[2], "GIT_CONFIG_VALUE_0=Authorization: "))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := io.ReadAll(resp.Body); (resp.StatusCode != http.StatusBadRequest && want != "ng refs/heads/x yaaf: push options") || !strings.Contains(string(b), want) {
+			t.Errorf("%q: %d %s", caps, resp.StatusCode, b)
+		}
+		resp.Body.Close()
+	}
 	// An encoding that the server might undo, and this proxy doesn't.
 	req, _ := http.NewRequest(http.MethodPost, l.proxy.URL+Path+strings.TrimPrefix(l.host.URL, "http://")+"/acme/none/git-receive-pack", strings.NewReader("0000"))
 	req.Header.Set("Authorization", strings.TrimPrefix(env[2], "GIT_CONFIG_VALUE_0=Authorization: "))
@@ -255,7 +272,7 @@ func TestWhatASandboxCantReach(t *testing.T) {
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnsupportedMediaType {
 		t.Errorf("a push with an encoding: %v %v", resp, err)
 	}
-	if len(l.requests) != before {
+	if len(l.requests) != before { // none of these
 		t.Errorf("reached the server: %q", l.requests[before:])
 	}
 }

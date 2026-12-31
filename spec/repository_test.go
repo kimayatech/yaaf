@@ -10,7 +10,7 @@ func TestRepositories(t *testing.T) {
 	if err := ValidateRepositories(good); err != nil {
 		t.Fatal(err)
 	}
-	if good[0].Path != "shop" || good[0].URL != "https://GitHub.com/Acme/Shop.git" || good[1].Path != "libs/c" {
+	if good[0].Path != "shop" || good[0].URL != "https://github.com/Acme/Shop.git" || good[1].Path != "libs/c" {
 		t.Errorf("%+v", good)
 	}
 	for _, bad := range [][]Repository{
@@ -28,6 +28,17 @@ func TestRepositories(t *testing.T) {
 	} {
 		if err := ValidateRepositories(bad); err == nil {
 			t.Errorf("%+v is allowed", bad)
+		}
+	}
+}
+
+func TestRepositoryAddressesHaveOneForm(t *testing.T) {
+	for in, want := range map[string]string{
+		"HTTP://GitHub.com/a/B": "http://github.com/a/B", "https://github.com:443/a/b": "https://github.com/a/b",
+		"http://git.test:80/a/b": "http://git.test/a/b", "https://git.test:80/a/b/": "https://git.test:80/a/b",
+	} {
+		if r := (Repository{URL: in}); r.Validate() != nil || r.URL != want {
+			t.Errorf("%s became %s, not %s", in, r.URL, want)
 		}
 	}
 }

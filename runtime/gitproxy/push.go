@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -20,12 +21,17 @@ type push struct {
 	read    []byte // of the request
 	updates []update
 	caps    []string
+	options bool // it comes with push options
 }
 
 type update struct{ from, to, ref string }
 
 // maxList is how long the list of changes can be.
 const maxList = 1 << 20
+
+// pushCaps are the ways to push that this proxy understands. A Git server reads them less
+// strictly than one would think, so everything else is refused.
+var pushCaps = []string{"report-status", "report-status-v2", "side-band-64k", "quiet", "atomic", "ofs-delta", "delete-refs", "object-format", "agent", "session-id"}
 
 var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -41,7 +47,12 @@ func readPush(body io.Reader) (*push, error) {
 			return nil, errors.New("the push changes too many branches")
 		}
 		if flush {
-			return p, nil // none at all when Git only tries whether it may send a request
+			// None at all when Git only tries whether it may send a request. Without a report,
+			// nobody would hear of what was pushed.
+			if len(p.updates) > 0 && !slices.Contains(p.caps, "report-status") && !slices.Contains(p.caps, "report-status-v2") {
+				return nil, errors.New("a push has to ask for a report")
+			}
+			return p, nil
 		}
 		text := strings.TrimSuffix(string(line), "\n")
 		if len(p.updates) == 0 {
@@ -50,7 +61,19 @@ func readPush(body io.Reader) (*push, error) {
 			}
 			var caps string
 			text, caps, _ = strings.Cut(text, "\x00")
-			p.caps = strings.Fields(caps)
+			if strings.ContainsFunc(caps, unicode.IsControl) {
+				return nil, errors.New("the push has a list of branches that yaaf can't read")
+			}
+			p.caps = strings.Split(strings.TrimSpace(caps), " ")
+			for _, c := range p.caps {
+				name, _, _ := strings.Cut(c, "=")
+				if name == "push-options" {
+					// They come after the list, and are commands to some hosts: GitLab merges with them.
+					p.options = true
+				} else if c != "" && !slices.Contains(pushCaps, name) {
+					return nil, fmt.Errorf("a push can't use %q through yaaf", c)
+				}
+			}
 			if text == "push-cert" {
 				return nil, errors.New("signed pushes don't work through yaaf. Push without --signed")
 			}
@@ -111,10 +134,6 @@ func (p *push) refusedBy(repo spec.Repository) (refused []string) {
 func (p *push) answer(w http.ResponseWriter, reason string) {
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 	w.Header().Set("Cache-Control", "no-cache")
-	if !slices.Contains(p.caps, "report-status") && !slices.Contains(p.caps, "report-status-v2") {
-		say(w, http.StatusForbidden, reason)
-		return
-	}
 	var b strings.Builder
 	b.WriteString(packet("unpack ok\n"))
 	for _, u := range p.updates {
