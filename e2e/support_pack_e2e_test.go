@@ -116,4 +116,31 @@ func TestE2E_CustomerSupportTemplate(t *testing.T) {
 	if final := finalTextOf(waitForRunCompletion(t, stream, runID, nil)); !strings.Contains(final, "notes in notebook-") {
 		t.Fatalf("the run after the approval: %q", final)
 	}
+
+	// The same through the front desk, with a team that takes its time. The front desk
+	// waits for the orders agent for as long as the template gives it, which is more than
+	// the usual wait for a helper.
+	env.server.HelperTimeout = time.Second
+	desk1 := ids["front-desk"]
+	deskThread := env.postJSON("/v1/threads", map[string]any{"agentId": desk1, "endUserId": "dana"}, http.StatusCreated)["id"].(string)
+	deskStream := env.openSSE(ctx, deskThread, 0)
+	inner, _ := json.Marshal(map[string]any{"targetAgentId": orders, "prompt": `call tool: orders__add_note {"text":"change the address of order 42"}`})
+	run = env.postJSON("/v1/threads/"+deskThread+"/messages", map[string]any{"content": "call tool: delegate_to_agent " + string(inner)}, http.StatusAccepted)
+	var waiting map[string]any
+	for deadline := time.Now().Add(30 * time.Second); waiting == nil; time.Sleep(100 * time.Millisecond) {
+		for _, raw := range get("/v1/approvals")["approvals"].([]any) {
+			waiting = raw.(map[string]any)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the orders agent never asked the team")
+		}
+	}
+	time.Sleep(3 * time.Second)
+	runID, callID = waiting["runId"].(string), waiting["callId"].(string)
+	if code := answer(""); code != http.StatusOK {
+		t.Fatalf("the team approving late: %d", code)
+	}
+	if final := finalTextOf(waitForRunCompletion(t, deskStream, run["runId"].(string), nil)); !strings.Contains(final, "notes in notebook-") {
+		t.Fatalf("the front desk after a late approval: %q", final)
+	}
 }

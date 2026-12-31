@@ -200,7 +200,7 @@ func TestCustomerSupportTemplate(t *testing.T) {
 	if err := filled.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if s := filled.ToolServers[0]; s.URL != "https://tools.acme.example/mcp" || s.Auth == nil || s.Auth.SecretRef != "orders-api-key" {
+	if s := filled.ToolServers[0]; s.URL != "https://tools.acme.example/mcp" || s.Auth == nil || s.Auth.SecretRef != "orders-api-key" || !s.Auth.SendIdentity {
 		t.Errorf("the order system's tool server: %+v", s)
 	}
 	agents := map[string]spec.AgentSpec{}
@@ -208,6 +208,10 @@ func TestCustomerSupportTemplate(t *testing.T) {
 		agents[a.Name] = a.Spec
 		if !a.Spec.StaffApprovals() {
 			t.Errorf("%s lets its own user answer approvals", a.Name)
+		}
+		// The team needs longer than the default two minutes to answer.
+		if a.Spec.Policies.Budgets.SandboxTimeoutSec != 1800 {
+			t.Errorf("%s gives the team %d seconds", a.Name, a.Spec.Policies.Budgets.SandboxTimeoutSec)
 		}
 	}
 	if d := filled.Agents[0].Delegates; filled.Agents[0].Name != "front-desk" || len(d) != 3 {
@@ -218,12 +222,15 @@ func TestCustomerSupportTemplate(t *testing.T) {
 		{"orders", "orders__cancel_order", "approve"},
 		{"orders", "orders__export_orders", "block"},
 		{"billing", "orders__search_orders", "allow"},
-		{"billing", "stripe__list_charges", "allow"},
-		{"billing", "stripe__create_refund", "approve"},
+		// Stripe and Linear hold more than this customer's data: nothing there runs
+		// without the team, whatever the tools are called.
+		{"billing", "stripe__list_charges", "approve"},
+		{"billing", "stripe__stripe_api_read", "approve"},
+		{"billing", "stripe__stripe_api_write", "approve"},
 		{"billing", "stripe__export_customers", "block"},
-		{"bug-desk", "linear__list_issues", "allow"},
-		{"bug-desk", "linear__create_issue", "allow"},
-		{"bug-desk", "linear__update_issue", "approve"},
+		{"bug-desk", "linear__list_issues", "approve"},
+		{"bug-desk", "linear__save_issue", "approve"},
+		{"bug-desk", "linear__create_issue", "approve"},
 		{"bug-desk", "linear__delete_issue", "block"},
 	} {
 		a := agents[c.agent]
