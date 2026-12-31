@@ -48,7 +48,7 @@ func (ap *AgentPlane) checkRepositories(agent spec.AgentSpec, repos []spec.Repos
 	}
 	hosts := map[string]string{}
 	for _, r := range repos {
-		if !r.PullRequests {
+		if !r.PullRequests || mcpproxy.HasOwnGitHub(agent) {
 			continue
 		}
 		_, name, err := gitHubServerFor(r)
@@ -155,7 +155,6 @@ func aboutRepositories(agent spec.AgentSpec, repos []spec.Repository) string {
 		b.WriteString(system + "\n\n")
 	}
 	b.WriteString("These Git repositories are checked out in your workspace. Git is signed in to them already.\n")
-	ownGitHub := slices.ContainsFunc(agent.Tools.MCPServers, func(s spec.MCPServerSpec) bool { return s.Name == mcpproxy.GitHubServer })
 	for _, r := range repos {
 		fmt.Fprintf(&b, "- %s, in the folder %s. ", r.URL, r.Path)
 		if len(r.Push) == 0 {
@@ -163,7 +162,7 @@ func aboutRepositories(agent spec.AgentSpec, repos []spec.Repository) string {
 		} else {
 			fmt.Fprintf(&b, "You can push only to branches that match: %s. Create such a branch for your changes. Pushes to others are refused.\n", strings.Join(r.Push, ", "))
 		}
-		if r.PullRequests && !ownGitHub {
+		if r.PullRequests && !mcpproxy.HasOwnGitHub(agent) {
 			if _, name, err := gitHubServerFor(r); err == nil && len(r.Push) == 0 {
 				fmt.Fprintf(&b, "  The github__ tools read its pull requests and comment on them, with %s.\n", ownerAndRepo(name))
 			} else if err == nil {

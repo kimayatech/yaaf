@@ -26,10 +26,15 @@ func TestRepositoriesAreRefusedWhereTheyCannotBe(t *testing.T) {
 	if err := ap.checkRepositories(agent, repos); err != nil {
 		t.Error(err)
 	}
-	repos = []spec.Repository{{URL: "https://github.com/acme/shop", PullRequests: true}, {URL: "https://x.ghe.com/Acme/shop", PullRequests: true}}
+	repos = []spec.Repository{{URL: "https://github.com/acme/shop", PullRequests: true}, {URL: "https://x.ghe.com/Acme/shop", Path: "other", PullRequests: true}}
 	if err := ap.checkRepositories(agent, repos); err == nil || !strings.Contains(err.Error(), "same name") {
 		t.Errorf("GitHub's tools can't tell them apart: %v", err)
 	}
+	agent.Tools.MCPServers = []spec.MCPServerSpec{{Name: "github"}}
+	if err := ap.checkRepositories(agent, repos); err != nil {
+		t.Errorf("with a server of its own: %v", err)
+	}
+	agent.Tools.MCPServers = nil
 	repos[1].PullRequests = false
 	if err := ap.checkRepositories(agent, repos); err != nil {
 		t.Error(err)

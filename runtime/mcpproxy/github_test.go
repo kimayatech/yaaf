@@ -146,4 +146,13 @@ func TestToolsWithoutGitHubsCredential(t *testing.T) {
 	if got := list(repo("a", ""), repo("b", "good")); got != plain+" github__create_pull_request" {
 		t.Error(got)
 	}
+	// A server that is away is asked once.
+	var asked int
+	away := repo("a", "good")
+	away.Server = "http://127.0.0.1:1"
+	next := repo("b", "good")
+	next.Server, next.Token = away.Server, func(context.Context) (string, time.Time, error) { asked++; return "", time.Time{}, nil }
+	if got := list(away, next, repo("c", "good")); got != plain+" github__create_pull_request" || asked != 0 {
+		t.Error(got, asked)
+	}
 }

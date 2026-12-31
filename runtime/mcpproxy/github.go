@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -119,16 +120,25 @@ func (p *Proxy) gitHubServer(sc *SessionContext, r *GitHubRepository) spec.MCPSe
 // gitHubRepositories returns the repositories whose pull requests the agent can work with.
 // An agent that has its own server with this name uses that.
 func gitHubRepositories(sc *SessionContext) []*GitHubRepository {
-	if slices.ContainsFunc(sc.Agent.Tools.MCPServers, func(s spec.MCPServerSpec) bool { return s.Name == GitHubServer }) {
+	if HasOwnGitHub(sc.Agent) {
 		return nil
 	}
 	return sc.GitHub
 }
 
+// HasOwnGitHub says that an agent has a tool server of its own by the name of GitHub's.
+func HasOwnGitHub(agent spec.AgentSpec) bool {
+	return slices.ContainsFunc(agent.Tools.MCPServers, func(s spec.MCPServerSpec) bool { return s.Name == GitHubServer })
+}
+
 // listGitHubTools asks for one repository after another until one works. An agent whose
 // credentials don't work for pull requests keeps its other tools.
 func (p *Proxy) listGitHubTools(ctx context.Context, sc *SessionContext) (tools []mcpTool) {
+	away := map[string]bool{} // servers that can't be reached
 	for _, r := range gitHubRepositories(sc) {
+		if away[r.Server] {
+			continue
+		}
 		var all []mcpTool
 		err := p.withGitHub(ctx, sc, r, func(srv spec.MCPServerSpec, token string) (err error) {
 			all, err = p.fetchRemoteTools(ctx, sc, srv, token)
@@ -136,6 +146,8 @@ func (p *Proxy) listGitHubTools(ctx context.Context, sc *SessionContext) (tools 
 		})
 		if err != nil {
 			log.Printf("run %s: GitHub's tools for pull requests of %s: %v", sc.RunID, r.Repository, err)
+			var unreached *url.Error
+			away[r.Server] = errors.As(err, &unreached) && !errors.Is(err, errTokenRefused) && !errors.Is(err, errNoToken)
 			continue
 		}
 		for _, t := range all {
