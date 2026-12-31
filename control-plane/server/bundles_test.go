@@ -167,8 +167,15 @@ func TestApplyBundle(t *testing.T) {
 		t.Errorf("upgrade steps: %v", steps)
 	}
 	for _, raw := range out["steps"].([]any) {
-		if s := raw.(map[string]any); s["name"] == "lead" && !strings.Contains(s["detail"].(string), "changed after the bundle") {
+		s := raw.(map[string]any)
+		if s["name"] != "lead" {
+			continue
+		}
+		if !strings.Contains(s["detail"].(string), "changed after the bundle") {
 			t.Errorf("the upgrade doesn't say the lead was edited: %v", s)
+		}
+		if changes, _ := s["changes"].([]any); len(changes) != 1 || changes[0] != "instructions.system" {
+			t.Errorf("the upgrade's changes to the lead: %v", s["changes"])
 		}
 	}
 	resp, out = apply("acme-dev", v2, answers, false)

@@ -54,7 +54,38 @@ A bundle describes a whole setup in one JSON document: agents that hand work to 
 - `schedules` name their agent the same way. Set `"enabled": false` to create one switched off.
 - `evals` are saved with the bundle so the cases travel with it. Applying a bundle doesn't run them.
 
+## Keep a bundle in a folder
+
+A bundle of several agents is easier to read and review as a folder. [`yaaf apply`](cli.md) takes one:
+
+```
+support-desk/
+  bundle.json
+  agents/
+    lead.json
+    lead.md
+    billing.json
+  evals/
+    refunds.json
+```
+
+In `bundle.json`, an agent can name files instead of holding its spec:
+
+```json
+{ "name": "lead", "file": "agents/lead.json", "instructionsFile": "agents/lead.md", "delegates": ["billing"] }
+```
+
+`file` is an agent spec. `instructionsFile` is a text file that becomes the agent's system instructions, and replaces the ones in the spec if it has any. An eval can name a `file` with its cases, in the format [`yaaf eval`](evals.md) takes. `{{key}}` works in these files too.
+
+The command reads these files from the bundle's own folder only. A path that leads outside it, directly or through a link, is refused.
+
 ## Apply it
+
+```bash
+yaaf apply ./support-desk -answer company=Acme
+```
+
+The command lists what it would change, asks, and then applies. With the API, send the bundle as one JSON document:
 
 ```bash
 curl -X POST "$YAAF_URL/v1/bundles/apply" \
@@ -94,7 +125,17 @@ Send `"dryRun": true` to get the same answer without changing anything:
 { "bundle": { ... }, "answers": { "company": "Acme" }, "dryRun": true }
 ```
 
-When the workspace has an earlier version of the bundle, `previous` holds that version and each step's `action` is `create`, `update` or `unchanged`. An agent is updated when the spec the bundle asks for differs from the one the bundle last wrote. The update is a new version of the agent in dev.
+`yaaf apply ./support-desk -dry-run` does the same from the command line.
+
+When the workspace has an earlier version of the bundle, `previous` holds that version and each step's `action` is `create`, `update` or `unchanged`. An agent is updated when the spec the bundle asks for differs from the one the bundle last wrote. The update is a new version of the agent in dev, and the step's `changes` names the fields that differ:
+
+```
+support-desk 1.1.0, now at 1.0.0
+  unchanged  tool server  stripe
+  update     agent        lead  (instructions.system, runtime.model)
+  unchanged  agent        billing
+  unchanged  schedule     daily-summary
+```
 
 If someone changed an agent after the bundle wrote it, the step's `detail` says so. The bundle's version goes on top, and the hand-made changes stay in the agent's version history.
 

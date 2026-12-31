@@ -273,6 +273,8 @@ type AppliedAgent struct {
 	ID       string `json:"id"`
 	Version  int    `json:"version"`
 	SpecHash string `json:"specHash"`
+	// Spec is the spec the bundle asked for, kept to say what a later version changes.
+	Spec *spec.AgentSpec `json:"spec,omitempty"`
 }
 
 func appliedBundleID(tenant, name string) string { return tenant + "/" + name }

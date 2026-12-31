@@ -2021,6 +2021,7 @@ components:
         name: { type: string }
         action: { type: string, enum: [create, update, unchanged] }
         id: { type: string }
+        changes: { type: array, items: { type: string }, description: "The fields an update changes, such as instructions.system." }
         detail: { type: string }
     BundleApplyResult:
       type: object

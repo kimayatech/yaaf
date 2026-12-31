@@ -878,6 +878,8 @@ export interface BundleStep {
   name: string;
   action: "create" | "update" | "unchanged";
   id?: string;
+  /** The fields an update changes, such as instructions.system. */
+  changes?: string[];
   detail?: string;
 }
 

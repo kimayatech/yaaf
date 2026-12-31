@@ -3,6 +3,9 @@ package e2e_test
 import (
 	"context"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -87,5 +90,95 @@ func TestE2E_ApplyBundle(t *testing.T) {
 	}
 	if got := actions(env.postJSON("/v1/bundles/apply", next, http.StatusOK)); got["agent/notes"] != "unchanged" {
 		t.Fatalf("the same version again: %v", got)
+	}
+}
+
+// yaaf apply reads a bundle from a folder, shows what it would change, applies it, and on
+// the next version shows which fields change.
+func TestE2E_CLI_ApplyBundle(t *testing.T) {
+	env := setupTestEnv(t)
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	bin := filepath.Join(work, "yaaf")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./cli/cmd/yaaf")
+	build.Dir = repoRoot
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building the CLI: %v\n%s", err, out)
+	}
+	cli := func(wantOK bool, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = work
+		cmd.Env = append(os.Environ(), "YAAF_URL="+env.cpSrv.URL, "HOME="+work)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != wantOK {
+			t.Fatalf("yaaf %v: err=%v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		full := filepath.Join(work, "desk", name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := func(version string) string {
+		return `{"name":"desk","version":"` + version + `",
+		  "questions":[{"key":"team","prompt":"Which team?","required":true}],
+		  "toolServers":[{"name":"notebook","url":"` + env.sims.NotebookMCPURL() + `","auth":{"type":"none"}}],
+		  "agents":[
+		    {"name":"notes","file":"agents/notes.json","instructionsFile":"agents/notes.md","toolServers":["notebook"]},
+		    {"name":"lead","file":"agents/lead.json","delegates":["notes"]}],
+		  "schedules":[{"name":"weekly","agent":"lead","cron":"0 9 * * 1","prompt":"Sum up the week for {{team}}.","enabled":false}]}`
+	}
+	write("bundle.json", manifest("1.0.0"))
+	write("agents/notes.json", `{"metadata":{"name":"{{team}} notes"},"runtime":{"harness":"claude-agent-sdk","model":"claude-sonnet-4-6"}}`)
+	write("agents/notes.md", "Keep notes for {{team}}.\n")
+	write("agents/lead.json", `{"metadata":{"name":"{{team}} lead"},"instructions":{"system":"Hand note taking to the notes agent."},"runtime":{"harness":"claude-agent-sdk","model":"claude-sonnet-4-6"}}`)
+
+	// Without an answer the command says which question is open, and makes nothing.
+	if out := cli(false, "apply", "desk", "-yes"); !strings.Contains(out, "team") {
+		t.Fatalf("no answer: %s", out)
+	}
+	if out := cli(true, "apply", "desk", "-answer", "team=Ops", "-dry-run"); !strings.Contains(out, "create") || strings.Contains(out, "Applied") {
+		t.Fatalf("dry run: %s", out)
+	}
+	if out := cli(true, "agents"); strings.Contains(out, "Ops notes") {
+		t.Fatalf("the dry run made agents: %s", out)
+	}
+	// It doesn't apply unasked when nobody is there to answer.
+	if out := cli(false, "apply", "desk", "-answer", "team=Ops"); !strings.Contains(out, "-yes") {
+		t.Fatalf("no -yes: %s", out)
+	}
+	out := cli(true, "apply", "desk", "-answer", "team=Ops", "-yes")
+	if !strings.Contains(out, "Applied to dev:") || strings.Count(out, "created") != 4 {
+		t.Fatalf("apply: %s", out)
+	}
+	if out := cli(true, "agents"); !strings.Contains(out, "Ops notes") || !strings.Contains(out, "Ops lead") {
+		t.Fatalf("agents after the apply: %s", out)
+	}
+
+	// The same bundle again: nothing to do, and the answer of the first apply still stands.
+	if out := cli(true, "apply", "desk", "-yes"); !strings.Contains(out, "Nothing to change.") {
+		t.Fatalf("second apply: %s", out)
+	}
+
+	// A new version with other instructions for one agent.
+	write("bundle.json", manifest("1.1.0"))
+	write("agents/notes.md", "Keep short notes for {{team}}.\n")
+	out = cli(true, "apply", "desk", "-dry-run")
+	if !strings.Contains(out, "desk 1.1.0, now at 1.0.0") || !strings.Contains(out, "(instructions.system)") {
+		t.Fatalf("upgrade plan: %s", out)
+	}
+	out = cli(true, "apply", "desk", "-yes")
+	if strings.Count(out, "updated") != 1 || strings.Contains(out, "created") {
+		t.Fatalf("upgrade: %s", out)
 	}
 }

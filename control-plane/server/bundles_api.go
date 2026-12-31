@@ -26,7 +26,9 @@ type BundleStep struct {
 	Name   string `json:"name"`
 	Action string `json:"action"` // create, update, unchanged
 	ID     string `json:"id,omitempty"`
-	// Detail says what an update changes, or what to know about the step.
+	// Changes names the fields an update changes, such as instructions.system.
+	Changes []string `json:"changes,omitempty"`
+	// Detail says what else to know about the step.
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -105,6 +107,51 @@ func specHash(a spec.AgentSpec) string {
 	raw, _ := json.Marshal(a)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// specChanges names the fields that differ between two specs, by their path in the JSON.
+func specChanges(was, now spec.AgentSpec) []string {
+	flat := func(a spec.AgentSpec) map[string]any {
+		a.Metadata.Labels = nil
+		raw, _ := json.Marshal(a)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		return m
+	}
+	var out []string
+	var walk func(path string, a, b any, depth int)
+	walk = func(path string, a, b any, depth int) {
+		am, aok := a.(map[string]any)
+		bm, bok := b.(map[string]any)
+		if aok && bok && depth < 3 {
+			keys := map[string]bool{}
+			for k := range am {
+				keys[k] = true
+			}
+			for k := range bm {
+				keys[k] = true
+			}
+			for k := range keys {
+				sub := k
+				if path != "" {
+					sub = path + "." + k
+				}
+				walk(sub, am[k], bm[k], depth+1)
+			}
+			return
+		}
+		x, _ := json.Marshal(a)
+		y, _ := json.Marshal(b)
+		if !bytes.Equal(x, y) {
+			out = append(out, path)
+		}
+	}
+	walk("", flat(was), flat(now), 0)
+	slices.Sort(out)
+	if len(out) > 12 {
+		out = append(out[:12], "…")
+	}
+	return out
 }
 
 // POST /v1/bundles/apply creates or updates everything a bundle describes, in dev.
@@ -215,8 +262,8 @@ type bundleApply struct {
 	changed   bool
 }
 
-func (a *bundleApply) step(kind, name, action, id, detail string) {
-	a.res.Steps = append(a.res.Steps, BundleStep{Kind: kind, Name: name, Action: action, ID: id, Detail: detail})
+func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
+	a.res.Steps = append(a.res.Steps, BundleStep{Kind: kind, Name: name, Action: action, ID: id, Detail: detail, Changes: changes})
 	if action != "unchanged" && !a.dry {
 		a.changed = true
 	}
@@ -390,7 +437,7 @@ func (a *bundleApply) applyAgents() error {
 		}
 		ids[ba.Name] = rec.ID
 		created[ba.Name] = specHash(sp)
-		a.agents[ba.Name] = enterprise.AppliedAgent{ID: rec.ID, Version: rec.LatestVersion, SpecHash: created[ba.Name]}
+		a.agents[ba.Name] = enterprise.AppliedAgent{ID: rec.ID, Version: rec.LatestVersion, SpecHash: created[ba.Name], Spec: &sp}
 		a.step("agent", ba.Name, "create", rec.ID, "")
 	}
 	for _, ba := range a.b.Agents {
@@ -406,11 +453,15 @@ func (a *bundleApply) applyAgents() error {
 		case created[ba.Name] == hash:
 		case created[ba.Name] != "" || !old || !isOld || was.SpecHash != hash:
 			detail := ""
+			var changes []string
+			if isOld && was.Spec != nil {
+				changes = specChanges(*was.Spec, sp)
+			}
 			if isOld && rec.LatestVersion != was.Version {
 				detail = fmt.Sprintf("the agent was changed after the bundle wrote version %d; the bundle's version goes on top, and the changes stay in the history", was.Version)
 			}
 			if a.dry {
-				a.step("agent", ba.Name, "update", id, detail)
+				a.step("agent", ba.Name, "update", id, detail, changes...)
 				break
 			}
 			code, body := s.inner(a.r, http.MethodPut, "/v1/agents/"+id, sp)
@@ -421,9 +472,9 @@ func (a *bundleApply) applyAgents() error {
 			if err := json.Unmarshal(body, &updated); err != nil {
 				return err
 			}
-			a.agents[ba.Name] = enterprise.AppliedAgent{ID: id, Version: updated.LatestVersion, SpecHash: hash}
+			a.agents[ba.Name] = enterprise.AppliedAgent{ID: id, Version: updated.LatestVersion, SpecHash: hash, Spec: &sp}
 			if created[ba.Name] == "" {
-				a.step("agent", ba.Name, "update", id, detail)
+				a.step("agent", ba.Name, "update", id, detail, changes...)
 			}
 		default:
 			a.step("agent", ba.Name, "unchanged", id, "")
@@ -459,9 +510,19 @@ func (a *bundleApply) applySchedules() error {
 				a.step("schedule", bs.Name, "unchanged", old.ID, "")
 				continue
 			}
+			var changes []string
+			if old.AgentID != agentID {
+				changes = append(changes, "agent")
+			}
+			if old.CronExpr != bs.Cron {
+				changes = append(changes, "cron")
+			}
+			if old.Prompt != bs.Prompt {
+				changes = append(changes, "prompt")
+			}
 			// A schedule can't be edited in place: the changed one replaces it.
 			if a.dry {
-				a.step("schedule", bs.Name, "update", old.ID, "")
+				a.step("schedule", bs.Name, "update", old.ID, "", changes...)
 				continue
 			}
 			if code, body := s.inner(a.r, http.MethodDelete, "/v1/schedules/"+old.ID, nil); code >= 300 && code != http.StatusNotFound {
@@ -471,7 +532,7 @@ func (a *bundleApply) applySchedules() error {
 			if err != nil {
 				return err
 			}
-			a.step("schedule", bs.Name, "update", id, "")
+			a.step("schedule", bs.Name, "update", id, "", changes...)
 			continue
 		}
 		if a.dry {
