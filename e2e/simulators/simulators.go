@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Bundle starts real local HTTP wire-protocol simulators for:
@@ -27,6 +28,9 @@ type Bundle struct {
 	ValidAccessToken     string
 	ValidRefreshToken    string
 	LastMCPAuthHeader    string
+	NotebooksStarted     int
+	NotebooksEnded       int
+	notebooks            map[string][]string // by session id
 	CreatedIssues        []string
 	ReceivedRequests     []string
 	PendingOAuthCodes    map[string]bool
@@ -85,6 +89,7 @@ func Start() *Bundle {
 	mux.HandleFunc("/oauth/approve", b.handleOAuthApprove)
 	mux.HandleFunc("/oauth/token", b.handleOAuthToken)
 	mux.HandleFunc("/github-mcp", b.handleGitHubMCP)
+	mux.HandleFunc("/notebook-mcp", b.handleNotebookMCP)
 
 	b.Server = httptest.NewServer(mux)
 	return b
@@ -105,6 +110,9 @@ func (b *Bundle) OAuthAuthURL() string  { return b.Server.URL + "/oauth/authoriz
 func (b *Bundle) OAuthTokenURL() string { return b.Server.URL + "/oauth/token" }
 func (b *Bundle) GitHubMCPURL() string  { return b.Server.URL + "/github-mcp" }
 
+// NotebookMCPURL is a tool server that keeps a session: see handleNotebookMCP.
+func (b *Bundle) NotebookMCPURL() string { return b.Server.URL + "/notebook-mcp" }
+
 func (b *Bundle) recordReq(tag string) {
 	b.mu.Lock()
 	b.ReceivedRequests = append(b.ReceivedRequests, tag)
@@ -116,14 +124,31 @@ type plannedAction struct {
 	ToolName  string
 	ToolArgs  map[string]any
 	FinalText string
+	// Slow holds the second half of the answer back for a minute, for tests that stop a run.
+	Slow bool
 }
 
 var codePattern = regexp.MustCompile(`(?i)secret code(?: is)?[:\s]+([A-Z0-9_-]{3,})`)
+
+var callToolsPattern = regexp.MustCompile(`call tools: (.+?) ;; end`)
+
+var callToolPattern = regexp.MustCompile(`call tool: (\S+) (\{.*\})`)
 
 // planTurn inspects the latest user message, any tool results already present,
 // and full context text (including Portable Handoff Context) to decide the deterministic response.
 func planTurn(harnessTag, allContextText, lastUserText string, toolResults []string) plannedAction {
 	lowerUser := strings.ToLower(lastUserText)
+
+	// "call tools: a__x {"k":1} ;; a__y {} ;; end" calls several tools in one run, in order.
+	if m := callToolsPattern.FindStringSubmatch(lastUserText); m != nil {
+		calls := strings.Split(m[1], " ;; ")
+		if done := len(toolResults); done < len(calls) {
+			name, rawArgs, _ := strings.Cut(calls[done], " ")
+			args := map[string]any{}
+			_ = json.Unmarshal([]byte(rawArgs), &args)
+			return plannedAction{Thinking: "Calling the next tool that was asked for.", ToolName: name, ToolArgs: args}
+		}
+	}
 
 	// If a tool result was just supplied in this multi-turn loop, synthesize the final answer.
 	if len(toolResults) > 0 {
@@ -165,6 +190,13 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 			ToolArgs: map[string]any{"path": "handoff-notes.txt"},
 		}
 	}
+	if _, command, ok := strings.Cut(lastUserText, "run command: "); ok {
+		return plannedAction{
+			Thinking: "Running a command in the sandbox.",
+			ToolName: "Bash",
+			ToolArgs: map[string]any{"command": command, "description": "Run a command"},
+		}
+	}
 	if strings.Contains(lowerUser, "check github") {
 		return plannedAction{
 			Thinking: "Calling OAuth-protected GitHub MCP tool.",
@@ -178,6 +210,12 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 			ToolName: "app__open_record",
 			ToolArgs: map[string]any{"id": "ACME-7"},
 		}
+	}
+	// "call tool: orders__get_order {"id":"A-1"}" calls any tool an agent has, by name.
+	if m := callToolPattern.FindStringSubmatch(lastUserText); m != nil {
+		args := map[string]any{}
+		_ = json.Unmarshal([]byte(m[2]), &args)
+		return plannedAction{Thinking: "Calling the tool that was asked for.", ToolName: m[1], ToolArgs: args}
 	}
 	if strings.Contains(lowerUser, "create issue") {
 		return plannedAction{
@@ -203,7 +241,38 @@ func planTurn(harnessTag, allContextText, lastUserText string, toolResults []str
 	return plannedAction{
 		Thinking:  "Responding directly using native harness.",
 		FinalText: fmt.Sprintf("[%s] Acknowledged: %s", harnessTag, strings.TrimSpace(lastUserText)),
+		Slow:      strings.Contains(lowerUser, "take your time"),
 	}
+}
+
+// stepsPattern is a prompt for work of several shell commands: do steps: a ;; b ;; c ;; end
+// "write x" is a call of the file tool instead.
+var stepsPattern = regexp.MustCompile(`do steps: (.+?) ;; end`)
+
+// wordPattern is a message that the agent must have seen to answer rightly.
+var wordPattern = regexp.MustCompile(`the word is ([A-Za-z0-9]+)`)
+
+// planSteps does the next command, by how many the conversation holds the results of. A
+// harness that lost its session starts again from the first.
+func planSteps(allText string, done int) (plannedAction, bool) {
+	m := stepsPattern.FindStringSubmatch(allText)
+	if m == nil {
+		return plannedAction{}, false
+	}
+	steps := strings.Split(m[1], " ;; ")
+	if done < len(steps) {
+		if name, ok := strings.CutPrefix(steps[done], "write "); ok {
+			return plannedAction{ToolName: "mcp__yaaf__workspace_write_file", ToolArgs: map[string]any{"path": name, "content": name}}, true
+		}
+		return plannedAction{ToolName: "Bash", ToolArgs: map[string]any{"command": steps[done], "description": "Do a step", "timeout": 600000}}, true
+	}
+	text := fmt.Sprintf("Did %d steps.", len(steps))
+	for _, w := range wordPattern.FindAllStringSubmatch(allText, -1) {
+		if !strings.Contains(text, " "+w[1]) {
+			text += " " + w[1]
+		}
+	}
+	return plannedAction{FinalText: text}, true
 }
 
 // --- 1. Anthropic Messages API Simulator ---
@@ -246,6 +315,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 
 	var lastUser string
 	var toolResults []string
+	stepsDone := 0
 	// The Claude Agent SDK sends the whole conversation, with the tool results of
 	// earlier turns, and adds reminders of its own to the user's messages. Only
 	// what came after the user's last words is part of this turn.
@@ -276,6 +346,12 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 						}
 					}
 				case "tool_result":
+					if bm["is_error"] != true {
+						stepsDone++
+					}
+					if raw, _ := json.Marshal(bm["content"]); len(raw) > 0 {
+						allText.Write(raw) // what a hook added
+					}
 					if contentStr, ok := bm["content"].(string); ok {
 						toolResults = append(toolResults, contentStr)
 					} else if contentArr, ok := bm["content"].([]any); ok {
@@ -293,6 +369,9 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 
 	plan := planTurn("claude-harness", allText.String(), lastUser, toolResults)
+	if steps, ok := planSteps(allText.String(), stepsDone); ok {
+		plan = steps
+	}
 	// It also puts its own prefix before the names of tools.
 	for _, tool := range req.Tools {
 		if plan.ToolName != "" && strings.HasSuffix(tool.Name, "__"+plan.ToolName) {
@@ -387,6 +466,13 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 			"type": "content_block_delta", "index": 0,
 			"delta": map[string]any{"type": "text_delta", "text": plan.FinalText[:mid]},
 		})
+		if plan.Slow {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
 		if mid < len(plan.FinalText) {
 			send("content_block_delta", map[string]any{
 				"type": "content_block_delta", "index": 0,
@@ -681,6 +767,13 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 			mid = len(plan.FinalText)
 		}
 		sendChunk(map[string]any{"role": "assistant", "content": plan.FinalText[:mid]}, nil)
+		if plan.Slow {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
 		if mid < len(plan.FinalText) {
 			sendChunk(map[string]any{"content": plan.FinalText[mid:]}, nil)
 		}
@@ -858,6 +951,77 @@ func (b *Bundle) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		"token_type":    "Bearer",
 		"expires_in":    3600,
 	})
+}
+
+// --- A tool server that keeps a session ---
+
+// handleNotebookMCP is a tool server whose notes live in a session, the way the Streamable
+// HTTP transport describes one: initialize gives a session id, every later request has to
+// carry it, and DELETE ends it. add_note answers with all the notes of the session so far.
+func (b *Bundle) handleNotebookMCP(w http.ResponseWriter, r *http.Request) {
+	id := r.Header.Get("Mcp-Session-Id")
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.notebooks == nil {
+		b.notebooks = map[string][]string{}
+	}
+	if r.Method == http.MethodDelete {
+		if _, ok := b.notebooks[id]; ok {
+			delete(b.notebooks, id)
+			b.NotebooksEnded++
+		}
+		return
+	}
+	var req struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+		Params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"params"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	answer := func(result any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}
+	if req.Method == "initialize" {
+		b.NotebooksStarted++
+		id = fmt.Sprintf("notebook-%d", b.NotebooksStarted)
+		b.notebooks[id] = []string{}
+		w.Header().Set("Mcp-Session-Id", id)
+		answer(map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "notebook", "version": "1"}})
+		return
+	}
+	notes, ok := b.notebooks[id]
+	switch {
+	case id == "":
+		http.Error(w, "Bad Request: Mcp-Session-Id header is required", http.StatusBadRequest)
+	case !ok:
+		http.Error(w, "Not Found: no such session", http.StatusNotFound)
+	case req.Method == "notifications/initialized":
+		w.WriteHeader(http.StatusAccepted)
+	case req.Method == "tools/list":
+		answer(map[string]any{"tools": []map[string]any{{
+			"name":        "add_note",
+			"description": "Add a note to this session's notebook, and read all of them back.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}},
+		}}})
+	case req.Method == "tools/call":
+		text, _ := req.Params.Arguments["text"].(string)
+		notes = append(notes, text)
+		b.notebooks[id] = notes
+		answer(map[string]any{"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("%d notes in %s: %s", len(notes), id, strings.Join(notes, ", "))}}})
+	default:
+		http.Error(w, "unknown method", http.StatusBadRequest)
+	}
+}
+
+// NotebookSessions reports how many notebook sessions were started and how many were ended.
+func (b *Bundle) NotebookSessions() (started, ended int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.NotebooksStarted, b.NotebooksEnded
 }
 
 // --- 5. Real Authenticated External GitHub MCP Server Simulator ---

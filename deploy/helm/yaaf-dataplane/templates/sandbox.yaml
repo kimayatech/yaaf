@@ -21,6 +21,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/attach", "pods/exec", "pods/log"]
     verbs: ["create", "get", "list", "watch", "delete"]
+  {{- if .Values.sandbox.threadVolumes.size }}
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "delete", "patch"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -50,6 +55,11 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/component: agent-sandbox
+    matchExpressions:
+      # These have the policy below.
+      - key: yaaf.dev/network
+        operator: NotIn
+        values: [proxy-only]
   policyTypes:
     - Ingress
     - Egress
@@ -84,5 +94,38 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+---
+# Sandboxes with an environment reach the agent plane's proxies and nothing else. Its
+# egress proxy applies the environment's list of hosts.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-proxy-only
+  namespace: {{ $ns }}
+  labels:
+    {{- include "yaaf-dataplane.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: agent-sandbox
+      yaaf.dev/network: proxy-only
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    # This agent plane's LLM and MCP proxies.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "yaaf-dataplane.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.sandbox.proxyPorts.llm }}
+        - protocol: TCP
+          port: {{ .Values.sandbox.proxyPorts.mcp }}
 {{- end }}
 {{- end }}

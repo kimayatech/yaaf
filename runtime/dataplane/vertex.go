@@ -75,6 +75,9 @@ func (ap *AgentPlane) WithDriver(drv drivers.RuntimeDriver, workerProxyURL strin
 		workerProxyURL:        workerProxyURL,
 		tenantDriver:          true,
 		shared:                ap.shared,
+		envs:                  ap.envs,
+		git:                   ap.git,
+		gitBroker:             ap.gitBroker,
 	}
 }
 

@@ -176,7 +176,7 @@ type Gateway struct {
 	OnRelay func()
 }
 
-var errPrivateChannelURL = errors.New("channel metadata address is not public; private and loopback addresses are refused")
+var errPrivateChannelURL = errors.New("channel metadata address is not public, or belongs to the machine yaaf runs on; private and loopback addresses are refused")
 
 func newGuardedChannelClient(allowPrivate bool) *http.Client {
 	dialer := netguard.Dialer(10*time.Second, !allowPrivate, errPrivateChannelURL)
@@ -1016,6 +1016,13 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 				errMsg, _ := ev.Payload["error"].(string)
 				g.postSlackMessage(cfg, channel, threadTS, "Agent run failed: "+errMsg, nil)
 				return
+			case protocol.EventRunCancelled:
+				text := textBuf.String()
+				if text != "" {
+					text += "\n\n"
+				}
+				g.postSlackMessage(cfg, channel, threadTS, text+"_The run was stopped._", nil)
+				return
 			}
 		}
 	}
@@ -1280,6 +1287,16 @@ func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, ch <-chan 
 				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": "Agent run failed: " + errMsg,
+				})
+				return
+			case protocol.EventRunCancelled:
+				text := textBuf.String()
+				if text != "" {
+					text += "\n\n"
+				}
+				g.postTeamsActivity(to, map[string]any{
+					"type": "message",
+					"text": text + "_The run was stopped._",
 				})
 				return
 			}

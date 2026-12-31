@@ -102,7 +102,7 @@ yaaf can't delete what it doesn't hold:
 - files that agents left on a cluster the customer connected with a token
 - an agent engine in the customer's Google Cloud project, if yaaf no longer has access to it. The answer names it in `leftEngines`.
 
-Deleting a single agent in Studio also deletes its threads, files, runs, evals and schedules. Its usage and audit entries stay with the workspace.
+Deleting a single agent in Studio also deletes its threads, files, runs, evals and schedules. Its usage and audit entries stay with the workspace. A workspace can also delete [one of its customers or one end user](../docs-site/guides/customer-accounts.md#delete-a-customer-or-a-user).
 
 ### Your own account page
 
@@ -159,7 +159,7 @@ Several control-plane instances can serve the same install, so one can stop, fai
 
 A turn runs on the instance that started it. Everything else works through any instance: approvals, sign-ins, live events, a thread's files, Slack and Teams messages, and the calls of agents on [Vertex AI](vertex-ai.md) or on [clusters that joined with a token](#the-agent-plane-chart). Settings changed on one instance reach the others within a few seconds.
 
-**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process.
+**When an instance stops,** it takes no new runs (503 with `Retry-After`) and lets its turns finish for `YAAF_SHUTDOWN_GRACE_SECONDS`: 20 by default, and 4 on Cloud Run, which allows 10 seconds in total. Turns that are still running then are recorded as failed, and the error asks the user to send the message again. [Long-running runs](#runtime-drivers) are handed over instead. Elsewhere, let the platform wait at least 10 seconds longer than that before it kills the process. With the `docker` and Kubernetes drivers, make it 60 seconds longer: the sandboxes then have time to save their threads' files. The Helm chart does.
 
 **When an instance dies,** another one records its turns as failed after `YAAF_INSTANCE_TIMEOUT_SECONDS` (60) without a sign of life. An install without Postgres does this when it starts again.
 
@@ -199,9 +199,87 @@ Slack's Socket Mode and connected agent planes need a connection that is always 
 - `vertex-agent-engine`: Google's managed agent runtime. See [Vertex AI Agent Engine](#vertex-ai-agent-engine-vertex-agent-engine).
 - `bedrock-agentcore`, `azure-foundry`: the AWS and Azure equivalents.
 
+A thread keeps its files and its Claude session from one turn to the next on `process`, `docker`, `gke-gvisor` and `kubernetes`, also after a turn that failed, ran out of time or was stopped.
+
+On Kubernetes, each pod copies them from the agent plane when it starts, through the MCP proxy's port, and sends back what changed when the turn ends. What to know:
+
+- A thread can keep 2 GiB, or 100 MB compressed if the control plane stores the files in Postgres. The run shows a warning when files couldn't be saved. The copying counts towards `sandboxTimeoutSec`. A turn that is stopped has 30 seconds to save.
+- The Claude session is in `/tmp`, which holds 512 MiB. Everything else in `/tmp`, and programs installed outside `/workspace`, are gone after the turn. Symbolic links aren't copied, except those in the folders of [Git repositories](#git-repositories).
+- During a turn, yaaf's own file tools (`workspace_read_file` and the like) work on the agent plane's copy, and the agent's shell and built-in file tools on the pod's. If both change a file, the newer version keeps the name and the other is saved next to it, as `notes.older.txt`.
+- The sandbox images must have the agent plane's version. With older ones turns run, but nothing is kept and the agent plane logs a warning. If you build your own, start from `deploy/Dockerfile.worker` and keep its entrypoint, `/yaaf/bin/yaaf-sandbox`.
+
+**Long-running agents.** An agent with `runtime.longRunning: true` can work for hours on `process`, `docker`, `gke-gvisor` and `kubernetes`. If its container or pod is lost, the run goes on in a new one with the files and the Claude session that were saved last. It fails when three sandboxes in a row stop before the agent got any further, when no new one starts for 10 minutes, or when it has lost 50. `sandboxTimeoutSec` counts only the time the agent works, and not the time it waits for a person or for your app. Settings on the agent plane:
+
+- `YAAF_MAX_WORKING_TIME` (default `8h`): the most any run may work, whatever its agent says. The clock stands still while a tool call waits for a person or the app and the agent makes no model calls. A run ends 7 days after it started in any case.
+- `YAAF_CHECKPOINT_INTERVAL` (default `1m`): on Kubernetes, how often a pod sends its changed files to the agent plane while the agent works. What the agent did after the last time is lost with the pod. On `process` and `docker` the files are on the agent plane's disk already.
+
+With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there, at half that rate: every 2 minutes by default. Long-running runs don't use the warm pool. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
+
+A long-running run also goes on when the control plane stops, is upgraded or crashes. With Postgres and Redis another instance takes it over: at once if its instance shut down, and after `YAAF_INSTANCE_TIMEOUT_SECONDS` if it died. Otherwise the run goes on when the server starts again.
+
+- **On a connected cluster** the agent keeps working meanwhile and reports what it did once it can. The agent plane tries for up to 24 hours. If the agent plane itself is restarted, the run goes on when it is back, so give it a persistent volume or a shared store. A run fails when its cluster has been away for 15 minutes.
+- **On the built-in cluster** the agent works inside the server's own agent plane, so it goes on in a new sandbox. If the machine and its disk are gone, it starts from the last copy in the shared store.
+
+The thread's next message waits until the run has ended, also while no server has it.
+
+The connected cluster needs an agent plane of this version. Long-running runs on older ones fail with a message that says so.
+
+`POST /v1/runs/{runId}/messages` sends the agent a message while it works, and `POST /v1/runs/{runId}/cancel` stops it. A long-running run is checked against the workspace's and the customer's budget every minute, together with the others on its server instance, and ends when the budget is used up. On an install where customers sign up themselves, their agents can only be long-running on clusters they connected.
+
 The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` and `kubernetes`, where they bind 8091 (LLM) and 8092 (MCP) so the sandbox `NetworkPolicy` can admit only those. Set `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT` to pin other ports with any driver, and keep the `NetworkPolicy` in step.
 
 Agents may only reach public addresses through their own settings: a custom `runtime.providerBaseUrl` or an MCP server the agent defines itself (not one from the workspace catalog) may not point at loopback, private, link-local (cloud metadata) or other internal addresses, and redirects are never followed. For local development against simulators, `YAAF_ALLOW_PRIVATE_PROVIDER_URLS=1` and `YAAF_ALLOW_PRIVATE_MCP_URLS=1` lift this; never set them where agent specs are not fully trusted. Endpoints the operator configures (provider settings, catalog MCP servers) are not restricted.
+
+### Sandbox environments
+
+Admins of a workspace can give agents [an image, packages, a size and a list of hosts](../docs-site/guides/sandbox-environments.md) with `docker`, `gke-gvisor` and `kubernetes`. The other drivers refuse those agents. On an install where customers sign up themselves, their agents can only use an environment on clusters they connected.
+
+The sandboxes of these agents have no network of their own. Everything goes through the agent plane's MCP proxy port, which allows the environment's hosts and refuses private addresses. What to know:
+
+- On Kubernetes this needs a network plugin that enforces `NetworkPolicy`, and the policy from this version of the Helm chart. The sandbox checks that it can't reach the internet, or another port of the agent plane, directly. If it can, the run fails.
+- The agent plane pulls images from the registries that its Docker host or Kubernetes nodes can use.
+- The result of an environment's setup is kept in the agent plane's data directory, under `environments`, for 14 days after its last use. Without a persistent volume, the setup runs again after a restart.
+- These agents don't use the warm pool.
+- On Kubernetes, their pods request 10 GB of `ephemeral-storage`, or the environment's `diskGb`. Your nodes need that much free disk for each run at the same time.
+- A setup can take 30 minutes. It goes on when the run that needed it is stopped, and the next run gets the result.
+
+Settings on the agent plane:
+
+- `YAAF_SANDBOX_MAX_CPU` (default `8`), `YAAF_SANDBOX_MAX_MEMORY_MB` (default `16384`) and `YAAF_SANDBOX_MAX_DISK_GB` (default `50`): the most that an environment can ask for. A run that asks for more fails.
+- `YAAF_ALLOW_PRIVATE_EGRESS=1`: lets environments name hosts with private addresses, for example a server in your own network. An environment with an open network still has to name them. Set it only where you trust the workspace's admins with that network. Cloud metadata and the agent plane's own machine stay refused.
+
+### Thread volumes on Kubernetes
+
+On Kubernetes, each turn runs in a new pod. By default the thread's files are copied to the pod before the turn and back to the agent plane after it, which limits them to what can be copied each time. With thread volumes, `/workspace` is on a `PersistentVolumeClaim` of the thread's own. A large repository, a dataset or a `node_modules` folder is then still there in the next turn.
+
+Turn them on in either Helm chart:
+
+```yaml
+sandbox:
+  threadVolumes:
+    size: 20Gi
+    storageClassName: "" # the cluster's default
+    keepDays: 30
+```
+
+Without the charts, set `YAAF_THREAD_VOLUME_SIZE`, `YAAF_THREAD_VOLUME_CLASS` and `YAAF_THREAD_VOLUME_DAYS` on the agent plane. Its service account needs to create, get, list, patch and delete `persistentvolumeclaims` in the sandbox namespace.
+
+- The agent plane still gets a copy of the files, for yaaf's file tools and in case the volume is lost. Only changes are copied. `node_modules`, `.venv`, `venv` and `__pycache__` folders, and files over 256 MB, stay on the volume. When a file grows past that size, its older copy is removed.
+- A sandbox environment's `diskGb` sets the size of a new volume. Volumes that exist keep their size.
+- A volume is deleted with its thread, or when the thread had no turn for `keepDays` days, which must be 8 or more. The copy stays, and a later turn gets a new volume with it. A cluster you connected with `yaaf cluster` doesn't hear about deleted threads, so its volumes go after `keepDays` days.
+- If a volume is full, the thread's turns still run, so the agent can delete something. The turn shows a warning, and new uploads reach the volume once there is room.
+- Turning thread volumes off leaves the existing volumes in the cluster. Delete them with `kubectl delete pvc -n <sandbox namespace> -l app.kubernetes.io/component=thread-volume`. What was only on a volume is then gone.
+- yaaf looks for idle volumes at most once an hour, when it creates a new one.
+- The warm pool is off, because a pod gets its volume when it starts.
+- You pay your cloud provider for the full size of each volume, so choose `size` and `keepDays` with the number of threads in mind.
+
+### Git repositories
+
+Admins of a workspace can give agents [Git repositories](../docs-site/guides/git-repositories.md) with `docker`, `gke-gvisor` and `kubernetes`. The other drivers refuse those agents. On an install where customers sign up themselves, their agents can only use repositories on clusters they connected.
+
+- The agent plane has to reach the Git host over HTTPS. For a host with a private address, or one without TLS, set `YAAF_ALLOW_PRIVATE_EGRESS=1` on the agent plane.
+- The control plane reaches GitHub's API to make tokens for a GitHub App, and the Git host when an admin tests an entry. For a host with a private address it needs `YAAF_ALLOW_PRIVATE_PROBES=1`, which lifts the same check for its other connection tests.
+- With `docker`, runs with repositories use the `node:22` image, which has Git, unless their sandbox environment names another.
 
 ### Google harnesses
 
@@ -245,7 +323,7 @@ Keep agent planes on the control plane's version. Studio and `yaaf cluster statu
 
 ### The agent plane chart
 
-`deploy/helm/yaaf-dataplane` is published with each release as `oci://ghcr.io/kimayatech/charts/yaaf-dataplane`. It installs one agent plane, and no control plane. Each release is named after its cluster ID, so several can share a namespace. With the `gke-gvisor` driver (or `kubernetes`, for clusters without gVisor) it also creates a sandbox namespace, `yaaf-sandboxes-<cluster id>`, where the agent plane may manage pods, and a `NetworkPolicy` that limits sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
+`deploy/helm/yaaf-dataplane` is published with each release as `oci://ghcr.io/kimayatech/charts/yaaf-dataplane`. It installs one agent plane, and no control plane. Each release is named after its cluster ID, so several can share a namespace. With the `gke-gvisor` driver (or `kubernetes`, for clusters without gVisor) it also creates a sandbox namespace, `yaaf-sandboxes-<cluster id>`, where the agent plane may manage pods, and a `NetworkPolicy` that limits sandbox pods to DNS, this agent plane's two proxies and public HTTPS. A second `NetworkPolicy` limits the pods of agents with a [sandbox environment](#sandbox-environments) to the two proxies.
 
 Provider keys come from an optional Secret in the release namespace, `yaaf-provider-keys` by default (`providerKeysSecret`):
 
@@ -285,7 +363,18 @@ OTEL_SERVICE_NAME=yaaf-controlplane                           # optional
 
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` overrides the full URL. Only the `http/json` protocol is supported; gRPC and protobuf aren't.
 
-Each trace has an `invoke_agent <agent name>` span with the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.agent.id`, `gen_ai.conversation.id` for the thread, `gen_ai.usage.input_tokens` and `output_tokens`), plus `yaaf.run.id`, `yaaf.harness`, `yaaf.agent.version`, `yaaf.tenant.id`, `yaaf.end_user.id` and `yaaf.cost_usd`. It has an `execute_tool <name>` child span per tool call and an `approval <tool>` child span for each wait on a person. Trace ids derive from run ids, so a trace can be found from Studio's run id. Prompts, tool arguments and outputs are never exported; set `YAAF_OTEL_REDACT=1` to also leave out end-user ids and error text.
+This sends the traces of every workspace to one place. [Send traces to OpenTelemetry](../docs-site/guides/traces.md#what-a-trace-contains) lists the spans and attributes. Set `YAAF_OTEL_REDACT=1` to leave end-user ids, account ids and error text out of all exported traces.
+
+Workspace admins can also send their own workspace's traces to [an endpoint they choose](../docs-site/guides/traces.md), under **Developers → Trace export** in Studio. The two work independently, so a run's trace goes to both if both are set. Workspace endpoints must be public `https` addresses. `YAAF_ALLOW_PRIVATE_WEBHOOKS=1` allows private addresses and plain `http`, for webhooks as well, so leave it off if people you don't trust can be workspace admins.
+
+## Terms and privacy links
+
+To link your own terms and privacy policy under Studio's sign-in form, set either or both of these on the control plane:
+
+```bash
+YAAF_TERMS_URL=https://example.com/terms
+YAAF_PRIVACY_URL=https://example.com/privacy
+```
 
 ## Studio analytics
 
@@ -300,15 +389,47 @@ Studio then reports page views, clicks and page speed, and stores a PostHog cook
 
 ## Spend controls
 
-- **Monthly budget:** `PUT /v1/workspace` with `{"monthlyBudgetUsd": 500}` stops new runs once the month's estimated model spend (UTC calendar month) reaches it. API calls get a 402 and Slack/Teams users get a message. A budget on the operator workspace applies to each tenant separately (it is not a shared pool); set one tenant's own budget with `X-Yaaf-Workspace: <tenant>`. Sending `0` removes a budget, and a tenant without its own falls back to the operator's. Failed runs count too; models yaaf has no price for count as $0, so set budgets only where list prices are known.
+- **Monthly budget:** `PUT /v1/workspace` with `{"monthlyBudgetUsd": 500}` stops new runs once the month's estimated model spend (UTC calendar month) reaches it. API calls get a 402 and Slack/Teams users get a message. A budget on the operator workspace applies to each tenant separately (it is not a shared pool); set one tenant's own budget with `X-Yaaf-Workspace: <tenant>`. Sending `0` removes a budget, and a tenant without its own falls back to the operator's. Failed runs count too. A model yaaf has no price for yet is [estimated from similar models](#new-models).
 - **Per-user limits:** `{"endUserLimits": {"runsPerMinute": 10, "runsPerDay": 200}}` caps each end user (429 with `Retry-After`).
+- **Per-account limits:** if your customers are companies, `{"accountLimits": {"runsPerDay": 1000, "monthlyBudgetUsd": 100}}` caps each [customer account](../docs-site/guides/customer-accounts.md#limits). An account can have its own limits.
 
-With `YAAF_REDIS_ADDR` set, per-user limits are enforced atomically across all control-plane replicas. Without Redis, each replica counts on its own, in memory. Spend is estimated from list prices, so use budgets as a guard rail and not for billing.
+With `YAAF_REDIS_ADDR` set, per-user and per-account limits are enforced atomically across all control-plane replicas. Without Redis, each replica counts on its own, in memory. Spend is estimated from list prices, so use budgets as a guard rail and not for billing.
+
+## New models
+
+Agents can use any model id the provider accepts, and Studio lists the models your key can use, so most new models need nothing from you. Two things can lag behind.
+
+**Prices.** yaaf has the list prices of current models, with cached tokens at their own price. It leaves out surcharges for very long prompts. Until a new model has a price, its cost is estimated from similar models. To get new prices without upgrading, have the control plane follow the catalog in yaaf's repository, which it then reads every hour:
+
+```bash
+YAAF_MODEL_CATALOG=https://raw.githubusercontent.com/kimayatech/yaaf/main/control-plane/models/catalog.json
+```
+
+This is off by default. The value can also be a file of your own, for example with the prices you negotiated. What you leave out stays built in:
+
+```json
+{
+  "prices": {
+    "claude-opus-5-6": { "input": 3.2, "cacheRead": 0.16, "cacheWrite": 4, "output": 16 }
+  }
+}
+```
+
+Prices are in US dollars per million tokens. `models` sets the suggested models of a harness, such as `"claude-agent-sdk": ["claude-opus-5-6"]`. A price applies to runs that finish after yaaf reads it, and the cost of earlier runs stays the same.
+
+**SDKs.** Now and then a model needs a newer version of its maker's SDK. In a clone of yaaf at the version you run, update the SDK and build:
+
+```bash
+node scripts/harness-sdks.mjs update claude   # or openai, pi, antigravity
+npm ci && make build
+```
+
+If you run containers, build the image from that clone instead, such as `docker build -f deploy/Dockerfile.controlplane -t yaaf-controlplane:new-sdk .` With the `docker`, `gke-gvisor` or `kubernetes` driver, build the worker image (`docker build -f deploy/Dockerfile.worker --build-arg HARNESS=claude .`) and name it in `YAAF_SANDBOX_IMAGE_CLAUDE`. On Vertex AI, update the engine too.
 
 ## Upgrading
 
-- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.3` get only their full version, never `latest`. Pin a version in production.
-- Postgres migrations run on start.
+- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.4` get only their full version, never `latest`. Pin a version in production.
+- Postgres migrations run on start. One of this release replaces an index on `canonical_events`, and new events wait until it is built. If that table has millions of rows, upgrade at a quiet time.
 - Read the release notes for spec changes. For example, MCP server names containing `__` or `:`, or starting with `workspace_` or `memory_`, are now rejected and must be renamed on the agent's next edit.
 
 ### Upgrading the Helm chart

@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
@@ -54,7 +55,7 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		state := r.URL.Query().Get("state")
-		provider, scopedUser, err := s.Vault.PendingSignIn(r.Context(), state)
+		in, err := s.Vault.PendingSignIn(r.Context(), state)
 		if err != nil {
 			connectLinkError(w, err)
 			return
@@ -64,14 +65,20 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 			secret = rand.Text()
 		}
 		s.setConnectCookie(w, r, state, secret, connectCookieAge)
-		_, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+		_, _, endUserID, _ := mcpproxy.SplitScopedEndUser(in.EndUserID)
+		chat, member := chatUser(endUserID)
+		by := in.Workspace
+		if ws, ok := s.Governance.WorkspaceByID(in.Workspace); ok && ws.Name != "" {
+			by = ws.Name
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// No form-action: browsers would apply it to the redirect to the provider too.
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		_ = connectPage.Execute(w, map[string]string{
-			"Provider": provider, "User": endUserID, "State": state, "Secret": secret,
+			"Provider": in.Provider, "Chat": chat, "User": member, "State": state, "Secret": secret,
+			"Host": in.Host, "Workspace": by,
 		})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
@@ -92,6 +99,18 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, HEAD, POST")
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// chatUser splits the id that a channel gives its users into the chat app's name and the
+// id there. For other users the name is "".
+func chatUser(endUserID string) (chat, id string) {
+	if id, ok := strings.CutPrefix(endUserID, "slack:"); ok {
+		return "Slack", id
+	}
+	if id, ok := strings.CutPrefix(endUserID, "teams:"); ok {
+		return "Microsoft Teams", id
+	}
+	return "", endUserID
 }
 
 func connectLinkError(w http.ResponseWriter, err error) {
@@ -119,12 +138,15 @@ var connectPage = template.Must(template.New("").Parse(`<!doctype html>
 </head>
 <body>
 <h1>Connect your {{.Provider}} account?</h1>
-<p>It will be linked to the chat user <code>{{.User}}</code>. The agent in that user's chats will be able to use your {{.Provider}} account.</p>
+{{if .Chat}}<p>It will be linked to the {{.Chat}} user with the ID <code>{{.User}}</code>. The agent will be able to use your {{.Provider}} account when that person asks it something in {{.Chat}}.{{if eq .Chat "Slack"}} To check your ID, open your Slack profile and choose Copy member ID.{{end}}</p>
+<p class="warn"><strong>Continue only if you just asked the agent for this in {{.Chat}}.</strong> If someone else asked, or sent you this link, close this page.</p>
+{{else}}<p>It will be linked to the chat user <code>{{.User}}</code>. The agent in that user's chats will be able to use your {{.Provider}} account.</p>
 <p class="warn"><strong>Continue only if you just asked for this in your own chat.</strong> If someone sent you this link, close this page.</p>
-<form method="post" action="/v1/oauth/start">
+{{end}}{{if .Host}}<p class="warn">You'll sign in at <strong>{{.Host}}</strong>, an address chosen by <strong>{{.Workspace}}</strong>. Continue only if you know them and recognize the address.</p>
+{{end}}<form method="post" action="/v1/oauth/start">
 <input type="hidden" name="state" value="{{.State}}">
 <input type="hidden" name="secret" value="{{.Secret}}">
-<button type="submit">Continue to {{.Provider}}</button>
+<button type="submit">Continue to {{if .Host}}{{.Host}}{{else}}{{.Provider}}{{end}}</button>
 </form>
 </body>
 </html>

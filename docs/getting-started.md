@@ -11,7 +11,7 @@ To host yaaf yourself, pick one of these.
 **Container (recommended).** One image holds the control plane, Studio and every harness worker:
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -v yaaf-data:/data ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.3
+docker run --rm -p 127.0.0.1:8080:8080 -v yaaf-data:/data ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.4
 ```
 
 With Postgres, use the compose file: `docker compose -f deploy/docker-compose.yml up --build`.
@@ -31,7 +31,7 @@ Open Studio at http://127.0.0.1:8080. Locally, with authentication off, everyone
 ## 2. Create an agent and get a first reply
 
 1. On **Home**, the *Get started* card walks you through setup: name your workspace, choose where agents run, connect a model, then create an agent. The first two take one click each: keep the starting name and use the built-in cluster. You can change both later under **Settings**.
-2. Click **New agent**. If you have no model key yet, choose the **Demo** harness: it replies with scripted text so you can try threads, traces and the embedded chat first.
+2. Click **New agent**. With no model key saved yet, the agent starts on the **Demo** harness: it replies with scripted text so you can try threads, traces and the embedded chat first. Only the name is required: once it has one, **Create agent** is available on every step from Basics on, and the MCP servers step can add a server that needs no sign-in.
 3. Open the agent's **Test** tab and send a message. You'll see the reply stream in, with a trace of every tool call.
 
 ![The New agent page in Studio: start from a blank agent, a support assistant or a GitHub agent.](../docs-site/src/assets/new-agent.webp)
@@ -87,7 +87,7 @@ yaaf logs agt_...                  # recent runs with status, tokens and cost
 
 It talks to a local control plane by default. For another one, run `yaaf login <url>`, or `yaaf login` for yaaf Cloud.
 
-From backend code, use the API ([OpenAPI spec](openapi.yaml)), the TypeScript `YaafClient` in `@yaaf-ai/react`, or the [Python client](../clients/python). For work that should finish without a user watching, start a run with `POST /v1/agents/{id}/runs` and subscribe a [webhook](events.md#webhooks) to `run.completed` and `approval.required` instead of polling.
+From backend code, use the API ([OpenAPI spec](openapi.yaml)), [`@yaaf-ai/client/server`](../clients/js/README.md) in TypeScript, or the [Python client](../clients/python). For work that should finish without a user watching, start a run with `POST /v1/agents/{id}/runs` and subscribe a [webhook](events.md#webhooks) to `run.completed` and `approval.required` instead of polling.
 
 To keep one user from running up your model bill, set per-user limits on the workspace:
 
@@ -119,6 +119,7 @@ Each case runs on its own thread and end-user identity, so memory from one case 
 
 ## Next
 
+- [Connect an agent to your product's API](../docs-site/guides/your-api.mdx): a tutorial with a starter app, where the agent works on each signed-in user's own data.
 - [Agent spec reference](agent-spec.md): every field of an agent.
 - [API reference](openapi.yaml) and [events and webhooks](events.md).
 - [Self-hosting](self-hosting.md): authentication, secrets, Postgres, BYOC clusters and Kubernetes.

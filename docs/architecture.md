@@ -119,6 +119,10 @@ type RuntimeDriver interface {
 
 [Self-hosting](self-hosting.md#runtime-drivers) covers how to choose and configure one.
 
+An agent can name a sandbox environment (`runtime.sandboxEnvironment`), which sets the image, the packages and the size of its container or pod. That sandbox has no route out except yaaf's proxies, and the agent plane lets it reach the hosts that the environment allows.
+
+An agent or a thread can have [Git repositories](../docs-site/guides/git-repositories.md). The worker clones them into the workspace through a Git proxy on the agent plane. The proxy adds the credential from the workspace's Git access and refuses pushes to branches that the agent may not write.
+
 ## Storage
 
 | Store | Holds | Without it |
@@ -162,6 +166,7 @@ sequenceDiagram
 
 - **Web:** your server mints a short-lived end-user token, and `<YaafChat>` from [`@yaaf-ai/react`](../ui-kit/README.md) or the script widget talks to the API with it. A token reaches only that user's own threads.
 - **Slack and Teams:** each workspace connects its own apps. The channel gateway maps conversations to threads and shows approvals and account connections as native cards.
+- **Long-running work:** a run of an agent with `runtime.longRunning` outlives its sandbox and the server that started it, takes messages while it works, and can last for hours.
 - **Background work:** start runs from the API, on a cron schedule, or from another agent, and get results by webhook.
 
 ## Repository layout

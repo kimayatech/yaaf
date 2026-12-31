@@ -31,8 +31,25 @@ class FakeYaaf(BaseHTTPRequestHandler):
             self._json(202, {"id": "run_1", "status": "running"})
         elif self.path in ("/v1/threads/thr_1/messages", "/v1/threads/thr_empty/messages"):
             self._json(202, {"runId": "run_2", "threadId": "thr_1"})
+        elif self.path == "/v1/runs/run_1/cancel":
+            self._json(200, {"id": "run_1", "status": "cancelled", "finalText": "So far"})
+        elif self.path == "/v1/runs/run_1/messages":
+            self._json(202, {"runId": "run_1", "messageId": body["messageId"]})
+        elif self.path in ("/v1/auth/end-user-token", "/v1/threads"):
+            self._json(200, {"token": "t", "id": "thr_9"})
         else:
             self._json(404, {"error": "agent not found"})
+
+    def do_PUT(self):
+        self.do_other()
+
+    def do_DELETE(self):
+        self.do_other()
+
+    def do_other(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        FakeYaaf.calls.append((self.command + " " + self.path, json.loads(self.rfile.read(n) or b"null"), self.headers))
+        self._json(200, {"deleted": True})
 
     def do_GET(self):
         if self.path.startswith("/v1/threads/thr_empty/events"):
@@ -91,6 +108,16 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(body, {"prompt": "hi", "environment": "prod"})
         self.assertEqual(headers.get("X-Yaaf-API-Key"), "k1")
         self.assertEqual(self.client.wait_for_run("run_1")["finalText"], "done")
+
+    def test_cancel_run(self):
+        run = self.client.cancel_run("run_1")
+        self.assertEqual((run["status"], run["finalText"]), ("cancelled", "So far"))
+        self.assertEqual(FakeYaaf.calls[-1][0], "/v1/runs/run_1/cancel")
+
+    def test_send_run_message(self):
+        self.client.send_run_message("run_1", "Also check the tests", message_id="m1")
+        path, body, _ = FakeYaaf.calls[-1]
+        self.assertEqual((path, body), ("/v1/runs/run_1/messages", {"content": "Also check the tests", "messageId": "m1"}))
 
     def test_error(self):
         with self.assertRaises(YaafError) as ctx:
@@ -175,6 +202,30 @@ class ClientTest(unittest.TestCase):
     def test_end_user_token_header(self):
         c = YaafClient(self.client.base_url, token="a.b.c")
         self.assertEqual(c._headers()["Authorization"], "Bearer a.b.c")
+
+    def test_customer_accounts(self):
+        c = self.client
+        FakeYaaf.calls.clear()
+        c.mint_end_user_token("ann", agent_ids=["agt_1"], account_id="globex")
+        c.create_thread("agt_1", "ann", account_id="globex")
+        c.create_run("agt_1", "hi", end_user_id="ann", account_id="globex")
+        c.mint_end_user_token("ann", agent_ids=["agt_1"])
+        self.assertEqual([b.get("accountId") for _, b, _ in FakeYaaf.calls], ["globex"] * 3 + [None])
+        FakeYaaf.calls.clear()
+        c.update_account("globex", name="Globex", limits={"runsPerDay": 5})
+        c.delete_end_user("a/b", account_id="globex")
+        c.delete_end_user("ann")
+        c.delete_account("globex")
+        self.assertEqual([(p, b) for p, b, _ in FakeYaaf.calls], [
+            ("PUT /v1/accounts/globex", {"name": "Globex", "limits": {"runsPerDay": 5}}),
+            ("DELETE /v1/users/a%2Fb?accountId=globex", None),
+            ("DELETE /v1/users/ann", None),
+            ("DELETE /v1/accounts/globex", None),
+        ])
+        # An empty id would name another user, the one without an account.
+        for call in (lambda: c.delete_end_user("ann", account_id=""), lambda: c.mint_end_user_token("ann", account_id=""),
+                     lambda: c.create_thread("agt_1", "ann", account_id="")):
+            self.assertRaises(ValueError, call)
 
 
 class SignatureTest(unittest.TestCase):

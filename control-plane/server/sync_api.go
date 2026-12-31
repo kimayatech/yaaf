@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 )
@@ -363,7 +364,7 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 			return fmt.Errorf("secrets and connections: %w", err)
 		}
 	}
-	if err := s.Store.DeleteMemories("tenant:" + id + ":"); err != nil {
+	if err := s.Store.DeleteMemories("tenant:"+id+":", time.Time{}); err != nil {
 		return fmt.Errorf("memories: %w", err)
 	}
 	if err := s.Fleet.PurgeTenant(id); err != nil {
@@ -377,6 +378,9 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 	}
 	if err := s.deleteRuns("tenantId", id); err != nil {
 		return fmt.Errorf("runs: %w", err)
+	}
+	if err := s.forgetTraceExportTry(id); err != nil {
+		return fmt.Errorf("trace export: %w", err)
 	}
 	return s.Governance.PurgeTenant(id)
 }
@@ -434,6 +438,20 @@ func (s *Server) workspaceInUse(id string) (string, error) {
 	// receiving events again if the workspace id is ever reused.
 	if n := len(s.Governance.ListWebhooks(id)); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d webhook(s)", n))
+	}
+	envs, err := s.Governance.SandboxEnvironments(id)
+	if err != nil {
+		return "", err
+	}
+	if len(envs) > 0 {
+		parts = append(parts, fmt.Sprintf("%d sandbox environment(s)", len(envs)))
+	}
+	git, err := s.Governance.GitAccesses(id)
+	if err != nil {
+		return "", err
+	}
+	if len(git) > 0 {
+		parts = append(parts, fmt.Sprintf("%d Git access credential(s)", len(git)))
 	}
 	// A cluster's join token would keep working for a workspace that is gone.
 	clusters, err := s.Fleet.CountClustersOwnedBy(id)

@@ -79,7 +79,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("init byoc dataplane: %v", err)
 	}
-	defer client.Close(context.Background())
+	defer func() {
+		// Stopped sandboxes have about 35 seconds to save their files.
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		_ = client.Close(ctx)
+	}()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

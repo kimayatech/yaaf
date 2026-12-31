@@ -11,6 +11,8 @@ export const Inspector: React.FC<{ events: CanonicalEvent[]; className?: string 
   const memory = useMemory();
   const [q, setQ] = useState("");
   const completed = events.filter((e) => e.type === "run.completed").length;
+  // The list below leaves out streamed text fragments, so the count does too.
+  const traceCount = events.filter((e) => e.type !== "message.delta").length;
 
   useEffect(() => {
     if (completed > 0) void memory.refetch();
@@ -41,7 +43,7 @@ export const Inspector: React.FC<{ events: CanonicalEvent[]; className?: string 
     <Tabs defaultValue="trace" className={cn("flex min-h-0 flex-col", className)}>
       <TabsList className="px-2">
         <TabsTrigger value="trace" data-testid="tab-trace">
-          Trace <TabCount>{events.length}</TabCount>
+          Trace <TabCount>{traceCount}</TabCount>
         </TabsTrigger>
         <TabsTrigger value="memory" data-testid="tab-memory" onClick={() => void memory.refetch()}>
           Memory <TabCount>{memory.data?.length ?? 0}</TabCount>

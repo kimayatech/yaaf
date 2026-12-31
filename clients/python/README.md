@@ -23,6 +23,26 @@ print(client.chat(thread["id"], "Hello!"))
 token = client.mint_end_user_token("user-42", agent_ids=["agt_123"])["token"]
 ```
 
+If your customers are companies, name the one each user belongs to:
+
+```python
+client.mint_end_user_token("user-42", agent_ids=["agt_123"], account_id="globex")
+client.update_account("globex", name="Globex", limits={"runsPerDay": 500, "monthlyBudgetUsd": 50})
+print(client.get_account("globex")["usage"])
+
+client.delete_end_user("user-42", account_id="globex")
+client.delete_account("globex")  # and everything of its users
+```
+
+See [customer accounts](../../docs-site/guides/customer-accounts.md).
+
+Stop a run:
+
+```python
+run = client.cancel_run(run_id)
+print(run["status"], run.get("finalText"))  # "cancelled", and what the agent had written
+```
+
 Webhooks:
 
 ```python

@@ -53,6 +53,8 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      # Turns that are stopped by a restart save their threads' files in this time.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -107,6 +109,16 @@ spec:
               value: {{ include "yaaf-dataplane.runtimeClass" . | quote }}
             - name: YAAF_SANDBOX_WARM_POOL_SIZE
               value: {{ .Values.sandbox.warmPoolSize | quote }}
+            {{- with .Values.sandbox.threadVolumes }}
+            {{- if .size }}
+            - name: YAAF_THREAD_VOLUME_SIZE
+              value: {{ .size | quote }}
+            - name: YAAF_THREAD_VOLUME_CLASS
+              value: {{ .storageClassName | quote }}
+            - name: YAAF_THREAD_VOLUME_DAYS
+              value: {{ .keepDays | quote }}
+            {{- end }}
+            {{- end }}
             {{- range $h := list "claude" "openai" "pi" "python" "antigravity" }}
             - name: YAAF_SANDBOX_IMAGE_{{ upper $h }}
               value: {{ index $.Values.sandbox.images $h | default (printf "%s/yaaf-worker-%s:%s" $.Values.image.registry $h $tag) | quote }}

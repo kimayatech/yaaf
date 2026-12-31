@@ -33,6 +33,9 @@ tags:
   - name: Threads
   - name: End users
   - name: Webhooks
+  - name: Sandbox environments
+  - name: Git access
+  - name: Trace export
   - name: Connected apps
   - name: Evals
   - name: Schedules & Jobs
@@ -62,6 +65,9 @@ paths:
       tags: [Workspace]
       summary: Harnesses and models this deployment can run, with provider readiness
       description: |
+        Each harness lists the suggested models first, then others its provider serves to the
+        workspace's key. Any other id the provider accepts also works.
+
         Operator workspace only: needs a key or session of a member of the
         operator workspace (viewer or above). Tenant workspace keys get 403 and
         end-user JWTs get 401.
@@ -201,7 +207,9 @@ paths:
                 prompt: { type: string }
                 threadId: { type: string, description: Continue this thread instead of starting one }
                 endUserId: { type: string, description: Ignored with an end-user JWT (the token's subject is used) }
+                accountId: { type: string, description: "Your id for the customer the end user belongs to. Needs endUserId. Ignored with an end-user JWT." }
                 environment: { $ref: "#/components/schemas/Environment" }
+                repositories: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/GitRepository" }, description: "Git repositories for the new thread, in place of the agent's. Needs a developer key, and can't be sent with threadId." }
                 webhookUrl: { type: string, format: uri, description: "Deprecated: one-off unsigned callback. Prefer /v1/webhooks." }
       responses:
         "202": { description: Run started, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
@@ -217,7 +225,8 @@ paths:
       summary: List runs
       parameters:
         - { name: agentId, in: query, schema: { type: string } }
-        - { name: status, in: query, schema: { type: string, enum: [running, completed, failed] } }
+        - { name: accountId, in: query, schema: { type: string }, description: Runs for one customer account }
+        - { name: status, in: query, schema: { type: string, enum: [running, completed, failed, cancelled] } }
         - { name: threadId, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 1000 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
@@ -240,6 +249,86 @@ paths:
       summary: Events of one run
       responses:
         "200": { description: Events, content: { application/json: { schema: { type: object, properties: { events: { type: array, items: { $ref: "#/components/schemas/Event" } } } } } } }
+  /v1/runs/{runId}/cancel:
+    parameters: [{ $ref: "#/components/parameters/runId" }]
+    post:
+      operationId: cancelRun
+      tags: [Runs]
+      summary: Stop a run
+      description: >-
+        Stops a run that is under way. What the agent had written stays in the thread and
+        in the run's finalText, and the run ends as cancelled with a run.cancelled event.
+        A developer key can stop any run of its workspace, and an end-user token the runs
+        of its own threads. A run that had already finished is returned as it ended.
+      responses:
+        "200": { description: The run after it ended, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "202": { description: The run is still stopping. Read it again or wait for run.cancelled, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/runs/{runId}/messages:
+    parameters: [{ $ref: "#/components/parameters/runId" }]
+    post:
+      operationId: sendRunMessage
+      tags: [Runs]
+      summary: Send a message to an agent that is working
+      description: >-
+        Only runs of agents with `runtime.longRunning` take messages. The agent reads the
+        message after its current tool call, or once it has answered. The message is added
+        to the thread, with a `message.user` event. A developer key can write to any run of
+        its workspace, and an end-user token to the runs of its own threads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, description: "The message, up to 100,000 bytes" }
+                messageId: { type: string, maxLength: 128, description: An id of your own. The agent gets a message with the same id once, so you can send it again when you got no answer. }
+      responses:
+        "202": { description: The run has the message, content: { application/json: { schema: { type: object, properties: { runId: { type: string }, messageId: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "The run takes no messages. Send it to the thread instead. Code `run_ended`: the run is over or about to end. Code `not_long_running`: its agent isn't long-running", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { description: "All messages to this run would be longer than 1 MB together. Send this one to the thread once the run has ended", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: "The run can't be reached right now, for example because the server restarts. Send the message again with the same `messageId`, which the answer repeats", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Error" }, { type: object, properties: { messageId: { type: string } } }] } } } }
+  /v1/approvals:
+    get:
+      operationId: listApprovals
+      tags: [Runs]
+      summary: List the tool calls that wait for approval
+      description: |
+        The tool calls of the workspace's running runs that wait for a person,
+        oldest first. The list is of the workspace the request selects, also
+        for the operator, and can be up to 3 seconds old. Needs the developer role, which may also answer them with
+        `POST /v1/runs/{runId}/approvals/{callId}`. Runs of evals are left out,
+        because evals don't wait for approvals.
+      responses:
+        "200":
+          description: What waits
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  approvals:
+                    type: array
+                    items:
+                      type: object
+                      required: [runId, callId, threadId, agentId, toolName, requestedAt]
+                      properties:
+                        runId: { type: string }
+                        callId: { type: string }
+                        threadId: { type: string }
+                        agentId: { type: string }
+                        agentName: { type: string }
+                        endUserId: { type: string }
+                        accountId: { type: string }
+                        toolName: { type: string, description: "The tool as tool rules name it, such as `github:create_issue`" }
+                        args: { type: object }
+                        reason: { type: string, description: The tool rule's reason for asking }
+                        requestedAt: { type: string, format: date-time }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/runs/{runId}/approvals/{callId}:
     parameters:
       - { $ref: "#/components/parameters/runId" }
@@ -300,6 +389,7 @@ paths:
         `firstMessage`, `createdAt` and `updatedAt`.
       parameters:
         - { name: agentId, in: query, schema: { type: string } }
+        - { name: accountId, in: query, schema: { type: string }, description: Threads of one customer account. Ignored with an end-user JWT. }
         - { name: limit, in: query, description: "With an end-user JWT: 20 by default, at most 100", schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer } }
       responses:
@@ -319,6 +409,8 @@ paths:
               properties:
                 agentId: { type: string }
                 endUserId: { type: string, description: Ignored with an end-user JWT }
+                accountId: { type: string, description: "Your id for the customer the end user belongs to. Needs endUserId. Ignored with an end-user JWT." }
+                repositories: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/GitRepository" }, description: "Git repositories that take the place of the agent's. Needs a developer key." }
       responses:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Thread" } } } }
   /v1/threads/{threadId}:
@@ -456,6 +548,7 @@ paths:
               required: [endUserId]
               properties:
                 endUserId: { type: string, description: Your application's user id }
+                accountId: { type: string, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$", description: "Your id for the customer the user belongs to. The same user id in two accounts, or in one and in none, is two people." }
                 agentIds: { type: array, items: { type: string }, description: Agents the token may use (empty means all) }
                 environment: { $ref: "#/components/schemas/Environment" }
       responses:
@@ -469,6 +562,63 @@ paths:
                   token: { type: string }
                   expiresIn: { type: integer }
                   environment: { $ref: "#/components/schemas/Environment" }
+  /v1/accounts:
+    get:
+      operationId: listAccounts
+      tags: [End users]
+      summary: List customer accounts with this month's usage
+      description: An account is recorded the first time a token, thread, run or schedule names it. Those that spent most come first.
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Part of the id or name }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 500 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: Accounts, content: { application/json: { schema: { type: object, properties: { accounts: { type: array, items: { $ref: "#/components/schemas/Account" } }, total: { type: integer } } } } } }
+  /v1/accounts/{accountId}:
+    parameters: [{ name: accountId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getAccount
+      tags: [End users]
+      summary: Get a customer account
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateAccount
+      tags: [End users]
+      summary: Set an account's name or limits
+      description: Needs the developer role. Creates the account if there is none. A field left out stays as it is; `limits` replaces all of the account's own limits.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { name: { type: string, maxLength: 200 }, limits: { $ref: "#/components/schemas/AccountLimits" } } } } }
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteAccount
+      tags: [End users]
+      summary: Delete an account and the data of all its users
+      description: |
+        Needs the admin role. Deletes conversations with their files and runs, memories,
+        connected accounts, jobs and schedules, and refuses tokens issued before. Usage
+        and the audit log stay.
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Deletion" } } } }
+        "503": { description: "Some data is left. The deletion goes on by itself, and the audit log has an entry when it is done. Sending the request again also deletes what was created since.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/users/{endUserId}:
+    parameters: [{ name: endUserId, in: path, required: true, schema: { type: string } }]
+    delete:
+      operationId: deleteEndUser
+      tags: [End users]
+      summary: Delete one end user's data
+      description: Needs the developer role. Deletes the same as `DELETE /v1/accounts/{accountId}`, for one user.
+      parameters:
+        - { name: accountId, in: query, schema: { type: string }, description: The user's customer account. Leave it out for a user without one. }
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Deletion" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "503": { description: "Some data is left. The deletion goes on by itself, and the audit log has an entry when it is done. Sending the request again also deletes what was created since.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/connected-apps:
     get:
       operationId: listConnectedApps
@@ -560,6 +710,177 @@ paths:
       summary: Send a signed webhook.test event now
       responses:
         "200": { description: Delivery result, content: { application/json: { schema: { type: object, properties: { delivered: { type: boolean }, status: { type: integer }, error: { type: string } } } } } }
+  /v1/sandbox-environments:
+    get:
+      operationId: listSandboxEnvironments
+      tags: [Sandbox environments]
+      summary: List the workspace's sandbox environments
+      responses:
+        "200":
+          description: Environments, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sandboxEnvironments: { type: array, items: { $ref: "#/components/schemas/SandboxEnvironment" } }
+                  packageRegistryHosts: { type: array, items: { type: string }, description: The hosts that network.packageRegistries allows }
+    post:
+      operationId: createSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Create a sandbox environment
+      description: |
+        Needs an admin key. Agents use the environment by naming it in
+        `runtime.sandboxEnvironment`.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironmentInput" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { description: The name is taken or the workspace has 100 environments, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/sandbox-environments/{sandboxEnvironmentId}:
+    parameters: [{ name: sandboxEnvironmentId, in: path, required: true, description: Its id or its name, schema: { type: string } }]
+    get:
+      operationId: getSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Get a sandbox environment and the agents that use it
+      responses:
+        "200": { description: Environment, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Replace a sandbox environment
+      description: |
+        Needs an admin key. Settings you leave out go back to their defaults. The
+        next run of each agent that uses the environment gets the change.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironmentInput" } } } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "The new name is taken, or agents use the environment by its old name", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    delete:
+      operationId: deleteSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Delete a sandbox environment
+      description: Needs an admin key.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: Agents still use it, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/sandbox-environments/{sandboxEnvironmentId}/rebuild:
+    parameters: [{ name: sandboxEnvironmentId, in: path, required: true, description: Its id or its name, schema: { type: string } }]
+    post:
+      operationId: rebuildSandboxEnvironment
+      tags: [Sandbox environments]
+      summary: Run the setup again
+      description: |
+        Needs an admin key. The next run installs the packages and runs the setup
+        script from scratch, for example to get newer versions.
+      responses:
+        "200": { description: Environment, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/git-access:
+    get:
+      operationId: listGitAccess
+      tags: [Git access]
+      summary: List the workspace's Git access
+      responses:
+        "200":
+          description: Entries, oldest first
+          content:
+            application/json:
+              schema: { type: object, properties: { gitAccess: { type: array, items: { $ref: "#/components/schemas/GitAccess" } } } }
+    post:
+      operationId: createGitAccess
+      tags: [Git access]
+      summary: Add a credential for repositories at a Git host
+      description: |
+        Needs an admin key. Agents with these repositories can then clone them and
+        push the branches you name. The credential can't be read back.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccessInput" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccess" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { description: Another entry names the same repositories or the workspace has 100 entries, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/git-access/{gitAccessId}:
+    parameters: [{ name: gitAccessId, in: path, required: true, schema: { type: string } }]
+    put:
+      operationId: updateGitAccess
+      tags: [Git access]
+      summary: Replace an entry
+      description: |
+        Needs an admin key. Leave the credential out to keep the saved one. It is
+        required again when the kind, the app or the host changes.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccessInput" } } } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccess" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteGitAccess
+      tags: [Git access]
+      summary: Delete an entry and its credential
+      description: Needs an admin key. This doesn't revoke the credential at the Git host.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/git-access/{gitAccessId}/test:
+    parameters: [{ name: gitAccessId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: testGitAccess
+      tags: [Git access]
+      summary: Try an entry's credential on one repository
+      description: Needs an admin key. Checks that it can push, or read if agents may not push. Nothing is changed.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [repository], properties: { repository: { type: string, description: Such as github.com/acme/shop } } } } } }
+      responses:
+        "200": { description: Result, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, error: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/trace-export:
+    get:
+      operationId: getTraceExport
+      tags: [Trace export]
+      summary: Where the workspace sends its runs' traces
+      description: Needs an admin key, like the other trace export operations.
+      responses:
+        "200": { description: "The settings, or null", content: { application/json: { schema: { $ref: "#/components/schemas/TraceExportResult" } } } }
+    put:
+      operationId: updateTraceExport
+      tags: [Trace export]
+      summary: Send traces to an OpenTelemetry endpoint
+      description: |
+        When a run finishes, yaaf posts its trace to the endpoint as OTLP over
+        HTTP with a JSON body. Failed deliveries are retried after 1s, 5s and
+        30s. Fields you leave out keep their value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                endpoint: { type: string, format: uri, description: "Public https URL. /v1/traces is added unless the path ends in it. Required the first time." }
+                headers: { type: object, additionalProperties: { type: string }, description: "Sent with every request. Replaces all saved headers; values can't be read back. Required again when the endpoint moves to another host." }
+                enabled: { type: boolean, description: On by default }
+                redact: { type: boolean, description: Leave out end-user ids and error messages }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/TraceExportResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTraceExport
+      tags: [Trace export]
+      summary: Stop sending traces and delete the endpoint and its headers
+      responses:
+        "204": { description: Deleted }
+  /v1/trace-export/test:
+    post:
+      operationId: testTraceExport
+      tags: [Trace export]
+      summary: Send a trace with one span named "yaaf test" now
+      responses:
+        "200": { description: Delivery result, content: { application/json: { schema: { type: object, properties: { delivered: { type: boolean }, status: { type: integer }, traceId: { type: string }, error: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/evals:
     get:
       operationId: listEvals
@@ -941,6 +1262,7 @@ paths:
                 cronExpr: { type: string, description: Standard 5-field UTC cron expression }
                 prompt: { type: string }
                 endUserId: { type: string }
+                accountId: { type: string, description: The end user's customer account }
                 environment: { $ref: "#/components/schemas/Environment" }
                 webhookUrl: { type: string, format: uri }
                 enabled: { type: boolean }
@@ -989,11 +1311,54 @@ paths:
       responses:
         "200": { description: Job, content: { application/json: { schema: { $ref: "#/components/schemas/BackgroundJob" } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/oauth/providers:
+    get:
+      operationId: listOAuthProviders
+      tags: [Security]
+      summary: List the OAuth apps the workspace's agents can use, without their secrets
+      responses:
+        "200":
+          description: OAuth apps
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  providers: { type: array, items: { $ref: "#/components/schemas/OAuthProvider" } }
+                  callbackUrl: { type: string, description: Redirect URL to register the workspace's own apps with }
+    post:
+      operationId: registerOAuthProvider
+      tags: [Security]
+      summary: Register an OAuth app in the workspace, replacing one with the same name
+      description: Admins only. Apps of the home workspace can be used by every workspace. In other workspaces both URLs must be public https addresses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/OAuthProvider"
+                - type: object
+                  properties:
+                    clientSecret: { type: string, writeOnly: true }
+      responses:
+        "201": { description: Registered, content: { application/json: { schema: { type: object, properties: { status: { type: string }, name: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/oauth/providers/{name}:
+    parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+    delete:
+      operationId: deleteOAuthProvider
+      tags: [Security]
+      summary: Delete one of the workspace's own OAuth apps
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean }, name: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/oauth/templates:
     get:
       operationId: listOAuthTemplates
       tags: [Security]
-      summary: List built-in starter OAuth provider templates (GitHub, Google, Slack, Linear, Notion, Jira)
+      summary: List built-in starter OAuth provider templates (GitHub, Google, Slack, Linear, Notion, Jira, Microsoft 365)
       responses:
         "200": { description: Templates, content: { application/json: { schema: { type: object, properties: { templates: { type: array, items: { $ref: "#/components/schemas/OAuthTemplate" } } } } } } }
   /v1/vault/rotate:
@@ -1027,10 +1392,10 @@ components:
       description: Error
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     BudgetReached:
-      description: The workspace's monthly budget is spent
+      description: The monthly budget of the workspace or of the user's customer account is spent. `scope` says which.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     RateLimited:
-      description: The end user is over a workspace run limit, or a customer workspace has too many turns waiting on the shared cluster; retry after the Retry-After header's seconds
+      description: The end user or their customer account is over a run limit, or a customer workspace has too many turns waiting on the shared cluster; retry after the Retry-After header's seconds
       headers:
         Retry-After: { schema: { type: integer } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -1101,9 +1466,44 @@ components:
           type: string
           description: |
             Present when a client may want to act on the cause: `token_invalid`,
-            `run_limit` (the end user's own limit), `budget_reached`, `busy` (a queue is full
+            `run_limit`, `budget_reached`, `busy` (a queue is full
             or the server restarts), `not_deployed`, `agent_archived`, `not_found`,
-            `action_answered` or `organization_limit`. New codes may be added.
+            `action_answered`, `run_ended`, `not_long_running` or `organization_limit`. New codes may be added.
+        scope:
+          type: string
+          enum: [user, account, workspace]
+          description: Whose limit or budget it is, with `run_limit` and `budget_reached`
+    AccountLimits:
+      type: object
+      description: What the users of one customer account can use together. A limit left out is inherited from the workspace. 0 means no limit.
+      properties:
+        runsPerMinute: { type: integer, minimum: 0 }
+        runsPerDay: { type: integer, minimum: 0, description: Resets at midnight UTC }
+        monthlyBudgetUsd: { type: number, minimum: 0, description: "Stops new runs once the account's estimated spend this calendar month (UTC) reaches it" }
+    Account:
+      type: object
+      properties:
+        id: { type: string, description: Your own id for the customer }
+        tenantId: { type: string }
+        name: { type: string, maxLength: 200 }
+        limits: { $ref: "#/components/schemas/AccountLimits" }
+        effectiveLimits: { allOf: [{ $ref: "#/components/schemas/AccountLimits" }], description: Its limits with the workspace's filled in }
+        usage:
+          type: object
+          description: Since monthStart
+          properties:
+            runs: { type: integer }
+            inputTokens: { type: integer }
+            outputTokens: { type: integer }
+            estimatedCostUsd: { type: number }
+        monthStart: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    Deletion:
+      type: object
+      properties:
+        deleted: { type: boolean }
+        id: { type: string }
+        threads: { type: integer, description: "How many threads were deleted, also by earlier attempts that did not finish" }
     Role:
       type: string
       enum: [viewer, developer, admin, metering]
@@ -1141,8 +1541,80 @@ components:
               type: string
               enum: [claude-agent-sdk, openai-agents-sdk, pi, antigravity-sdk, google-adk, demo]
             model: { type: string }
+            sandboxEnvironment: { type: string, description: The id or name of a sandbox environment of the workspace }
         tools: { type: object }
         policies: { type: object }
+    SandboxEnvironmentInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 100, description: Unique in the workspace }
+        description: { type: string }
+        image: { type: string, description: "A container image based on glibc, such as python:3.12-slim. Leave it out for yaaf's own." }
+        packages:
+          type: object
+          properties:
+            npm: { type: array, items: { type: string }, description: "Such as typescript@5.9.2" }
+            pip: { type: array, items: { type: string }, description: "Such as requests==2.32.5" }
+        setupScript: { type: string, description: Runs once, after the packages. Runs get what it puts in /env. }
+        resources:
+          type: object
+          properties:
+            cpu: { type: number }
+            memoryMb: { type: integer, minimum: 256 }
+            diskGb: { type: integer, description: "For everything the sandbox writes. Applies on Kubernetes, where the default is 10." }
+        network:
+          type: object
+          properties:
+            access: { type: string, enum: [limited, open], default: limited, description: "limited: only the hosts below. open: every public host." }
+            allowedHosts: { type: array, items: { type: string }, description: "Such as api.example.com, *.example.com or db.example.com:5432. Without a port, 80 and 443." }
+            packageRegistries: { type: boolean, description: "Also allow the public registries for npm, Python, Go, Rust, Ruby and Maven" }
+    SandboxEnvironment:
+      allOf:
+        - $ref: "#/components/schemas/SandboxEnvironmentInput"
+        - type: object
+          properties:
+            id: { type: string }
+            tenantId: { type: string }
+            revision: { type: integer, description: How often its setup was asked to run again }
+            agents: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string } } }, description: The agents that use it }
+            createdBy: { type: string }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+    GitRepository:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, description: Such as https://github.com/acme/shop }
+        branch: { type: string, description: The repository's default branch if unset }
+        depth: { type: integer, description: How many commits of history to fetch. 0 means all. }
+        path: { type: string, description: The folder in the workspace. The repository's name if unset. }
+        push: { type: array, items: { type: string }, description: "Branches that the agent may push, such as yaaf/*, within what the workspace's Git access allows. All of those if unset, none if the list is empty." }
+        readOnly: { type: boolean }
+    GitAccessInput:
+      type: object
+      required: [kind, repositories]
+      properties:
+        kind: { type: string, enum: [github_app, token] }
+        repositories: { type: array, maxItems: 100, items: { type: string }, description: "All at one host. Such as github.com/acme/shop, or github.com/acme/* for all that begin so." }
+        push: { type: array, items: { type: string }, default: ["yaaf/*"], description: Branches that agents may push. An empty list lets them only read. }
+        appId: { type: string, description: A GitHub App's ID or client ID }
+        privateKey: { type: string, writeOnly: true, description: The app's .pem file }
+        token: { type: string, writeOnly: true }
+        username: { type: string, description: "Goes with a token, for a host that wants a certain one" }
+    GitAccess:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [github_app, token] }
+        repositories: { type: array, items: { type: string } }
+        push: { type: array, items: { type: string } }
+        appId: { type: string }
+        username: { type: string }
+        tenantId: { type: string }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     AgentRecord:
       type: object
       properties:
@@ -1162,10 +1634,12 @@ components:
         tenantId: { type: string }
         version: { type: integer }
         environment: { type: string, enum: [dev, prod], description: The environment the run was started in. Left out when the caller named none. }
+        longRunning: { type: boolean, description: The run can take hours and accepts messages while it works }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         harness: { type: string }
         model: { type: string }
-        status: { type: string, enum: [running, completed, failed] }
+        status: { type: string, enum: [running, completed, failed, cancelled] }
         finalText: { type: string }
         error: { type: string }
         inputTokens: { type: integer }
@@ -1180,6 +1654,7 @@ components:
         id: { type: string }
         agentId: { type: string }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         messages:
           type: array
           items: { type: object, properties: { role: { type: string, enum: [user, assistant, tool] }, content: { type: string }, harness: { type: string }, model: { type: string } } }
@@ -1201,7 +1676,7 @@ components:
         payload: { type: object }
     WebhookEventType:
       type: string
-      enum: [run.completed, run.failed, approval.required, approval.resolved, member.signed_up, member.invited, "*"]
+      enum: [run.completed, run.failed, run.cancelled, approval.required, approval.resolved, member.signed_up, member.invited, "*"]
     Webhook:
       type: object
       properties:
@@ -1213,6 +1688,26 @@ components:
         enabled: { type: boolean }
         createdBy: { type: string }
         createdAt: { type: string, format: date-time }
+    TraceExportResult:
+      type: object
+      properties:
+        traceExport:
+          type: [object, "null"]
+          properties:
+            endpoint: { type: string }
+            headerNames: { type: array, items: { type: string } }
+            enabled: { type: boolean }
+            redact: { type: boolean }
+            updatedAt: { type: string, format: date-time }
+            updatedBy: { type: string }
+            droppedAt: { type: string, format: date-time, description: When a trace was last dropped because too many were waiting for the endpoint }
+            lastAttempt:
+              type: object
+              description: How the latest delivery went
+              properties:
+                ok: { type: boolean }
+                error: { type: string }
+                at: { type: string, format: date-time }
     WebhookEvent:
       type: object
       properties:
@@ -1238,6 +1733,9 @@ components:
           properties:
             runsPerMinute: { type: integer, minimum: 0 }
             runsPerDay: { type: integer, minimum: 0 }
+        accountLimits:
+          allOf: [{ $ref: "#/components/schemas/AccountLimits" }]
+          description: For each customer account that has no limit of its own. Replaces all three.
         monthlyBudgetUsd:
           type: number
           minimum: 0
@@ -1322,6 +1820,7 @@ components:
         cronExpr: { type: string }
         prompt: { type: string }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         environment: { type: string }
         webhookUrl: { type: string }
         enabled: { type: boolean }
@@ -1337,6 +1836,7 @@ components:
         agentId: { type: string }
         threadId: { type: string }
         endUserId: { type: string }
+        accountId: { type: string, description: The end user's customer account }
         environment: { type: string }
         webhookUrl: { type: string }
         scheduleId: { type: string }
@@ -1348,6 +1848,17 @@ components:
         lastError: { type: string }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    OAuthProvider:
+      type: object
+      required: [name, authUrl, tokenUrl]
+      properties:
+        name: { type: string, description: What agents call it in `auth.provider` }
+        clientId: { type: string }
+        authUrl: { type: string }
+        tokenUrl: { type: string }
+        scopes: { type: array, items: { type: string }, description: Requested when an agent names no scopes }
+        tokenAuth: { type: string, enum: [basic], description: Set to `basic` to sign in at tokenUrl with an HTTP Basic header instead of in the body }
+        shared: { type: boolean, readOnly: true, description: An app of the home workspace }
     OAuthTemplate:
       type: object
       properties:
@@ -1359,3 +1870,4 @@ components:
         defaultScopes: { type: array, items: { type: string } }
         docsUrl: { type: string }
         notes: { type: string }
+        tokenAuth: { type: string }

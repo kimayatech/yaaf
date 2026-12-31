@@ -39,7 +39,7 @@ export async function fakeYaaf(t) {
     let raw = "";
     for await (const c of req) raw += c;
     const url = new URL(req.url, "http://x");
-    const r = { method: req.method, path: url.pathname, query: url.search, token: req.headers.authorization?.slice(7), body: raw ? JSON.parse(raw) : undefined };
+    const r = { method: req.method, path: url.pathname, query: url.search, headers: req.headers, token: req.headers.authorization?.slice(7), body: raw ? JSON.parse(raw) : undefined };
     y.requests.push(r);
     const reply = (status, body, headers = {}) => {
       res.writeHead(status, { "Content-Type": "application/json", ...headers });

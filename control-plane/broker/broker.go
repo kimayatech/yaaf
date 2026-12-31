@@ -283,10 +283,15 @@ func (b *Broker) RequestApprovalWithEdits(ctx context.Context, runID, callID, to
 	hook := b.OnApprovalResolved
 	dec, err := b.awaitDecision(ctx, runID, callID, toolName, args)
 	if err != nil {
-		if hook != nil {
-			go hook(snapshot, false, "timed out waiting for approval")
+		reason := "timed out waiting for approval"
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The run was stopped, or ended some other way, while it waited.
+			reason = "the run ended before the approval was answered"
 		}
-		return false, "timed out waiting for approval", nil, err
+		if hook != nil {
+			go hook(snapshot, false, reason)
+		}
+		return false, reason, nil, err
 	}
 	if hook != nil {
 		go hook(snapshot, dec.Approved, dec.Reason)

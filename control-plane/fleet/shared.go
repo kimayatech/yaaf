@@ -15,6 +15,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 // Several control-plane instances share one fleet. An agent plane's stream ends at one of
@@ -62,6 +63,15 @@ var (
 type streamInfo struct {
 	Instance    string    `json:"instance"`
 	ConnectedAt time.Time `json:"connectedAt"`
+	// Accounts: the agent plane knows customer accounts. Older ones don't, and would ask
+	// for the memory of someone else with the same user id.
+	Accounts bool `json:"accounts,omitempty"`
+	Long     bool `json:"long,omitempty"` // the agent plane knows long-running runs
+	// Environments: the agent plane knows sandbox environments.
+	Environments bool `json:"environments,omitempty"`
+	Repositories bool `json:"repositories,omitempty"` // and runs with Git repositories
+	// Plane is the agent plane's process.
+	Plane string `json:"plane,omitempty"`
 }
 
 // runInfo says who runs what where. It holds ids only.
@@ -70,9 +80,15 @@ type runInfo struct {
 	ClusterID string `json:"clusterId"`
 	TenantID  string `json:"tenantId"`
 	EndUserID string `json:"endUserId"`
+	AccountID string `json:"accountId,omitempty"`
 	ThreadID  string `json:"threadId"`
 	AgentID   string `json:"agentId"`
+	// Repositories are what the run's agent plane may ask credentials for.
+	Repositories []spec.Repository `json:"repositories,omitempty"`
 }
+
+// PendingRun says who a run is for.
+type PendingRun = runInfo
 
 // AttachState makes st the source of truth for clusters and deployments. Call it before
 // serving requests.
@@ -340,10 +356,15 @@ func (m *Manager) allDeployments() map[string]DeploymentJob {
 
 // clusterStream is an agent plane's open connection to this instance.
 type clusterStream struct {
-	id          string
-	connectedAt time.Time
-	cmds        chan streamCommand
-	gone        chan struct{} // closed when the connection ends
+	id           string
+	connectedAt  time.Time
+	accounts     bool // see streamInfo
+	long         bool
+	environments bool
+	repositories bool
+	plane        string
+	cmds         chan streamCommand
+	gone         chan struct{} // closed when the connection ends
 }
 
 type streamCommand struct {
@@ -361,11 +382,12 @@ func (s *clusterStream) open() bool {
 }
 
 var (
-	errNotConnected = errors.New("not connected")
+	// ErrNotConnected means that a cluster can't have got what was sent to it.
+	ErrNotConnected = errors.New("not connected")
 	errStreamFull   = errors.New("command queue full")
 )
 
-// send writes a command to the agent plane. errNotConnected means it can't have arrived.
+// send writes a command to the agent plane. ErrNotConnected means it can't have arrived.
 func (s *clusterStream) send(ctx context.Context, cmd DispatchRunCommand) error {
 	c := streamCommand{cmd: cmd, sent: make(chan error, 1)}
 	full := time.NewTimer(10 * time.Second)
@@ -373,7 +395,7 @@ func (s *clusterStream) send(ctx context.Context, cmd DispatchRunCommand) error 
 	select {
 	case s.cmds <- c:
 	case <-s.gone:
-		return errNotConnected
+		return ErrNotConnected
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-full.C:
@@ -435,38 +457,62 @@ type dispatchAnswer struct {
 	Error        string `json:"error,omitempty"`
 }
 
-// deliver sends a command over the cluster's newest connection, wherever that is.
+// deliver sends a command over the cluster's newest connection, wherever that is. A run for
+// a customer account's user goes only to an agent plane that knows accounts.
 func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRunCommand) error {
 	_, peers := m.shared()
 	deadline := time.Now()
 	if peers != nil {
 		deadline = deadline.Add(reconnectWait)
 	}
-	offline := fmt.Errorf("byoc cluster %q is not connected", clusterID)
+	offline := fmt.Errorf("byoc cluster %q is %w", clusterID, ErrNotConnected)
 	tried := map[string]bool{} // connections that turned out to be gone
 	for {
+		tooOld := false
 		m.mu.RLock()
 		var local *clusterStream
 		if rc := m.clusters[clusterID]; rc != nil && rc.stream != nil && rc.stream.open() {
 			local = rc.stream
 		}
 		m.mu.RUnlock()
+		if local != nil && !canRun(local.announced(clusterID).streamInfo, cmd) {
+			local, tooOld = nil, true
+		}
+		if local != nil && cmd.toPlane != "" && local.plane != cmd.toPlane {
+			local = nil
+		}
 		var best announcedStream
 		if local != nil {
-			best = announcedStream{streamInfo{ConnectedAt: local.connectedAt}, clusterID, local.id}
+			best = local.announced(clusterID)
 		}
 		if peers != nil {
 			streams, err := m.announcedStreams(ctx, peers, clusterID)
+			if err != nil && local == nil && ctx.Err() != nil {
+				return fmt.Errorf("%w: %w", offline, ctx.Err())
+			}
 			if err != nil && local == nil {
 				return fmt.Errorf("find the connection of cluster %q: %w", clusterID, err)
 			}
 			for _, s := range streams {
+				if cmd.toPlane != "" && s.Plane != cmd.toPlane {
+					continue
+				}
+				if !canRun(s.streamInfo, cmd) {
+					tooOld = true
+					continue
+				}
 				if !tried[s.id] && s.ConnectedAt.After(best.ConnectedAt) {
 					best = s
 				}
 			}
 		}
-		err := errNotConnected
+		if best.id == "" && tooOld {
+			return errOldPlane(clusterID, cmd)
+		}
+		if best.id != "" && cmd.sending != nil {
+			cmd.sending(best.Plane) // first, because its events can arrive before we return
+		}
+		err := ErrNotConnected
 		switch {
 		case best.id == "" || tried[best.id]:
 		case local != nil && best.id == local.id:
@@ -478,7 +524,7 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		if errors.Is(err, errStreamFull) {
 			return fmt.Errorf("byoc cluster %q command queue full", clusterID)
 		}
-		if !errors.Is(err, errNotConnected) {
+		if !errors.Is(err, ErrNotConnected) {
 			return err
 		}
 		if best.id != "" {
@@ -489,10 +535,143 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			// No try so far can have arrived.
+			return fmt.Errorf("%w: %w", offline, ctx.Err())
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
+	if len(cmd.Repositories) > 0 {
+		return fmt.Errorf("cluster %q runs a yaaf version from before Git repositories; upgrade it", clusterID)
+	}
+	if cmd.SandboxEnvironment != nil {
+		return fmt.Errorf("cluster %q runs a yaaf version from before sandbox environments; upgrade it", clusterID)
+	}
+	if !cmd.Agent.Runtime.LongRunning {
+		return fmt.Errorf("cluster %q runs a yaaf version from before customer accounts; upgrade it to run agents for an account's users", clusterID)
+	}
+	return fmt.Errorf("cluster %q runs a yaaf version from before long-running agents; upgrade it", clusterID)
+}
+
+// canRun reports whether an agent plane is new enough for a command.
+func canRun(s streamInfo, cmd DispatchRunCommand) bool {
+	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long) && (cmd.SandboxEnvironment == nil || s.Environments) &&
+		(len(cmd.Repositories) == 0 || s.Repositories)
+}
+
+var (
+	// lostCluster is how long a cluster may be away until its long-running runs are failed.
+	lostCluster = 15 * time.Minute
+	// lostPlane is how long the agent plane with a run may be away until another one of its
+	// cluster, usually the same one after a restart, gets the run.
+	lostPlane   = 8 * time.Second
+	followEvery = 2 * time.Second
+	// repeatEvery is how often a run is sent again on the same connection, in case its
+	// agent plane lost it, or reported its end to an instance that no longer had the run.
+	repeatEvery = time.Minute
+	// ownedFor is how long this instance trusts that a run is still its own. Another takes
+	// a run over only after a longer silence, for example while this one was paused.
+	ownedFor = 2 * time.Second
+)
+
+// followRun looks after a long-running run while its cluster's agent plane comes and goes.
+// It sends the run again on each new connection and from time to time: an agent plane that
+// has the run ignores that, one that ended it says so again, and another one goes on with it. It returns when the run can't go on.
+func (m *Manager) followRun(ctx context.Context, clusterID string, ar *activeRemoteRun, cmd DispatchRunCommand) error {
+	sent := map[string]time.Time{} // by connection, those that existed at first included
+	if !cmd.Resume {
+		for _, s := range m.connections(ctx, clusterID) {
+			sent[s.id] = time.Now()
+		}
+	}
+	cmd.Resume = true
+	clusterSeen, planeSeen := time.Now(), time.Now()
+	tooOld := false
+	t := time.NewTicker(followEvery)
+	defer t.Stop()
+	for {
+		holder := ar.holder()
+		var to announcedStream
+		for _, s := range m.connections(ctx, clusterID) {
+			if !canRun(s.streamInfo, cmd) {
+				tooOld = true
+				continue
+			}
+			clusterSeen, tooOld = time.Now(), false
+			if s.Plane == holder {
+				planeSeen = time.Now()
+				to = s
+				break
+			}
+			if s.ConnectedAt.After(to.ConnectedAt) {
+				to = s
+			}
+		}
+		if to.id != "" && (to.Plane != holder || time.Since(sent[to.id]) > repeatEvery) {
+			if to.Plane == holder || holder == "" || time.Since(planeSeen) > lostPlane {
+				cmd.toPlane = to.Plane
+				if cmd.Said != nil {
+					cmd.Earlier = cmd.Said()
+				}
+				if err := m.deliver(ctx, clusterID, cmd); err == nil {
+					sent[to.id] = time.Now()
+				} else if ctx.Err() == nil {
+					log.Printf("fleet: sending run %s to cluster %s again: %v", cmd.RunID, clusterID, err)
+				}
+			}
+		}
+		if away := time.Since(clusterSeen); away > lostCluster {
+			if tooOld {
+				return errOldPlane(clusterID, cmd)
+			}
+			return fmt.Errorf("cluster %q has not been connected for %s", clusterID, away.Round(time.Minute))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// connections lists a cluster's connections to any instance.
+func (m *Manager) connections(ctx context.Context, clusterID string) []announcedStream {
+	var out []announcedStream
+	m.mu.RLock()
+	if rc := m.clusters[clusterID]; rc != nil && rc.stream != nil && rc.stream.open() {
+		out = append(out, rc.stream.announced(clusterID))
+	}
+	m.mu.RUnlock()
+	if _, peers := m.shared(); peers != nil {
+		streams, err := m.announcedStreams(ctx, peers, clusterID)
+		if err != nil {
+			log.Printf("fleet: find the connections of cluster %s: %v", clusterID, err)
+		}
+		out = append(out, streams...)
+	}
+	return out
+}
+
+func (s *clusterStream) announced(clusterID string) announcedStream {
+	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Plane: s.plane}, clusterID, s.id}
+}
+
+// SendMessage passes a user's message to a long-running run on a cluster. The run's
+// message.user event says that it arrived.
+func (m *Manager) SendMessage(ctx context.Context, clusterID, runID string, msg protocol.UserMessage) error {
+	m.mu.RLock()
+	ar := m.activeRuns[runID]
+	m.mu.RUnlock()
+	if ar == nil {
+		return errors.New("the run isn't in progress here")
+	}
+	return m.deliver(ctx, clusterID, DispatchRunCommand{RunID: runID, Message: &msg, toPlane: ar.holder()})
+}
+
+func (m *Manager) runPending(runID, clusterID string) bool {
+	return m.RunPending != nil && m.RunPending(runID, clusterID)
 }
 
 func (m *Manager) dispatchOnPeer(ctx context.Context, peers *broker.Peers, s announcedStream, cmd DispatchRunCommand) error {
@@ -502,7 +681,7 @@ func (m *Manager) dispatchOnPeer(ctx context.Context, peers *broker.Peers, s ann
 	}
 	raw, err := peers.Call(ctx, s.Instance, callDispatch, payload)
 	if errors.Is(err, broker.ErrPeerGone) {
-		return errNotConnected // agent planes ignore a run they already have
+		return ErrNotConnected // agent planes ignore a run they already have
 	}
 	if err != nil {
 		return err
@@ -512,7 +691,7 @@ func (m *Manager) dispatchOnPeer(ctx context.Context, peers *broker.Peers, s ann
 		return err
 	}
 	if ans.NotConnected {
-		return errNotConnected
+		return ErrNotConnected
 	}
 	if ans.Error != "" {
 		return errors.New(ans.Error)
@@ -531,11 +710,11 @@ func (m *Manager) answerDispatch(ctx context.Context, payload []byte) ([]byte, e
 		stream = rc.stream
 	}
 	m.mu.RUnlock()
-	err := errNotConnected
+	err := ErrNotConnected
 	if stream != nil {
 		err = stream.send(ctx, call.Command)
 	}
-	ans := dispatchAnswer{NotConnected: errors.Is(err, errNotConnected)}
+	ans := dispatchAnswer{NotConnected: errors.Is(err, ErrNotConnected)}
 	if err != nil {
 		ans.Error = err.Error()
 	}
@@ -546,11 +725,19 @@ func (m *Manager) answerDispatch(ctx context.Context, payload []byte) ([]byte, e
 
 type activeRemoteRun struct {
 	runInfo
+	owns    func() bool // nil, or whether this instance still has the run
 	onEvent func(protocol.CanonicalEvent)
 	doneCh  chan error
 	ctx     context.Context // ends with the run
 
+	// handing is held while an event or the end is taken in. moved then says that another
+	// instance goes on with the run, and must get what comes from now on.
+	handing sync.RWMutex
+	moved   bool
+
 	mu        sync.Mutex
+	ownedAt   time.Time       // when owns said so last
+	plane     string          // the agent plane that a long-running run was sent to last
 	seen      map[string]bool // event ids, because an agent plane may repeat a request
 	approvals map[string]*sharedApproval
 }
@@ -611,10 +798,14 @@ type runCall struct {
 	Event    *protocol.CanonicalEvent `json:"event,omitempty"`
 	Done     *runDone                 `json:"done,omitempty"`
 	Approval *approvalCall            `json:"approval,omitempty"`
+	Plane    string                   `json:"plane,omitempty"` // the agent plane that asks
 }
 
 type runDone struct {
 	Error string `json:"error,omitempty"`
+	// FinalText is there when the end is reported again: this instance may not have
+	// heard the run.completed event.
+	FinalText string `json:"finalText,omitempty"`
 }
 
 type approvalCall struct {
@@ -627,6 +818,8 @@ type approvalCall struct {
 type runAnswer struct {
 	Ended    bool            `json:"ended,omitempty"` // the run is over
 	Approval *approvalAnswer `json:"approval,omitempty"`
+	// Elsewhere: another agent plane has the run now, and the one that asks must stop.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 }
 
 type approvalAnswer struct {
@@ -640,22 +833,23 @@ type approvalAnswer struct {
 
 // callRun handles a request about a run on the instance that started it. It answers w and
 // returns false when that failed. The caller must have checked that the cluster has the run.
-func (m *Manager) callRun(w http.ResponseWriter, r *http.Request, owner string, call runCall) (runAnswer, bool) {
+func (m *Manager) callRun(w http.ResponseWriter, r *http.Request, owner runInfo, call runCall) (runAnswer, bool) {
 	m.mu.RLock()
 	ar := m.activeRuns[call.RunID]
 	peers := m.peers
 	m.mu.RUnlock()
 	var ans runAnswer
+	call.Plane = r.Header.Get("X-Yaaf-Plane")
 	switch {
 	case ar != nil:
 		ans = m.applyRunCall(r.Context(), ar, call)
-	case peers == nil || owner == peers.ID:
+	case peers == nil || owner.Instance == peers.ID:
 		ans.Ended = true
 	default:
 		payload, err := json.Marshal(call)
 		var raw []byte
 		if err == nil {
-			raw, err = peers.Call(r.Context(), owner, callRun, payload)
+			raw, err = peers.Call(r.Context(), owner.Instance, callRun, payload)
 		}
 		if err == nil {
 			err = json.Unmarshal(raw, &ans)
@@ -669,6 +863,14 @@ func (m *Manager) callRun(w http.ResponseWriter, r *http.Request, owner string, 
 			http.Error(w, "the server instance with this run can't be reached; try again", http.StatusServiceUnavailable)
 			return ans, false
 		}
+	}
+	if ans.Elsewhere {
+		http.Error(w, "another agent plane has the run now", http.StatusGone)
+		return ans, false
+	}
+	if ans.Ended && m.runPending(call.RunID, owner.ClusterID) {
+		http.Error(w, "the server is restarting; try again", http.StatusServiceUnavailable)
+		return ans, false
 	}
 	if ans.Ended {
 		http.Error(w, "the run has ended", http.StatusGone)
@@ -692,6 +894,16 @@ func (m *Manager) answerRunCall(ctx context.Context, payload []byte) ([]byte, er
 }
 
 func (m *Manager) applyRunCall(ctx context.Context, ar *activeRemoteRun, call runCall) runAnswer {
+	if holder := ar.holder(); holder != "" && call.Plane != "" && call.Plane != holder {
+		return runAnswer{Elsewhere: true}
+	}
+	if call.Approval == nil {
+		ar.handing.RLock()
+		defer ar.handing.RUnlock()
+		if ar.moved || !ar.ours(call.Done != nil) {
+			return runAnswer{Ended: true}
+		}
+	}
 	switch {
 	case call.Event != nil:
 		if ar.firstTime(call.EventID) && ar.onEvent != nil {
@@ -699,6 +911,9 @@ func (m *Manager) applyRunCall(ctx context.Context, ar *activeRemoteRun, call ru
 		}
 	case call.Done != nil:
 		var err error
+		if call.Done.FinalText != "" && ar.onEvent != nil {
+			ar.onEvent(protocol.CanonicalEvent{Type: protocol.EventRunCompleted, Timestamp: time.Now().UTC(), Payload: map[string]any{"finalText": call.Done.FinalText}})
+		}
 		if call.Done.Error != "" {
 			err = errors.New(call.Done.Error)
 		}
@@ -708,9 +923,45 @@ func (m *Manager) applyRunCall(ctx context.Context, ar *activeRemoteRun, call ru
 		}
 	case call.Approval != nil:
 		ans := m.awaitApproval(ctx, ar, *call.Approval)
+		if errors.Is(context.Cause(ar.ctx), ErrRunMoved) && ans.Error != "" {
+			return runAnswer{Ended: true} // the cluster asks again
+		}
 		return runAnswer{Approval: &ans}
 	}
 	return runAnswer{}
+}
+
+// ours reports whether the run is still this instance's. now asks for a fresh answer.
+func (ar *activeRemoteRun) ours(now bool) bool {
+	if ar.owns == nil {
+		return true
+	}
+	at := time.Now().Round(0) // the wall clock, which goes on while a machine is paused
+	ar.mu.Lock()
+	age := at.Sub(ar.ownedAt)
+	ar.mu.Unlock()
+	if !now && age >= 0 && age < ownedFor {
+		return true
+	}
+	if !ar.owns() {
+		return false
+	}
+	ar.mu.Lock()
+	ar.ownedAt = at
+	ar.mu.Unlock()
+	return true
+}
+
+func (ar *activeRemoteRun) holder() string {
+	ar.mu.Lock()
+	defer ar.mu.Unlock()
+	return ar.plane
+}
+
+func (ar *activeRemoteRun) setHolder(plane string) {
+	ar.mu.Lock()
+	defer ar.mu.Unlock()
+	ar.plane = plane
 }
 
 func (ar *activeRemoteRun) firstTime(eventID string) bool {

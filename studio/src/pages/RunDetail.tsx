@@ -1,10 +1,12 @@
 import React, { useState } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { AlertTriangle, ListTree, Rows3 } from "lucide-react";
-import { useRun, useRunEvents } from "../api/hooks";
+import { useCancelRun, useRun, useRunEvents } from "../api/hooks";
+import { useCan } from "../auth";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import { Button, Card, CardBody, CardHeader, CopyButton, HarnessBadge, KeyValue, Segmented, Skeleton, StatTile } from "../ui";
 import { dateTime, duration, num, shortId, usd } from "../lib/format";
+import { AccountLink } from "../components/app/accounts";
 import { AgentLink, RunStatusBadge, useAgentNames } from "../components/app/common";
 import { TraceList } from "../components/app/Trace";
 import { Waterfall } from "../components/app/Waterfall";
@@ -16,6 +18,8 @@ export const RunDetailPage: React.FC = () => {
   const run = useRun(runId);
   const events = useRunEvents(runId, run.data?.status);
   const names = useAgentNames();
+  const cancel = useCancelRun();
+  const canStop = useCan()("developer");
   const [traceView, setTraceView] = useState<"waterfall" | "events">("waterfall");
 
   const r = run.data;
@@ -47,11 +51,18 @@ export const RunDetailPage: React.FC = () => {
         meta={r ? <RunStatusBadge status={r.status} /> : null}
         actions={
           r ? (
-            <Button asChild>
-              <Link to="/threads/$threadId" params={{ threadId: r.threadId }}>
-                Open thread
-              </Link>
-            </Button>
+            <>
+              {r.status === "running" && canStop && (
+                <Button data-testid="run-stop" loading={cancel.isPending} onClick={() => cancel.mutate(r.id)}>
+                  Stop run
+                </Button>
+              )}
+              <Button asChild>
+                <Link to="/threads/$threadId" params={{ threadId: r.threadId }}>
+                  Open thread
+                </Link>
+              </Button>
+            </>
           ) : null
         }
       />
@@ -62,6 +73,11 @@ export const RunDetailPage: React.FC = () => {
           <>
             {run.isError && <ErrorBanner error={run.error} what="this run" onRetry={() => void run.refetch()} />}
             {events.isError && <ErrorBanner error={events.error} what="the run's events" onRetry={() => void events.refetch()} />}
+            {cancel.isError && (
+              <div role="alert" data-testid="run-stop-error" className="rounded-sm border border-danger/30 bg-danger-subtle px-3 py-2.5 text-[13px] text-danger">
+                The run couldn't be stopped: {cancel.error instanceof Error ? cancel.error.message : String(cancel.error)}
+              </div>
+            )}
             {r.status === "failed" && r.error && (
               <div role="alert" className="flex gap-2 rounded-sm border border-danger/30 bg-danger-subtle px-3 py-2.5 text-[13px] text-danger">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" />
@@ -118,6 +134,7 @@ export const RunDetailPage: React.FC = () => {
                         ["Model", <span className="font-mono text-xs">{r.model}</span>],
                         ["Cluster", <span className="font-mono text-xs">{r.clusterId || "—"}</span>],
                         ["End user", <span className="font-mono text-xs">{r.endUserId || "—"}</span>],
+                        ...(r.accountId ? [["Account", <AccountLink id={r.accountId} />] as [string, React.ReactNode]] : []),
                         ["Started", dateTime(r.createdAt)],
                         ["Finished", r.status === "running" ? "—" : dateTime(r.updatedAt)],
                       ]}

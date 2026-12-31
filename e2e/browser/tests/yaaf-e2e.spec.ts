@@ -128,6 +128,8 @@ test("full end-to-end Studio + Chat UI: streaming, Connect OAuth popup, HITL app
   await page.getByTestId("tool-card-toggle").first().click();
   await expect(page.getByTestId("tool-args-preview").first()).toBeVisible();
   await expect(page.getByTestId("usage-metrics-badge").first()).toContainText("tokens");
+  await expect(page.getByTestId("turn-harness-badge").first()).toContainText("claude-agent-sdk / ");
+  await expect(page.getByTestId("composer-hint")).toContainText("Live");
 
   // 10. Verify Light (default) / Dark theme toggle updates the document theme and persists across reloads.
   await expect(page.locator("html")).toHaveAttribute("data-yaaf-theme", "light");

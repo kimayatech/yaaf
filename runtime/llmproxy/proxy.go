@@ -36,6 +36,8 @@ type Session struct {
 	Token     string
 	RunID     string
 	Providers map[string]ProviderTarget // keys: "anthropic" | "openai" | "pi" | "google"
+	// Working, if set, is called for each model call, and what it returns when that is over.
+	Working func() (over func()) `json:"-"`
 }
 
 // Proxy is the Zero-Secret LLM Gateway at the Go Agent Plane boundary.
@@ -88,7 +90,7 @@ func newUpstreamClient(publicOnly bool) *http.Client {
 	}
 }
 
-var errPrivateUpstream = errors.New("upstream address is not public; agent-chosen provider endpoints may only reach public addresses")
+var errPrivateUpstream = errors.New("upstream address is not public, or belongs to the machine yaaf runs on; agent-chosen provider endpoints may only reach public addresses")
 
 // IsPublicIP reports whether ip is a globally routable unicast address (see
 // netguard.IsPublicIP).
@@ -266,6 +268,9 @@ func (p *Proxy) ServeSession(w http.ResponseWriter, r *http.Request, sess *Sessi
 		outReq.Header.Set(hk, hv)
 	}
 
+	if sess.Working != nil {
+		defer sess.Working()()
+	}
 	client := p.httpClient
 	if target.BlockPrivateNetworks {
 		client = p.publicClient

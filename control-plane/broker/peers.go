@@ -31,7 +31,7 @@ type Peers struct {
 
 	mu       sync.Mutex
 	handlers map[string]PeerHandler
-	leases   map[string]lease
+	leases   map[string]*heldLease
 	calls    map[string]context.CancelFunc // being handled, or handled within the last minute
 }
 
@@ -53,6 +53,13 @@ var defaultPeerTimes = peerTimes{leaseTTL: 20 * time.Second, leaseRenew: 5 * tim
 // entry of a list.
 type lease struct{ list, key, value string }
 
+// heldLease is a lease of this instance. renewing is held while it is written or removed,
+// so that a renewal can't bring it back after its release.
+type heldLease struct {
+	lease
+	renewing sync.Mutex
+}
+
 type peerMessage struct {
 	ID      string `json:"id"`
 	From    string `json:"from,omitempty"`
@@ -69,7 +76,7 @@ type peerReply struct {
 
 func newPeers(rc *RedisRESPClient, times peerTimes) *Peers {
 	return &Peers{ID: randomPeerID(), rc: rc, times: times,
-		handlers: map[string]PeerHandler{}, leases: map[string]lease{}, calls: map[string]context.CancelFunc{}}
+		handlers: map[string]PeerHandler{}, leases: map[string]*heldLease{}, calls: map[string]context.CancelFunc{}}
 }
 
 func randomPeerID() string {
@@ -115,14 +122,19 @@ func (p *Peers) hold(ctx context.Context, l lease) (release func(), err error) {
 	}
 	id := l.list + "\x00" + l.key
 	p.mu.Lock()
-	p.leases[id] = l
+	held := &heldLease{lease: l}
+	p.leases[id] = held
 	p.mu.Unlock()
 	return func() {
 		p.mu.Lock()
-		_, held := p.leases[id]
-		delete(p.leases, id)
+		ours := p.leases[id] == held
+		if ours {
+			delete(p.leases, id)
+		}
 		p.mu.Unlock()
-		if held {
+		if ours {
+			held.renewing.Lock()
+			defer held.renewing.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = p.dropLease(ctx, l)
@@ -217,7 +229,7 @@ func (p *Peers) renewLeases(ctx context.Context) {
 		case <-t.C:
 		}
 		p.mu.Lock()
-		held := make(map[string]lease, len(p.leases))
+		held := make(map[string]*heldLease, len(p.leases))
 		for k, v := range p.leases {
 			held[k] = v
 		}
@@ -231,23 +243,18 @@ func (p *Peers) renewLeases(ctx context.Context) {
 			go func() {
 				defer wg.Done()
 				defer func() { <-slots }()
+				l.renewing.Lock()
+				defer l.renewing.Unlock()
 				p.mu.Lock()
-				_, still := p.leases[id]
+				still := p.leases[id] == l
 				p.mu.Unlock()
 				if !still {
 					return
 				}
 				rctx, cancel := context.WithTimeout(ctx, p.times.leaseRenew)
 				defer cancel()
-				if err := p.putLease(rctx, l); err != nil && ctx.Err() == nil {
+				if err := p.putLease(rctx, l.lease); err != nil && ctx.Err() == nil {
 					log.Printf("peers: renewing a lease: %v", err)
-				}
-				// Released while it was being renewed: don't leave it behind.
-				p.mu.Lock()
-				_, still = p.leases[id]
-				p.mu.Unlock()
-				if !still {
-					_ = p.dropLease(rctx, l)
 				}
 			}()
 		}

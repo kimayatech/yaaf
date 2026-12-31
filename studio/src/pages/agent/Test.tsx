@@ -166,6 +166,7 @@ const CompareView: React.FC = () => {
                       agentName={HARNESS_LABEL[t.harness]}
                       suggestedPrompts={[]}
                       turnOverrides={{ harness: t.harness, model: t.model }}
+                      showRunDetails
                     />
                   ) : col.status === "starting" ? (
                     <Skeleton className="h-full" />

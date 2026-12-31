@@ -15,15 +15,21 @@ The next time, the call goes straight through.
 
 ## Set up a provider
 
-Register an OAuth app with the provider first. Use this as the callback URL:
+A workspace admin sets this up once for each provider, on yaaf Cloud or on a server you host.
 
-```text
-https://<your yaaf address>/v1/oauth/callback
-```
+1. In Studio, open **Integrations → OAuth providers** and choose **Register OAuth provider**. Copy the redirect URL shown there.
+2. In the provider's developer settings, create an OAuth app and add that redirect URL to it.
+3. Back in Studio, paste the app's client ID and secret and choose **Register**.
 
-Then add the app in Studio under **Integrations**. This needs the `admin` role in the control plane's home workspace, so it works when you host yaaf yourself, not on yaaf Cloud. Templates for common providers, including GitHub, Google, Slack, Linear, Notion and Jira, fill in the URLs, so you only need the client ID and secret. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
+Templates for GitHub, Google, Slack, Linear, Notion, Jira and Microsoft 365 fill in the URLs and some starting scopes. For any other OAuth 2.0 provider, enter its authorization and token URLs yourself.
 
-The control plane has to know its public address to build the callback URL. Set `YAAF_PUBLIC_URL`, for example `https://agents.example.com`.
+The app belongs to your workspace. Other workspaces can't see or use it, and your users see your app's name when they sign in with the provider. If the provider isn't one of the templates, yaaf's page also shows them your workspace's name and the address they're going to. If you replace the app with another one, users connect again the next time an agent needs their account.
+
+### On a server you host
+
+The control plane has to know its public address to build the redirect URL. Set `YAAF_PUBLIC_URL`, for example `https://agents.example.com`.
+
+Apps registered in the home workspace are shared: every workspace can use them, and one with an app of the same name uses its own instead. Shared apps have the redirect URL `https://<your yaaf address>/v1/oauth/callback`. Apps of other workspaces have `https://<your yaaf address>/v1/oauth/workspaces/<workspace id>/callback`, and their URLs must be public `https` addresses.
 
 ## Use it in an agent
 
@@ -39,9 +45,9 @@ The control plane has to know its public address to build the callback URL. Set 
 
 ## Where tokens go
 
-yaaf encrypts each user's tokens and ties them to the end-user id your server supplied. The tool proxy adds the token to the outgoing request. It never enters the worker, the prompt or the trace.
+yaaf encrypts each user's tokens and ties them to the end-user id your server supplied, and to the [customer account](customer-accounts.md) if you name one. The tool proxy adds the token to the outgoing request. It never enters the worker, the prompt or the trace.
 
-Because tokens are tied to that id, use a stable one from your own user table, and mint tokens only after you've checked who is signed in. Users see the id when they connect an account, so pick one they can recognize if you can.
+Because tokens are tied to that id, use a stable one from your own user table, and mint tokens only after you've checked who is signed in. Users see the id when they connect an account, so pick one they can recognize if you can. People who use the agent in Slack or Teams see their user ID from there.
 
 A connect link is only for the user whose chat showed it. Don't post it where others can open it: whoever continues on yaaf's page links their own account to that user. The sign-in has to finish in the browser where it was confirmed, and that browser has to accept cookies from your yaaf address.
 

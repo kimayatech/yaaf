@@ -14,6 +14,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/store"
 )
 
 type capturedHook struct {
@@ -248,13 +249,13 @@ func TestTenantWorkspaceLimitsApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	if !e.srv.allowEndUserRun(w, "acme", "u1") {
+	if !e.srv.allowUserRun(w, "acme", store.EndUser{ID: "u1"}, true) {
 		t.Fatal("first acme run refused")
 	}
-	if e.srv.allowEndUserRun(httptest.NewRecorder(), "acme", "u1") {
+	if e.srv.allowUserRun(httptest.NewRecorder(), "acme", store.EndUser{ID: "u1"}, true) {
 		t.Fatal("acme limit not applied")
 	}
-	if !e.srv.allowEndUserRun(httptest.NewRecorder(), "globex", "u1") || !e.srv.allowEndUserRun(httptest.NewRecorder(), "globex", "u1") {
+	if !e.srv.allowUserRun(httptest.NewRecorder(), "globex", store.EndUser{ID: "u1"}, true) || !e.srv.allowUserRun(httptest.NewRecorder(), "globex", store.EndUser{ID: "u1"}, true) {
 		t.Fatal("acme's limit leaked to globex")
 	}
 }

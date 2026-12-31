@@ -142,8 +142,9 @@ const agentVersionRoute = createRoute({
 const threadsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/threads",
-  validateSearch: (s: Record<string, unknown>): { agentId?: string; channel?: string; q?: string; offset?: number } => ({
+  validateSearch: (s: Record<string, unknown>): { agentId?: string; accountId?: string; channel?: string; q?: string; offset?: number } => ({
     agentId: str(s.agentId),
+    accountId: str(s.accountId),
     channel: str(s.channel),
     q: str(s.q),
     offset: num(s.offset),
@@ -158,14 +159,16 @@ const threadRoute = createRoute({
 const runsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs",
-  validateSearch: (s: Record<string, unknown>): { agentId?: string; status?: string; harness?: string; offset?: number } => ({
+  validateSearch: (s: Record<string, unknown>): { agentId?: string; accountId?: string; status?: string; harness?: string; offset?: number } => ({
     agentId: str(s.agentId),
+    accountId: str(s.accountId),
     status: str(s.status),
     harness: str(s.harness),
     offset: num(s.offset),
   }),
   component: page(() => import("./pages/Runs"), "RunsPage"),
 });
+const approvalsRoute = createRoute({ getParentRoute: () => shellRoute, path: "/approvals", component: page(() => import("./pages/Approvals"), "ApprovalsPage") });
 const runRoute = createRoute({ getParentRoute: () => shellRoute, path: "/runs/$runId", component: page(() => import("./pages/RunDetail"), "RunDetailPage") });
 const auditRoute = createRoute({
   getParentRoute: () => shellRoute,
@@ -249,8 +252,12 @@ const routeTree = rootRoute.addChildren([
     threadsRoute,
     threadRoute,
     runsRoute,
+    approvalsRoute,
     runRoute,
     createRoute({ getParentRoute: () => shellRoute, path: "/usage", component: page(() => import("./pages/Usage"), "UsagePage") }),
+    createRoute({ getParentRoute: () => shellRoute, path: "/accounts", component: page(() => import("./pages/CustomerAccounts"), "CustomerAccountsPage") }),
+    createRoute({ getParentRoute: () => shellRoute, path: "/accounts/$accountId", component: page(() => import("./pages/CustomerAccounts"), "CustomerAccountPage") }),
+    createRoute({ getParentRoute: () => shellRoute, path: "/sandboxes", component: page(() => import("./pages/Sandboxes"), "SandboxesPage") }),
     auditRoute,
     integrationsRoute,
     developersRoute,

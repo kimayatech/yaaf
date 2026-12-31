@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -336,23 +335,15 @@ func (s *Server) probeMCPServerForTenant(ctx context.Context, tenant, rawURL str
 	// and no redirects, so this endpoint cannot be used to reach internal
 	// services.
 	client := s.probeClient(false)
-	postRPC := func(method string, id int) ([]byte, error) {
-		payload, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      id,
-			"method":  method,
-			"params":  map[string]any{},
+	// initialize comes first: a server that keeps sessions answers nothing else without one.
+	remote := &mcpproxy.Remote{Client: client, URL: rawURL}
+	defer remote.Close()
+	postRPC := func(method string) ([]byte, error) {
+		raw, status, err := remote.Call(ctx, method, nil, mcpproxy.MaxToolListBytes, func(req *http.Request) {
+			if bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+bearer)
+			}
 		})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", mcpproxy.AcceptMCP)
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
-		}
-		resp, err := client.Do(req)
 		if err != nil {
 			var ue *url.Error // its text has the whole address, which can hold a key
 			if errors.As(err, &ue) {
@@ -360,18 +351,14 @@ func (s *Server) probeMCPServerForTenant(ctx context.Context, tenant, rawURL str
 			}
 			return nil, err
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if status < 200 || status >= 300 {
 			// The body is not echoed: this endpoint must not read arbitrary URLs.
-			return nil, fmt.Errorf("MCP server answered HTTP %d", resp.StatusCode)
+			return nil, fmt.Errorf("MCP server answered HTTP %d", status)
 		}
-		return mcpproxy.ReadRPCResponse(resp, mcpproxy.MaxToolListBytes)
+		return raw, nil
 	}
 
-	// Best-effort initialize (some stateless MCP HTTP servers jump straight to tools/list).
-	_, _ = postRPC("initialize", 1)
-
-	raw, err := postRPC("tools/list", 2)
+	raw, err := postRPC("tools/list")
 	lat := time.Since(started).Milliseconds()
 	if err != nil {
 		return nil, lat, err
@@ -547,18 +534,24 @@ func (s *Server) handleSecretByName(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "name": name})
 }
 
-// handleOAuthProviderByName serves DELETE /v1/oauth/providers/{name}.
+// handleOAuthProviderByName serves DELETE /v1/oauth/providers/{name}, for the selected
+// workspace's own OAuth apps.
 func (s *Server) handleOAuthProviderByName(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
+	p, ok := s.authorize(w, r, enterprise.RoleAdmin)
 	if !ok {
 		return
 	}
 	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/oauth/providers/"), "/")
-	if name == "" || !s.Vault.DeleteProvider(name) {
+	deleted, err := s.Vault.DeleteProviderFor(s.ownTenant(p), name)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if name == "" || !deleted {
 		writeErr(w, http.StatusNotFound, "oauth provider not found")
 		return
 	}

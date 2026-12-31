@@ -60,13 +60,13 @@ test("a lost answer is retried with the same message id", async (t) => {
 
 test("a refused message stays as failed and can be sent again", async (t) => {
   const y = await fakeYaaf(t);
-  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 429, body: { error: "slow down", code: "run_limit" }, headers: { "Retry-After": "42" } });
+  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 429, body: { error: "slow down", code: "run_limit", scope: "account" }, headers: { "Retry-After": "42" } });
   const { chat, state } = open(t, y);
   const file = new File(["x"], "a.txt", { type: "text/plain" });
   const options = { files: [file] };
   const r = await chat.send("hi", options);
   assert.equal(r.ok, false);
-  assert.deepEqual(state().error, { code: "run_limit", message: "slow down", status: 429, retryAfter: 42 });
+  assert.deepEqual(state().error, { code: "run_limit", message: "slow down", scope: "account", status: 429, retryAfter: 42 });
   const [m] = state().outgoing;
   assert.equal(m.status, "failed");
   assert.equal(state().status, "idle");
@@ -178,6 +178,96 @@ test("approvals are answered on the right run", async (t) => {
   await until(() => state().status === "working");
   assert.equal(state().pending.approvals.length, 0);
   assert.equal((await chat.reject("nope")).ok, false);
+});
+
+test("stop ends the runs that are under way and keeps what was written", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  assert.ok((await chat.stop()).ok, "nothing to stop is fine");
+  assert.equal(y.to("/v1/runs/run_7/cancel").length, 0);
+  y.send("run.started", { prompt: "x" }, "run_7");
+  y.send("message.delta", { delta: "So far" }, "run_7");
+  await until(() => state().status === "working");
+  assert.ok((await chat.stop()).ok);
+  assert.equal(y.to("/v1/runs/run_7/cancel").length, 1);
+  y.send("run.cancelled", { finalText: "So far" }, "run_7");
+  await until(() => state().status === "idle");
+  const [turn] = state().turns;
+  assert.deepEqual([turn.status, turn.assistantText, turn.error], ["cancelled", "So far", undefined]);
+  await chat.stop();
+  assert.equal(y.to("/v1/runs/run_7/cancel").length, 1, "a stopped run is not stopped again");
+});
+
+test("stop also ends a message that waits behind the run under way", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  const first = await startRun(y, chat, "one");
+  await until(() => state().status === "working");
+  // Accepted by the server, but its run has not started: it is still in `outgoing`.
+  const { value } = await chat.send("two");
+  assert.notEqual(value.runId, first);
+  assert.equal(state().outgoing.length, 1);
+  assert.ok((await chat.stop()).ok);
+  assert.equal(y.to(`/v1/runs/${first}/cancel`).length, 1);
+  assert.equal(y.to(`/v1/runs/${value.runId}/cancel`).length, 1, "the waiting message would have started next");
+});
+
+test("stop reaches a message that is still being sent", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  const sending = chat.send("go");
+  assert.equal(state().outgoing[0].status, "sending");
+  assert.ok((await chat.stop()).ok);
+  const { value } = await sending;
+  await until(() => y.to(`/v1/runs/${value.runId}/cancel`).length === 1);
+  // Only that message: the next one runs.
+  const next = await chat.send("again");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(y.to(`/v1/runs/${next.value.runId}/cancel`).length, 0);
+});
+
+test("a message that was stopped while sending and then failed runs when it is retried", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 400, body: { error: "no" } });
+  const sending = chat.send("go");
+  assert.ok((await chat.stop()).ok);
+  assert.equal((await sending).ok, false);
+  const [failed] = state().outgoing;
+  assert.equal(failed.status, "failed");
+  const { value } = await chat.retry(failed.id);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(y.to(`/v1/runs/${value.runId}/cancel`).length, 0, "the retry is a new send");
+});
+
+test("a stop still reaches a run whose send lost its answer", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  y.replies.push({ match: "POST /v1/threads/thr_1/messages", status: 400, body: { error: "lost" } });
+  const sending = chat.send("go");
+  assert.ok((await chat.stop()).ok);
+  assert.equal((await sending).ok, false);
+  const [failed] = state().outgoing;
+  // yaaf had started it all the same.
+  y.send("run.started", { prompt: "go", messageId: failed.id }, "run_9");
+  await until(() => y.to("/v1/runs/run_9/cancel").length === 1);
+});
+
+test("a late stop is tried again, and shows its error if it can't be done", async (t) => {
+  const y = await fakeYaaf(t);
+  const { chat, state } = open(t, y, { threadId: "thr_1" });
+  y.replies.push({ match: "POST /v1/runs/run_1/cancel", status: 503, body: { error: "busy", code: "busy" }, headers: { "Retry-After": "0" } });
+  const sending = chat.send("go");
+  assert.ok((await chat.stop()).ok);
+  await sending;
+  await until(() => y.to("/v1/runs/run_1/cancel").length === 2);
+  assert.equal(state().error, null);
+
+  y.replies.push({ match: "POST /v1/runs/run_2/cancel", status: 403, body: { error: "not yours" } });
+  const second = chat.send("again");
+  assert.ok((await chat.stop()).ok);
+  await second;
+  await until(() => state().error?.status === 403);
 });
 
 async function startRun(y, chat, text = "go") {
@@ -309,10 +399,31 @@ test("the server entry makes a session with the API key", async (t) => {
   assert.equal(s.baseUrl, "https://yaaf.example");
   assert.ok(Math.abs(Date.parse(s.expiresAt) - Date.now() - 3600_000) < 5000);
   assert.deepEqual(y.requests[0].body, { endUserId: "ann", agentIds: ["agt_1"] });
+  await server.createSession({ endUserId: "ann", accountId: "globex", agentIds: ["agt_1"] });
+  assert.deepEqual(y.requests[1].body, { endUserId: "ann", accountId: "globex", agentIds: ["agt_1"] });
+  await assert.rejects(server.createSession({ endUserId: "ann", accountId: "", agentIds: ["a"] }));
   await assert.rejects(server.createSession({ endUserId: "", agentIds: ["a"] }));
   await assert.rejects(server.createSession({ endUserId: "ann", agentIds: [] }));
   y.replies.push({ match: "POST /v1/auth/end-user-token", status: 403, body: { error: "no" } });
   await assert.rejects(server.createSession({ endUserId: "ann", agentIds: ["a"] }), { status: 403, message: "no" });
+});
+
+test("the server entry starts, reads and stops a run", async (t) => {
+  const y = await fakeYaaf(t);
+  const server = createYaafServer({ baseUrl: y.url, apiKey: "key" });
+  y.replies.push({ match: "POST /v1/agents/agt_1/runs", status: 202, body: { id: "run_9", status: "running" } });
+  const run = await server.createRun("agt_1", { prompt: "Summarize", environment: "prod", endUserId: "ann" });
+  assert.equal(run.id, "run_9");
+  const [started] = y.to("/v1/agents/agt_1/runs");
+  assert.deepEqual(started.body, { prompt: "Summarize", environment: "prod", endUserId: "ann" });
+  assert.equal(started.headers["x-yaaf-api-key"], "key");
+  y.replies.push({ match: "GET /v1/runs/run_9", status: 200, body: { id: "run_9", status: "completed", finalText: "Done" } });
+  assert.equal((await server.getRun("run_9")).finalText, "Done");
+  y.replies.push({ match: "POST /v1/runs/run_9/cancel", status: 202, body: { id: "run_9", status: "running" } });
+  assert.equal((await server.cancelRun("run_9")).status, "running");
+  await assert.rejects(server.createRun("agt_1", { prompt: " " }));
+  y.replies.push({ match: "GET /v1/runs/nope", status: 404, body: { error: "run not found" } });
+  await assert.rejects(server.getRun("nope"), { status: 404 });
 });
 
 test("a bad answer from getSession is reported, and the next one is used", async (t) => {

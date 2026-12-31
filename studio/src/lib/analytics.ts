@@ -1,14 +1,10 @@
 import type { Me } from "@yaaf-ai/react";
 import type { CaptureResult, PostHog, Properties } from "posthog-js";
+import { studioConfig } from "./studioConfig";
 
 // Studio sends no analytics unless whoever runs it sets YAAF_STUDIO_POSTHOG_KEY and
-// YAAF_STUDIO_POSTHOG_HOST on the control plane, which then serves them in this file.
+// YAAF_STUDIO_POSTHOG_HOST on the control plane, which then serves them in /studio-config.json.
 // posthog-js is only downloaded in that case.
-const CONFIG_URL = "/studio-config.json";
-
-interface StudioConfig {
-  posthog?: { key: string; host: string };
-}
 
 // Segments that are followed by an ID or a version, such as /agents/agt_123.
 const BEFORE_ID = new Set(["agents", "threads", "runs", "evals", "fleet", "mcp", "versions"]);
@@ -47,10 +43,7 @@ export function cleanEvent(event: CaptureResult | null, origin: string): Capture
 
 async function load(): Promise<PostHog | null> {
   try {
-    const res = await fetch(CONFIG_URL);
-    // Without a control plane in front (vite preview), this path answers with index.html.
-    if (!res.ok || !res.headers.get("content-type")?.includes("json")) return null;
-    const { posthog: config } = (await res.json()) as StudioConfig;
+    const { posthog: config } = await studioConfig();
     if (!config) return null;
     const { default: posthog } = await import("posthog-js");
     posthog.init(config.key, {

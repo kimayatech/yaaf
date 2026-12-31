@@ -14,6 +14,9 @@ import (
 type StudioConfig struct {
 	// PostHog turns on usage analytics in Studio. Nil, the default, sends nothing.
 	PostHog *PostHogConfig `json:"posthog,omitempty"`
+	// TermsURL and PrivacyURL are linked under the sign-in form. Empty leaves the link out.
+	TermsURL   string `json:"termsUrl,omitempty"`
+	PrivacyURL string `json:"privacyUrl,omitempty"`
 }
 
 // PostHogConfig is a PostHog project token, which is public by design, and its API host.

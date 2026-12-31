@@ -25,9 +25,21 @@ const session = await yaaf.createSession({ endUserId: user.id, agentIds: [AGENT_
 
 A session lasts an hour and reaches only this user's conversations with these agents. Take `user.id` from your own session, never from the request body. Your endpoint uses cookies, so also check the request's `Origin`, as [the example's server](https://github.com/kimayatech/yaaf/tree/main/examples/embed-javascript/server.mjs) does.
 
+If your customers are companies, also pass `accountId`, your id for the company this user belongs to. Users of different accounts share nothing, and each account can have its own limits. See [customer accounts](https://github.com/kimayatech/yaaf/blob/main/docs-site/guides/customer-accounts.md).
+
 If browsers reach yaaf at another address than your server does, pass it as `publicUrl`. Add `environment: "dev"` to `createSession` to run the agent's `dev` version.
 
 A backend in another language can call `POST /v1/auth/end-user-token` and return `{ baseUrl, token }`.
+
+The same object starts work nobody is watching, in versions after 0.2.0-alpha.4:
+
+```ts
+const run = await yaaf.createRun(AGENT_ID, { prompt: "Summarize yesterday's tickets", environment: "prod" });
+const now = await yaaf.getRun(run.id); // status, and finalText once it has finished
+await yaaf.cancelRun(run.id);
+```
+
+`createRun` returns at once. It also takes `threadId`, `endUserId`, `accountId` and `repositories`. See [background runs](https://github.com/kimayatech/yaaf/blob/main/docs-site/guides/background-runs.mdx).
 
 ## 2. Your page: open a conversation
 
@@ -77,13 +89,14 @@ Text from an agent is untrusted. Render it as text, or sanitize the HTML you mak
 | --- | --- |
 | `send(text, { files })` | Sends a message, after uploading the files |
 | `retry(messageId)`, `discard(messageId)` | Sends a failed message again, or removes it from `outgoing` |
+| `stop()` | Stops the agent. What it has written stays, and the turn's `status` becomes `cancelled` |
 | `approve(callId, { editedArgs, reason })`, `reject(callId, reason)` | Answers a tool call that waits for approval |
 | `connectAccount(provider)` | Opens the sign-in window for an account the agent needs. Call it from a click. |
 | `upload(file)`, `download(name)`, `refreshFiles()` | Works with the conversation's files |
 | `runAction(callId)`, `resolveAction(callId, output)` | Answers an [in-app action](#in-app-actions) yourself |
 | `reconnect()`, `dismissError()`, `destroy()` | |
 
-`send`, `retry`, `approve`, `reject`, `upload`, `download` and the action methods don't throw. They resolve to `{ ok: true, value }` or `{ ok: false, error }`, and the error is also in the state.
+`send`, `retry`, `stop`, `approve`, `reject`, `upload`, `download` and the action methods don't throw. They resolve to `{ ok: true, value }` or `{ ok: false, error }`, and the error is also in the state.
 
 The SDK sends messages, files and action results again when yaaf is briefly unreachable. Messages go out one at a time, in the order you sent them. Each message has an id, so yaaf never runs it twice. A dropped stream resumes after the last event it got.
 
@@ -93,8 +106,8 @@ The SDK sends messages, files and action results again when yaaf is briefly unre
 | --- | --- |
 | `session` | `getSession` failed. The SDK keeps trying. |
 | `token_invalid` | yaaf refused a new token too |
-| `run_limit` | The user reached a run limit. Wait `retryAfter` seconds. |
-| `budget_reached` | The workspace's monthly budget is spent |
+| `run_limit` | A run limit was reached. Wait `retryAfter` seconds. `scope` says whether it is the `user`'s or their `account`'s. |
+| `budget_reached` | A monthly budget is spent. `scope` says whether it is the user's `account`'s or the `workspace`'s. |
 | `busy` | yaaf is restarting or has too many turns waiting |
 | `not_deployed`, `agent_archived` | The agent has no version in this environment, or was archived |
 | `not_found` | The conversation doesn't exist or belongs to someone else |

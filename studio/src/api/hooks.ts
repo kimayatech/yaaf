@@ -1,6 +1,8 @@
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import type {
+  WaitingApproval,
+  AccountLimits,
   AgentRecord,
   AgentSpec,
   ChannelRoute,
@@ -18,6 +20,8 @@ import type {
   WebhookEventType,
   EvalCase,
   EvalTarget,
+  SandboxEnvironmentInput,
+  GitAccessInput,
 } from "@yaaf-ai/react";
 import { client, STUDIO_END_USER } from "./client";
 
@@ -30,8 +34,11 @@ export const qk = {
   thread: (id: string) => ["thread", id] as const,
   threadEvents: (id: string) => ["thread-events", id] as const,
   runs: (f: object) => ["runs", f] as const,
+  approvals: ["approvals"] as const,
   run: (id: string) => ["run", id] as const,
   runEvents: (id: string) => ["run-events", id] as const,
+  accounts: (f: object) => ["accounts", f] as const,
+  account: (id: string) => ["account", id] as const,
   audit: (f: object) => ["audit", f] as const,
   usage: ["usage"] as const,
   usageSeries: (f: object) => ["usage-series", f] as const,
@@ -42,6 +49,9 @@ export const qk = {
   toolGovernance: ["tool-governance"] as const,
   secrets: ["secrets"] as const,
   webhooks: ["webhooks"] as const,
+  traceExport: ["trace-export"] as const,
+  sandboxEnvironments: ["sandbox-environments"] as const,
+  gitAccess: ["git-access"] as const,
   evals: (agentId: string) => ["evals", agentId] as const,
   eval: (id: string) => ["eval", id] as const,
   modelProviders: ["model-providers"] as const,
@@ -89,6 +99,7 @@ export const useAgent = (id: string) =>
 
 export interface ThreadFilter {
   agentId?: string;
+  accountId?: string;
   channel?: string;
   q?: string;
   limit?: number;
@@ -103,6 +114,7 @@ export const useThreadEvents = (id: string) =>
 
 export interface RunFilter {
   agentId?: string;
+  accountId?: string;
   threadId?: string;
   status?: string;
   harness?: string;
@@ -111,13 +123,38 @@ export interface RunFilter {
 }
 export const useRuns = (f: RunFilter = {}) =>
   useQuery({ queryKey: qk.runs(f), queryFn: () => client.queryRuns(f), refetchInterval: 5_000, placeholderData: keepPreviousData });
+/** Tool calls that wait for a person. Only developers and admins may list and answer them. */
+// Calls answered from this page. The server's list can still hold one for a few seconds,
+// until the run has recorded the answer, and it must not come back on screen meanwhile.
+const answered = new Set<string>();
+const approvalKey = (runId: string, callId: string) => `${runId}/${callId}`;
+export const useApprovals = (enabled = true) =>
+  useQuery({
+    queryKey: qk.approvals,
+    queryFn: async () => (await client.listApprovals()).filter((a) => !answered.has(approvalKey(a.runId, a.callId))),
+    refetchInterval: 5_000,
+    enabled,
+  });
+export const useAnswerApproval = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ runId, callId, approved, reason }: { runId: string; callId: string; approved: boolean; reason?: string }) =>
+      client.resolveApproval(runId, callId, approved, reason),
+    // Take the answered call off the list now. The server's list can be a few seconds old.
+    onSuccess: (_, { runId, callId }) => {
+      answered.add(approvalKey(runId, callId));
+      qc.setQueryData<WaitingApproval[]>(qk.approvals, (list) => list?.filter((a) => a.runId !== runId || a.callId !== callId));
+    },
+    onError: () => void qc.invalidateQueries({ queryKey: qk.approvals }),
+  });
+};
 export const useRun = (id: string) =>
   useQuery({
     queryKey: qk.run(id),
     queryFn: () => client.getRun(id),
     refetchInterval: (q) => (q.state.data?.status === "running" ? 1_500 : false),
   });
-const TERMINAL_EVENTS = new Set(["run.completed", "run.failed"]);
+const TERMINAL_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
 /** How long to keep polling for trailing events after the run record says it finished. */
 const SETTLE_MS = 15_000;
 
@@ -169,7 +206,7 @@ export const useAudit = (f: AuditFilter, enabled = true) =>
 
 export const useUsageSummary = () =>
   useQuery({ queryKey: qk.usage, queryFn: () => client.getMeteringSummary(), refetchInterval: 15_000 });
-export const useUsageSeries = (f: { groupBy?: "agent" | "harness" | "model" | "cluster"; bucket?: "minute" | "hour" | "day"; since?: string; agentId?: string }) =>
+export const useUsageSeries = (f: { groupBy?: "agent" | "harness" | "model" | "cluster" | "account"; bucket?: "minute" | "hour" | "day"; since?: string; agentId?: string; accountId?: string }) =>
   useQuery({ queryKey: qk.usageSeries(f), queryFn: () => client.getUsageTimeseries(f), refetchInterval: 15_000 });
 
 export const useClusters = (enabled = true) =>
@@ -194,7 +231,7 @@ export const useModelCatalog = () => useQuery({ queryKey: qk.models, queryFn: ()
 export const useModelProviders = () =>
   useQuery({ queryKey: qk.modelProviders, queryFn: () => client.listModelProviders() });
 export const useChannels = () => useQuery({ queryKey: qk.channels, queryFn: () => client.listChannels() });
-export const useOAuthProviders = () => useQuery({ queryKey: qk.providers, queryFn: () => client.listOAuthProviders() });
+export const useOAuthProviders = () => useQuery({ queryKey: qk.providers, queryFn: () => client.getOAuthProviders() });
 export const useConnections = (enabled = true) =>
   useQuery({ queryKey: qk.connections, queryFn: () => client.listUserConnections(STUDIO_END_USER), enabled });
 export const useMemory = () => useQuery({ queryKey: qk.memory, queryFn: () => client.listMemory() });
@@ -204,6 +241,15 @@ export const useApiKeys = (enabled: boolean) => useQuery({ queryKey: qk.apiKeys,
 export const useWorkspace = () => useQuery({ queryKey: qk.workspace, queryFn: () => client.getWorkspace() });
 export const useWorkspaces = () => useQuery({ queryKey: qk.workspaces, queryFn: () => client.listWorkspaces(), staleTime: 60_000 });
 export const useSSOConfig = () => useQuery({ queryKey: qk.sso, queryFn: () => client.getSSOConfig() });
+
+export const useAccounts = (f: { q?: string; limit?: number; offset?: number } = {}) =>
+  useQuery({ queryKey: qk.accounts(f), queryFn: () => client.listAccounts(f), refetchInterval: 30_000, placeholderData: keepPreviousData });
+/** Every account, to choose one from. It changes rarely, so it is read rarely. */
+export const useAccountChoices = () => {
+  const f = { limit: 500 };
+  return useQuery({ queryKey: qk.accounts(f), queryFn: () => client.listAccounts(f), staleTime: 5 * 60_000 });
+};
+export const useAccount = (id: string) => useQuery({ queryKey: qk.account(id), queryFn: () => client.getAccount(id), refetchInterval: 30_000 });
 
 // ------------------------------------------------------------------ writes
 
@@ -248,6 +294,17 @@ export function useArchiveAgent(agentId: string) {
   return useMutation({
     mutationFn: (archived: boolean) => client.setAgentArchived(agentId, archived),
     onSuccess: (rec) => putAgent(qc, rec),
+  });
+}
+
+export function useCancelRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) => client.cancelRun(runId),
+    onSuccess: (rec) => {
+      qc.setQueryData(qk.run(rec.id), rec);
+      void qc.invalidateQueries({ queryKey: ["runs"] });
+    },
   });
 }
 
@@ -328,7 +385,32 @@ export function useUpdateWorkspace() {
   const inv = useInvalidate();
   return useMutation({
     mutationFn: (ws: Partial<Workspace>) => client.updateWorkspace(ws),
-    onSuccess: () => inv(["workspace"], ["workspaces"], ["me"], ["audit"], ["spend"]),
+    onSuccess: () => inv(["workspace"], ["workspaces"], ["me"], ["audit"], ["spend"], ["accounts"], ["account"]),
+  });
+}
+
+export function useUpdateAccount() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, ...patch }: { id: string; name?: string; limits?: AccountLimits }) => client.updateAccount(id, patch),
+    onSuccess: (a) => inv(["accounts"], ["account", a.id], ["audit"]),
+  });
+}
+
+/** The deleted account's own query is left alone, or its page would show "not found" before it closes. */
+export function useDeleteAccount() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.deleteAccount(id),
+    onSuccess: () => inv(["accounts"], ["threads"], ["runs"], ["audit"]),
+  });
+}
+
+export function useDeleteEndUser() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, accountId }: { id: string; accountId?: string }) => client.deleteEndUser(id, accountId),
+    onSuccess: () => inv(["threads"], ["runs"], ["audit"]),
   });
 }
 
@@ -624,6 +706,65 @@ export function useDeleteWebhook() {
 
 export function useTestWebhook() {
   return useMutation({ mutationFn: (id: string) => client.testWebhook(id) });
+}
+
+export const useSandboxEnvironments = () => useQuery({ queryKey: qk.sandboxEnvironments, queryFn: () => client.listSandboxEnvironments() });
+
+export function useSaveSandboxEnvironment() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: string; input: SandboxEnvironmentInput }) => client.saveSandboxEnvironment(input, id),
+    onSuccess: () => inv(["sandbox-environments"], ["audit"]),
+  });
+}
+
+export function useDeleteSandboxEnvironment() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteSandboxEnvironment(id), onSuccess: () => inv(["sandbox-environments"], ["audit"]) });
+}
+
+export function useRebuildSandboxEnvironment() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.rebuildSandboxEnvironment(id), onSuccess: () => inv(["sandbox-environments"], ["audit"]) });
+}
+
+export const useGitAccess = () => useQuery({ queryKey: qk.gitAccess, queryFn: () => client.listGitAccess() });
+
+export function useSaveGitAccess() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: string; input: GitAccessInput }) => client.saveGitAccess(input, id),
+    onSuccess: () => inv(["git-access"], ["audit"]),
+  });
+}
+
+export function useDeleteGitAccess() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteGitAccess(id), onSuccess: () => inv(["git-access"], ["audit"]) });
+}
+
+export function useTestGitAccess() {
+  return useMutation({ mutationFn: ({ id, repository }: { id: string; repository: string }) => client.testGitAccess(id, repository) });
+}
+
+export const useTraceExport = () => useQuery({ queryKey: qk.traceExport, queryFn: () => client.getTraceExport() });
+
+export function useUpdateTraceExport() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (req: Parameters<typeof client.updateTraceExport>[0]) => client.updateTraceExport(req),
+    onSuccess: () => inv(["trace-export"], ["audit"]),
+  });
+}
+
+export function useDeleteTraceExport() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: () => client.deleteTraceExport(), onSuccess: () => inv(["trace-export"], ["audit"]) });
+}
+
+export function useTestTraceExport() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: () => client.testTraceExport(), onSettled: () => inv(["trace-export"]) });
 }
 
 export const useEvals = (agentId = "") =>

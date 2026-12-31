@@ -11,7 +11,7 @@ yaaf is an open source agent platform. Use it on [yaaf Cloud](https://app.yaaf.a
 
 You define an agent once. Its MCP tools, memory, users' connected accounts, approvals, chat UI, Slack and Teams channels and deployment setup stay the same when you switch to another model and its harness, even in the middle of a conversation. Agents never hold your users' OAuth tokens.
 
-> **Alpha.** The current release is `0.2.0-alpha.3`. The API, the agent spec and stored data may change between releases, so pin versions and don't rely on it for production yet. Automated tests run every harness against simulated model APIs, and nightly tests run them with real models. The AWS, Google Cloud and Azure runtime drivers are tested only against simulators.
+> **Alpha.** The current release is `0.2.0-alpha.4`. The API, the agent spec and stored data may change between releases, so pin versions and don't rely on it for production yet. Automated tests run every harness against simulated model APIs, and nightly tests run them with real models. The AWS, Google Cloud and Azure runtime drivers are tested only against simulators.
 
 ## What's in this repository
 
@@ -55,7 +55,7 @@ In Studio you can:
 ## Quick start
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -v yaaf-data:/data ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.3
+docker run --rm -p 127.0.0.1:8080:8080 -v yaaf-data:/data ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.4
 ```
 
 Then open http://127.0.0.1:8080. [Getting started](docs/getting-started.md) takes you from there to an agent embedded in your app.
@@ -64,7 +64,7 @@ Then open http://127.0.0.1:8080. [Getting started](docs/getting-started.md) take
 - The [agent spec reference](docs/agent-spec.md) lists every field.
 - The [OpenAPI spec](docs/openapi.yaml) and [events and webhooks](docs/events.md) cover the API.
 
-Clients: [JavaScript](clients/js/README.md) for any web app, TypeScript for the whole API (`YaafClient` in [`@yaaf-ai/react`](ui-kit/README.md)), [Python](clients/python), and the `yaaf` CLI (`yaaf init`, `push`, `chat`, `promote`, `logs`).
+Clients: [JavaScript](clients/js/README.md) for any web app and, from `@yaaf-ai/client/server`, your backend, TypeScript for the whole API (`YaafClient` in [`@yaaf-ai/react`](ui-kit/README.md)), [Python](clients/python), and the `yaaf` CLI (`yaaf init`, `push`, `chat`, `promote`, `logs`).
 
 ### Develop yaaf
 
@@ -81,9 +81,9 @@ CGO_ENABLED=0 go run -buildvcs=false ./e2e/cmd/e2e-server -addr 127.0.0.1:8080 -
 
 ### First run: model keys and the demo harness
 
-Studio's Home page walks you through setup: connect a model, create an agent, get a first reply, embed it. Add a provider key under **Integrations → Model providers** (stored encrypted in the vault), or set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` on `yaaf-controlplane`. `GET /v1/models` lists each harness with its suggested models and whether it is ready to run.
+Studio's Home page walks you through setup: connect a model, create an agent, get a first reply, give it a tool, promote it to prod, embed it. Add a provider key under **Integrations → Model providers** (stored encrypted in the vault), or set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` on `yaaf-controlplane`. `GET /v1/models` lists each harness with its suggested models and whether it is ready to run.
 
-No key yet? Pick the **Demo** harness (`"harness": "demo"`, `"model": "demo"`). It replies with scripted text and needs no model, so you can try threads, traces and the embedded chat first, then switch harness later without losing the thread.
+No key yet? New agents in Studio start on the **Demo** harness (`"harness": "demo"`, `"model": "demo"`). It replies with scripted text and needs no model, so you can try threads, traces and the embedded chat first, then switch harness later without losing the thread.
 
 New agents start on `dev` only. Which version a turn runs depends on who sends it:
 
@@ -121,6 +121,7 @@ Run `yaaf-dataplane` (Apache 2.0) inside your own VPC or cluster. It dials out t
 - Control plane Helm chart, with an egress-isolation `NetworkPolicy` for GKE + gVisor sandboxes: [deploy/helm/yaaf/](deploy/helm/yaaf/)
 - Helm chart for an agent plane that joins an existing control plane: [deploy/helm/yaaf-dataplane/](deploy/helm/yaaf-dataplane/)
 - Embed an agent in your app, end to end: [examples/embed-quickstart](examples/embed-quickstart)
+- An agent on your own API, with each user's data kept apart: [examples/starter](examples/starter)
 
 ## Studio sign-in and roles
 
@@ -140,7 +141,7 @@ Roles are `admin` (members, SSO/SAML/SCIM, API keys, MCP catalog and tool govern
 
 ### Workspaces and shared settings
 
-One control plane can serve several workspaces (tenants). Agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, workspace secrets, Slack and Teams apps, tool governance rules and Fleet clusters belong to a workspace. The server's own sign-in, OAuth provider registrations and the embedded cluster belong to the control plane, and only admins of the home workspace can change them. An organization that people created by [signing up](docs/self-hosting.md#open-signup) can set up [its own SSO and SCIM](docs-site/guides/single-sign-on.md) for the email domains it has verified.
+One control plane can serve several workspaces (tenants). Agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, workspace secrets, Slack and Teams apps, OAuth apps, tool governance rules and Fleet clusters belong to a workspace. The server's own sign-in and the embedded cluster belong to the control plane, and only admins of the home workspace can change them. OAuth apps registered in the home workspace can be used by every workspace. An organization that people created by [signing up](docs/self-hosting.md#open-signup) can set up [its own SSO and SCIM](docs-site/guides/single-sign-on.md) for the email domains it has verified.
 
 Agents can use their workspace's catalog MCP servers, but a custom MCP server on an agent cannot authenticate with a workspace secret. A per-agent provider base URL that differs from the configured one runs without the workspace key. A workspace can only be deleted once it has no agents, members, API keys, webhooks or clusters left; its secrets, memories and end-user connections are then deleted with it.
 

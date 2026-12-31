@@ -17,6 +17,7 @@ bin/
 # Runtime & local dev state
 .yaaf/
 *.sqlite
+*.rdb
 *.db
 
 # Environment & secrets
@@ -49,3 +50,6 @@ Thumbs.db
 *.swp
 *.swo
 /yaaf
+
+# The starter example, copied here while its browser test runs
+e2e/browser/.starter-*/

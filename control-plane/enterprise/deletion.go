@@ -49,6 +49,9 @@ type LedgerPurger interface {
 // of their JSON without reading them all.
 type StateFieldDeleter interface {
 	DeleteStateWhere(kind, field, value string) error
+	// DeleteStateMatching deletes the entries that have all of fields. A field that an
+	// entry leaves out is "".
+	DeleteStateMatching(kind string, fields map[string]string) error
 }
 
 // DeleteStateWhere deletes the entries of a kind whose field has the value.
@@ -56,14 +59,25 @@ func DeleteStateWhere(p Persistence, kind, field, value string) error {
 	if d, ok := p.(StateFieldDeleter); ok {
 		return d.DeleteStateWhere(kind, field, value)
 	}
+	return DeleteStateMatching(p, kind, map[string]string{field: value})
+}
+
+// DeleteStateMatching deletes the entries of a kind that have all of fields. A field that
+// an entry leaves out is "".
+func DeleteStateMatching(p Persistence, kind string, want map[string]string) error {
+	if len(want) == 0 {
+		return errors.New("name the fields to match")
+	}
+	if d, ok := p.(StateFieldDeleter); ok {
+		return d.DeleteStateMatching(kind, want)
+	}
 	all, err := p.ListState(kind)
 	if err != nil {
 		return err
 	}
 	for id, raw := range all {
-		var fields map[string]json.RawMessage
-		var got string
-		if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields[field], &got) != nil || got != value {
+		var fields map[string]any
+		if json.Unmarshal(raw, &fields) != nil || !hasFields(fields, want) {
 			continue
 		}
 		if err := p.DeleteState(kind, id); err != nil {
@@ -71,6 +85,43 @@ func DeleteStateWhere(p Persistence, kind, field, value string) error {
 		}
 	}
 	return nil
+}
+
+// DeleteStateCreatedUntil is DeleteStateMatching that keeps the entries whose "createdAt"
+// is after until, if that is set.
+func DeleteStateCreatedUntil(p Persistence, kind string, want map[string]string, until time.Time) error {
+	if until.IsZero() {
+		return DeleteStateMatching(p, kind, want)
+	}
+	if len(want) == 0 {
+		return errors.New("name the fields to match")
+	}
+	all, err := p.ListState(kind)
+	if err != nil {
+		return err
+	}
+	for id, raw := range all {
+		var fields map[string]any
+		var made struct {
+			CreatedAt time.Time `json:"createdAt"`
+		}
+		if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &made) != nil || made.CreatedAt.After(until) || !hasFields(fields, want) {
+			continue
+		}
+		if err := p.DeleteState(kind, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hasFields(fields map[string]any, want map[string]string) bool {
+	for f, v := range want {
+		if got, _ := fields[f].(string); got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // BelongsTo reports whether an entry was recorded in one of tenants or is about one of
@@ -286,6 +337,12 @@ func (g *Governance) RemoveAccess(orgID, tenant string) error {
 	}
 	if p != nil {
 		if err := DeleteStateWhere(p, StateWebhook, "tenantId", tenant); err != nil {
+			return err
+		}
+		if err := DeleteStateWhere(p, StateSandboxEnvironment, "tenantId", tenant); err != nil {
+			return err
+		}
+		if err := DeleteStateWhere(p, StateGitAccess, "tenantId", tenant); err != nil {
 			return err
 		}
 		if err := DeleteStateWhere(p, StateAPIKey, "tenantId", tenant); err != nil {

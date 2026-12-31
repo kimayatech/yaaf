@@ -1,7 +1,6 @@
 package mcpproxy
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/runtime/egress"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/netguard"
 	"github.com/kimayatech/yaaf/runtime/workspace"
 	"github.com/kimayatech/yaaf/spec"
@@ -77,6 +79,7 @@ type DelegationRequest struct {
 	ParentAgentID  string
 	TenantID       string
 	EndUserID      string
+	AccountID      string // see SessionContext
 	TargetAgentID  string
 	Prompt         string
 }
@@ -99,13 +102,46 @@ type EventSink func(ev protocol.CanonicalEvent)
 
 // SessionContext binds an ephemeral sandbox session token to a running agent turn.
 type SessionContext struct {
-	Token        string
-	RunID        string
-	ThreadID     string
-	EndUserID    string
+	Token     string
+	RunID     string
+	ThreadID  string
+	EndUserID string
+	// AccountID is the customer of the workspace that the end user belongs to, "" for none.
+	AccountID    string
 	Agent        spec.AgentSpec
 	WorkspaceDir string
 	Emit         EventSink
+	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
+	Files http.Handler
+	// Messages, if set, gives a long-running run the messages sent to it meanwhile.
+	Messages Mailbox
+	// Waiting, if set, is called when the run starts to wait for a person or the app, and
+	// what it returns when that is over.
+	Waiting func() (over func())
+
+	remoteMu sync.Mutex
+	remotes  map[string]*Remote // by tool server name, address and whether a credential is sent: this run's sessions
+
+	ended context.Context // since RegisterSession: done once the session is unregistered
+	end   context.CancelFunc
+	calls sync.WaitGroup // tool calls in progress
+}
+
+// waiting marks a wait for a person or the app. It returns what ends it.
+func (sc *SessionContext) waiting() func() {
+	if sc.Waiting == nil {
+		return func() {}
+	}
+	return sc.Waiting()
+}
+
+// Mailbox holds the messages that a user sent to a run in progress.
+type Mailbox interface {
+	// After returns the messages after the nth.
+	After(n int) []protocol.UserMessage
+	// Finish is After for a run that has nothing left to do: if there are no more
+	// messages, none are accepted from then on.
+	Finish(n int) []protocol.UserMessage
 }
 
 // Proxy is the Zero-Secret Credential & MCP Proxy at the Agent Plane boundary.
@@ -126,9 +162,15 @@ type Proxy struct {
 	// addresses (unless the operator allows private ones), directly rather
 	// than through an environment proxy, so the check sees the real address.
 	customClient *http.Client
-	server       *http.Server
-	ln           net.Listener
-	addr         string
+	// sessionless remembers the tool servers that answered initialize without a session id,
+	// by workspace and address, so that later runs skip that round trip for a while.
+	sessionless sync.Map
+	server      *http.Server
+	ln          net.Listener
+	addr        string
+	// Egress and Archive, if set before Start, serve sandboxes that have an environment: the
+	// way out, and what its setup made.
+	Egress, Archive, Git http.Handler
 }
 
 func New(memory MemoryStore, auth AuthBroker, approval ApprovalBroker) *Proxy {
@@ -159,7 +201,7 @@ func allowPrivateCustomURLs() bool {
 	return v == "1" || v == "true" || v == "yes"
 }
 
-var errPrivateMCP = errors.New("MCP server address is not public; agent-defined MCP servers may only reach public addresses")
+var errPrivateMCP = errors.New("MCP server address is not public, or belongs to the machine yaaf runs on; agent-defined MCP servers may only reach public addresses")
 
 // newMCPClient builds the client for remote MCP calls. Neither client follows
 // redirects: Go would forward the server's bearer token to the redirect's
@@ -233,12 +275,81 @@ func (p *Proxy) Start(listenAddr string) (string, error) {
 	return "http://" + p.addr + "/mcp", nil
 }
 
-// Handler serves the proxy's route, /mcp. Every request needs the session
-// token of a run in progress.
+// FilesPath is where a sandbox exchanges the thread's files.
+const FilesPath = "/files"
+
+// MessagesPath is where a long-running run gets its messages.
+const MessagesPath = "/messages"
+
+// Handler serves the proxy's routes. Every request needs the session token of a run in
+// progress.
 func (p *Proxy) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if p.Archive != nil {
+		mux.Handle(ArchivePath, p.Archive)
+	}
 	mux.HandleFunc("/mcp", p.handleMCP)
-	return mux
+	mux.HandleFunc(FilesPath, func(w http.ResponseWriter, r *http.Request) {
+		sc, ok := p.getSession(r)
+		switch {
+		case !ok:
+			http.Error(w, "invalid session token", http.StatusUnauthorized)
+		case sc.Files == nil:
+			http.NotFound(w, r)
+		default:
+			sc.Files.ServeHTTP(w, r)
+		}
+	})
+	mux.HandleFunc(MessagesPath, p.handleMessages)
+	if p.Git != nil {
+		mux.Handle(gitproxy.Path, p.Git)
+	}
+	if p.Egress == nil {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if egress.Wants(r) {
+			p.Egress.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// ArchivePath is where a sandbox gets what the setup of its environment made.
+const ArchivePath = "/environment"
+
+// handleMessages answers GET ?after=n with the messages after the nth. A POST says that the
+// run would end now.
+func (p *Proxy) handleMessages(w http.ResponseWriter, r *http.Request) {
+	sc, ok := p.getSession(r)
+	n, err := strconv.Atoi(r.URL.Query().Get("after"))
+	switch {
+	case !ok:
+		http.Error(w, "invalid session token", http.StatusUnauthorized)
+		return
+	case sc.Messages == nil:
+		http.NotFound(w, r)
+		return
+	case err != nil || n < 0:
+		http.Error(w, "after must be a number", http.StatusBadRequest)
+		return
+	}
+	var msgs []protocol.UserMessage
+	switch r.Method {
+	case http.MethodGet:
+		msgs = sc.Messages.After(n)
+	case http.MethodPost:
+		msgs = sc.Messages.Finish(n)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if msgs == nil {
+		msgs = []protocol.UserMessage{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"messages": msgs})
 }
 
 func (p *Proxy) URL() string {
@@ -262,16 +373,106 @@ func (p *Proxy) RegisterSession(sc *SessionContext) string {
 	_, _ = rand.Read(b)
 	tok := "yaaf_sess_" + hex.EncodeToString(b)
 	sc.Token = tok
+	sc.ended, sc.end = context.WithCancel(context.Background())
 	p.mu.Lock()
 	p.sessions[tok] = sc
 	p.mu.Unlock()
 	return tok
 }
 
+// UnregisterSession ends a session and what its tool calls wait for. An approval that comes
+// later must not run the call: its worker is gone, and another may have asked again.
 func (p *Proxy) UnregisterSession(token string) {
 	p.mu.Lock()
+	sc := p.sessions[token]
 	delete(p.sessions, token)
 	p.mu.Unlock()
+	if sc == nil {
+		return
+	}
+	sc.end()
+	// Their last events belong to the run, so they should come before its end.
+	idle := make(chan struct{})
+	go func() {
+		sc.calls.Wait()
+		close(idle)
+	}()
+	select {
+	case <-idle:
+	case <-time.After(5 * time.Second):
+	}
+	sc.remoteMu.Lock()
+	remotes := sc.remotes
+	sc.remotes = nil
+	sc.remoteMu.Unlock()
+	for _, r := range remotes {
+		go r.Close() // the run doesn't wait for tool servers to let go
+	}
+}
+
+// sessionlessFor is how long a tool server that had no session is asked without initialize.
+const sessionlessFor = 10 * time.Minute
+
+// remote returns this run's conversation with a tool server, starting one if needed.
+func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredential bool) (*Remote, string) {
+	key := sessionTenant(sc) + "\x00" + srv.URL
+	// Two of an agent's servers can have one address and different credentials. Each has
+	// its own session.
+	// Requests with a credential don't go into a session that was started without one: a
+	// server can tie a session to whoever started it, and tools are listed before an end
+	// user has connected their account. The token itself is not part of the key, so a
+	// refreshed token keeps its session.
+	own := srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
+	sc.remoteMu.Lock()
+	defer sc.remoteMu.Unlock()
+	if r := sc.remotes[own]; r != nil {
+		return r, key
+	}
+	r := &Remote{Client: p.clientFor(sc, srv), URL: srv.URL}
+	if at, ok := p.sessionless.Load(key); ok && time.Since(at.(time.Time)) < sessionlessFor {
+		r.SkipInitialize = true
+	}
+	if sc.remotes == nil {
+		sc.remotes = map[string]*Remote{}
+	}
+	sc.remotes[own] = r
+	return r, key
+}
+
+// remoteRPC sends one request to a tool server within this run's session with it.
+func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken, method string, params any, limit int64) ([]byte, error) {
+	r, key := p.remote(sc, srv, bearerToken != "")
+	raw, _, err := r.Call(ctx, method, params, limit, func(req *http.Request) {
+		if bearerToken != "" {
+			// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
+		}
+		setIdentity(req, sc, srv, bearerToken)
+	})
+	switch id, answered := r.Session(); {
+	case id != "":
+		p.sessionless.Delete(key)
+	case answered:
+		p.sessionless.Store(key, time.Now())
+	}
+	return raw, err
+}
+
+// beginCall returns a context for a tool call that ends with its session as well.
+func (p *Proxy) beginCall(ctx context.Context, sc *SessionContext) (_ context.Context, done func(), ok bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.sessions[sc.Token] != sc {
+		return nil, nil, false
+	}
+	sc.calls.Add(1)
+	ctx, cancel := context.WithCancel(ctx)
+	unhook := context.AfterFunc(sc.ended, cancel)
+	return ctx, func() {
+		unhook()
+		cancel()
+		sc.calls.Done()
+	}, true
 }
 
 // HasSession reports whether token belongs to a run on this proxy.
@@ -379,7 +580,14 @@ func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 		// load balancers give up on a silent response long before that.
 		stop := KeepAlive(w)
 		defer stop() // also if the call panics
-		res, err := p.callTool(r.Context(), sc, params.Name, params.Arguments)
+		ctx, done, ok := p.beginCall(r.Context(), sc)
+		if !ok {
+			stop()
+			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: "the run has ended"}})
+			return
+		}
+		defer done()
+		res, err := p.callTool(ctx, sc, params.Name, params.Arguments)
 		stop()
 		if err != nil {
 			writeRPC(w, jsonRPCResp{JSONRPC: "2.0", ID: req.ID, Error: &jsonRPCErr{Code: -32000, Message: err.Error()}})
@@ -606,13 +814,18 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 				editedArgs map[string]any
 				err        error
 			)
+			over := sc.waiting()
 			if eb, ok := p.approvalBroker.(EditedApprovalBroker); ok {
 				approved, reason, editedArgs, err = eb.RequestApprovalWithEdits(ctx, sc.RunID, callID, policyName, args)
 			} else {
 				approved, reason, err = p.approvalBroker.RequestApproval(ctx, sc.RunID, callID, policyName, args)
 			}
+			over()
+			if err == nil {
+				err = ctx.Err() // answered just as the worker went away
+			}
 			if err != nil {
-				return nil, err
+				approved, reason, editedArgs = false, "the agent stopped waiting", nil
 			}
 			if approved && editedArgs != nil {
 				args = editedArgs
@@ -637,6 +850,9 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 					Timestamp: time.Now().UTC(),
 					Payload:   resolvedPayload,
 				})
+			}
+			if err != nil {
+				return nil, err
 			}
 			if !approved {
 				return mcpTextResult(fmt.Sprintf("Tool execution rejected by user: %s", reason), true), nil
@@ -723,6 +939,7 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 			ParentAgentID:  sc.Agent.Metadata.ID,
 			TenantID:       tenant,
 			EndUserID:      sc.EndUserID,
+			AccountID:      sc.AccountID,
 			TargetAgentID:  targetID,
 			Prompt:         prompt,
 		})
@@ -764,14 +981,11 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 	case "workspace_write_file":
 		rel, _ := args["path"].(string)
 		content, _ := args["content"].(string)
-		full, err := workspace.SafePath(sc.WorkspaceDir, rel)
-		if err != nil {
+		// The agent can put links in its workspace, which must not lead anywhere on this host.
+		if _, err := workspace.SafePath(sc.WorkspaceDir, rel); err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return mcpTextResult(err.Error(), true), nil
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		if err := workspace.WriteFileNoSymlinks(sc.WorkspaceDir, rel, []byte(content)); err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
 		if sc.Emit != nil {
@@ -793,11 +1007,10 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 
 	case "workspace_read_file":
 		rel, _ := args["path"].(string)
-		full, err := workspace.SafePath(sc.WorkspaceDir, rel)
-		if err != nil {
+		if _, err := workspace.SafePath(sc.WorkspaceDir, rel); err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
-		data, err := os.ReadFile(full)
+		data, err := workspace.ReadFileNoSymlinks(sc.WorkspaceDir, rel, 0)
 		if err != nil {
 			return mcpTextResult("Read error: "+err.Error(), true), nil
 		}
@@ -846,13 +1059,13 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 		if p.authBroker == nil {
 			return mcpTextResult("OAuth auth broker not configured", true), nil
 		}
-		tok, ok, err := p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider)
+		tok, ok, err := p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider)
 		if err != nil {
 			return mcpTextResult("Auth lookup failed: "+err.Error(), true), nil
 		}
 		if !ok {
 			// Pause and request inline end-user Connect Auth!
-			connectURL, waitCh, err := p.authBroker.BeginConnectAuth(ctx, sc.RunID, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider, target.Auth.Scopes)
+			connectURL, waitCh, err := p.authBroker.BeginConnectAuth(ctx, sc.RunID, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider, target.Auth.Scopes)
 			if err != nil {
 				return mcpTextResult("Failed to begin OAuth connect flow: "+err.Error(), true), nil
 			}
@@ -873,9 +1086,12 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 					},
 				})
 			}
+			over := sc.waiting()
+			defer over()
 			select {
 			case <-waitCh:
-				tok, ok, err = p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.EndUserID), target.Auth.Provider)
+				over()
+				tok, ok, err = p.authBroker.GetAccessToken(ctx, ScopedEndUser(sessionTenant(sc), sc.AccountID, sc.EndUserID), target.Auth.Provider)
 				if err != nil || !ok {
 					return mcpTextResult("OAuth completed but token unavailable", true), nil
 				}
@@ -927,13 +1143,17 @@ func sessionTenant(sc *SessionContext) string {
 
 // ScopedEndUser names an end user across workspaces. End users of the default workspace
 // keep their plain id, which is how connections were stored before workspaces existed;
-// others become "tenant:<tenant>:user:<id>". An empty id stays empty.
-func ScopedEndUser(tenant, endUserID string) string {
+// others become "tenant:<tenant>:user:<id>". A user of a customer account is always
+// "tenant:<tenant>:account:<account>:user:<id>". An empty id stays empty.
+func ScopedEndUser(tenant, account, endUserID string) string {
 	if endUserID == "" {
 		return ""
 	}
 	if tenant == "" {
 		tenant = "default"
+	}
+	if account != "" {
+		return AccountScope(tenant, account) + "user:" + endUserID
 	}
 	// A plain id must never read as another workspace's scoped one.
 	if tenant == "default" && !strings.HasPrefix(endUserID, "tenant:") {
@@ -942,25 +1162,67 @@ func ScopedEndUser(tenant, endUserID string) string {
 	return "tenant:" + tenant + ":user:" + endUserID
 }
 
+// AccountScope is what the scoped ids and memory scopes of an account's users start with.
+// Neither a tenant nor an account id has a ":".
+func AccountScope(tenant, account string) string {
+	if tenant == "" {
+		tenant = "default"
+	}
+	return "tenant:" + tenant + ":account:" + account + ":"
+}
+
 // SplitScopedEndUser undoes ScopedEndUser. ok is false for a malformed value.
-func SplitScopedEndUser(scoped string) (tenant, endUserID string, ok bool) {
+func SplitScopedEndUser(scoped string) (tenant, account, endUserID string, ok bool) {
 	rest, isScoped := strings.CutPrefix(scoped, "tenant:")
 	if !isScoped {
-		return "default", scoped, scoped != ""
+		return "default", "", scoped, scoped != ""
 	}
-	tenant, endUserID, found := strings.Cut(rest, ":user:")
-	if !found || tenant == "" || endUserID == "" || strings.Contains(tenant, ":") {
-		return "", "", false
+	tenant, rest, _ = strings.Cut(rest, ":")
+	if after, has := strings.CutPrefix(rest, "account:"); has {
+		if account, rest, _ = strings.Cut(after, ":"); account == "" {
+			return "", "", "", false
+		}
 	}
-	return tenant, endUserID, true
+	endUserID, found := strings.CutPrefix(rest, "user:")
+	if !found || tenant == "" || endUserID == "" {
+		return "", "", "", false
+	}
+	return tenant, account, endUserID, true
 }
 
 func memoryScope(sc *SessionContext) string {
-	t := sessionTenant(sc)
-	if t == "" || t == "default" {
-		return "user:" + sc.EndUserID
+	return MemoryScope(sessionTenant(sc), sc.AccountID, sc.EndUserID)
+}
+
+// MemoryScope is the scope of what agents remember about an end user.
+func MemoryScope(tenant, account, endUserID string) string {
+	switch {
+	case account != "":
+		return AccountScope(tenant, account) + "user:" + endUserID
+	case tenant == "" || tenant == "default":
+		return "user:" + endUserID
 	}
-	return "tenant:" + t + ":user:" + sc.EndUserID
+	return "tenant:" + tenant + ":user:" + endUserID
+}
+
+// Headers that tell a tool server who a call is for, when its auth has sendIdentity. The
+// values are percent-encoded. The account header is missing for a user without one.
+const (
+	EndUserHeader = "X-Yaaf-End-User-Id"
+	AccountHeader = "X-Yaaf-Account-Id"
+)
+
+// setIdentity names the end user to a tool server that asked for it. The server can
+// believe it because the request also carries the workspace's secret for that server:
+// spec.MCPAuthSpec.CheckIdentity allows sendIdentity with nothing else.
+func setIdentity(req *http.Request, sc *SessionContext, srv spec.MCPServerSpec, bearerToken string) {
+	if !srv.Auth.SendIdentity || srv.Auth.Type != "workspace-secret" || bearerToken == "" {
+		return
+	}
+	req.Header.Set(EndUserHeader, url.PathEscape(sc.EndUserID))
+	if sc.AccountID != "" {
+		req.Header.Set(AccountHeader, url.PathEscape(sc.AccountID))
+	}
 }
 
 // resolveWorkspaceSecret looks up the bearer token for a workspace-secret MCP
@@ -999,24 +1261,9 @@ func (p *Proxy) getSecretBroker() SecretBroker {
 }
 
 func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken string) ([]mcpTool, error) {
-	body, _ := json.Marshal(jsonRPCReq{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/list", nil, MaxToolListBytes)
 	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", AcceptMCP)
-	if bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-	resp, err := p.clientFor(sc, srv).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := ReadRPCResponse(resp, MaxToolListBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read remote tools/list: %w", err)
+		return nil, fmt.Errorf("remote tools/list: %w", err)
 	}
 	var rpcResp struct {
 		Result struct {
@@ -1034,29 +1281,12 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 }
 
 func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, toolName string, args map[string]any, bearerToken string) (map[string]any, error) {
-	params, _ := json.Marshal(map[string]any{
+	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/call", map[string]any{
 		"name":      toolName,
 		"arguments": args,
-	})
-	body, _ := json.Marshal(jsonRPCReq{JSONRPC: "2.0", ID: 2, Method: "tools/call", Params: params})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+	}, maxToolResultBytes)
 	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", AcceptMCP)
-	if bearerToken != "" {
-		// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-	resp, err := p.clientFor(sc, srv).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := ReadRPCResponse(resp, maxToolResultBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read remote tools/call: %w", err)
+		return nil, fmt.Errorf("remote tools/call: %w", err)
 	}
 	var rpcResp struct {
 		Result map[string]any `json:"result"`

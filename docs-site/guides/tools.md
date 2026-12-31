@@ -32,6 +32,8 @@ To share a server between agents, an admin adds it to the catalog under **Integr
 | `end-user-oauth` | The end user's own token. The first call asks them to [connect their account](user-accounts.md). |
 | `workspace-secret` | A secret from the vault. Catalog servers only. |
 
+With `workspace-secret`, `"sendIdentity": true` also tells the server [who the call is for](customer-accounts.md#tell-your-tool-servers-who-is-asking).
+
 The credential is added by yaaf's proxy after the call leaves the worker. The model and the harness never see it.
 
 ### Expose fewer tools
@@ -46,6 +48,14 @@ The credential is added by yaaf's proxy after the call leaves the worker. The mo
 ```
 
 A tool that's filtered out isn't shown to the model at all. To show a tool but control its use, write a [tool rule](tool-rules.mdx).
+
+### Servers that keep state
+
+Some servers remember things between calls. A browser server keeps its page open, and a database server keeps a transaction. Such a server gives yaaf a session id the first time a run talks to it, in the `Mcp-Session-Id` header of the MCP protocol. yaaf sends that id with every later call of the run, so the second call sees what the first one left.
+
+A session lasts for one run. yaaf ends it when the run ends, and the next run in the same thread starts a new one. If the server forgets a session in the middle of a run, for example after a restart, yaaf starts a new one and sends the call again. What the old session held is gone.
+
+A server without sessions needs nothing. yaaf calls it as before.
 
 ### Servers on a private network
 
@@ -79,7 +89,7 @@ Your page passes the matching functions to the [JavaScript SDK](../../clients/js
 { "tools": { "builtIn": { "memory": true } } }
 ```
 
-Adds `memory_store` and `memory_search`. Memories belong to an end user and last across threads and harnesses. Search matches on wording by default. For semantic search, point `YAAF_EMBEDDING_URL`, `YAAF_EMBEDDING_API_KEY` and `YAAF_EMBEDDING_MODEL` at an OpenAI-compatible embeddings endpoint, and use Postgres with `pgvector`.
+Adds `memory_store` and `memory_search`. Memories belong to an end user (of one [customer account](customer-accounts.md), if you use them) and last across threads and harnesses. Search matches on wording by default. For semantic search, point `YAAF_EMBEDDING_URL`, `YAAF_EMBEDDING_API_KEY` and `YAAF_EMBEDDING_MODEL` at an OpenAI-compatible embeddings endpoint, and use Postgres with `pgvector`.
 
 ### Files
 

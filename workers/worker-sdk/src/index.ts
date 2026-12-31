@@ -2,8 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import type { ToolPolicyRule } from "./policy.js";
+import type { GitSetup } from "./repositories.js";
 
 export * from "./policy.js";
+export * from "./repositories.js";
 
 export interface SkillRef {
   name: string;
@@ -43,6 +45,7 @@ export interface AgentSpec {
     harness: "claude-agent-sdk" | "openai-agents-sdk" | "pi";
     model: string;
     providerBaseUrl?: string;
+    longRunning?: boolean;
     harnessOverrides?: Record<string, Record<string, unknown>>;
   };
   tools: {
@@ -100,6 +103,14 @@ export interface StartRunCommand {
   sessionToken: string;
   requiredApprovals?: string[];
   providerEnv?: Record<string, string>;
+  /** Where a long-running run gets the messages its user sends meanwhile. */
+  messagesUrl?: string;
+  /** The run lost its last sandbox. */
+  restarted?: boolean;
+  /** How often a long-running run's files are saved meanwhile. */
+  checkpointSec?: number;
+  /** Set for a run with Git repositories. */
+  git?: GitSetup;
 }
 
 export interface WorkerCommand {
@@ -198,10 +209,36 @@ export class WorkerEmitter {
     this.emit("tool.call.result", { callId, toolName, output, isError });
   }
 
-  usage(inputTokens: number, outputTokens: number): void {
+  /** inputTokens counts every input token; the cache counts say how many of them the provider's prompt cache served or stored. */
+  usage(inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0): void {
+    this.reportUsage([inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens], true);
+  }
+
+  /**
+   * The run's token counts so far, with the same meaning as usage(). Call it after each
+   * model call, so that a run that is stopped or runs out of time still has its tokens
+   * counted. Each call reports only what the earlier ones have not.
+   */
+  usageSoFar(inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0): void {
+    this.reportUsage([inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens], false);
+  }
+
+  private usageSent: number[] | null = null;
+
+  // The control plane adds usage.metrics events up, so each one carries an increase.
+  private reportUsage(totals: number[], final: boolean): void {
+    const sent = this.usageSent ?? [0, 0, 0, 0];
+    const more = totals.map((n, i) => Math.max(0, (Number(n) || 0) - sent[i]));
+    const nothingNew = more.every((n) => n === 0);
+    // A finished run always has one usage event, even with no tokens.
+    if (nothingNew && (!final || this.usageSent)) return;
+    this.usageSent = sent.map((n, i) => n + more[i]);
+    const [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens] = more;
     this.emit("usage.metrics", {
       inputTokens,
       outputTokens,
+      ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
       harness: this.cmd.agent.runtime.harness,
       model: this.cmd.agent.runtime.model,
     });
@@ -317,5 +354,8 @@ export function loadNativeState<T>(nativeStatePath?: string): T | null {
 export function saveNativeState(nativeStatePath: string | undefined, state: unknown): void {
   if (!nativeStatePath) return;
   fs.mkdirSync(path.dirname(nativeStatePath), { recursive: true });
-  fs.writeFileSync(nativeStatePath, JSON.stringify(state, null, 2), "utf8");
+  // Never half written: the sandbox can be lost, or its files copied, at any moment.
+  const tmp = `${nativeStatePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+  fs.renameSync(tmp, nativeStatePath);
 }

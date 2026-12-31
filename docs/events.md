@@ -48,11 +48,26 @@ nothing.
 | `interrupt.auth_required` | A tool needs the end user to connect an account | `provider`, `toolName`, `connectUrl`, `scopes` |
 | `interrupt.auth_resolved` | The account was connected | `provider` |
 | `policy.warning` | Policy changed the run without stopping it (for example a tool removed) | `toolName`, `action`, `reason`, and `source`, `pattern`, `args` when a rule matched |
-| `policy.blocked` | Policy stopped a tool call | `toolName`, `action`, `reason`, `source`, `pattern`, `args` |
+| `policy.blocked` | Policy stopped a tool call, the sandbox tried to reach a host that its environment doesn't allow, or a push was refused | `toolName`, `action`, `reason`, `source`, `pattern`, `args`. For a host, `toolName` is `network` and `host` names it, once per run. For a push, `toolName` is `git` and `repository` names the repository |
 | `artifact.created` | The agent wrote a file to its workspace | `name` (path in the workspace), `sizeBytes` |
-| `usage.metrics` | Token counts for the run | `inputTokens`, `outputTokens` |
+| `usage.metrics` | Token counts. A run can send several, one after each model call: add them up for the run's total | `inputTokens`, `outputTokens`, and `cacheReadTokens` and `cacheWriteTokens` when the provider's prompt cache served or stored some of the input. `inputTokens` includes both |
+| `environment.setup` | The packages and the setup script of the agent's sandbox environment are being installed. This happens before the first run that needs them | `environment` (its name), `status` (`started`, `completed` or `failed`), and `durationMs` at the end |
+| `repository.checked_out` | A Git repository is ready in the agent's workspace. Sent when it was cloned, not on later runs that find it there | `repository` (its URL), `path` (the folder), `branch`, `commit`, `durationMs` |
+| `repository.pushed` | The agent pushed to a branch of one of its Git repositories | `repository`, `branch`, `commit`, `created` when the branch is new, or `deleted` instead of `commit` |
+| `run.resumed` | A [long-running](agent-spec.md) run goes on in a new sandbox because its last one stopped, or because the server or agent plane it ran on did. A tool call that was in progress gets no result, and the agent may make it again | `sandbox`, how many the run has had, and `newServer`, true when another server goes on with a run on the built-in cluster |
+| `message.user` | The user sent a message to a long-running run while it was working (`POST /v1/runs/{runId}/messages`) | `messageId`, `text` |
 | `run.completed` | The run finished | `finalText` |
 | `run.failed` | The run failed | `error` |
+| `run.cancelled` | Someone stopped the run | `finalText`: what the agent had written by then, which may be empty |
+
+A run ends with one of `run.completed`, `run.failed` and `run.cancelled`.
+
+Stop a run with `POST /v1/runs/{runId}/cancel`. It takes a developer key, or the
+end-user token of the thread's own user. The answer is the run: `cancelled` once it has
+stopped, or as it ended if it had already finished. A status of 202 means yaaf is still
+stopping it. A cluster you connected yourself is told to end the run. If it runs a yaaf
+version from before this endpoint, its agent stops the next time it reports something,
+so a long tool call can run to its end first.
 
 Resolve an approval with `POST /v1/runs/{runId}/approvals/{callId}` and body
 `{"approved": true}`. Answer an in-app action with
@@ -81,8 +96,9 @@ without holding a stream open. Subscribe with `POST /v1/webhooks` (see
 
 | Webhook event | Fired when | `data` |
 | --- | --- | --- |
-| `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
+| `run.completed` | A run finished | the run: `runId`, `threadId`, `agentId`, `version`, `endUserId`, `accountId` (empty without a [customer account](../docs-site/guides/customer-accounts.md)), `harness`, `model`, `status`, `finalText`, token counts, `costUsd`, `durationMs` |
 | `run.failed` | A run failed | as above, with `error` |
+| `run.cancelled` | Someone stopped a run | as `run.completed`; `finalText` is what the agent had written. Not in the default subscription |
 | `approval.required` | A tool call waits for approval | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `args` |
 | `approval.resolved` | An approval was answered (API, Studio, Slack or Teams) or timed out | `runId`, `threadId`, `agentId`, `callId`, `toolName`, `approved`, `reason` |
 | `member.signed_up` | Someone signed in for the first time, by [open signup](self-hosting.md#open-signup) or from an allowed domain. Only the operator workspace can subscribe | `memberId`, `email`, `name`, `workspaceId`, `workspaceName`, `orgId`, `role`, `source` (`signup` or `sso`), `signedUpAt` |

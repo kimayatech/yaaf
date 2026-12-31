@@ -8,6 +8,15 @@ on:
   schedule:
     - cron: "17 3 * * *" # nightly, 03:17 UTC
   workflow_dispatch:
+    inputs:
+      claude_model:
+        description: Test this Claude model instead of the usual one
+      openai_model:
+        description: Test this OpenAI model instead of the usual one
+      gemini_model:
+        description: Test this Gemini model instead of the usual one
+      long_run_minutes:
+        description: Only test a long-running agent for this many minutes (5 to 300) on Docker and on Kubernetes
 
 permissions:
   contents: read
@@ -16,27 +25,36 @@ permissions:
 jobs:
   anthropic:
     name: Claude Agent SDK (live)
-    if: github.repository == 'kimayatech/yaaf'
+    if: github.repository == 'kimayatech/yaaf' && !inputs.long_run_minutes
     uses: ./.github/workflows/live-test-provider.yml
     with:
+      claude_model: ${{ inputs.claude_model }}
+      openai_model: ${{ inputs.openai_model }}
+      gemini_model: ${{ inputs.gemini_model }}
       keys: ANTHROPIC_API_KEY
-      tests: TestE2E_LiveAnthropicRealAPI TestE2E_LiveFlowClaude TestE2E_LivePublicToolServer
+      tests: TestE2E_LiveAnthropicRealAPI TestE2E_LiveFlowClaude TestE2E_LivePublicToolServer TestE2E_LiveSandboxEnvironment
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
   openai:
     name: OpenAI Agents SDK (live)
-    if: github.repository == 'kimayatech/yaaf'
+    if: github.repository == 'kimayatech/yaaf' && !inputs.long_run_minutes
     uses: ./.github/workflows/live-test-provider.yml
     with:
+      claude_model: ${{ inputs.claude_model }}
+      openai_model: ${{ inputs.openai_model }}
+      gemini_model: ${{ inputs.gemini_model }}
       keys: OPENAI_API_KEY
       tests: TestE2E_LiveOpenAIRealAPI TestE2E_LiveFlowOpenAI
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
   gemini:
     name: Gemini with the Antigravity SDK, and Pi (live)
-    if: github.repository == 'kimayatech/yaaf'
+    if: github.repository == 'kimayatech/yaaf' && !inputs.long_run_minutes
     uses: ./.github/workflows/live-test-provider.yml
     with:
+      claude_model: ${{ inputs.claude_model }}
+      openai_model: ${{ inputs.openai_model }}
+      gemini_model: ${{ inputs.gemini_model }}
       keys: GEMINI_API_KEY
       tests: TestE2E_LiveGeminiRealAPI TestE2E_LiveFlowGemini TestE2E_LiveFlowPi
       antigravity: true
@@ -44,9 +62,12 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
   together:
     name: All providers together, and Studio (live)
-    if: github.repository == 'kimayatech/yaaf'
+    if: github.repository == 'kimayatech/yaaf' && !inputs.long_run_minutes
     uses: ./.github/workflows/live-test-provider.yml
     with:
+      claude_model: ${{ inputs.claude_model }}
+      openai_model: ${{ inputs.openai_model }}
+      gemini_model: ${{ inputs.gemini_model }}
       keys: ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY
       tests: TestE2E_LiveAllProviders TestE2E_LiveRefusedKeys
       antigravity: true
@@ -55,3 +76,55 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+  # The sandbox, the control plane and the agent plane are each killed once meanwhile.
+  long-run:
+    name: Long-running agent on ${{ matrix.driver }} (live)
+    if: github.repository == 'kimayatech/yaaf' && inputs.long_run_minutes
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [docker, kubernetes]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # The docker driver runs the workers of the checkout.
+      - run: npm ci --no-audit --no-fund && npm run build:workers
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/Dockerfile.worker
+          build-args: HARNESS=claude
+          push: false
+          load: true
+          tags: yaaf-worker-claude:ci
+      - name: Create a Kubernetes cluster
+        if: matrix.driver == 'kubernetes'
+        run: |
+          kind create cluster --name sandboxes --wait 120s
+          kind load docker-image yaaf-worker-claude:ci --name sandboxes
+          gateway=$(docker network inspect kind | jq -r '[.[0].IPAM.Config[].Gateway | select(. != null and (contains(":") | not))][0]')
+          echo "YAAF_PROXY_ADVERTISE_HOST=$gateway" >> "$GITHUB_ENV"
+          echo "YAAF_KUBECTL_CONTEXT=kind-sandboxes" >> "$GITHUB_ENV"
+      - name: Run the agent
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          YAAF_LIVE_TESTS: "1"
+          YAAF_LIVE_CLAUDE_MODEL: ${{ inputs.claude_model }}
+          YAAF_LIVE_LONG_MINUTES: ${{ inputs.long_run_minutes }}
+          YAAF_LIVE_LONG_DRIVER: ${{ matrix.driver }}
+          YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
+        run: |
+          set -o pipefail
+          go test -v -count=1 -timeout 340m -run '^TestE2E_LiveLongRun$' ./e2e | tee "$RUNNER_TEMP/live.txt"
+          grep -q "^--- PASS: TestE2E_LiveLongRun " "$RUNNER_TEMP/live.txt"

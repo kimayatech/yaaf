@@ -99,13 +99,19 @@ func buildBinary(t *testing.T, pkg string) string {
 
 func startInstance(t *testing.T, bin, addr string, sims *simulators.Bundle, extra ...string) *instance {
 	t.Helper()
+	return startInstanceOn(t, bin, addr, tempDataDir(t), sims, extra...)
+}
+
+// startInstanceOn starts an instance on a data directory that another may have used before.
+func startInstanceOn(t *testing.T, bin, addr, dataDir string, sims *simulators.Bundle, extra ...string) *instance {
+	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer logFile.Close()
-	cmd := exec.Command(bin, "-addr", addr, "-data-dir", tempDataDir(t), "-repo-root", "..")
+	cmd := exec.Command(bin, "-addr", addr, "-data-dir", dataDir, "-repo-root", "..")
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
@@ -363,6 +369,26 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	theirEvents := b.openSSE(ctx, theirThread, 0)
 	run = send(a, theirThread, "write file")
 	waitForRunCompletion(t, theirEvents, run, nil)
+
+	// Their users connect accounts through the OAuth app they registered themselves.
+	call("/v1/oauth/providers", map[string]any{
+		"name": "github", "clientId": "acme-client-id", "clientSecret": "acme-client-secret",
+		"authUrl": sims.OAuthAuthURL(), "tokenUrl": sims.OAuthTokenURL(),
+	}, http.StatusCreated)
+	frank := call("/v1/threads", map[string]any{"agentId": theirs, "endUserId": "frank"}, http.StatusCreated)["id"].(string)
+	frankEvents := b.openSSE(ctx, frank, 0)
+	run = send(a, frank, "check github")
+	ended, err := connectAccountAt(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended != "/v1/oauth/workspaces/acme/callback" {
+		t.Fatalf("connecting through acme's app ended at %s", ended)
+	}
+	if got := finalTextOf(waitForRunCompletion(t, frankEvents, run, nil)); !strings.Contains(got, "yaaf-dev/yaaf") {
+		t.Fatalf("acme's turn after connecting: %s", got)
+	}
+
 	run = send(a, theirThread, "check github")
 	waitFor(theirEvents, run, protocol.EventAuthRequired) // it waits for a sign-in now
 	out := call("/v1/organizations/org_acme/delete", map[string]any{"name": "org_acme"}, http.StatusOK)

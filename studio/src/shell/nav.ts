@@ -3,10 +3,13 @@ import {
   Activity,
   BarChart3,
   Bot,
+  Box,
+  Building2,
   Code2,
   FlaskConical,
   GitBranch,
   Home,
+  Inbox,
   MessagesSquare,
   Plug,
   Radio,
@@ -25,6 +28,8 @@ export interface NavItem {
   key?: string;
   testId: string;
   minRole?: Role;
+  /** Shows how many approvals wait, next to the label. */
+  count?: "approvals";
 }
 
 export interface NavSection {
@@ -34,7 +39,10 @@ export interface NavSection {
 
 export const NAV: NavSection[] = [
   {
-    items: [{ to: "/", label: "Home", icon: Home, key: "h", testId: "nav-home" }],
+    items: [
+      { to: "/", label: "Home", icon: Home, key: "h", testId: "nav-home" },
+      { to: "/approvals", label: "Approvals", icon: Inbox, key: "p", testId: "nav-approvals", minRole: "developer", count: "approvals" },
+    ],
   },
   {
     label: "Build",
@@ -42,6 +50,7 @@ export const NAV: NavSection[] = [
       { to: "/agents", label: "Agents", icon: Bot, key: "a", testId: "nav-agents" },
       { to: "/evals", label: "Evals", icon: FlaskConical, key: "v", testId: "nav-evals" },
       { to: "/integrations", label: "Integrations", icon: Plug, key: "i", testId: "nav-integrations" },
+      { to: "/sandboxes", label: "Sandboxes", icon: Box, key: "b", testId: "nav-sandboxes" },
     ],
   },
   {
@@ -58,6 +67,7 @@ export const NAV: NavSection[] = [
       { to: "/threads", label: "Threads", icon: MessagesSquare, key: "t", testId: "nav-threads" },
       { to: "/runs", label: "Runs & traces", icon: Activity, key: "r", testId: "nav-runs" },
       { to: "/usage", label: "Usage & cost", icon: BarChart3, key: "u", testId: "nav-usage" },
+      { to: "/accounts", label: "Customer accounts", icon: Building2, key: "k", testId: "nav-accounts" },
     ],
   },
   {

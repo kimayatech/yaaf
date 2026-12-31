@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -53,6 +54,12 @@ func (s *Server) delegateSpec(req mcpproxy.DelegationRequest, target store.Agent
 // In prod, calls to those fail.
 func (s *Server) prodWarnings(sp spec.AgentSpec) []string {
 	var out []string
+	if err := s.checkSandboxEnvironment(sp); errors.Is(err, errEnvironmentRefused) {
+		out = append(out, err.Error()+". Every run in prod fails until it exists, or the agent uses another one.")
+	}
+	if err := s.checkRepositories(runTenant(sp), sp.Runtime.Repositories); errors.Is(err, errRepositoriesRefused) {
+		out = append(out, err.Error()+". Every run in prod fails until the workspace's Git access allows it.")
+	}
 	seen := map[string]bool{}
 	for _, id := range sp.Tools.BuiltIn.DelegateAgents {
 		id = strings.TrimSpace(id)
@@ -111,7 +118,7 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 		return mcpproxy.DelegationResult{}, err
 	}
 
-	childThread, err := s.Store.CreateInternalThread(targetRec.ID, req.EndUserID)
+	childThread, err := s.Store.CreateUserThread(targetRec.ID, store.EndUser{AccountID: req.AccountID, ID: req.EndUserID}, true)
 	if err != nil {
 		return mcpproxy.DelegationResult{}, fmt.Errorf("create delegated thread: %w", err)
 	}
@@ -127,6 +134,8 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 	defer cancel()
 
 	childRun := s.launchRunCtx(withEnvironment(withParentRun(childCtx, req.ParentRunID), childEnv), childThread.ID, childSpec, req.Prompt, "", false)
+	forget := s.noteChild(req.ParentRunID, childRun.ID)
+	defer forget()
 
 	var finalText strings.Builder
 	for {
@@ -156,6 +165,8 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 			case protocol.EventRunFailed:
 				errMsg, _ := ev.Payload["error"].(string)
 				return mcpproxy.DelegationResult{}, fmt.Errorf("delegated agent %q failed: %s", req.TargetAgentID, errMsg)
+			case protocol.EventRunCancelled:
+				return mcpproxy.DelegationResult{}, fmt.Errorf("delegated agent %q was stopped before it finished", req.TargetAgentID)
 			}
 		}
 	}

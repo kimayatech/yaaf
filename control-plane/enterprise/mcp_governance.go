@@ -221,6 +221,9 @@ func (g *Governance) UpsertMCPServerForTenant(tenantID string, rec MCPServerReco
 	default:
 		return MCPServerRecord{}, fmt.Errorf("invalid auth.type %q", rec.Auth.Type)
 	}
+	if err := rec.Auth.CheckIdentity(); err != nil {
+		return MCPServerRecord{}, err
+	}
 
 	now := time.Now().UTC()
 	g.mu.Lock()

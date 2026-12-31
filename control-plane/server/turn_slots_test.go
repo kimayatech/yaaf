@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http/httptest"
@@ -28,11 +29,20 @@ type heldDriver struct {
 	finish  chan struct{}
 	// during, when set, runs inside each turn before it waits.
 	during func(ctx context.Context, cmd protocol.StartRunCommand)
+	// say, when set, is written as the start of the reply before the turn waits.
+	say string
+	// name, when set, is that of a real driver, for what only some can do.
+	name string
 }
 
-func (d *heldDriver) Name() string { return "held" }
+func (d *heldDriver) Name() string { return cmp.Or(d.name, "held") }
 
 func (d *heldDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRunCommand, onEvent func(protocol.CanonicalEvent)) error {
+	if d.say != "" {
+		onEvent(protocol.CanonicalEvent{Type: protocol.EventMessageDelta, Payload: map[string]any{"delta": d.say}})
+		// As a worker reports after each model call.
+		onEvent(protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(120), "outputTokens": float64(30)}})
+	}
 	d.started <- cmd.Agent.Metadata.ID
 	if d.during != nil {
 		d.during(ctx, cmd)
@@ -85,7 +95,7 @@ func heldEnv(t *testing.T) (*testEnv, *heldDriver) {
 // heldInstance is heldEnv for one of several instances.
 func heldInstance(t *testing.T, st store.Repository, br *broker.Broker, objects workspace.ObjectStore) (*testEnv, *heldDriver) {
 	t.Helper()
-	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: objects})
+	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: objects, ProviderEnv: map[string]string{"ANTHROPIC_API_KEY": "k"}})
 	if err != nil {
 		t.Fatal(err)
 	}

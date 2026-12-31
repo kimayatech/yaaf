@@ -11,6 +11,8 @@ import urllib.request
 from typing import Any, Dict, Iterator, List, Optional
 
 
+_RUN_ENDED = ("run.completed", "run.failed", "run.cancelled")
+
 class YaafError(Exception):
     """An error answer from the control plane."""
 
@@ -23,6 +25,13 @@ class YaafError(Exception):
 
 def _q(value: str) -> str:
     return urllib.parse.quote(value, safe="")
+
+
+def _account(value: str) -> str:
+    """Refuse an empty id, which would mean the user without an account."""
+    if not value:
+        raise ValueError("account_id is empty: leave it out for a user without an account")
+    return value
 
 
 def _list(body: Any, key: str) -> List[Dict[str, Any]]:
@@ -155,12 +164,15 @@ class YaafClient:
     # -- runs ------------------------------------------------------------
 
     def create_run(self, agent_id: str, prompt: str, thread_id: Optional[str] = None,
-                   end_user_id: Optional[str] = None, environment: Optional[str] = None) -> Dict[str, Any]:
+                   end_user_id: Optional[str] = None, environment: Optional[str] = None,
+                   account_id: Optional[str] = None) -> Dict[str, Any]:
         body: Dict[str, Any] = {"prompt": prompt}
         if thread_id:
             body["threadId"] = thread_id
         if end_user_id:
             body["endUserId"] = end_user_id
+        if account_id is not None:
+            body["accountId"] = _account(account_id)
         if environment:
             body["environment"] = environment
         return self.request("POST", f"/v1/agents/{_q(agent_id)}/runs", body)
@@ -185,15 +197,37 @@ class YaafClient:
                 raise TimeoutError(f"run {run_id} still running after {timeout}s")
             time.sleep(poll)
 
+    def cancel_run(self, run_id: str) -> Dict[str, Any]:
+        """Stop a run and return it.
+
+        Its status is "cancelled" once it has stopped, and what the agent had written is in
+        ``finalText``. A run that had already finished comes back as it ended. If yaaf is
+        still stopping the run, its status is "running": wait_for_run() waits for the end.
+        """
+        return self.request("POST", f"/v1/runs/{_q(run_id)}/cancel")
+
+    def send_run_message(self, run_id: str, content: str, message_id: str = "") -> Dict[str, Any]:
+        """Tell an agent something while it works.
+
+        Only runs of agents with ``runtime.longRunning`` take messages. Send a message again
+        with the same ``message_id`` when you got no answer: the agent gets it once.
+        """
+        body = {"content": content}
+        if message_id:
+            body["messageId"] = message_id
+        return self.request("POST", f"/v1/runs/{_q(run_id)}/messages", body)
+
     def resolve_approval(self, run_id: str, call_id: str, approved: bool, reason: str = "") -> Dict[str, Any]:
         return self.request("POST", f"/v1/runs/{_q(run_id)}/approvals/{_q(call_id)}", {"approved": approved, "reason": reason})
 
     # -- threads ---------------------------------------------------------
 
-    def create_thread(self, agent_id: str, end_user_id: Optional[str] = None) -> Dict[str, Any]:
+    def create_thread(self, agent_id: str, end_user_id: Optional[str] = None, account_id: Optional[str] = None) -> Dict[str, Any]:
         body: Dict[str, Any] = {"agentId": agent_id}
         if end_user_id:
             body["endUserId"] = end_user_id
+        if account_id is not None:
+            body["accountId"] = _account(account_id)
         return self.request("POST", "/v1/threads", body)
 
     def get_thread(self, thread_id: str) -> Dict[str, Any]:
@@ -218,7 +252,7 @@ class YaafClient:
     def stream(self, thread_id: str, after_seq: int = 0, until_run: Optional[str] = None) -> Iterator[Dict[str, Any]]:
         """Yield events from the thread's SSE stream.
 
-        With ``until_run``, stops after that run's run.completed or run.failed.
+        With ``until_run``, stops after that run's run.completed, run.failed or run.cancelled.
         """
         url = f"{self.base_url}/v1/threads/{_q(thread_id)}/stream"
         if after_seq:
@@ -264,7 +298,7 @@ class YaafClient:
                 finally:
                     data = []
                 yield ev
-                if until_run and ev.get("runId") == until_run and ev.get("type") in ("run.completed", "run.failed"):
+                if until_run and ev.get("runId") == until_run and ev.get("type") in _RUN_ENDED:
                     return
 
     def chat(self, thread_id: str, content: str) -> str:
@@ -275,7 +309,7 @@ class YaafClient:
         for ev in self.stream(thread_id, after_seq=last, until_run=run_id):
             if ev.get("runId") != run_id:
                 continue
-            if ev.get("type") in ("run.completed", "run.failed"):
+            if ev.get("type") in _RUN_ENDED:
                 break
         # Also covers a stream that closed early: wait for the run itself.
         run = self.wait_for_run(run_id)
@@ -285,9 +319,42 @@ class YaafClient:
 
     # -- end users -------------------------------------------------------
 
-    def mint_end_user_token(self, end_user_id: str, agent_ids: Optional[List[str]] = None, environment: str = "prod") -> Dict[str, Any]:
-        """Mint a short-lived JWT for one of your users (call from your server)."""
-        return self.request("POST", "/v1/auth/end-user-token", {"endUserId": end_user_id, "agentIds": agent_ids or [], "environment": environment})
+    def mint_end_user_token(self, end_user_id: str, agent_ids: Optional[List[str]] = None, environment: str = "prod",
+                            account_id: Optional[str] = None) -> Dict[str, Any]:
+        """Mint a short-lived JWT for one of your users (call from your server).
+
+        account_id is your own id for the customer the user belongs to, if you have such customers.
+        """
+        body: Dict[str, Any] = {"endUserId": end_user_id, "agentIds": agent_ids or [], "environment": environment}
+        if account_id is not None:
+            body["accountId"] = _account(account_id)
+        return self.request("POST", "/v1/auth/end-user-token", body)
+
+    def delete_end_user(self, end_user_id: str, account_id: Optional[str] = None) -> Dict[str, Any]:
+        """Delete a user's conversations, files, memories and connected accounts."""
+        return self.request("DELETE", f"/v1/users/{_q(end_user_id)}", query={"accountId": None if account_id is None else _account(account_id)})
+
+    # -- customer accounts -----------------------------------------------
+
+    def list_accounts(self, q: Optional[str] = None, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+        """Your customer accounts with this month's usage, those that spent most first."""
+        return _list(self.request("GET", "/v1/accounts", query={"q": q, "limit": limit, "offset": offset}), "accounts")
+
+    def get_account(self, account_id: str) -> Dict[str, Any]:
+        return self.request("GET", f"/v1/accounts/{_q(account_id)}")
+
+    def update_account(self, account_id: str, name: Optional[str] = None, limits: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Set an account's name or limits, creating it if needed. limits replaces all of its own limits."""
+        body: Dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if limits is not None:
+            body["limits"] = limits
+        return self.request("PUT", f"/v1/accounts/{_q(account_id)}", body)
+
+    def delete_account(self, account_id: str) -> Dict[str, Any]:
+        """Delete an account and the data of all its users."""
+        return self.request("DELETE", f"/v1/accounts/{_q(account_id)}")
 
     # -- evals -----------------------------------------------------------
 

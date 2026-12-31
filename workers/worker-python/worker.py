@@ -32,6 +32,8 @@ class WorkerEmitter:
         self.agent = cmd.get("agent", {})
         self.runtime = self.agent.get("runtime", {})
         self.meta = self.agent.get("metadata", {})
+        # Input tokens the provider served from its prompt cache, over the whole run.
+        self.cache_read_tokens = 0
 
     def emit(self, ev_type: str, payload: Optional[Dict[str, Any]] = None) -> None:
         ev = {
@@ -61,12 +63,24 @@ class WorkerEmitter:
             {"callId": call_id, "toolName": tool_name, "output": output, "isError": is_error},
         )
 
-    def usage(self, input_tokens: int, output_tokens: int) -> None:
+    def usage(self, input_tokens: int, output_tokens: int, final: bool = True) -> None:
+        """Reports the run's token counts so far. The control plane adds usage.metrics
+        events up, so each one carries only the increase. Called after each model call
+        with final=False, so a run that is stopped still has its tokens counted."""
+        sent = getattr(self, "_usage_sent", None)
+        was = sent or (0, 0, 0)
+        totals = (int(input_tokens or 0), int(output_tokens or 0), int(self.cache_read_tokens or 0))
+        more = tuple(max(0, t - w) for t, w in zip(totals, was))
+        # A finished run always has one usage event, even with no tokens.
+        if not any(more) and (not final or sent is not None):
+            return
+        self._usage_sent = tuple(w + m for w, m in zip(was, more))
         self.emit(
             "usage.metrics",
             {
-                "inputTokens": input_tokens,
-                "outputTokens": output_tokens,
+                "inputTokens": more[0],
+                "outputTokens": more[1],
+                **({"cacheReadTokens": more[2]} if more[2] else {}),
                 "harness": self.runtime.get("harness", "google-adk"),
                 "model": self.runtime.get("model", ""),
             },
@@ -200,6 +214,7 @@ def stream_chat_completion(
     id_to_idx: Dict[str, int] = {}
     last_idx: Optional[int] = None
     in_tokens = 0
+    cached = 0
     out_tokens = 0
 
     try:
@@ -227,6 +242,7 @@ def stream_chat_completion(
             if isinstance(usage, dict):
                 in_tokens = int(usage.get("prompt_tokens", in_tokens) or 0)
                 out_tokens = int(usage.get("completion_tokens", out_tokens) or 0)
+                cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
             choices = chunk.get("choices") or []
             if not choices:
                 continue
@@ -263,6 +279,7 @@ def stream_chat_completion(
                     entry["function"]["arguments"] += fn["arguments"]
 
     ordered_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]
+    emitter.cache_read_tokens += cached
     return "".join(text_chunks), ordered_calls, in_tokens, out_tokens
 
 
@@ -476,6 +493,8 @@ async def run_with_google_adk(
         if usage is not None:
             total_in += int(getattr(usage, "prompt_token_count", 0) or 0)
             total_out += int(getattr(usage, "candidates_token_count", 0) or 0)
+            emitter.cache_read_tokens += int(getattr(usage, "cached_content_token_count", 0) or 0)
+            emitter.usage(total_in, total_out, final=False)
 
         content = getattr(event, "content", None)
         parts = getattr(content, "parts", None) if content is not None else None
@@ -577,6 +596,7 @@ def main() -> None:
             )
             total_in += tin
             total_out += tout
+            emitter.usage(total_in, total_out, final=False)
             if not tool_calls:
                 final_text = text
                 break

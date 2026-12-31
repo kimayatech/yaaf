@@ -69,6 +69,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 			CronExpr    string `json:"cronExpr"`
 			Prompt      string `json:"prompt"`
 			EndUserID   string `json:"endUserId"`
+			AccountID   string `json:"accountId"`
 			Environment string `json:"environment"`
 			WebhookURL  string `json:"webhookUrl"`
 			Enabled     *bool  `json:"enabled"`
@@ -92,6 +93,9 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if _, ok := s.namedUser(w, tenant, req.AccountID, req.EndUserID); !ok {
+			return
+		}
 		if err := s.checkScheduleLimits(tenant, req.CronExpr); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -107,6 +111,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 			CronExpr:    req.CronExpr,
 			Prompt:      req.Prompt,
 			EndUserID:   req.EndUserID,
+			AccountID:   req.AccountID,
 			Environment: req.Environment,
 			WebhookURL:  req.WebhookURL,
 			Enabled:     enabled,
@@ -235,9 +240,15 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	if s.life.isDraining() || s.turnsBusy(ctx, agentSpec) {
 		return jobs.ErrLater
 	}
+	user := store.EndUser{AccountID: job.AccountID, ID: job.EndUserID}
+	if gone, err := s.userGone(agentTenant(rec), user, job.CreatedAt); err != nil {
+		return err
+	} else if gone {
+		return errUserDeleted
+	}
 	thrID := job.ThreadID
 	if thrID == "" {
-		thr, err := s.Store.CreateInternalThread(job.AgentID, job.EndUserID)
+		thr, err := s.Store.CreateUserThread(job.AgentID, user, true)
 		if err != nil {
 			return err
 		}
@@ -248,6 +259,12 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	}
 	if _, ok := s.Store.GetThread(thrID); !ok {
 		return fmt.Errorf("thread %q not found", thrID)
+	}
+	if agentSpec.Runtime.LongRunning {
+		// It can take many hours: the job is done once the run has started, and doesn't
+		// start it again. The run has a record and a webhook of its own.
+		s.launchRunCtx(context.WithoutCancel(ctx), thrID, agentSpec, job.Prompt, job.WebhookURL, false)
+		return nil
 	}
 	run := s.launchRunCtx(ctx, thrID, agentSpec, job.Prompt, job.WebhookURL, false)
 	return s.waitForRunFinish(ctx, run.ID, backgroundJobRunTimeout)
@@ -263,7 +280,8 @@ func (s *Server) waitForRunFinish(ctx context.Context, runID string, timeout tim
 	defer tick.Stop()
 	for {
 		if rr, ok := s.getRun(runID); ok && rr.Status != "running" {
-			if rr.Status == "completed" {
+			if rr.Status == "completed" || rr.Status == "cancelled" {
+				// Someone stopped it on purpose: trying the job again would undo that.
 				return nil
 			}
 			if rr.Error != "" {

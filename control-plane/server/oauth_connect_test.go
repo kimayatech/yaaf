@@ -22,6 +22,45 @@ func browser(t *testing.T) *http.Client {
 	return &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+// agreeToConnect opens the page of a sign-in, agrees and returns where that leads.
+func agreeToConnect(t *testing.T, c *http.Client, base, state string) string {
+	t.Helper()
+	resp, err := c.Get(base + "/v1/oauth/start?state=" + url.QueryEscape(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	_, rest, _ := strings.Cut(string(page), `name="secret" value="`)
+	secret, _, _ := strings.Cut(rest, `"`)
+	resp, err = c.PostForm(base+"/v1/oauth/start", url.Values{"state": {state}, "secret": {secret}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("agreeing: %d", resp.StatusCode)
+	}
+	return resp.Header.Get("Location")
+}
+
+func TestConnectPageNamesTheChatApp(t *testing.T) {
+	for user, want := range map[string]string{
+		"slack:U012ABC": "the Slack user with the ID <code>U012ABC</code>",
+		"teams:29:1abc": "the Microsoft Teams user with the ID <code>29:1abc</code>",
+		"ann@x.test":    "the chat user <code>ann@x.test</code>",
+	} {
+		chat, id := chatUser(user)
+		var b strings.Builder
+		if err := connectPage.Execute(&b, map[string]string{"Provider": "github", "Chat": chat, "User": id}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), want) || strings.Contains(b.String(), "You'll sign in at") {
+			t.Errorf("%s: no %q in %s", user, want, b.String())
+		}
+	}
+}
+
 func TestConnectLinkNeedsConsentInTheSameBrowser(t *testing.T) {
 	exchanged := 0
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

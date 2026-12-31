@@ -36,10 +36,12 @@ A run is one turn: a message comes in, and the agent works until it answers. A r
 
 An end user is a person using your product. You choose the id, and it ties together that person's threads, memory and connected accounts. End users never sign in to yaaf: your server [mints a token](embed.mdx) for them.
 
+If your users belong to companies or teams, name that [customer account](customer-accounts.md) as well. The same user id in two accounts is two people.
+
 ## Control plane and agent plane
 
 The **control plane** serves the API and Studio, and stores agents, threads and credentials. The **agent plane** runs the harnesses. They're one process by default. You can run agent planes in other networks and connect them to the same control plane. See [Architecture](../../docs/architecture.md).
 
 ## Workspace
 
-A workspace holds agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, Slack and Teams apps, tool rules and clusters. One control plane can serve several, grouped into organizations. An organization can have its own [single sign-on](single-sign-on.md). OAuth provider registrations, the server's own sign-in and the embedded cluster are shared by all workspaces, and only admins of the first workspace, called the operator workspace, can change those.
+A workspace holds agents, threads, runs, members, API keys, model provider keys, the MCP server catalog, Slack and Teams apps, OAuth apps, tool rules and clusters. One control plane can serve several, grouped into organizations. An organization can have its own [single sign-on](single-sign-on.md). The server's own sign-in and the embedded cluster are shared by all workspaces, and only admins of the first workspace, called the operator workspace, can change those. OAuth apps registered there can be used by every workspace.

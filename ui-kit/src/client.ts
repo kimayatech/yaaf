@@ -83,6 +83,8 @@ export interface MCPServerSpec {
     provider?: string;
     scopes?: string[];
     secretRef?: string;
+    /** Name the end user and their customer account in the headers of each call. Needs workspace-secret. */
+    sendIdentity?: boolean;
   };
   allowedTools?: string[];
   blockedTools?: string[];
@@ -137,6 +139,12 @@ export interface AgentSpec {
     model: string;
     providerBaseUrl?: string;
     clusterId?: string;
+    /** A run can take hours, and takes messages while it works (claude-agent-sdk only). */
+    longRunning?: boolean;
+    /** The id or the name of the workspace's sandbox environment that the agent works in. */
+    sandboxEnvironment?: string;
+    /** Git repositories that are checked out in the agent's workspace. */
+    repositories?: GitRepository[];
     fallback?: HarnessBinding;
     harnessOverrides?: Record<string, Record<string, unknown>>;
   };
@@ -212,6 +220,8 @@ export interface ThreadRecord {
   id: string;
   agentId: string;
   endUserId: string;
+  /** The customer account the end user belongs to, if any. */
+  accountId?: string;
   lastHarness?: string;
   lastModel?: string;
   messages?: CanonicalMessage[] | null;
@@ -231,11 +241,14 @@ export interface RunRecord {
   /** The environment the run was started in, if the caller named one. */
   environment?: "dev" | "prod";
   endUserId?: string;
+  accountId?: string;
   harness: string;
   model: string;
   clusterId?: string;
   prompt?: string;
-  status: "running" | "completed" | "failed";
+  /** The run takes messages while it works. */
+  longRunning?: boolean;
+  status: "running" | "completed" | "failed" | "cancelled";
   finalText?: string;
   error?: string;
   inputTokens: number;
@@ -269,6 +282,29 @@ export interface Workspace {
   endUserLimits?: { runsPerMinute: number; runsPerDay: number };
   /** New runs stop once this month's estimated spend reaches it. Send 0 to remove. */
   monthlyBudgetUsd?: number;
+  /** For each customer account that has no limits of its own. Send 0 for no limit. */
+  accountLimits?: AccountLimits;
+}
+
+/** What the users of one customer account can use together. An absent field inherits; 0 is no limit. */
+export interface AccountLimits {
+  runsPerMinute?: number;
+  runsPerDay?: number;
+  monthlyBudgetUsd?: number;
+}
+
+/** A customer of the workspace, whose end users belong together. */
+export interface CustomerAccount {
+  /** The workspace's own id for its customer. */
+  id: string;
+  name?: string;
+  /** Its own limits; effectiveLimits has the workspace's filled in. */
+  limits?: AccountLimits;
+  effectiveLimits: AccountLimits;
+  /** Since monthStart. */
+  usage: { runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number };
+  monthStart: string;
+  createdAt: string;
 }
 
 export interface EvalCase {
@@ -328,7 +364,7 @@ export interface EvalRecord {
   completedAt?: string;
 }
 
-export type WebhookEventType = "run.completed" | "run.failed" | "approval.required" | "approval.resolved" | "member.signed_up" | "member.invited" | "*";
+export type WebhookEventType = "run.completed" | "run.failed" | "run.cancelled" | "approval.required" | "approval.resolved" | "member.signed_up" | "member.invited" | "*";
 
 export interface Webhook {
   id: string;
@@ -339,6 +375,96 @@ export interface Webhook {
   enabled: boolean;
   createdBy?: string;
   createdAt: string;
+}
+
+/** What an admin sets for the machine that agents work in. */
+export interface SandboxEnvironmentInput {
+  name: string;
+  description?: string;
+  /** A container image based on glibc. Empty means yaaf's own. */
+  image?: string;
+  packages?: { npm?: string[]; pip?: string[] };
+  /** Runs once, after the packages. Runs get what it puts in /env. */
+  setupScript?: string;
+  resources?: { cpu?: number; memoryMb?: number; diskGb?: number };
+  network?: {
+    access?: "limited" | "open";
+    /** Such as api.example.com, *.example.com or db.example.com:5432. */
+    allowedHosts?: string[];
+    packageRegistries?: boolean;
+  };
+}
+
+export interface SandboxEnvironment extends SandboxEnvironmentInput {
+  id: string;
+  tenantId: string;
+  network: NonNullable<SandboxEnvironmentInput["network"]>;
+  /** How often its setup was asked to run again. */
+  revision?: number;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  /** The agents that use it. */
+  agents: { id: string; name: string }[];
+}
+
+/** A Git repository that an agent works in. */
+export interface GitRepository {
+  /** Such as https://github.com/acme/shop. */
+  url: string;
+  branch?: string;
+  /** How many commits of history to fetch. 0 means all. */
+  depth?: number;
+  /** The folder in the workspace. The repository's name if unset. */
+  path?: string;
+  /** Branches that the agent may push, within what the workspace's Git access allows. All of those if unset, none if empty. */
+  push?: string[];
+  readOnly?: boolean;
+}
+
+/** A credential for repositories at a Git host. It can't be read back. */
+export interface GitAccessInput {
+  kind: "github_app" | "token";
+  /** Such as github.com/acme/shop, or github.com/acme/* for all that begin so. */
+  repositories: string[];
+  /** Branches that agents may push. yaaf/* if unset, none if empty. */
+  push?: string[];
+  /** A GitHub App's ID or client ID. */
+  appId?: string;
+  /** The app's .pem file. Leave it out to keep the saved one. */
+  privateKey?: string;
+  username?: string;
+  /** Leave it out to keep the saved one. */
+  token?: string;
+}
+
+export interface GitAccess {
+  id: string;
+  kind: "github_app" | "token";
+  repositories: string[];
+  push: string[];
+  appId?: string;
+  username?: string;
+  tenantId: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Where a workspace sends its runs' traces. Header values can't be read back. */
+export interface TraceExport {
+  /** The full URL traces are posted to, ending in /v1/traces. */
+  endpoint: string;
+  headerNames: string[];
+  enabled: boolean;
+  /** Leaves end-user ids and error messages out of the traces. */
+  redact: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+  /** How the latest delivery went. */
+  lastAttempt?: { ok: boolean; error?: string; at: string };
+  /** When a trace was last dropped because too many were waiting for the endpoint. */
+  droppedAt?: string;
 }
 
 export interface SSOSummary {
@@ -527,6 +653,22 @@ export interface ChannelRoute {
   label?: string;
 }
 
+/** A tool call that waits for a person's approval. */
+export interface WaitingApproval {
+  runId: string;
+  callId: string;
+  threadId: string;
+  agentId: string;
+  agentName?: string;
+  endUserId?: string;
+  accountId?: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+  /** The tool rule's reason for asking. */
+  reason?: string;
+  requestedAt: string;
+}
+
 export interface Page<T> {
   items: T[];
   total: number;
@@ -679,6 +821,10 @@ export interface OAuthProviderSummary {
   authUrl: string;
   tokenUrl: string;
   scopes?: string[];
+  /** How the app signs in at `tokenUrl`: `basic` for an HTTP Basic header, otherwise in the request body. */
+  tokenAuth?: "basic";
+  /** An app of the server's home workspace that every workspace may use. */
+  shared?: boolean;
 }
 
 export interface OAuthProviderTemplate {
@@ -690,6 +836,7 @@ export interface OAuthProviderTemplate {
   defaultScopes: string[];
   docsUrl: string;
   notes?: string;
+  tokenAuth?: "basic";
 }
 
 export interface ArtifactInfo {
@@ -1055,10 +1202,11 @@ export class YaafClient {
   }
 
   async getUsageTimeseries(opts: {
-    groupBy?: "agent" | "harness" | "model" | "cluster";
+    groupBy?: "agent" | "harness" | "model" | "cluster" | "account";
     bucket?: "minute" | "hour" | "day";
     since?: string;
     agentId?: string;
+    accountId?: string;
   } = {}): Promise<UsagePoint[]> {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(opts)) if (v) q.set(k, String(v));
@@ -1169,6 +1317,36 @@ export class YaafClient {
     await this.json(`/v1/agents/${encodeURIComponent(id)}`, "DELETE");
   }
 
+  // ---------------------------------------------------------------- customer accounts
+
+  /** The workspace's customer accounts with this month's usage, those that spent most first. */
+  async listAccounts(opts: { q?: string; limit?: number; offset?: number } = {}): Promise<Page<CustomerAccount>> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+    const data = await this.json<{ accounts: CustomerAccount[]; total: number }>(`/v1/accounts?${q.toString()}`);
+    return { items: data.accounts ?? [], total: data.total ?? 0 };
+  }
+
+  async getAccount(id: string): Promise<CustomerAccount> {
+    return this.json<CustomerAccount>(`/v1/accounts/${encodeURIComponent(id)}`);
+  }
+
+  /** Creates the account if there is none. `limits` replaces all of its own limits. */
+  async updateAccount(id: string, patch: { name?: string; limits?: AccountLimits }): Promise<CustomerAccount> {
+    return this.json<CustomerAccount>(`/v1/accounts/${encodeURIComponent(id)}`, "PUT", patch);
+  }
+
+  /** Deletes the account and the data of all its users. */
+  async deleteAccount(id: string): Promise<{ threads: number }> {
+    return this.json<{ threads: number }>(`/v1/accounts/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Deletes an end user's conversations, files, memories and connected accounts. */
+  async deleteEndUser(id: string, accountId?: string): Promise<{ threads: number }> {
+    const q = accountId === undefined ? "" : `?accountId=${encodeURIComponent(accountId)}`;
+    return this.json<{ threads: number }>(`/v1/users/${encodeURIComponent(id)}${q}`, "DELETE");
+  }
+
   // ---------------------------------------------------------------- threads & runs
 
   async listThreads(): Promise<ThreadRecord[]> {
@@ -1178,6 +1356,7 @@ export class YaafClient {
   async queryThreads(opts: {
     agentId?: string;
     endUserId?: string;
+    accountId?: string;
     channel?: string;
     q?: string;
     limit?: number;
@@ -1206,6 +1385,7 @@ export class YaafClient {
 
   async queryRuns(opts: {
     agentId?: string;
+    accountId?: string;
     threadId?: string;
     status?: string;
     harness?: string;
@@ -1303,6 +1483,91 @@ export class YaafClient {
 
   async testWebhook(id: string): Promise<{ delivered: boolean; status: number; error?: string }> {
     return this.json(`/v1/webhooks/${encodeURIComponent(id)}/test`, "POST");
+  }
+
+  async listSandboxEnvironments(): Promise<{ sandboxEnvironments: SandboxEnvironment[]; packageRegistryHosts: string[] }> {
+    return this.json("/v1/sandbox-environments");
+  }
+
+  /** Creates an environment, or replaces the one with this id. Needs the admin role. */
+  async saveSandboxEnvironment(input: SandboxEnvironmentInput, id?: string): Promise<SandboxEnvironment> {
+    return id
+      ? this.json<SandboxEnvironment>(`/v1/sandbox-environments/${encodeURIComponent(id)}`, "PUT", input)
+      : this.json<SandboxEnvironment>("/v1/sandbox-environments", "POST", input);
+  }
+
+  async deleteSandboxEnvironment(id: string): Promise<void> {
+    await this.json(`/v1/sandbox-environments/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Makes the next run install the packages and run the setup script again. */
+  async rebuildSandboxEnvironment(id: string): Promise<SandboxEnvironment> {
+    return this.json<SandboxEnvironment>(`/v1/sandbox-environments/${encodeURIComponent(id)}/rebuild`, "POST");
+  }
+
+  async listGitAccess(): Promise<GitAccess[]> {
+    return (await this.json<{ gitAccess: GitAccess[] }>("/v1/git-access")).gitAccess;
+  }
+
+  /** Adds Git access, or replaces the entry with this id. Needs the admin role. */
+  async saveGitAccess(input: GitAccessInput, id?: string): Promise<GitAccess> {
+    return id ? this.json<GitAccess>(`/v1/git-access/${encodeURIComponent(id)}`, "PUT", input) : this.json<GitAccess>("/v1/git-access", "POST", input);
+  }
+
+  async deleteGitAccess(id: string): Promise<void> {
+    await this.json(`/v1/git-access/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Tries the credential on one repository, without changing it. */
+  async testGitAccess(id: string, repository: string): Promise<{ ok: boolean; error?: string }> {
+    return this.json(`/v1/git-access/${encodeURIComponent(id)}/test`, "POST", { repository });
+  }
+
+  /** Where this workspace sends its runs' traces, or null. */
+  async getTraceExport(): Promise<TraceExport | null> {
+    return (await this.json<{ traceExport: TraceExport | null }>("/v1/trace-export")).traceExport;
+  }
+
+  /**
+   * Send this workspace's traces to an OTLP/HTTP endpoint that accepts JSON. Fields
+   * that are left out keep their value; `headers` replaces all saved headers.
+   */
+  async updateTraceExport(req: { endpoint?: string; headers?: Record<string, string>; enabled?: boolean; redact?: boolean }): Promise<TraceExport> {
+    return (await this.json<{ traceExport: TraceExport }>("/v1/trace-export", "PUT", req)).traceExport;
+  }
+
+  async deleteTraceExport(): Promise<void> {
+    await this.json("/v1/trace-export", "DELETE");
+  }
+
+  /** Send a trace with one span to the saved endpoint now. */
+  async testTraceExport(): Promise<{ delivered: boolean; status: number; traceId: string; error?: string }> {
+    return this.json("/v1/trace-export/test", "POST");
+  }
+
+  /**
+   * Stops a run. What the agent has written so far stays in the thread. Returns the run:
+   * "cancelled" once it has stopped, its own status if it had already finished, and
+   * "running" if yaaf is still stopping it.
+   */
+  async cancelRun(runId: string): Promise<RunRecord> {
+    return this.json(`/v1/runs/${encodeURIComponent(runId)}/cancel`, "POST");
+  }
+
+  /**
+   * Tells an agent something while it works. Only runs with `longRunning` take messages.
+   * Send a message again with the same `messageId` when you got no answer: the agent gets it
+   * once. The error's code is "run_ended" if the run is over or about to end; send the
+   * message to the thread then.
+   */
+  async sendRunMessage(runId: string, content: string, messageId?: string): Promise<{ runId: string; messageId: string }> {
+    return this.json(`/v1/runs/${encodeURIComponent(runId)}/messages`, "POST", { content, ...(messageId ? { messageId } : {}) });
+  }
+
+  /** The tool calls of the workspace's running runs that wait for an approval, oldest first. */
+  async listApprovals(): Promise<WaitingApproval[]> {
+    const data = await this.json<{ approvals: WaitingApproval[] }>("/v1/approvals");
+    return data.approvals ?? [];
   }
 
   async resolveApproval(
@@ -1407,8 +1672,13 @@ export class YaafClient {
   // ---------------------------------------------------------------- OAuth, MCP & Governance
 
   async listOAuthProviders(): Promise<OAuthProviderSummary[]> {
-    const data = await this.json<{ providers: OAuthProviderSummary[] }>("/v1/oauth/providers");
-    return data.providers ?? [];
+    return (await this.getOAuthProviders()).providers;
+  }
+
+  /** The workspace's OAuth apps, and the redirect URL to register its own ones with. */
+  async getOAuthProviders(): Promise<{ providers: OAuthProviderSummary[]; callbackUrl: string }> {
+    const data = await this.json<{ providers?: OAuthProviderSummary[]; callbackUrl?: string }>("/v1/oauth/providers");
+    return { providers: data.providers ?? [], callbackUrl: data.callbackUrl ?? "" };
   }
 
   async registerOAuthProvider(cfg: {
@@ -1418,6 +1688,7 @@ export class YaafClient {
     authUrl: string;
     tokenUrl: string;
     scopes?: string[];
+    tokenAuth?: "basic";
   }): Promise<void> {
     await this.json("/v1/oauth/providers", "POST", cfg);
   }
@@ -1737,6 +2008,7 @@ const STREAM_EVENT_TYPES = new Set([
   "usage.metrics",
   "run.completed",
   "run.failed",
+  "run.cancelled",
 ]);
 
 function isJwt(v: string): boolean {

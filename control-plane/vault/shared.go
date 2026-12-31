@@ -20,8 +20,7 @@ var ErrUnknownState = errors.New("unknown or expired oauth state")
 // Postgres. Pending sign-ins and providers are kept there as internal secrets.
 
 const (
-	oauthStatePrefix    = "__oauth:state:"
-	oauthProviderPrefix = "__oauth:provider:"
+	oauthStatePrefix = "__oauth:state:"
 
 	// oauthStateTTL is how long a user has to finish signing in to a provider.
 	oauthStateTTL = 24 * time.Hour
@@ -58,6 +57,40 @@ func (v *Vault) saveState(st pendingOAuthState) error {
 		return err
 	}
 	return v.StoreWorkspaceSecret(oauthStatePrefix+st.State, string(b), "Pending sign-in to "+st.Provider)
+}
+
+// updateState changes a pending sign-in, unless it has ended since it was loaded.
+func (v *Vault) updateState(ctx context.Context, st pendingOAuthState) error {
+	db := v.database()
+	if db == nil {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if _, ok := v.pendingStates[st.State]; !ok {
+			return ErrUnknownState
+		}
+		v.pendingStates[st.State] = st
+		return nil
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	ct, err := v.encrypt(b)
+	if err != nil {
+		return err
+	}
+	// Only in Postgres: sign-ins are never read from the copy in memory.
+	res, err := db.ExecContext(ctx, `UPDATE workspace_secrets SET ciphertext = $2, updated_at = $3 WHERE name = $1`,
+		oauthStatePrefix+st.State, ct, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrUnknownState
+	}
+	return nil
 }
 
 func (v *Vault) loadState(ctx context.Context, state string) (pendingOAuthState, error) {
@@ -103,13 +136,13 @@ func (v *Vault) takeState(ctx context.Context, state string) (pendingOAuthState,
 	return st, err
 }
 
-// purgeStates ends the pending sign-ins of end users whose scoped id has the prefix.
-func (v *Vault) purgeStates(userPrefix string) error {
+// purgeStates ends the pending sign-ins of the end users whose scoped id matches.
+func (v *Vault) purgeStates(match func(scopedUser string, startedAt time.Time) bool) error {
 	if v.database() == nil {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		for state, st := range v.pendingStates {
-			if strings.HasPrefix(st.EndUserID, userPrefix) {
+			if match(st.EndUserID, st.CreatedAt) {
 				delete(v.pendingStates, state)
 			}
 		}
@@ -124,7 +157,7 @@ func (v *Vault) purgeStates(userPrefix string) error {
 		if err != nil && !errors.Is(err, ErrUnknownState) {
 			return err
 		}
-		if err == nil && !strings.HasPrefix(st.EndUserID, userPrefix) {
+		if err == nil && !match(st.EndUserID, st.CreatedAt) {
 			continue
 		}
 		// Expired ones go too, whoever they were for.
@@ -133,24 +166,6 @@ func (v *Vault) purgeStates(userPrefix string) error {
 		}
 	}
 	return nil
-}
-
-// provider finds an OAuth provider, registered on any instance.
-func (v *Vault) provider(ctx context.Context, name string) (ProviderConfig, bool) {
-	if v.database() != nil {
-		if raw, ok, err := v.GetWorkspaceSecret(ctx, oauthProviderPrefix+name); err != nil {
-			log.Printf("vault: reading OAuth provider %s: %v", name, err)
-		} else if ok {
-			var cfg ProviderConfig
-			if json.Unmarshal([]byte(raw), &cfg) == nil {
-				return cfg, true
-			}
-		}
-	}
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	cfg, ok := v.providers[name]
-	return cfg, ok
 }
 
 // connection reads a stored connection, made on any instance.

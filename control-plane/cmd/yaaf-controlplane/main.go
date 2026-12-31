@@ -25,6 +25,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/persist"
 	"github.com/kimayatech/yaaf/control-plane/server"
 	"github.com/kimayatech/yaaf/control-plane/store"
@@ -34,17 +35,33 @@ import (
 	"github.com/kimayatech/yaaf/runtime/workspace"
 )
 
-// studioConfig turns on PostHog analytics in Studio when both of its settings are there.
+// studioConfig reads the sign-in page's legal links, and turns on PostHog analytics in
+// Studio when both of its settings are there.
 func studioConfig() server.StudioConfig {
+	cfg := server.StudioConfig{TermsURL: webURL("YAAF_TERMS_URL"), PrivacyURL: webURL("YAAF_PRIVACY_URL")}
 	key, host := os.Getenv("YAAF_STUDIO_POSTHOG_KEY"), os.Getenv("YAAF_STUDIO_POSTHOG_HOST")
 	if key == "" && host == "" {
-		return server.StudioConfig{}
+		return cfg
 	}
 	if key == "" || host == "" {
 		log.Printf("WARNING: Studio analytics are off: set both YAAF_STUDIO_POSTHOG_KEY and YAAF_STUDIO_POSTHOG_HOST")
-		return server.StudioConfig{}
+		return cfg
 	}
-	return server.StudioConfig{PostHog: &server.PostHogConfig{Key: key, Host: host}}
+	cfg.PostHog = &server.PostHogConfig{Key: key, Host: host}
+	return cfg
+}
+
+// webURL reads a setting that Studio uses as a link, and ignores anything but a web address.
+func webURL(name string) string {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return ""
+	}
+	if u, err := url.Parse(v); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		log.Printf("WARNING: %s is ignored: it must be a full web address, such as https://example.com/terms", name)
+		return ""
+	}
+	return v
 }
 
 func main() {
@@ -238,12 +255,19 @@ func main() {
 		srv.MinScheduleInterval = d
 	}
 	srv.Environment = strings.TrimSpace(os.Getenv("YAAF_ENVIRONMENT"))
+	if src := strings.TrimSpace(os.Getenv("YAAF_MODEL_CATALOG")); src != "" {
+		if err := models.CheckSource(src); err != nil {
+			log.Fatalf("YAAF_MODEL_CATALOG: %v", err)
+		}
+		models.Follow(context.Background(), src, time.Hour)
+	}
 	if exp := server.NewOTelExporterFromEnv(); exp != nil {
 		srv.OTel = exp
 		log.Printf("otel: exporting run traces to %s", exp.Endpoint())
 	}
 	srv.AllowPrivateWebhooks = os.Getenv("YAAF_ALLOW_PRIVATE_WEBHOOKS") == "1" || os.Getenv("YAAF_ALLOW_PRIVATE_WEBHOOKS") == "true"
 	srv.AllowPrivateProbes = os.Getenv("YAAF_ALLOW_PRIVATE_PROBES") == "1" || os.Getenv("YAAF_ALLOW_PRIVATE_PROBES") == "true"
+	v.SetAllowPrivateEndpoints(srv.AllowPrivateProbes)
 
 	// Members, sessions, keys, SSO settings, audit, usage and runs survive restarts:
 	// in Postgres when configured (shared by replicas), otherwise in the data dir.
@@ -266,7 +290,6 @@ func main() {
 	} else {
 		log.Fatalf("YAAF_INSTANCE_TIMEOUT_SECONDS must be at least 1")
 	}
-	srv.RecoverRuns(bgCtx, pgDB != nil)
 	if pgDB != nil {
 		srv.Jobs.AttachStore(jobs.NewPostgresJobStore(pgDB))
 	} else {
@@ -281,11 +304,9 @@ func main() {
 		}
 		log.Printf("wake: Cloud Tasks wakes the server for schedules (%s)", queue)
 	}
-	srv.Jobs.Start(bgCtx, 4)
 	if err := srv.Scheduler.UsePersistence(gp); err != nil {
 		log.Fatalf("load schedules: %v", err)
 	}
-	srv.Scheduler.Start(bgCtx, 15*time.Second)
 	srv.OIDC.Pending = srv.Governance.OIDCPendingStore()
 	srv.SAML.Pending = srv.Governance.SAMLPendingStore()
 	srv.OrgOIDC.Pending, srv.OrgSAML.Pending = srv.OIDC.Pending, srv.SAML.Pending
@@ -309,6 +330,11 @@ func main() {
 	if !srv.Governance.AuthEnforced() && !isLoopbackAddr(*addr) {
 		log.Printf("WARNING: listening on %s without authentication: anyone who can reach it is an admin. Set YAAF_ENFORCE_AUTH=1 with YAAF_ADMIN_API_KEY or SSO.", *addr)
 	}
+	// Last, because these start runs.
+	srv.RecoverRuns(bgCtx, pgDB != nil)
+	srv.Jobs.Start(bgCtx, 4)
+	srv.Scheduler.Start(bgCtx, 15*time.Second)
+
 	var handler http.Handler = srv.Handler()
 	if *studioDir != "" {
 		handler = server.WithStudio(handler, *studioDir, studioConfig())
@@ -402,7 +428,7 @@ func shutdownGrace() time.Duration {
 //	                              other origins that may use the API while authentication is off
 //	YAAF_ENVIRONMENT=production   name shown in Studio's header (production, staging, ...)
 //	YAAF_ALLOW_PRIVATE_WEBHOOKS=1 let run webhooks target private addresses (dev only)
-//	YAAF_ALLOW_PRIVATE_PROBES=1   let MCP server and model provider connection tests reach private addresses (dev only)
+//	YAAF_ALLOW_PRIVATE_PROBES=1   let connection tests, and OAuth apps of workspaces, reach private addresses (dev only)
 func configureIdentity(srv *server.Server) {
 	g := srv.Governance
 	enforce := authEnforcedByEnv()

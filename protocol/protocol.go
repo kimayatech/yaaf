@@ -36,8 +36,18 @@ const (
 	EventSubagentSpawned = "subagent.spawned"
 	EventSubagentEvent   = "subagent.event"
 	EventUsageMetrics    = "usage.metrics"
-	EventRunCompleted    = "run.completed"
-	EventRunFailed       = "run.failed"
+	// A long-running run goes on in a new sandbox after its last one stopped.
+	EventRunResumed = "run.resumed"
+	// The user sent a message to a long-running run while it was working.
+	EventUserMessage  = "message.user"
+	EventRunCompleted = "run.completed"
+	// The packages and setup script of the agent's sandbox environment are being installed.
+	EventEnvironmentSetup = "environment.setup"
+	// EventRepositoryCheckedOut and EventRepositoryPushed name a repository and a commit.
+	EventRepositoryCheckedOut = "repository.checked_out"
+	EventRepositoryPushed     = "repository.pushed"
+	EventRunFailed            = "run.failed"
+	EventRunCancelled         = "run.cancelled"
 )
 
 // WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.
@@ -77,6 +87,71 @@ type StartRunCommand struct {
 	SessionToken      string            `json:"sessionToken"`
 	RequiredApprovals []string          `json:"requiredApprovals,omitempty"`
 	ProviderEnv       map[string]string `json:"providerEnv,omitempty"`
+	// FilesURL is where a sandbox that doesn't share a disk with the agent plane gets the
+	// thread's files, and sends back what changed. yaaf-sandbox does that, not the worker.
+	FilesURL string `json:"filesUrl,omitempty"`
+	// CheckpointSec, if set, is how often a long-running run's files are saved meanwhile.
+	// Restarted says that the run lost its last sandbox.
+	Restarted     bool `json:"restarted,omitempty"`
+	CheckpointSec int  `json:"checkpointSec,omitempty"`
+	// MessagesURL is where a long-running run gets the messages that the user sends it.
+	MessagesURL string `json:"messagesUrl,omitempty"`
+	// Environment is set for a sandbox with an environment.
+	Environment *SandboxSetup `json:"environment,omitempty"`
+	// Git is set for a run with repositories.
+	Git *GitSetup `json:"git,omitempty"`
+}
+
+// GitSetup is what the worker has to know to check out a run's repositories.
+type GitSetup struct {
+	// URL is where the sandbox reaches the agent plane's Git proxy, with a slash at the end.
+	// Token only opens that, for the run's repositories.
+	URL          string            `json:"url"`
+	Token        string            `json:"token"`
+	Repositories []spec.Repository `json:"repositories"`
+	// Name and Email are the author of the agent's commits.
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
+}
+
+// SandboxSetup is what the driver and yaaf-sandbox have to know about the sandbox's
+// environment. yaaf's worker doesn't use it.
+type SandboxSetup struct {
+	Image     string                `json:"image,omitempty"`
+	Resources spec.SandboxResources `json:"resources,omitzero"`
+	// Token unlocks the way out, and the environment's archive. It gives no access to
+	// models or tools.
+	Token string `json:"token"`
+	// Script, if set, is the setup to run in place of the worker.
+	Script string `json:"script,omitempty"`
+	// Dir is the folder on the agent plane with the result of the setup. A sandbox with a
+	// disk of its own gets it from ArchiveURL, and sends it there after the setup.
+	Dir        string `json:"dir,omitempty"`
+	ArchiveURL string `json:"archiveUrl,omitempty"`
+	// ClosedPort is one on the agent plane, beside its proxies, that the sandbox can only
+	// reach if the cluster doesn't enforce the network policy.
+	ClosedPort int `json:"closedPort,omitempty"`
+}
+
+// EnvironmentDir is where a sandbox has the result of its environment's setup.
+const EnvironmentDir = "/env"
+
+// ThreadVolumeVar is the variable that tells a sandbox that the thread's files are on a
+// volume, which lasts. It names a folder there for yaaf's own use.
+const ThreadVolumeVar = "YAAF_THREAD_VOLUME"
+
+// AgentInstallDir is where pip and npm put what an agent installs during a turn in a sandbox
+// with an environment. It is gone after the turn.
+const AgentInstallDir = "/tmp/.local"
+
+// KeepAlive is how often the sandbox of a long-running run sends at least an empty line.
+const KeepAlive = 30 * time.Second
+
+// UserMessage is one that the user sent to a run while it was working.
+type UserMessage struct {
+	N    int    `json:"n"` // 1 for the run's first
+	ID   string `json:"id"`
+	Text string `json:"text"`
 }
 
 type ApprovalDecisionCmd struct {
@@ -111,4 +186,9 @@ type CanonicalEvent struct {
 	Type      string         `json:"type"`
 	Timestamp time.Time      `json:"timestamp"`
 	Payload   map[string]any `json:"payload,omitempty"`
+}
+
+// CannotRunIn is the error for an image that yaaf's worker doesn't start in.
+func CannotRunIn(image string) string {
+	return "yaaf can't run in the image " + image + ". It has to be a Linux image with a shell and glibc, such as Debian or Ubuntu, for this machine's processor. Alpine doesn't work"
 }

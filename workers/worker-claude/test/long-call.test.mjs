@@ -36,7 +36,7 @@ test("a tool call may take longer than the SDK's default limit", { timeout: WAIT
       { type: "content_block_start", index: 0, content_block: block },
       { type: "content_block_delta", index: 0, delta: useTool ? { type: "input_json_delta", partial_json: "{}" } : { type: "text_delta", text: "ok" } },
       { type: "content_block_stop", index: 0 },
-      { type: "message_delta", delta: { stop_reason: useTool ? "tool_use" : "end_turn" }, usage: { output_tokens: 1 } },
+      { type: "message_delta", delta: { stop_reason: useTool ? "tool_use" : "end_turn" }, usage: { output_tokens: useTool ? 500 : 7 } },
       { type: "message_stop" },
     ];
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -79,4 +79,14 @@ test("a tool call may take longer than the SDK's default limit", { timeout: WAIT
   }) + "\n");
   await new Promise((ok) => child.on("close", ok));
   assert.match(toolResult ?? "", /opened it/, `the model got: ${toolResult}\n${out}\n${err}`);
+
+  // A run stopped while the tool waits must already have the first model call's tokens:
+  // they are reported when the call ends, not with the run's result.
+  const events = out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const toolDone = events.findIndex((e) => e.type === "tool.call.result");
+  const before = events.slice(0, toolDone).filter((e) => e.type === "usage.metrics");
+  assert.equal(before.reduce((n, e) => n + e.payload.outputTokens, 0), 500, JSON.stringify(before));
+  // And the whole run is counted once.
+  const all = events.filter((e) => e.type === "usage.metrics");
+  assert.equal(all.reduce((n, e) => n + e.payload.outputTokens, 0), 507, JSON.stringify(all));
 });

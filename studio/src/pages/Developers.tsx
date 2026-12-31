@@ -34,13 +34,15 @@ import { friendlyMessage } from "../lib/errors";
 import { relativeTime } from "../lib/format";
 import { ConnectedApps } from "./ConnectedApps";
 import { ApiKeys } from "./Settings";
+import { TraceExportSettings } from "./TraceExport";
 
-const TABS = ["keys", "apps", "embed", "webhooks", "docs"] as const;
+const TABS = ["keys", "apps", "embed", "webhooks", "traces", "docs"] as const;
 type DevTab = (typeof TABS)[number];
 
 const WEBHOOK_EVENTS: { value: WebhookEventType; label: string; hint: string }[] = [
   { value: "run.completed", label: "Run completed", hint: "A run finished with an answer" },
   { value: "run.failed", label: "Run failed", hint: "A run stopped with an error" },
+  { value: "run.cancelled", label: "Run stopped", hint: "Someone stopped a run before it finished" },
   { value: "approval.required", label: "Approval required", hint: "A tool call is waiting for a person" },
   { value: "approval.resolved", label: "Approval resolved", hint: "Someone approved or denied it, or it timed out" },
 ];
@@ -52,7 +54,7 @@ export const DevelopersPage: React.FC = () => {
   const tab: DevTab = (TABS as readonly string[]).includes(search.tab ?? "") ? (search.tab as DevTab) : "keys";
   return (
     <Page>
-      <PageHeader title="Developers" description="API keys, connected AI apps, embedding, webhooks and docs." />
+      <PageHeader title="Developers" description="API keys, connected AI apps, embedding, webhooks, trace export and docs." />
       <PageBody>
         <Tabs value={tab} onValueChange={(v) => void navigate({ search: { tab: v === "keys" ? undefined : v }, replace: true })}>
           <TabsList>
@@ -67,6 +69,9 @@ export const DevelopersPage: React.FC = () => {
             </TabsTrigger>
             <TabsTrigger value="webhooks" data-testid="developers-tab-webhooks">
               Webhooks
+            </TabsTrigger>
+            <TabsTrigger value="traces" data-testid="developers-tab-traces">
+              Trace export
             </TabsTrigger>
             <TabsTrigger value="docs" data-testid="developers-tab-docs">
               Docs & clients
@@ -83,6 +88,9 @@ export const DevelopersPage: React.FC = () => {
           </TabsContent>
           <TabsContent value="webhooks" className="pt-6">
             {can("admin") ? <Webhooks /> : <ReadOnlyNotice min="admin" what="that webhooks are managed by admins" />}
+          </TabsContent>
+          <TabsContent value="traces" className="pt-6">
+            {can("admin") ? <TraceExportSettings /> : <ReadOnlyNotice min="admin" what="that trace export is managed by admins" />}
           </TabsContent>
           <TabsContent value="docs" className="pt-6">
             <DocsLinks />
@@ -118,6 +126,11 @@ const EmbedGuide: React.FC = () => {
   const [agentId, setAgentId] = useState("");
   const id = agentId || agents.data?.[0]?.id || "agt_...";
   const origin = apiOrigin();
+  // End users run prod. Until something is promoted, a snippet that says "prod" would fail
+  // on its first message, so it points at dev and says so.
+  const agent = agents.data?.find((a) => a.id === id);
+  const noProd = Boolean(agent) && !agent!.environments?.prod;
+  const environment = noProd ? "dev" : "prod";
   return (
     <div className="flex max-w-4xl flex-col gap-6">
       <p className="text-[13px] text-fg-secondary">
@@ -135,6 +148,23 @@ const EmbedGuide: React.FC = () => {
           </Select>
         </Field>
       )}
+      {noProd && (
+        <div
+          role="status"
+          data-testid="embed-no-prod"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-sm border border-line bg-subtle px-3 py-2 text-[13px] text-fg"
+        >
+          <span className="min-w-0 flex-1">
+            This agent has no version in prod yet, so the snippet below uses <span className="font-mono">dev</span>. Promote a version before your users
+            arrive, then change it to <span className="font-mono">prod</span>.
+          </span>
+          <Button asChild size="sm" variant="secondary">
+            <Link to="/agents/$agentId/deploy" params={{ agentId: id }} data-testid="embed-open-deploy">
+              Open Deploy
+            </Link>
+          </Button>
+        </div>
+      )}
       <Card>
         <CardHeader title="1. On your server: mint a token and start a thread" description="Keep the API key on the server. Tokens last an hour." />
         <CardBody>
@@ -143,7 +173,7 @@ const yaaf = "${origin}";
 const { token } = await fetch(\`\${yaaf}/v1/auth/end-user-token\`, {
   method: "POST",
   headers: { "Content-Type": "application/json", "X-Yaaf-API-Key": process.env.YAAF_API_KEY },
-  body: JSON.stringify({ endUserId: user.id, agentIds: ["${id}"], environment: "prod" }),
+  body: JSON.stringify({ endUserId: user.id, agentIds: ["${id}"], environment: "${environment}" }),
 }).then((r) => r.json());
 
 const thread = await fetch(\`\${yaaf}/v1/threads\`, {

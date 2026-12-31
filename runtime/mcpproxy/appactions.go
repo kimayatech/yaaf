@@ -75,7 +75,9 @@ func (p *Proxy) callAppAction(ctx context.Context, sc *SessionContext, act spec.
 
 	wctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
+	over := sc.waiting()
 	res, err := broker.RequestAction(wctx, sc.RunID, callID, toolName, args)
+	over()
 	if err != nil {
 		if ctx.Err() != nil {
 			// The run or its worker is gone. The app must not go on offering the action.

@@ -38,7 +38,7 @@ spec:
         app.kubernetes.io/component: control-plane
     spec:
       serviceAccountName: {{ $cp.serviceAccount.name }}
-      terminationGracePeriodSeconds: {{ add (int $cp.shutdownGraceSeconds) 15 }}
+      terminationGracePeriodSeconds: {{ add (int $cp.shutdownGraceSeconds) 60 }}
       containers:
         - name: controlplane
           image: {{ $cp.image }}
@@ -73,6 +73,16 @@ spec:
               value: {{ .Values.sandbox.runtimeClassName | quote }}
             - name: YAAF_SANDBOX_WARM_POOL_SIZE
               value: {{ .Values.sandbox.warmPoolSize | default 0 | quote }}
+            {{- with .Values.sandbox.threadVolumes }}
+            {{- if .size }}
+            - name: YAAF_THREAD_VOLUME_SIZE
+              value: {{ .size | quote }}
+            - name: YAAF_THREAD_VOLUME_CLASS
+              value: {{ .storageClassName | quote }}
+            - name: YAAF_THREAD_VOLUME_DAYS
+              value: {{ .keepDays | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.sandbox.images.claude }}
             - name: YAAF_SANDBOX_IMAGE_CLAUDE
               value: {{ . | quote }}

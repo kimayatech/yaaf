@@ -213,6 +213,12 @@ func (s *Server) useFiles(req fileRequest) fileAnswer {
 		return fileAnswer{Status: http.StatusBadRequest, Error: err.Error()}
 	}
 	if req.Op == "write" {
+		if gone, err := s.threadGone(req.ThreadID); err != nil {
+			log.Printf("files: thread %s: %v", req.ThreadID, err)
+			return fileAnswer{Status: http.StatusServiceUnavailable, Error: "the file could not be stored; try again"}
+		} else if gone { // while the upload came in
+			return fileAnswer{Status: http.StatusNotFound, Error: "thread not found"}
+		}
 		if err := workspace.WriteFileNoSymlinks(dir, req.Name, req.Data); err != nil {
 			return fileAnswer{Status: http.StatusBadRequest, Error: "could not store attachment: " + err.Error()}
 		}

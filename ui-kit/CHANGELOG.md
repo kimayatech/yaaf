@@ -1,5 +1,41 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `YaafClient.listGitAccess()`, `saveGitAccess()`, `deleteGitAccess()` and `testGitAccess()`
+  manage the workspace's credentials for Git hosts. Agent specs can have
+  `runtime.repositories`. New types `GitAccess`, `GitAccessInput` and `GitRepository`.
+- `YaafClient.listApprovals()` lists the tool calls that wait for a person in the
+  workspace, as `WaitingApproval[]`.
+- `<YaafChat>` and the widget show a **Stop** button while the agent works. It ends
+  the run and keeps what the agent had written. The turn then reads "Stopped".
+- `useYaafChat()` returns `stop()` and `working`.
+- `YaafClient.cancelRun(runId)`. `RunRecord.status` and `TurnStatus` can be
+  `"cancelled"`, and `"run.cancelled"` is a webhook event type.
+- `YaafClient.sendRunMessage(runId, content)` tells an agent something while it works,
+  if the agent has `runtime.longRunning`. `RunRecord.longRunning` says which runs do.
+
+## 0.2.0-alpha.4
+
+- **Changed default:** `<YaafChat>` and the widget no longer show the harness and
+  model of each turn, harness switches, tokens, timings or the connection state.
+  Pass `showRunDetails` to `<YaafChat>` to show them again.
+- The default composer placeholder is "Message" and the `agentName`, or "Write a
+  message" without one.
+- `YaafClient` manages customer accounts: `listAccounts()`, `getAccount()`,
+  `updateAccount()`, `deleteAccount()` and `deleteEndUser()`. New types
+  `CustomerAccount` and `AccountLimits`.
+- `accountId` on `ThreadRecord` and `RunRecord`, and as a filter for
+  `queryThreads()`, `queryRuns()` and `getUsageTimeseries()`, which can also
+  group by `account`. `Workspace` has `accountLimits`.
+- `MCPServerSpec.auth.sendIdentity`.
+- `YaafClient.getOAuthProviders()` returns the workspace's OAuth apps and the
+  redirect URL to register them with. `registerOAuthProvider()` takes
+  `tokenAuth`, and listed apps have `tokenAuth` and `shared`.
+- `YaafClient` manages where a workspace sends its traces: `getTraceExport()`,
+  `updateTraceExport()`, `deleteTraceExport()` and `testTraceExport()`. New type
+  `TraceExport`.
+
 ## 0.2.0-alpha.3
 
 - `useYaafChat`, `<YaafChat>` and the widget now run on the new package

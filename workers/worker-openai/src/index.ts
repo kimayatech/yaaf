@@ -69,8 +69,17 @@ async function main(): Promise<void> {
       maxTurns: cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 15,
     });
 
+    // The run's tokens so far. The SDK adds each model response to state.usage.
+    const tokens = (): [number, number, number, number] => {
+      const usage = streamResult.state?.usage;
+      const cached = (key: string) => (usage?.inputTokensDetails ?? []).reduce((sum, d) => sum + (Number(d[key]) || 0), 0);
+      return [usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, cached("cached_tokens"), cached("cache_write_tokens")];
+    };
+
     let streamedText = "";
     for await (const ev of streamResult) {
+      // After each step, so a run that is stopped still has its tokens counted.
+      if (ev.type === "run_item_stream_event") emitter.usageSoFar(...tokens());
       if (ev.type === "raw_model_stream_event") {
         const data = ev.data as Record<string, unknown>;
         if (data?.type === "output_text_delta" && typeof data.delta === "string") {
@@ -97,8 +106,7 @@ async function main(): Promise<void> {
       emitter.delta(finalOut);
     }
 
-    const usage = streamResult.state?.usage;
-    emitter.usage(usage?.inputTokens ?? 0, usage?.outputTokens ?? 0);
+    emitter.usage(...tokens());
 
     saveNativeState(cmd.nativeStatePath, {
       lastResponseId: streamResult.lastResponseId,

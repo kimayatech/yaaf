@@ -2,16 +2,20 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { useNavigate } from "@tanstack/react-router";
 import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyAction, ToolPolicyRule } from "@yaaf-ai/react";
 import { Bot, Github, Headphones, Plug, Shield } from "lucide-react";
-import { useCreateAgent, useGrantMCPServerAccess, useMCPServers, useToolGovernance, useWorkspace } from "../api/hooks";
+import { useCreateAgent, useCreateMCPServer, useGrantMCPServerAccess, useMCPServers, useTestMCPServer, useToolGovernance, useWorkspace } from "../api/hooks";
+import { friendlyMessage } from "../lib/errors";
 import { useCan } from "../auth";
 import { PolicyActionBadge, ToolPolicyEditor } from "../components/app/ToolPolicyEditor";
-import { Badge, Card, CardBody, CardHeader, Checkbox, Combobox, Field, Input, KeyValue, Select, Textarea, Wizard, cn, useToast } from "../ui";
+import { Badge, Button, Card, CardBody, CardHeader, Checkbox, Combobox, Field, Input, KeyValue, Select, Textarea, Wizard, cn, useToast } from "../ui";
 import { useWizardClose } from "../lib/useWizardClose";
 import { HARNESS_DEFAULT_MODEL } from "../lib/format";
 import { ClusterSelect } from "../components/app/ClusterSelect";
 import { ProviderSetupNotice, useHarnessOptions } from "../components/app/ProviderSetup";
 
 type TemplateId = "blank" | "support" | "github";
+
+/** Long enough for any real name, short enough for the header and the agents table. */
+const MAX_NAME = 80;
 
 const TEMPLATES: { id: TemplateId; title: string; description: string; icon: React.ReactNode }[] = [
   { id: "blank", title: "Blank agent", description: "Instructions, a model and built-in memory. No MCP servers.", icon: <Bot /> },
@@ -94,7 +98,7 @@ const STEPS = [
 
 const DESCRIPTIONS: Record<string, string> = {
   template: "Templates fill in instructions and starter rules. You can change everything later.",
-  basics: "The harness is the agent runtime; the model is what it calls. Both can change per version.",
+  basics: "The harness is the agent runtime; the model is what it calls. Both can change per version. The steps after this one are optional, so you can create the agent from here.",
   tools: "New agents reach no MCP server until you opt them in here or in the agent's settings.",
   policies: "Rules run on every tool call. Workspace rules apply first, then these.",
   review: "Version 1 deploys to dev. End users and channels use prod, so promote it when it's ready.",
@@ -128,11 +132,39 @@ export const NewAgentPage: React.FC = () => {
     if (seeded.current || !ws.data) return;
     seeded.current = true;
     if (!clusterTouched.current) setClusterId(ws.data.defaultClusterId || "local");
-    if (harnessTouched.current) return;
-    const h = (ws.data.defaultHarness as HarnessName) || "claude-agent-sdk";
-    setHarness(h);
-    setModel(ws.data.defaultModel || HARNESS_DEFAULT_MODEL[h]);
   }, [ws.data]);
+  // The agent starts on the workspace's harness and model. Without a key for that harness
+  // the first message would fail, so it starts on a harness that has a key instead, or on
+  // the demo harness, which needs none. This chooses again whenever the workspace, the
+  // cluster or the keys change, until a harness or model is picked by hand.
+  const [startedOnDemo, setStartedOnDemo] = useState(false);
+  const readiness = harnessOpts.harnesses.map((h) => `${h}:${harnessOpts.ready(h)}`).join(",");
+  useEffect(() => {
+    if (harnessTouched.current || ws.isPending) return;
+    let pick = (ws.data?.defaultHarness as HarnessName) || "claude-agent-sdk";
+    let pickModel = ws.data?.defaultModel || HARNESS_DEFAULT_MODEL[pick];
+    // The workspace's own choice applies even if the list of harnesses never loads. On a
+    // cluster of their own the keys are set there, and the notice below says so.
+    if (harnessOpts.loaded && !harnessOpts.remote && pick !== "demo" && harnessOpts.ready(pick) === false) {
+      const withKey = harnessOpts.harnesses.find((h) => !harnessOpts.entry(h)?.keyless && harnessOpts.ready(h));
+      const other = withKey ?? (harnessOpts.harnesses.includes("demo") ? "demo" : undefined);
+      if (other) {
+        pick = other as HarnessName;
+        pickModel = harnessOpts.defaultModel(other) || other;
+      }
+    }
+    setHarness(pick);
+    setModel(pickModel);
+    setStartedOnDemo(pick === "demo" && ws.data?.defaultHarness !== "demo");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ws.isPending, ws.data?.defaultHarness, ws.data?.defaultModel, harnessOpts.loaded, harnessOpts.remote, readiness]);
+  // A server connected in another tab shows up when this one is looked at again.
+  useEffect(() => {
+    const refresh = () => void mcpCatalog.refetch();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [selectedMcpIds, setSelectedMcpIds] = useState<string[]>([]);
   const [toolRules, setToolRules] = useState<ToolPolicyRule[]>([]);
   const [defaultAction, setDefaultAction] = useState<ToolPolicyAction>("allow");
@@ -163,33 +195,87 @@ export const NewAgentPage: React.FC = () => {
     }
   };
 
+  // Connect a server that needs no sign-in without leaving the wizard.
+  const createMCP = useCreateMCPServer();
+  const testMCP = useTestMCPServer();
+  const [addingServer, setAddingServer] = useState(false);
+  const [serverName, setServerName] = useState("");
+  const [serverUrl, setServerUrl] = useState("");
+  const [serverError, setServerError] = useState("");
+  const serverNameOk = /^[a-z0-9][a-z0-9-_]*$/i.test(serverName.trim());
+  const serverUrlOk = /^https?:\/\/\S+$/.test(serverUrl.trim());
+  const serverBusy = testMCP.isPending || createMCP.isPending;
+  // A server that was typed in but not added would be left out of the agent without a word.
+  const serverTyped = addingServer && Boolean(serverName.trim() || serverUrl.trim());
+  const addServer = async () => {
+    if (!serverNameOk || !serverUrlOk || serverBusy) return;
+    setServerError("");
+    const auth: MCPServerSpec["auth"] = { type: "none" };
+    let saving = false;
+    try {
+      const test = await testMCP.mutateAsync({ url: serverUrl.trim(), auth });
+      if (!test.ok) {
+        setServerError(`Couldn't reach the server: ${test.error || "it didn't answer."}`);
+        return;
+      }
+      saving = true;
+      const rec = await createMCP.mutateAsync({
+        name: serverName.trim(),
+        url: serverUrl.trim(),
+        transport: "streamable-http",
+        auth,
+        accessMode: "opt-in",
+        allowedAgentIds: [],
+        enabled: true,
+        discover: true,
+      });
+      setSelectedMcpIds((prev) => Array.from(new Set([...prev, rec.id])));
+      setServerName("");
+      setServerUrl("");
+      setAddingServer(false);
+      toast({
+        title: `Connected ${rec.name}`,
+        description: `${test.tools.length} tool${test.tools.length === 1 ? "" : "s"} found. It is ticked for this agent.`,
+        tone: "success",
+      });
+    } catch (err) {
+      setServerError(`${saving ? "Couldn't save the server" : "Couldn't reach the server"}: ${friendlyMessage(err)}`);
+    }
+  };
+
   const toggleMcp = (id: string, checked: boolean) => {
     setSelectedMcpIds((prev) => (checked ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)));
   };
 
-  const nameError = name && !/^[a-z0-9][a-z0-9-]*$/.test(name) ? "Use lowercase letters, numbers and dashes." : "";
+  const agentName = name.trim();
+  const nameError = agentName.length > MAX_NAME ? `Use at most ${MAX_NAME} characters.` : "";
 
   const close = useWizardClose("/agents");
   const [step, setStep] = useState(0);
   const [visited, setVisited] = useState<number[]>([0]);
 
-  const nameValid = Boolean(name) && !nameError;
+  const nameValid = Boolean(agentName) && !nameError;
   const canContinue = step === 1 ? nameValid : step === STEPS.length - 1 ? nameValid : true;
   // Once it has a valid name every step is optional, so any step (Review included) can be opened.
   const reachable = nameValid ? STEPS.length - 1 : Math.min(Math.max(...visited, step), 1);
   const goTo = (i: number) => {
+    // The form to add a server lives on one step. A server that is typed in or being added
+    // keeps the wizard there, where the note says why. Otherwise opening another step closes it.
+    if (serverTyped || serverBusy) return;
+    setAddingServer(false);
     setStep(i);
     setVisited((v) => (v.includes(i) ? v : [...v, i]));
   };
   const dirty = Boolean(name || description || selectedMcpIds.length || toolRules.length || template !== "blank");
 
   const finish = async () => {
-    if (!nameValid) return;
+    // A server that is still being added would be saved without this agent.
+    if (!nameValid || serverBusy) return;
     try {
       const rec = await create.mutateAsync(
         buildSpec({
           template,
-          name,
+          name: agentName,
           description,
           harness,
           model,
@@ -207,7 +293,7 @@ export const NewAgentPage: React.FC = () => {
           }
         }
       }
-      toast({ title: `Created ${name}`, description: "Version 1 is live in dev. Promote it to prod when it is ready.", tone: "success" });
+      toast({ title: `Created ${agentName}`, description: "Version 1 is live in dev. Promote it to prod when it is ready.", tone: "success" });
       void navigate({ to: "/agents/$agentId/build", params: { agentId: rec.id }, replace: true });
     } catch (err) {
       toast({ title: "Couldn't create agent", description: String((err as Error).message), tone: "danger" });
@@ -217,7 +303,7 @@ export const NewAgentPage: React.FC = () => {
   const templateTitle = TEMPLATES.find((t) => t.id === template)?.title ?? template;
   const summary: [React.ReactNode, React.ReactNode][] = [
     ["Template", templateTitle],
-    ["Name", name ? <span className="font-mono">{name}</span> : <span className="text-fg-muted">Not set</span>],
+    ["Name", agentName || <span className="text-fg-muted">Not set</span>],
     ["Harness", harnessOpts.label(harness)],
     ["Model", <span className="font-mono">{model}</span>],
     ["Cluster", clusterId === "local" ? "Built-in" : (harnessOpts.cluster?.name ?? clusterId)],
@@ -235,12 +321,25 @@ export const NewAgentPage: React.FC = () => {
       completed={visited.filter((i) => i !== 1 || nameValid)}
       allowed={can("developer")}
       deniedMessage="Creating agents needs the Developer role."
-      canContinue={canContinue}
+      canContinue={canContinue && !serverBusy && !serverTyped}
       onClose={close}
       dirty={dirty}
       finishLabel="Create agent"
       onFinish={() => void finish()}
       finishing={create.isPending || grantMCP.isPending}
+      actions={
+        step >= 1 && step < STEPS.length - 1 ? (
+          <Button
+            variant="secondary"
+            onClick={() => void finish()}
+            disabled={!nameValid || !can("developer") || serverBusy || serverTyped}
+            loading={create.isPending || grantMCP.isPending}
+            data-testid="create-agent-quick"
+          >
+            Create agent
+          </Button>
+        ) : undefined
+      }
       finishTestId="create-agent-confirm"
       description={DESCRIPTIONS[STEPS[step].id]}
       data-testid="new-agent-wizard"
@@ -285,14 +384,14 @@ export const NewAgentPage: React.FC = () => {
       {step === 1 && (
         <>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Name" htmlFor="new-agent-name" error={nameError} hint="Lowercase letters, numbers and dashes.">
+            <Field label="Name" htmlFor="new-agent-name" error={nameError}>
               <Input
                 id="new-agent-name"
                 data-testid="new-agent-name"
                 autoFocus
                 value={name}
-                placeholder="support-copilot"
-                onChange={(e) => setName(e.target.value.trim().toLowerCase())}
+                placeholder="Support copilot"
+                onChange={(e) => setName(e.target.value)}
                 aria-invalid={Boolean(nameError) || undefined}
               />
             </Field>
@@ -350,6 +449,12 @@ export const NewAgentPage: React.FC = () => {
               />
             </Field>
           </div>
+          {startedOnDemo && harness === "demo" && !harnessOpts.remote && harnessOpts.anyProviderReady === false && (
+            <p className="text-xs text-fg-muted" role="status" data-testid="new-agent-demo-note">
+              No model key is saved yet, so this agent starts on the demo harness, which replies with scripted text. Pick another harness
+              here once you have a key, or change it later on the Build tab.
+            </p>
+          )}
           <ProviderSetupNotice
             harness={harness}
             clusterId={clusterId}
@@ -371,8 +476,15 @@ export const NewAgentPage: React.FC = () => {
               <span className="text-[11px] text-fg-muted">New agents can't use MCP servers until you opt them in</span>
             </div>
             {enabledServers.length === 0 ? (
-              <div className="rounded-sm border border-dashed border-line px-3 py-3 text-xs text-fg-muted">
-                No workspace MCP servers connected yet. Connect MCP servers in Integrations first.
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed border-line px-3 py-3 text-xs text-fg-muted"
+                data-testid="new-agent-mcp-empty"
+              >
+                <span>
+                  {isAdmin
+                    ? "This workspace has no MCP servers yet. Add one below, or skip this step and add tools later."
+                    : "This workspace has no MCP servers yet. Ask an admin to connect one, or skip this step and add tools later."}
+                </span>
               </div>
             ) : (
               <ul className="flex flex-col divide-y divide-line-subtle rounded-sm border border-line bg-surface">
@@ -408,6 +520,91 @@ export const NewAgentPage: React.FC = () => {
                   );
                 })}
               </ul>
+            )}
+            {isAdmin && !addingServer && (
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <Button size="sm" variant="secondary" onClick={() => setAddingServer(true)} data-testid="new-agent-add-mcp">
+                  Add an MCP server
+                </Button>
+                <a
+                  href="/integrations/mcp/new"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-accent hover:underline"
+                  data-testid="new-agent-connect-mcp"
+                >
+                  Full setup in a new tab
+                </a>
+              </div>
+            )}
+            {isAdmin && addingServer && (
+              <div
+                className="flex flex-col gap-3 rounded-sm border border-line bg-surface p-3"
+                data-testid="new-agent-add-mcp-form"
+                onKeyDown={(e) => {
+                  // Enter in a field adds the server instead of moving the wizard on. On a
+                  // button or a link it does what that button or link does.
+                  if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") {
+                    e.preventDefault();
+                    void addServer();
+                  }
+                }}
+              >
+                <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+                  <Field label="Name" htmlFor="new-agent-mcp-name" hint="Tools appear as name:tool.">
+                    <Input
+                      id="new-agent-mcp-name"
+                      data-testid="new-agent-mcp-name"
+                      value={serverName}
+                      onChange={(e) => setServerName(e.target.value)}
+                      placeholder="orders"
+                      className="font-mono"
+                    />
+                  </Field>
+                  <Field label="URL" htmlFor="new-agent-mcp-url" hint="A remote MCP server that speaks Streamable HTTP.">
+                    <Input
+                      id="new-agent-mcp-url"
+                      data-testid="new-agent-mcp-url"
+                      value={serverUrl}
+                      onChange={(e) => setServerUrl(e.target.value)}
+                      placeholder="https://api.example.com/mcp"
+                      className="font-mono"
+                    />
+                  </Field>
+                </div>
+                {serverError && (
+                  <p role="alert" className="text-xs text-danger" data-testid="new-agent-mcp-error">
+                    {serverError}
+                  </p>
+                )}
+                <p className="text-[11px] text-fg-muted">
+                  This works for a server that needs no sign-in. For OAuth or a shared token, use the{" "}
+                  <a href="/integrations/mcp/new" target="_blank" rel="noreferrer" className="text-accent hover:underline" data-testid="new-agent-connect-mcp">
+                    full setup
+                  </a>
+                  . The server is saved to the workspace and stays off for other agents.
+                </p>
+                {serverTyped && !serverBusy && (
+                  <p className="text-[11px] text-fg-muted" data-testid="new-agent-mcp-pending">
+                    This server isn't added yet. Add it or cancel before you create the agent.
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void addServer()}
+                    disabled={!serverNameOk || !serverUrlOk}
+                    loading={serverBusy}
+                    data-testid="new-agent-mcp-add"
+                  >
+                    Test and add
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setAddingServer(false)} disabled={serverBusy}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
             )}
           </section>
       )}

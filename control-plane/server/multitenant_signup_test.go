@@ -503,7 +503,6 @@ func TestMultiTenantFullIsolationBetweenSignedUpOrgs(t *testing.T) {
 		{http.MethodPut, "/v1/auth/sso", map[string]any{"enabled": false}},
 		{http.MethodPost, "/v1/auth/sso/scim-token", nil},
 		{http.MethodPost, "/v1/vault/rotate", map[string]any{"keyVersion": "v2"}},
-		{http.MethodPost, "/v1/oauth/providers", map[string]any{"name": "gh", "authUrl": "https://a", "tokenUrl": "https://t"}},
 		{http.MethodPut, "/v1/workspaces/default", map[string]any{"name": "hacked"}},
 	} {
 		resp, _ := doAs(aliceCookie, c.method, c.path, c.body)

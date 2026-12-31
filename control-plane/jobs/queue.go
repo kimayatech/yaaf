@@ -35,6 +35,7 @@ type Job struct {
 	AgentID     string    `json:"agentId"`
 	ThreadID    string    `json:"threadId"`
 	EndUserID   string    `json:"endUserId"`
+	AccountID   string    `json:"accountId,omitempty"` // the end user's customer account
 	Prompt      string    `json:"prompt"`
 	Environment string    `json:"environment,omitempty"`
 	WebhookURL  string    `json:"webhookUrl,omitempty"`
@@ -376,6 +377,55 @@ func (q *Queue) List(tenantID string) []Job {
 type JobDeleter interface {
 	// DeleteJobs deletes the jobs of a workspace or of an agent; one of the two is "".
 	DeleteJobs(tenantID, agentID string) error
+	// DeleteUserJobs deletes an end user's jobs, those created up to until if it is set.
+	DeleteUserJobs(u User, until time.Time) error
+}
+
+// User is an end user of a workspace, in one of its customer accounts or in none. Without
+// an ID it is everyone in the account.
+type User struct{ TenantID, AccountID, ID string }
+
+func (u User) has(tenant, account, id string) bool {
+	if tenant == "" {
+		tenant = "default"
+	}
+	return tenant == u.TenantID && account == u.AccountID && (u.ID == "" || id == u.ID)
+}
+
+func (u User) fields() map[string]string {
+	f := map[string]string{"tenantId": u.TenantID, "accountId": u.AccountID}
+	if u.ID != "" {
+		f["endUserId"] = u.ID
+	}
+	return f
+}
+
+// DeleteUser deletes the jobs for an end user, like Delete. If until is set, those created
+// later stay.
+func (q *Queue) DeleteUser(u User, until time.Time) error {
+	q.mu.Lock()
+	st := q.store
+	for id, j := range q.jobs {
+		if u.has(j.TenantID, j.AccountID, j.EndUserID) && (until.IsZero() || !j.CreatedAt.After(until)) {
+			delete(q.jobs, id)
+			delete(q.expected, id)
+		}
+	}
+	q.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	d, ok := st.(JobDeleter)
+	if !ok {
+		return errors.New("this job store can't delete jobs")
+	}
+	return d.DeleteUserJobs(u, until)
+}
+
+func (s *PersistenceJobStore) DeleteUserJobs(u User, until time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return enterprise.DeleteStateCreatedUntil(s.persist, StateJob, u.fields(), until)
 }
 
 // Delete deletes the jobs of a workspace or of an agent; one of the two is "". Runs that

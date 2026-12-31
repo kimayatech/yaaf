@@ -89,6 +89,15 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `runtime.model` | string | yes | Model id for the harness's provider, e.g. `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`. `GET /v1/models` lists suggestions. |
 | `runtime.providerBaseUrl` | string |  | Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key. |
 | `runtime.clusterId` | string |  | Run on a connected BYOC cluster instead of the control plane's embedded agent plane. |
+| `runtime.longRunning` | boolean |  | For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. `claude-agent-sdk` only, on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers. Default `false`. |
+| `runtime.sandboxEnvironment` | string |  | Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers. |
+| `runtime.repositories` | object[] |  | Git repositories that yaaf checks out in the agent's workspace, at most 10. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers. |
+| `runtime.repositories.url` | string | yes | The repository's address, such as `https://github.com/acme/shop`. |
+| `runtime.repositories.branch` | string |  | Branch to check out. If unset, the repository's default branch. |
+| `runtime.repositories.depth` | integer |  | How many commits of history to fetch. 0 means all. |
+| `runtime.repositories.path` | string |  | Folder in the workspace. If unset, the repository's name. |
+| `runtime.repositories.push` | string[] |  | Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here. |
+| `runtime.repositories.readOnly` | boolean |  | The agent can't push to the repository. Default `false`. |
 | `runtime.fallback` | object |  | A second harness and model to use when the first fails. *Reserved.* |
 | `runtime.fallback.harness` | string | yes | Fallback harness. One of `claude-agent-sdk`, `openai-agents-sdk`, `pi`, `antigravity-sdk`, `google-adk`, `demo`. |
 | `runtime.fallback.model` | string | yes | Fallback model. |
@@ -105,6 +114,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `tools.mcpServers.auth.provider` | string |  | OAuth provider name, for `end-user-oauth`. |
 | `tools.mcpServers.auth.scopes` | string[] |  | OAuth scopes to request. |
 | `tools.mcpServers.auth.secretRef` | string |  | Vault secret name, for `workspace-secret`. Names starting with `__` are reserved. |
+| `tools.mcpServers.auth.sendIdentity` | boolean |  | Name the end user, and their customer account if they have one, in the headers of each call. Needs `workspace-secret`. |
 | `tools.mcpServers.allowedTools` | string[] |  | Only these of the server's tools are exposed (patterns allowed). |
 | `tools.mcpServers.blockedTools` | string[] |  | These of the server's tools are never exposed. |
 | `tools.builtIn` | object |  | yaaf's built-in tools. |
@@ -123,8 +133,8 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `policies.approvals` | object |  | Human-in-the-loop approvals. |
 | `policies.approvals.requireApprovalFor` | string[] |  | Tool patterns that pause for approval. Prefer `toolRules` with action `approve`. |
 | `policies.budgets` | object |  | Limits per run. |
-| `policies.budgets.maxTurnsPerRun` | integer |  | Maximum model turns in one run. Default `15`. |
-| `policies.budgets.sandboxTimeoutSec` | integer |  | Wall-clock limit for one run's sandbox, in seconds. Default `120`. |
+| `policies.budgets.maxTurnsPerRun` | integer |  | Maximum model turns in one run. With `runtime.longRunning` the limit is for each sandbox, the default is 1000, and 15 counts as not set. Without it, 1000 together with a `sandboxTimeoutSec` of 28800 counts as not set. Default `15`. |
+| `policies.budgets.sandboxTimeoutSec` | integer |  | Time limit for one run's sandbox, in seconds. With `runtime.longRunning` the default is 28800 (8 hours), 120 counts as not set, and time spent waiting for a person or the app doesn't count. Default `120`. |
 | `policies.toolRules` | object[] |  | Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift. |
 | `policies.toolRules.id` | string |  | Rule id. |
 | `policies.toolRules.pattern` | string | yes | Tool name pattern with `*` and `?`, e.g. `github__delete_*` or `github:*`. |

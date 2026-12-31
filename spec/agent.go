@@ -1,8 +1,10 @@
 package spec
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -68,10 +70,16 @@ type HarnessBinding struct {
 }
 
 type RuntimeSpec struct {
-	Harness          string                    `json:"harness"`
-	Model            string                    `json:"model"`
-	ProviderBaseURL  string                    `json:"providerBaseUrl,omitempty"`
-	ClusterID        string                    `json:"clusterId,omitempty"` // optional BYOC Data Plane cluster target
+	Harness         string `json:"harness"`
+	Model           string `json:"model"`
+	ProviderBaseURL string `json:"providerBaseUrl,omitempty"`
+	ClusterID       string `json:"clusterId,omitempty"` // optional BYOC Data Plane cluster target
+	LongRunning     bool   `json:"longRunning,omitempty"`
+	// SandboxEnvironment is the id or the name of the workspace's sandbox environment that
+	// the agent works in.
+	SandboxEnvironment string `json:"sandboxEnvironment,omitempty"`
+	// Repositories are the Git repositories that the agent works in.
+	Repositories     []Repository              `json:"repositories,omitempty"`
 	Fallback         *HarnessBinding           `json:"fallback,omitempty"`
 	HarnessOverrides map[string]map[string]any `json:"harnessOverrides,omitempty"`
 }
@@ -154,6 +162,19 @@ type MCPAuthSpec struct {
 	Provider  string   `json:"provider,omitempty"`
 	Scopes    []string `json:"scopes,omitempty"`
 	SecretRef string   `json:"secretRef,omitempty"`
+	// SendIdentity names the end user and their account in the headers of each call.
+	SendIdentity bool `json:"sendIdentity,omitempty"`
+}
+
+// ErrSendIdentity is why sendIdentity is refused with other kinds of auth.
+var ErrSendIdentity = errors.New("auth.sendIdentity needs auth.type workspace-secret: without the secret, the server can't tell yaaf's calls from anyone else's")
+
+// CheckIdentity refuses sendIdentity where the server couldn't trust it.
+func (a MCPAuthSpec) CheckIdentity() error {
+	if a.SendIdentity && a.Type != "workspace-secret" {
+		return ErrSendIdentity
+	}
+	return nil
 }
 
 type BuiltInToolsSpec struct {
@@ -227,11 +248,26 @@ func (a *AgentSpec) ApplyDefaults() {
 	if a.Kind == "" {
 		a.Kind = KindAgent
 	}
+	turns, timeout := 15, 120
+	if a.Runtime.LongRunning {
+		turns, timeout = 1000, 8*60*60
+	}
+	// The defaults are saved with an agent, and stay when its setting changes.
+	if b := &a.Policies.Budgets; a.Runtime.LongRunning {
+		if b.MaxTurnsPerRun == 15 {
+			b.MaxTurnsPerRun = 0
+		}
+		if b.SandboxTimeoutSec == 120 {
+			b.SandboxTimeoutSec = 0
+		}
+	} else if b.MaxTurnsPerRun == 1000 && b.SandboxTimeoutSec == 8*60*60 {
+		b.MaxTurnsPerRun, b.SandboxTimeoutSec = 0, 0
+	}
 	if a.Policies.Budgets.MaxTurnsPerRun <= 0 {
-		a.Policies.Budgets.MaxTurnsPerRun = 15
+		a.Policies.Budgets.MaxTurnsPerRun = turns
 	}
 	if a.Policies.Budgets.SandboxTimeoutSec <= 0 {
-		a.Policies.Budgets.SandboxTimeoutSec = 120
+		a.Policies.Budgets.SandboxTimeoutSec = timeout
 	}
 	if a.Tools.BuiltIn.Workspace.Enabled && a.Tools.BuiltIn.Workspace.Persistence == "" {
 		a.Tools.BuiltIn.Workspace.Persistence = "thread"
@@ -257,6 +293,22 @@ func (a *AgentSpec) Validate() error {
 	}
 	if strings.TrimSpace(a.Runtime.Model) == "" {
 		return fmt.Errorf("runtime.model is required")
+	}
+	if a.Runtime.LongRunning && a.Runtime.Harness != HarnessClaudeAgentSDK {
+		return fmt.Errorf("runtime.longRunning needs the %s harness", HarnessClaudeAgentSDK)
+	}
+	a.Runtime.SandboxEnvironment = strings.TrimSpace(a.Runtime.SandboxEnvironment)
+	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness != HarnessClaudeAgentSDK {
+		return fmt.Errorf("runtime.sandboxEnvironment needs the %s harness", HarnessClaudeAgentSDK)
+	}
+	if len(a.Runtime.Repositories) > 0 {
+		if a.Runtime.Harness != HarnessClaudeAgentSDK {
+			return fmt.Errorf("runtime.repositories needs the %s harness", HarnessClaudeAgentSDK)
+		}
+		// On a copy, because it fills in the folders.
+		if err := ValidateRepositories(slices.Clone(a.Runtime.Repositories)); err != nil {
+			return fmt.Errorf("runtime.repositories: %w", err)
+		}
 	}
 	if a.Runtime.Fallback != nil {
 		if !SupportedHarnesses[a.Runtime.Fallback.Harness] {
@@ -284,6 +336,9 @@ func (a *AgentSpec) Validate() error {
 			}
 		default:
 			return fmt.Errorf("mcpServers[%s].auth.type %q is invalid", srv.Name, srv.Auth.Type)
+		}
+		if err := srv.Auth.CheckIdentity(); err != nil {
+			return fmt.Errorf("mcpServers[%s]: %w", srv.Name, err)
 		}
 	}
 	if err := validateAppActions(a.Tools); err != nil {

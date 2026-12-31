@@ -41,12 +41,15 @@ type RunRecord struct {
 	ID       string `json:"id"`
 	ThreadID string `json:"threadId"`
 	AgentID  string `json:"agentId"`
-	TenantID string `json:"tenantId,omitempty"`
-	Version  int    `json:"version,omitempty"`
+	// LongRunning runs take messages while they work.
+	LongRunning bool   `json:"longRunning,omitempty"`
+	TenantID    string `json:"tenantId,omitempty"`
+	Version     int    `json:"version,omitempty"`
 	// Environment is the one whose deployed version this run was started on, dev or prod.
 	// Empty when the caller named none, which runs the latest version.
 	Environment  string  `json:"environment,omitempty"`
 	EndUserID    string  `json:"endUserId,omitempty"`
+	AccountID    string  `json:"accountId,omitempty"` // the end user's customer account
 	Harness      string  `json:"harness"`
 	Model        string  `json:"model"`
 	ClusterID    string  `json:"clusterId,omitempty"`
@@ -66,20 +69,26 @@ type RunRecord struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+func (r RunRecord) user() store.EndUser {
+	return store.EndUser{AccountID: r.AccountID, ID: r.EndUserID}
+}
+
 type Server struct {
-	Store      store.Repository
-	Vault      *vault.Vault
-	Broker     *broker.Broker
-	DataPlane  *dataplane.AgentPlane
-	Channels   *channels.Gateway
-	Fleet      *fleet.Manager
-	Governance *enterprise.Governance
-	announced  announced
-	Jobs       *jobs.Queue
-	Scheduler  *jobs.Scheduler
-	JWTSecret  []byte
-	OIDC       *enterprise.OIDCClient
-	SAML       *enterprise.SAMLProvider
+	// approvalReadings caches GET /v1/approvals by workspace, see waitingApprovals.
+	approvalReadings sync.Map
+	Store            store.Repository
+	Vault            *vault.Vault
+	Broker           *broker.Broker
+	DataPlane        *dataplane.AgentPlane
+	Channels         *channels.Gateway
+	Fleet            *fleet.Manager
+	Governance       *enterprise.Governance
+	announced        announced
+	Jobs             *jobs.Queue
+	Scheduler        *jobs.Scheduler
+	JWTSecret        []byte
+	OIDC             *enterprise.OIDCClient
+	SAML             *enterprise.SAMLProvider
 	// OrgOIDC and OrgSAML sign people in through the identity providers that
 	// organizations set up themselves. They reach only public https addresses.
 	OrgOIDC *enterprise.OIDCClient
@@ -146,7 +155,12 @@ type Server struct {
 	// shows it in its header.
 	Environment string
 
-	deletedAgents sync.Map // agent id -> true, until its data is deleted; without a Persistence
+	longRuns      sync.Map // run id -> *longRun, for those on this instance
+	threadQueues  sync.Map // thread id -> chan struct{}, held by the next run of the thread here
+	childMu       sync.Mutex
+	children      map[string]map[string]bool // run id -> the runs that work for it
+	stops         sync.Map                   // run id -> true, while someone has asked to stop it
+	deletedAgents sync.Map                   // agent id -> true, until its data is deleted; without a Persistence
 
 	runsMu sync.RWMutex
 	runs   map[string]*RunRecord
@@ -159,6 +173,7 @@ type Server struct {
 	limiter *endUserLimiter
 
 	appClients *clientCache
+	served     servedLists
 	mcp        http.Handler
 
 	// OTel, when set, receives a trace per finished run.
@@ -168,10 +183,16 @@ type Server struct {
 	webhookPoolOnce sync.Once
 	webhookPool     *webhookPool
 	webhookClients  map[bool]*http.Client
+	tracePoolOnce   sync.Once
+	traces          *webhookPool // see tracePool
+	traceTries      sync.Map     // kind:workspace id -> savedTraceExportTry; without a Persistence
 	probeClients    map[bool]*http.Client
 	channelsMu      sync.Mutex        // one RestoreChannels at a time
 	channelsApplied map[string]string // stored channel configs now in use, by state id
 	sending         keyedLocks        // messages being accepted, by run id
+	gitRuns         sync.Map          // run id -> gitRun, on the built-in agent plane
+	// GitHubAPI returns the address of the API of a GitHub host.
+	GitHubAPI func(host string) string
 }
 
 func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.AgentPlane, jwtSecret string) *Server {
@@ -210,8 +231,24 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		MaxSchedulesPerWorkspace: 10,
 		MinScheduleInterval:      15 * time.Minute,
 	}
+	s.GitHubAPI = gitHubAPI
+	if dp != nil {
+		dp.SetRepositoryBroker(s)
+	}
+	fl.RepositoryCredential = s.credentialForRun
+	fl.RunPending = s.runPending
+	fl.PendingRuns = s.pendingRuns
 	if br != nil {
 		br.OnApprovalWait = s.clock.approval
+	}
+	if v != nil {
+		v.DeletedSince = func(scopedUser string, since time.Time) (bool, error) {
+			tenant, account, id, ok := mcpproxy.SplitScopedEndUser(scopedUser)
+			if !ok {
+				return false, nil
+			}
+			return s.userGone(tenant, store.EndUser{AccountID: account, ID: id}, since)
+		}
 	}
 	s.Governance.OnForget(s.forgetWorkspaces)
 	s.SAML = enterprise.NewSAMLProvider()
@@ -227,10 +264,17 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 			TenantID:    sc.TenantID,
 			AgentID:     sc.AgentID,
 			EndUserID:   sc.EndUserID,
+			AccountID:   sc.AccountID,
 			Prompt:      sc.Prompt,
 			Environment: sc.Environment,
 			WebhookURL:  sc.WebhookURL,
 			ScheduleID:  sc.ID,
+		}
+		// One that was stored just after its user was deleted, until it is swept away.
+		if gone, err := s.userGone(sc.TenantID, store.EndUser{AccountID: sc.AccountID, ID: sc.EndUserID}, sc.CreatedAt); err != nil {
+			return "", err
+		} else if gone {
+			return "", errUserDeleted
 		}
 		defer func() { s.stayAwake() }()
 		if sc.FireAt.IsZero() {
@@ -250,6 +294,8 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	if peers := s.peers(); peers != nil {
 		fl.AttachPeers(peers)
 		peers.Handle(forwardedFiles, s.answerFiles)
+		peers.Handle(recheckRuns, s.answerRecheck)
+		peers.Handle(forwardedRunMessage, s.answerRunMessage)
 	}
 	if br != nil {
 		br.OnApprovalRequested = s.onApprovalRequested
@@ -407,6 +453,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/oauth/templates", s.handleOAuthTemplates)
 	s.mux.HandleFunc("/v1/oauth/start", s.handleOAuthStart)
 	s.mux.HandleFunc("/v1/oauth/callback", s.handleOAuthCallback)
+	s.mux.HandleFunc("/v1/oauth/workspaces/{workspace}/callback", s.handleOAuthCallback)
 	s.mux.HandleFunc("/v1/vault/rotate", s.handleVaultRotate)
 	s.mux.HandleFunc("/v1/mcp-servers", s.handleMCPServers)
 	s.mux.HandleFunc("/v1/mcp-servers/", s.handleMCPServerByID)
@@ -416,17 +463,23 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/secrets/", s.handleSecretByName)
 	s.mux.HandleFunc("/v1/webhooks", s.handleWebhooks)
 	s.mux.HandleFunc("/v1/webhooks/", s.handleWebhookByID)
+	s.sandboxEnvironmentRoutes()
+	s.gitAccessRoutes()
+	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
+	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
 	s.mux.HandleFunc("/v1/jobs/", s.handleJobByID)
 	s.mux.HandleFunc("/v1/schedules", s.handleSchedules)
 	s.mux.HandleFunc("/v1/schedules/", s.handleScheduleByID)
 	s.mux.HandleFunc("/v1/spend", s.handleSpend)
+	s.mux.HandleFunc("/v1/accounts", s.handleAccounts)
+	s.mux.HandleFunc("/v1/accounts/", s.handleAccountByID)
 	s.mux.HandleFunc("/v1/evals", s.handleEvals)
 	s.mux.HandleFunc("/v1/evals/", s.handleEvalByID)
 	s.mux.HandleFunc("/v1/models", s.handleModels)
 	s.mux.HandleFunc("/v1/model-providers", s.handleModelProviders)
 	s.mux.HandleFunc("/v1/model-providers/", s.handleModelProviderByID)
-	s.mux.HandleFunc("/v1/users/", s.handleUserConnections)
+	s.mux.HandleFunc("/v1/users/", s.handleUser)
 	s.mux.HandleFunc("/v1/auth/end-user-token", s.handleEndUserToken)
 	s.mux.HandleFunc("/v1/memory", s.handleMemory)
 	s.mux.HandleFunc("/v1/channels/slack/config", s.handleSlackConfig)
@@ -449,6 +502,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/metering/summary", s.handleMeteringSummary)
 	s.mux.HandleFunc("/v1/audit", s.handleAudit)
 	s.mux.HandleFunc("/v1/runs", s.handleRuns)
+	s.mux.HandleFunc("/v1/approvals", s.handleApprovals)
 	s.mux.HandleFunc("/v1/metering/timeseries", s.handleMeteringTimeseries)
 	s.mux.HandleFunc("/v1/channels", s.handleChannelsStatus)
 	s.mux.HandleFunc("/v1/me", s.handleMe)
@@ -512,7 +566,16 @@ type endUserClaims struct {
 	AgentIDs []string `json:"agentIds,omitempty"`
 	Env      string   `json:"env,omitempty"`
 	Exp      int64    `json:"exp"`
+	Iat      float64  `json:"iat"`
+	// Account is the customer account of the user, and Tenant their workspace.
+	Account string `json:"accountId,omitempty"`
+	Tenant  string `json:"tenantId,omitempty"`
 }
+
+func (c endUserClaims) user() store.EndUser { return store.EndUser{AccountID: c.Account, ID: c.Sub} }
+
+// endUserTokenLife is how long an end-user token is valid.
+const endUserTokenLife = time.Hour
 
 // environment is the deployment an end user's runs use: prod unless the token
 // was minted for dev. Tokens minted before environments existed run prod.
@@ -664,6 +727,14 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if err := s.checkSandboxEnvironment(a); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.checkRepositories(runTenant(a), a.Runtime.Repositories); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if a.Metadata.ID != "" {
 			release, err := s.freeAgentID(r.Context(), a.Metadata.ID)
 			if errors.Is(err, errStillDeleting) {
@@ -798,10 +869,13 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && parts[1] == "runs" && r.Method == http.MethodPost {
 		var body struct {
 			EndUserID   string `json:"endUserId"`
+			AccountID   string `json:"accountId,omitempty"`
 			ThreadID    string `json:"threadId,omitempty"`
 			Prompt      string `json:"prompt"`
 			Environment string `json:"environment,omitempty"` // dev | prod
 			WebhookURL  string `json:"webhookUrl,omitempty"`
+			// Repositories are for the new thread, in place of the agent's.
+			Repositories []spec.Repository `json:"repositories,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -813,9 +887,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		}
 		var agentRec store.AgentRecord
 		if tok := endUserToken(r, false); tok != "" {
-			claims, ok := s.VerifyEndUserJWT(tok)
+			claims, ok := s.endUser(w, tok)
 			if !ok {
-				writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 				return
 			}
 			if !claimsAllowAgent(claims, id) {
@@ -828,7 +901,7 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			agentRec = rec
-			body.EndUserID = claims.Sub
+			body.EndUserID, body.AccountID = claims.Sub, claims.Account
 			// End users run the environment their token was minted for.
 			if body.Environment != "" && body.Environment != claims.environment() {
 				writeErr(w, http.StatusForbidden, "this end-user token runs the "+claims.environment()+" environment")
@@ -865,20 +938,34 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		}
 		isEndUser := endUserToken(r, false) != ""
 		threadID := body.ThreadID
+		if threadID != "" && len(body.Repositories) > 0 {
+			writeErr(w, http.StatusBadRequest, "repositories are set when a thread starts, so they can't be sent with threadId")
+			return
+		}
 		if threadID != "" {
 			tr, ok := s.Store.GetThread(threadID)
-			if !ok || tr.AgentID != id || (body.EndUserID != "" && tr.EndUserID != body.EndUserID) {
+			if !ok || tr.AgentID != id || (body.EndUserID != "" && tr.EndUserID != body.EndUserID) ||
+				((body.EndUserID != "" || body.AccountID != "") && tr.AccountID != body.AccountID) {
 				writeErr(w, http.StatusNotFound, "thread not found for this agent")
 				return
 			}
-			if isEndUser && !s.allowEndUserRun(w, agentTenant(agentRec), body.EndUserID) {
+			if !s.allowUserRun(w, agentTenant(agentRec), tr.User(), isEndUser) {
 				return
 			}
 		} else {
-			if isEndUser && !s.allowEndUserRun(w, agentTenant(agentRec), body.EndUserID) {
+			user := store.EndUser{AccountID: body.AccountID, ID: body.EndUserID}
+			if !isEndUser {
+				if _, ok := s.namedUser(w, agentTenant(agentRec), body.AccountID, body.EndUserID); !ok {
+					return
+				}
+			}
+			if !s.allowUserRun(w, agentTenant(agentRec), user, isEndUser) {
 				return
 			}
-			tr, err := s.Store.CreateThread(id, body.EndUserID)
+			if !s.allowRepositories(w, agentTenant(agentRec), agentSpec, body.Repositories, isEndUser) {
+				return
+			}
+			tr, err := s.Store.CreateUserThread(id, user, false, body.Repositories...)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
@@ -966,6 +1053,14 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			}
 			a.Metadata.Labels["tenantId"] = t
 		}
+		if err := s.checkSandboxEnvironment(a); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.checkRepositories(runTenant(a), a.Runtime.Repositories); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		// Without basedOn, the new version goes on top of whatever is there.
 		basedOn := queryInt(r, "basedOn", 0, 0)
 		rec, err := s.Store.UpdateAgent(id, a, basedOn)
@@ -1014,6 +1109,9 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AgentID   string `json:"agentId"`
 			EndUserID string `json:"endUserId"`
+			AccountID string `json:"accountId"`
+			// Repositories take the place of the agent's.
+			Repositories []spec.Repository `json:"repositories"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -1021,12 +1119,11 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 		}
 		// An end-user JWT fixes the end user to its verified subject and limits the agents.
 		if tok := endUserToken(r, false); tok != "" {
-			claims, ok := s.VerifyEndUserJWT(tok)
+			claims, ok := s.endUser(w, tok)
 			if !ok {
-				writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 				return
 			}
-			body.EndUserID = claims.Sub
+			body.EndUserID, body.AccountID = claims.Sub, claims.Account
 			if !claimsAllowAgent(claims, body.AgentID) {
 				writeErr(w, http.StatusForbidden, "end-user JWT not authorized for agent "+body.AgentID)
 				return
@@ -1035,10 +1132,17 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusNotFound, "agent not found")
 				return
 			}
-		} else if _, _, ok := s.agentFor(w, r, body.AgentID, enterprise.RoleDeveloper); !ok {
+			if !s.allowRepositories(w, "", spec.AgentSpec{}, body.Repositories, true) {
+				return
+			}
+		} else if rec, _, ok := s.agentFor(w, r, body.AgentID, enterprise.RoleDeveloper); !ok {
+			return
+		} else if _, ok := s.namedUser(w, agentTenant(rec), body.AccountID, body.EndUserID); !ok {
+			return
+		} else if !s.allowRepositories(w, agentTenant(rec), rec.ActiveSpec(), body.Repositories, false) {
 			return
 		}
-		tr, err := s.Store.CreateThread(body.AgentID, body.EndUserID)
+		tr, err := s.Store.CreateUserThread(body.AgentID, store.EndUser{AccountID: body.AccountID, ID: body.EndUserID}, false, body.Repositories...)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -1302,7 +1406,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 	if !s.allowBudget(w, agentTenant(agentRec), agentSpec.Runtime.ClusterID) || !s.allowTurn(w, agentSpec) {
 		return
 	}
-	if access.EndUser != "" && !s.allowEndUserRun(w, agentTenant(agentRec), access.EndUser) {
+	if !s.allowUserRun(w, agentTenant(agentRec), tr.User(), access.EndUser != "") {
+		return
+	}
+	if _, ok := s.Store.GetThread(threadID); !ok { // deleted while the message came in
+		writeErr(w, http.StatusNotFound, "thread not found")
 		return
 	}
 	launched = true
@@ -1355,7 +1463,7 @@ func (s *Server) StartThreadRun(threadID, prompt string) (string, error) {
 	}
 	// Slack and Teams users are end users too: the same per-user quotas
 	// apply as on POST /runs.
-	if ok, wait := s.endUserRunAllowed(agentTenant(agentRec), tr.EndUserID); !ok {
+	if _, ok, wait := s.userRunAllowed(agentTenant(agentRec), tr.User(), true); !ok {
 		return "", fmt.Errorf("%w: retry in %ds", channels.ErrRateLimited, retryAfterSeconds(wait))
 	}
 	rec := s.launchRun(threadID, sp, "prod", prompt, "")
@@ -1376,7 +1484,7 @@ func (s *Server) launchRun(threadID string, agentSpec spec.AgentSpec, env, promp
 }
 
 // newRunRecord is the record of a turn that starts now.
-func newRunRecord(runID, threadID, endUser string, sp spec.AgentSpec, prompt string) RunRecord {
+func newRunRecord(runID, threadID string, user store.EndUser, sp spec.AgentSpec, prompt string) RunRecord {
 	cluster := sp.Runtime.ClusterID
 	if cluster == "" {
 		cluster = "local"
@@ -1388,7 +1496,8 @@ func newRunRecord(runID, threadID, endUser string, sp spec.AgentSpec, prompt str
 		AgentID:   sp.Metadata.ID,
 		TenantID:  runTenant(sp),
 		Version:   sp.Metadata.Version,
-		EndUserID: endUser,
+		EndUserID: user.ID,
+		AccountID: user.AccountID,
 		Harness:   sp.Runtime.Harness,
 		Model:     sp.Runtime.Model,
 		ClusterID: cluster,
@@ -1406,25 +1515,65 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	if runID == "" {
 		runID = newRandID("run")
 	}
+	if _, helper := ctx.Value(parentRunKey{}).(string); agentSpec.Runtime.LongRunning && (isEval || helper) {
+		// Someone waits for these, and they mean nothing without the one who does.
+		agentSpec.Runtime.LongRunning = false
+		agentSpec.Policies.Budgets.SandboxTimeoutSec = min(agentSpec.Policies.Budgets.SandboxTimeoutSec, int(maxCustomerTurn/time.Second))
+	}
 	limitCustomerTurn(&agentSpec)
 	offerAppActions(ctx, &agentSpec)
-	endUser := ""
+	var user store.EndUser
+	recorded := prompt
 	if tr, ok := s.Store.GetThread(threadID); ok {
-		endUser = tr.EndUserID
+		user = tr.User()
+	} else {
+		recorded = "" // it fails, and nobody could find what a deleted user wrote
 	}
-	r := newRunRecord(runID, threadID, endUser, agentSpec, prompt)
+	r := newRunRecord(runID, threadID, user, agentSpec, recorded)
 	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
+	r.LongRunning = agentSpec.Runtime.LongRunning
 	rec := &r
 	s.putRun(rec)
 
+	var lr *longRun
+	if r.LongRunning {
+		lr = newLongRun(longRunRecord{
+			RunID: runID, ThreadID: threadID, Agent: agentSpec, Prompt: prompt, WebhookURL: webhookURL,
+			MessageID: chatMessageOf(ctx).ID, Environment: r.Environment,
+		})
+	}
+	s.startRun(ctx, runID, threadID, agentSpec, prompt, webhookURL, lr)
+	return rec
+}
+
+// askFor is how long a run that goes on tries to read what it needs.
+var askFor = 15 * time.Minute
+
+// startRun executes a run in the background. lr is set for a long-running one.
+func (s *Server) startRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, lr *longRun) {
 	free := s.reserveTurn(ctx, agentSpec)
-	ctx, done := s.beginRun(ctx, runID, rec.TenantID, agentSpec.Metadata.ID)
+	if lr != nil {
+		ctx, lr.end = context.WithCancelCause(ctx)
+		s.longRuns.Store(runID, lr)
+	}
+	ctx, done := s.beginRun(ctx, runID, runTenant(agentSpec), agentSpec.Metadata.ID)
+	if lr != nil {
+		if err := s.saveLongRun(lr); err != nil {
+			log.Printf("run %s: it would not survive a restart: %v", runID, err)
+		}
+		if s.life.isDraining() && s.runPersistence() != nil {
+			lr.end(errRunMoved) // it came too late for moveLongRuns
+		}
+	}
 	go func() {
 		defer done()
 		defer free()
-		s.executeRun(ctx, runID, threadID, agentSpec, prompt, webhookURL)
+		if lr != nil {
+			defer lr.begin()
+		}
+		defer s.longRuns.Delete(runID)
+		s.executeRun(ctx, runID, threadID, agentSpec, prompt, webhookURL, lr)
 	}()
-	return rec
 }
 
 // genericRunFailure is the error of a run whose worker reported run.failed
@@ -1455,17 +1604,60 @@ func recentMessages(all []protocol.CanonicalMessage) (recent []protocol.Canonica
 	return slices.Clone(all[from:]), from
 }
 
-func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string) {
-	unlock, err := s.Broker.LockThread(ctx, threadID)
-	if err != nil {
-		if s.claimOutcome(runID) {
-			err = context.Cause(ctx)
-			rec, _ := s.finishRunRecord(runID, "failed", "", err.Error(), webhookURL)
-			s.emitFailed(rec, err)
+func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, webhookURL string, lr *longRun) {
+	// What an earlier instance did of this run is in its events.
+	resumed := lr != nil && lr.rec.Begun
+	endEarly := func() {
+		if s.moved(ctx, runID) || !s.claimOutcome(runID) {
+			return
 		}
+		said := ""
+		if rec, ok := s.getRun(runID); ok && resumed {
+			said = s.countEarlier(rec)
+		}
+		if s.stopped(ctx, runID) {
+			// Stopped while it waited for the thread's earlier run.
+			if said != "" {
+				if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+					Role: "assistant", Content: said, Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model,
+				}); err != nil {
+					log.Printf("run %s: saving the reply so far: %v", runID, err)
+				}
+			}
+			rec, _ := s.finishRunRecord(runID, "cancelled", said, "", webhookURL)
+			s.emitCancelled(rec, said)
+			return
+		}
+		err := context.Cause(ctx)
+		rec, _ := s.finishRunRecord(runID, "failed", "", err.Error(), webhookURL)
+		s.emitFailed(rec, err)
+	}
+	if lr != nil && lr.after != nil {
+		select {
+		case <-lr.after:
+		case <-ctx.Done():
+		}
+	}
+	// It may have had the thread on an earlier instance, which didn't get to note the rest.
+	goesOn := resumed || (lr != nil && lr.rec.Takeovers > 0 && s.hasThread(threadID, runID))
+	unlock, err := s.lockThread(ctx, threadID, runID, goesOn)
+	if err != nil {
+		endEarly()
 		return
 	}
 	defer unlock()
+	var before []protocol.CanonicalEvent
+	if lr != nil {
+		s.takeThread(threadID, runID)
+		lr.begin()
+		if goesOn {
+			if before, err = s.earlierEvents(ctx, threadID, runID); err != nil {
+				endEarly()
+				return
+			}
+			resumed = resumed || len(before) > 0
+		}
+	}
 
 	tr, ok := s.Store.GetThread(threadID)
 	if !ok {
@@ -1499,7 +1691,13 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	// (essential when switching models + native harnesses mid-thread!).
 	history, historyErr := s.Store.ThreadMessages(threadID)
 	var handoff *protocol.HandoffContext
-	recent, omitted := recentMessages(history[threadID])
+	earlier := history[threadID]
+	if len(before) > 0 {
+		// The run began before, but what the thread held then wasn't noted. What it has
+		// from this run's prompt on is the run itself.
+		earlier = earlier[:promptIndex(earlier, prompt, before)]
+	}
+	recent, omitted := recentMessages(earlier)
 	carried := len(recent)
 	if carried > 0 {
 		if omitted > 0 {
@@ -1513,46 +1711,70 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 	}
 
-	// Persist user message in canonical thread log.
-	if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
-		Role:    "user",
-		Content: prompt,
-	}); err != nil {
-		log.Printf("run %s: saving the user's message: %v", runID, err)
+	if lr != nil {
+		if lr.rec.Begun {
+			handoff, historyErr = lr.rec.Handoff, nil
+		} else if historyErr == nil {
+			lr.mu.Lock()
+			lr.rec.Begun, lr.rec.Handoff = true, handoff
+			lr.mu.Unlock()
+			if err := s.saveLongRun(lr); err != nil {
+				log.Printf("run %s: it would not survive a restart: %v", runID, err)
+			}
+		}
 	}
-
-	started := map[string]any{
-		"prompt":      prompt,
-		"harness":     agentSpec.Runtime.Harness,
-		"model":       agentSpec.Runtime.Model,
-		"fromHarness": tr.LastHarness,
-		"switched":    tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness,
-	}
-	if id := chatMessageOf(ctx).ID; id != "" {
-		started["messageId"] = id
-	}
-	emit(protocol.CanonicalEvent{Type: protocol.EventRunStarted, Payload: started})
-
-	if handoff != nil && tr.LastHarness != "" && tr.LastHarness != agentSpec.Runtime.Harness {
-		emit(protocol.CanonicalEvent{
-			Type: protocol.EventHandoffApplied,
-			Payload: map[string]any{
-				"fromHarness":  tr.LastHarness,
-				"toHarness":    agentSpec.Runtime.Harness,
-				"messageCount": carried,
-			},
-		})
+	if len(before) == 0 {
+		s.beginTurn(ctx, runID, threadID, agentSpec, prompt, tr.LastHarness, handoff, carried, emit)
 	}
 
 	runTenantID := runTenant(agentSpec)
-	ctx = dataplane.WithTenant(ctx, runTenantID)
+	ctx = dataplane.WithAccount(dataplane.WithTenant(ctx, runTenantID), tr.AccountID)
 
-	var finalText strings.Builder
-	var completedFinal string
+	var tally runTally // what the run said and used
 	var deferredCompleted *protocol.CanonicalEvent
-	var inTokens, outTokens int64
 	var workerErr string
 	startedAt := time.Now()
+
+	// The last events may come again: their cluster didn't learn that we have them.
+	again := map[string]bool{}
+	for i, ev := range before {
+		if i >= len(before)-20 {
+			again[eventPrint(ev)] = true
+		}
+		tally.add(ev)
+		if ev.Type == protocol.EventUserMessage {
+			id, _ := ev.Payload["messageId"].(string)
+			text, _ := ev.Payload["text"].(string)
+			lr.heard(id, text)
+		}
+	}
+	began := time.Now() // also on an earlier instance
+	if len(before) > 0 {
+		began = before[0].Timestamp
+	}
+	// The work itself began before: what is asked of a new run doesn't apply any more.
+	underway := slices.ContainsFunc(before, func(ev protocol.CanonicalEvent) bool {
+		return ev.Type != protocol.EventRunStarted && ev.Type != protocol.EventHandoffApplied
+	})
+	// ask reads something that the run needs. One that is under way doesn't end because the
+	// database is away for a moment.
+	ask := func(read func() error, answers ...error) error {
+		since := time.Now()
+		for {
+			err := read()
+			if err == nil || !underway || time.Since(since) > askFor || ctx.Err() != nil ||
+				slices.ContainsFunc(answers, func(a error) bool { return errors.Is(err, a) }) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	userError := func() error {
+		return ask(func() error { return s.userError(runTenantID, tr.User()) }, errUserDeleted, errAccountBudget)
+	}
 
 	// Remote (BYOC) planes deliver events on HTTP handler goroutines, which
 	// can outlive DispatchRun; guard the run's accumulated state.
@@ -1561,17 +1783,33 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	// nothing follows run.completed or run.failed.
 	var stateMu sync.Mutex
 	finished := false
-	heard := false // from the worker
+	heard := false     // from the worker
+	onBuiltIn := false // set before the worker starts
 	onWorkerEvent := func(ev protocol.CanonicalEvent) {
 		stateMu.Lock()
 		defer stateMu.Unlock()
-		if finished {
+		if finished || again[eventPrint(ev)] {
 			return
+		}
+		if ev.Type == protocol.EventRunResumed && onBuiltIn && len(before) > 0 && !heard {
+			p := map[string]any{newServer: true}
+			maps.Copy(p, ev.Payload)
+			ev.Payload = p
 		}
 		heard = true
 		// A customer's own cluster can send anything, and what it says goes into this
 		// run's thread only, under an ID of ours.
 		ev.ID, ev.Seq, ev.RunID, ev.ThreadID, ev.AgentID = "", 0, runID, threadID, agentSpec.Metadata.ID
+		if ev.Type == protocol.EventUserMessage && lr != nil {
+			id, _ := ev.Payload["messageId"].(string)
+			text, _ := ev.Payload["text"].(string)
+			if !lr.heard(id, text) {
+				return // repeated
+			}
+			if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{Role: "user", Content: text}); err != nil {
+				log.Printf("run %s: saving the user's message: %v", runID, err)
+			}
+		}
 		// The worker's own failure message says what went wrong (missing key,
 		// refused flag, provider error). Keep it and report one run.failed with
 		// it, instead of a second, generic "exited with error" event. A
@@ -1586,27 +1824,10 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 			}
 			return
 		}
-		if ev.Type == protocol.EventMessageDelta {
-			if d, ok := ev.Payload["delta"].(string); ok {
-				finalText.WriteString(d)
-			}
-		}
-		if ev.Type == protocol.EventMessageCompleted {
-			if t, ok := ev.Payload["text"].(string); ok && t != "" {
-				completedFinal = t
-			}
-		}
-		if ev.Type == protocol.EventUsageMetrics && ev.Payload != nil {
-			if v, ok := ev.Payload["inputTokens"].(float64); ok {
-				inTokens += int64(v)
-			}
-			if v, ok := ev.Payload["outputTokens"].(float64); ok {
-				outTokens += int64(v)
-			}
-		}
+		tally.add(ev)
 		if ev.Type == protocol.EventRunCompleted {
 			if t, ok := ev.Payload["finalText"].(string); ok && t != "" {
-				completedFinal = t
+				tally.final = t
 			}
 			cp := ev
 			deferredCompleted = &cp
@@ -1630,7 +1851,8 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 
 	targetCluster := effectiveSpec.Runtime.ClusterID
 	if targetCluster != "" && targetCluster != "local" {
-		if _, visible := s.Fleet.GetClusterForTenant(runTenantID, targetCluster); !visible {
+		// One that is under way there passed this, and is waited for when it is dispatched.
+		if _, visible := s.Fleet.GetClusterForTenant(runTenantID, targetCluster); !visible && !underway {
 			err = fmt.Errorf("cluster %q not found", targetCluster)
 		}
 	} else {
@@ -1642,61 +1864,180 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		err = errors.New("could not read the thread's earlier messages; try again")
 	}
 	if err == nil {
+		err = s.longRunError(effectiveSpec, targetCluster == "" || targetCluster == "local")
+	}
+	var sandboxEnv *spec.SandboxEnvironment
+	if lr != nil && underway {
+		lr.mu.Lock()
+		sandboxEnv = lr.rec.SandboxEnvironment
+		lr.mu.Unlock()
+	}
+	if err == nil && sandboxEnv == nil {
+		err = ask(func() (err error) {
+			sandboxEnv, err = s.sandboxEnvironmentForRun(effectiveSpec, targetCluster == "" || targetCluster == "local")
+			return err
+		}, errEnvironmentRefused)
+		if lr != nil && sandboxEnv != nil {
+			lr.mu.Lock()
+			lr.rec.SandboxEnvironment = sandboxEnv
+			lr.mu.Unlock()
+			if serr := s.saveLongRun(lr); serr != nil {
+				log.Printf("run %s: saving its sandbox environment, which is tried again: %v", runID, serr)
+			}
+		}
+	}
+	var repos []spec.Repository
+	if lr != nil && underway {
+		lr.mu.Lock()
+		repos = lr.rec.Repositories
+		lr.mu.Unlock()
+	}
+	if err == nil && len(repos) == 0 {
+		err = ask(func() (err error) {
+			repos, err = s.repositoriesForRun(effectiveSpec, tr.Repositories, targetCluster == "" || targetCluster == "local")
+			return err
+		}, errRepositoriesRefused)
+		if lr != nil && len(repos) > 0 {
+			lr.mu.Lock()
+			lr.rec.Repositories = repos
+			lr.mu.Unlock()
+			if serr := s.saveLongRun(lr); serr != nil {
+				log.Printf("run %s: saving its repositories, which is tried again: %v", runID, serr)
+			}
+		}
+	}
+	if err == nil {
 		// Checked here too for schedules, delegated runs and evals.
-		err = s.usageLimitError(runTenantID, targetCluster)
+		if !underway {
+			err = s.usageLimitError(runTenantID, targetCluster)
+		} else if s.Governance.TenantClosed(runTenantID) {
+			err = errOwnerDeleted
+		}
+	}
+	if err == nil {
+		err = userError()
 	}
 	// Read before the run waits or works: its workspace may be deleted meanwhile.
 	runOrgID, _ := s.tenantLimits(runTenantID)
 	if err == nil {
-		var release func()
-		if release, err = s.acquireTurn(ctx, runID, effectiveSpec); err == nil {
+		release, slotErr := s.acquireTurn(ctx, runID, effectiveSpec)
+		for underway && errors.Is(slotErr, errTurnSlotTimeout) && ctx.Err() == nil {
+			release, slotErr = s.acquireTurn(ctx, runID, effectiveSpec)
+		}
+		if err = slotErr; err == nil {
 			defer release()
-			// Others may have used up the month while this one waited for its turn.
-			var done func()
-			if done, err = s.admitRun(ctx, runTenantID, runOrgID, targetCluster); err == nil {
-				defer done()
+			if !underway {
+				// Others may have used up the month while this one waited for its turn.
+				var done func()
+				if done, err = s.admitRun(ctx, runTenantID, runOrgID, targetCluster); err == nil {
+					defer done()
+				}
+			}
+			if err == nil {
+				err = userError()
 			}
 		}
 	}
-	onBuiltIn := targetCluster == "" || targetCluster == "local"
+	onBuiltIn = targetCluster == "" || targetCluster == "local"
 	ran := err == nil
 	stopClock := func() (total, idle time.Duration) { return time.Since(startedAt), 0 }
 	if ran {
 		startedAt = time.Now()
+		if len(before) == 0 {
+			began = startedAt
+		}
 		parentRunID, _ := ctx.Value(parentRunKey{}).(string)
 		stopClock = s.clock.start(runID, parentRunID, !onBuiltIn)
 	}
 	if err == nil {
 		var closeFiles func()
-		if closeFiles, err = s.openThreadFiles(ctx, threadID); err == nil {
+		if err = ask(func() (err error) { closeFiles, err = s.openThreadFiles(ctx, threadID); return err }); err == nil {
 			defer closeFiles()
 		}
 	}
 	if err == nil {
+		if lr != nil {
+			if onBuiltIn {
+				closeOpenRequests(before, emit) // its sandbox is gone; the next one asks again
+			}
+			bctx, over := context.WithCancel(ctx)
+			defer over()
+			lr.mu.Lock()
+			lr.account = tr.AccountID
+			lr.cost = func() float64 {
+				stateMu.Lock()
+				defer stateMu.Unlock()
+				if finished {
+					return 0 // it is recorded, or another instance counts it
+				}
+				return tally.cost(agentSpec.Runtime.Model)
+			}
+			lr.send = func(ctx context.Context, m protocol.UserMessage) error {
+				if onBuiltIn {
+					return s.DataPlane.SendMessage(runID, m.ID, m.Text)
+				}
+				return s.Fleet.SendMessage(ctx, targetCluster, runID, m)
+			}
+			lr.mu.Unlock()
+			go s.watchBudget(bctx, lr, runTenantID, tr.AccountID)
+		}
+		if sandboxEnv != nil {
+			ctx = dataplane.WithSandboxEnvironment(ctx, sandboxEnv)
+		}
+		if len(repos) > 0 {
+			ctx = dataplane.WithRepositories(ctx, repos)
+			if onBuiltIn {
+				s.gitRuns.Store(runID, gitRun{runTenantID, repos})
+				defer s.gitRuns.Delete(runID)
+			}
+		}
 		engine, workerProxyURL, onVertex, vertexErr := s.Fleet.VertexDriver(targetCluster)
 		if onVertex && vertexErr != nil {
 			err = vertexErr
 		} else if onVertex && s.DataPlane != nil {
 			err = s.DataPlane.WithDriver(engine, workerProxyURL).RunTurn(ctx, runID, threadID, tr.EndUserID, effectiveSpec, prompt, handoff, onWorkerEvent)
 		} else if (targetCluster != "" && targetCluster != "local") || s.DataPlane == nil {
-			err = s.Fleet.DispatchRun(ctx, targetCluster, fleet.DispatchRunCommand{
-				RunID:     runID,
-				ThreadID:  threadID,
-				EndUserID: tr.EndUserID,
-				Agent:     effectiveSpec,
-				Prompt:    prompt,
-				Handoff:   handoff,
-			}, onWorkerEvent)
+			cmd := fleet.DispatchRunCommand{
+				RunID:              runID,
+				ThreadID:           threadID,
+				EndUserID:          tr.EndUserID,
+				AccountID:          tr.AccountID,
+				Agent:              effectiveSpec,
+				SandboxEnvironment: sandboxEnv,
+				Repositories:       repos,
+				Prompt:             prompt,
+				Handoff:            handoff,
+				Resume:             len(before) > 0,
+			}
+			if lr != nil {
+				cmd.Said, cmd.Plane = lr.messages, lr.rec.Plane
+				cmd.Owns = func() bool { return s.ownsRun(runID) }
+				cmd.Held = func(plane string) { s.setPlane(lr, plane) }
+			}
+			err = s.Fleet.DispatchRun(ctx, targetCluster, cmd, onWorkerEvent)
 		} else {
+			if len(before) > 0 {
+				ctx = dataplane.WithEarlier(ctx, lr.messages())
+			}
 			err = s.DataPlane.RunTurn(ctx, runID, threadID, tr.EndUserID, effectiveSpec, prompt, handoff, onWorkerEvent)
 		}
 	}
 
 	duration, idle := stopClock()
+	if len(before) > 0 {
+		took, waited := timesOf(before, onBuiltIn) // on earlier instances
+		duration, idle = duration+took, idle+waited
+	}
 
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	finished = true
+	if (err != nil || workerErr != "") && s.moved(ctx, runID) {
+		return
+	}
+	if cause := context.Cause(ctx); err != nil && errors.Is(cause, errOverBudget) {
+		err, workerErr = cause, ""
+	}
 	if !s.claimOutcome(runID) {
 		return // another instance took this one for dead and recorded the turn as failed
 	}
@@ -1705,6 +2046,31 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	}
 	if (err != nil || workerErr != "") && errors.Is(context.Cause(ctx), errOwnerDeleted) {
 		err, workerErr = errOwnerDeleted, ""
+	}
+	cost := tally.cost(agentSpec.Runtime.Model)
+	if (err != nil || workerErr != "") && s.stopped(ctx, runID) {
+		// Someone stopped the run. What the agent had written stays in the thread, so the
+		// next message continues from what the person saw.
+		partial := tally.reply()
+		if partial != "" {
+			if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+				Role: "assistant", Content: partial, Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model,
+			}); err != nil {
+				log.Printf("run %s: saving the reply so far: %v", runID, err)
+			}
+		}
+		if tally.in > 0 || tally.out > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
+			s.Governance.RecordUsage(enterprise.UsageRecord{
+				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
+				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
+				InputTokens: tally.in, OutputTokens: tally.out, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				OrgID: runOrgID, AccountID: tr.AccountID,
+			})
+		}
+		s.setRunUsage(runID, tally.in, tally.out, time.Since(began).Milliseconds(), cost)
+		s.finishRunRecord(runID, "cancelled", partial, "", webhookURL)
+		emit(protocol.CanonicalEvent{Type: protocol.EventRunCancelled, Payload: map[string]any{"finalText": partial}})
+		return
 	}
 	if err != nil || workerErr != "" {
 		msg := workerErr
@@ -1719,18 +2085,18 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		if hint := runFailureHint(agentSpec.Runtime.Harness, hintSrc); hint != "" {
 			payload["hint"] = hint
 		}
-		if inTokens > 0 || outTokens > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
+		if tally.in > 0 || tally.out > 0 || (ran && runOrgID != "" && (onBuiltIn || heard)) {
 			// Failed runs still spent tokens: count them toward usage and budgets. A
 			// customer's counts without any too: it used the shared cluster's time, or
 			// their own cluster ran it and said nothing of tokens.
 			s.Governance.RecordUsage(enterprise.UsageRecord{
 				RunID: runID, TenantID: runTenant(agentSpec), AgentID: agentSpec.Metadata.ID,
 				Harness: agentSpec.Runtime.Harness, Model: agentSpec.Runtime.Model, ClusterID: targetCluster,
-				InputTokens: inTokens, OutputTokens: outTokens, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
-				OrgID: runOrgID,
+				InputTokens: tally.in, OutputTokens: tally.out, EstimatedCostUSD: cost, DurationMs: duration.Milliseconds(), IdleMs: idle.Milliseconds(),
+				OrgID: runOrgID, AccountID: tr.AccountID,
 			})
 		}
-		s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+		s.setRunUsage(runID, tally.in, tally.out, time.Since(began).Milliseconds(), cost)
 		s.finishRunRecord(runID, "failed", "", msg, webhookURL)
 		emit(protocol.CanonicalEvent{
 			Type:    protocol.EventRunFailed,
@@ -1739,10 +2105,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		return
 	}
 
-	assistantText := completedFinal
-	if assistantText == "" {
-		assistantText = finalText.String()
-	}
+	assistantText := tally.reply()
 	if assistantText != "" {
 		if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
 			Role:    "assistant",
@@ -1758,19 +2121,21 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		usageTenant = agentSpec.Metadata.Labels["tenantId"]
 	}
 	s.Governance.RecordUsage(enterprise.UsageRecord{
-		RunID:        runID,
-		TenantID:     usageTenant,
-		AgentID:      agentSpec.Metadata.ID,
-		Harness:      agentSpec.Runtime.Harness,
-		Model:        agentSpec.Runtime.Model,
-		ClusterID:    targetCluster,
-		InputTokens:  inTokens,
-		OutputTokens: outTokens,
-		DurationMs:   duration.Milliseconds(),
-		IdleMs:       idle.Milliseconds(),
-		OrgID:        runOrgID,
+		RunID:            runID,
+		TenantID:         usageTenant,
+		AgentID:          agentSpec.Metadata.ID,
+		Harness:          agentSpec.Runtime.Harness,
+		Model:            agentSpec.Runtime.Model,
+		ClusterID:        targetCluster,
+		InputTokens:      tally.in,
+		OutputTokens:     tally.out,
+		EstimatedCostUSD: cost,
+		DurationMs:       duration.Milliseconds(),
+		IdleMs:           idle.Milliseconds(),
+		OrgID:            runOrgID,
+		AccountID:        tr.AccountID,
 	})
-	s.setRunUsage(runID, inTokens, outTokens, time.Since(startedAt).Milliseconds(), agentSpec.Runtime.Model)
+	s.setRunUsage(runID, tally.in, tally.out, time.Since(began).Milliseconds(), cost)
 	s.finishRunRecord(runID, "completed", assistantText, "", webhookURL)
 	// The reply is kept in this event, so there always is one and it always has the text.
 	completed := protocol.CanonicalEvent{Type: protocol.EventRunCompleted}
@@ -1786,12 +2151,46 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 	emit(completed)
 }
 
-func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, model string) {
+// beginTurn records the user's message and tells the thread that the turn started.
+func (s *Server) beginTurn(ctx context.Context, runID, threadID string, agentSpec spec.AgentSpec, prompt, lastHarness string, handoff *protocol.HandoffContext, carried int, emit func(protocol.CanonicalEvent)) {
+	// Persist user message in canonical thread log.
+	if err := s.Store.AppendThreadMessage(threadID, protocol.CanonicalMessage{
+		Role:    "user",
+		Content: prompt,
+	}); err != nil {
+		log.Printf("run %s: saving the user's message: %v", runID, err)
+	}
+
+	started := map[string]any{
+		"prompt":      prompt,
+		"harness":     agentSpec.Runtime.Harness,
+		"model":       agentSpec.Runtime.Model,
+		"fromHarness": lastHarness,
+		"switched":    lastHarness != "" && lastHarness != agentSpec.Runtime.Harness,
+	}
+	if id := chatMessageOf(ctx).ID; id != "" {
+		started["messageId"] = id
+	}
+	emit(protocol.CanonicalEvent{Type: protocol.EventRunStarted, Payload: started})
+
+	if handoff != nil && lastHarness != "" && lastHarness != agentSpec.Runtime.Harness {
+		emit(protocol.CanonicalEvent{
+			Type: protocol.EventHandoffApplied,
+			Payload: map[string]any{
+				"fromHarness":  lastHarness,
+				"toHarness":    agentSpec.Runtime.Harness,
+				"messageCount": carried,
+			},
+		})
+	}
+}
+
+func (s *Server) setRunUsage(runID string, inTok, outTok, durMs int64, costUSD float64) {
 	s.updateRun(runID, func(rec *RunRecord) {
 		rec.InputTokens = inTok
 		rec.OutputTokens = outTok
 		rec.DurationMs = durMs
-		rec.CostUSD = enterprise.EstimateCostUSD(model, inTok, outTok)
+		rec.CostUSD = costUSD
 	})
 }
 
@@ -1825,13 +2224,19 @@ func (s *Server) finishRunRecord(runID, status, finalText, errMsg, webhookURL st
 	// Eval runs are internal: they never page webhook subscribers.
 	if ok && !snapshot.IsEval {
 		event := enterprise.WebhookRunCompleted
-		if status == "failed" {
+		switch status {
+		case "failed":
 			event = enterprise.WebhookRunFailed
+		case "cancelled":
+			event = enterprise.WebhookRunCancelled
 		}
 		s.emitWebhook(event, snapshot.TenantID, runWebhookData(snapshot))
 	}
 	if ok && s.OTel != nil {
 		s.inBackground(func() { s.exportRunTrace(snapshot) })
+	}
+	if ok {
+		s.queueRunTrace(snapshot)
 	}
 	return snapshot, ok
 }
@@ -1881,6 +2286,7 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, err.Error())
 			return
 		}
+		s.approvalReadings.Delete(tenantOfRun(rec))
 		actor := enterprise.Principal{TenantID: rec.TenantID, Subject: "end-user:" + rec.EndUserID}
 		if p, ok := s.Governance.Authenticate(r); ok && endUserToken(r, false) == "" {
 			actor = p
@@ -1899,6 +2305,16 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "resolved", "approved": body.Approved, "edited": body.EditedArgs != nil})
 		return
 	}
+	// POST /v1/runs/{runId}/cancel
+	if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost {
+		s.handleRunCancel(w, r, parts[0])
+		return
+	}
+	// POST /v1/runs/{runId}/messages
+	if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodPost {
+		s.handleRunMessage(w, r, parts[0])
+		return
+	}
 	// POST /v1/runs/{runId}/actions/{callId}
 	if len(parts) == 3 && parts[1] == "actions" && r.Method == http.MethodPost {
 		s.handleActionResult(w, r, parts[0], parts[2])
@@ -1907,28 +2323,51 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, "unknown run route")
 }
 
+// oauthProviderView is an OAuth app as the API lists it.
+type oauthProviderView struct {
+	vault.ProviderConfig
+	// Shared is set on an app of the home workspace that this workspace may use.
+	Shared bool `json:"shared,omitempty"`
+}
+
+// handleOAuthProviders serves GET and POST /v1/oauth/providers, the OAuth apps of the
+// selected workspace.
 func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		if _, ok := s.authorize(w, r, enterprise.RoleViewer); !ok {
+		p, ok := s.authorize(w, r, enterprise.RoleViewer)
+		if !ok {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"providers": s.Vault.ListProviders()})
+		ws := s.ownTenant(p)
+		list, err := s.Vault.ListProvidersFor(ws)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "listing OAuth providers: "+err.Error())
+			return
+		}
+		out := make([]oauthProviderView, 0, len(list))
+		for _, cfg := range list {
+			out = append(out, oauthProviderView{ProviderConfig: cfg, Shared: ws != defaultTenant && cfg.Workspace == ""})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"providers": out, "callbackUrl": s.Vault.CallbackURL(ws)})
 	case http.MethodPost:
-		p, ok := s.authorizeWorkspace(w, r, enterprise.RoleAdmin)
+		p, ok := s.authorize(w, r, enterprise.RoleAdmin)
 		if !ok {
 			return
 		}
 		var cfg vault.ProviderConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&cfg); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if cfg.Name == "" || cfg.AuthURL == "" || cfg.TokenURL == "" {
-			writeErr(w, http.StatusBadRequest, "name, authUrl, and tokenUrl are required")
+		cfg.Name = strings.TrimSpace(cfg.Name)
+		if err := s.Vault.RegisterProviderFor(s.ownTenant(p), cfg); errors.Is(err, vault.ErrInvalidProvider) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.Vault.RegisterProvider(cfg)
 		s.Governance.RecordAudit(p, "oauth_provider.registered", cfg.Name, nil)
 		writeJSON(w, http.StatusCreated, map[string]any{"status": "registered", "name": cfg.Name})
 	default:
@@ -1936,10 +2375,26 @@ func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleOAuthCallback serves /v1/oauth/callback for shared OAuth apps and
+// /v1/oauth/workspaces/{workspace}/callback for a workspace's own.
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
-	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), state, code, s.connectSecret(r, state))
+	if refused := r.URL.Query().Get("error"); refused != "" && code == "" {
+		// Usually the user said no. The sign-in stays open, so its link works again.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><title>Not connected</title></head>
+<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+  <h2>Your account wasn't connected</h2>
+  <p>The provider answered <code>%s</code>. To try again, close this window and choose Connect in the chat.</p>
+</body>
+</html>`, html.EscapeString(refused))
+		return
+	}
+	provider, scopedUser, err := s.Vault.ExchangeCallback(r.Context(), r.PathValue("workspace"), state, code, s.connectSecret(r, state))
 	if errors.Is(err, vault.ErrOtherBrowser) {
 		authorizeError(w, http.StatusForbidden, "This sign-in wasn't started in this browser, so no account was connected. Go back to your chat and connect from there.")
 		return
@@ -1949,7 +2404,9 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setConnectCookie(w, r, state, "", -1)
-	_, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+	_, _, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+	// Unlike %q, json.Marshal escapes <, so a provider's name can't end the script.
+	jsProvider, _ := json.Marshal(provider)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = fmt.Fprintf(w, `<!doctype html>
 <html>
@@ -1959,31 +2416,50 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
   <p>Account linked for <code>%s</code>. You can return to the chat—your agent has resumed automatically.</p>
   <script>
     if (window.opener) {
-      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: %q }, '*');
+      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: %s }, '*');
       setTimeout(() => window.close(), 300);
     }
   </script>
 </body>
-</html>`, html.EscapeString(provider), html.EscapeString(provider), html.EscapeString(endUserID), provider)
+</html>`, html.EscapeString(provider), html.EscapeString(provider), html.EscapeString(endUserID), jsProvider)
 }
 
-func (s *Server) handleUserConnections(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/v1/users/")
-	parts := strings.Split(strings.Trim(rest, "/"), "/")
-	if len(parts) < 2 || parts[1] != "connections" {
+// handleUser serves DELETE /v1/users/{id}, GET /v1/users/{id}/connections and
+// DELETE /v1/users/{id}/connections/{provider}. ?accountId= names the customer account of
+// a user who has one.
+func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
+	parts, valid := pathParts(r, "/v1/users/")
+	if valid && len(parts) == 1 && r.Method == http.MethodDelete {
+		p, ws, ok := s.authorizeSelected(w, r, enterprise.RoleDeveloper)
+		if !ok {
+			return
+		}
+		p.TenantID = s.settingsTenant(ws)
+		u := store.EndUser{AccountID: r.URL.Query().Get("accountId"), ID: parts[0]}
+		// An empty accountId is a mistake: without one, this is another user.
+		if u.AccountID != "" || r.URL.Query().Has("accountId") {
+			if err := enterprise.CheckAccountID(u.AccountID); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		s.serveUserDeletion(w, r, p, u)
+		return
+	}
+	if !valid || len(parts) < 2 || parts[1] != "connections" {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
 	userID := parts[0]
 	// An end user may manage only their own connections; otherwise a developer of the
 	// workspace the end user belongs to. The same id in two workspaces is two people.
-	tenant := defaultTenant
+	tenant, account := defaultTenant, r.URL.Query().Get("accountId")
 	if tok := endUserToken(r, false); tok != "" {
-		claims, ok := s.VerifyEndUserJWT(tok)
+		claims, ok := s.endUser(w, tok)
 		if !ok {
-			writeErrCode(w, http.StatusUnauthorized, codeTokenInvalid, "invalid or expired end-user JWT")
 			return
 		}
+		account = claims.Account
 		if claims.Sub != userID {
 			writeErr(w, http.StatusForbidden, "end-user JWT is for a different user")
 			return
@@ -2001,7 +2477,7 @@ func (s *Server) handleUserConnections(w http.ResponseWriter, r *http.Request) {
 			tenant = p.TenantID
 		}
 	}
-	scoped := mcpproxy.ScopedEndUser(tenant, userID)
+	scoped := mcpproxy.ScopedEndUser(tenant, account, userID)
 	if len(parts) == 2 && r.Method == http.MethodGet {
 		conns := s.Vault.ListConnections(scoped)
 		for i := range conns {
@@ -2047,6 +2523,7 @@ func (s *Server) handleEndUserToken(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		EndUserID   string   `json:"endUserId"`
+		AccountID   string   `json:"accountId,omitempty"` // the user's customer account
 		AgentIDs    []string `json:"agentIds,omitempty"`
 		Environment string   `json:"environment,omitempty"` // prod (default) | dev
 	}
@@ -2076,7 +2553,8 @@ func (s *Server) handleEndUserToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// An end user belongs to one workspace, which decides whose connections they see.
-	if _, ok := s.agentsTenant(body.AgentIDs); !ok {
+	tenant, ok := s.agentsTenant(body.AgentIDs)
+	if !ok {
 		writeErr(w, http.StatusBadRequest, "agentIds must all belong to the same workspace")
 		return
 	}
@@ -2088,13 +2566,23 @@ func (s *Server) handleEndUserToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("unknown environment %q (expected one of %s)", env, strings.Join(store.Environments, ", ")))
 		return
 	}
-	token := s.signJWT(map[string]any{
+	if _, ok := s.namedUser(w, tenant, body.AccountID, body.EndUserID); !ok {
+		return
+	}
+	now := time.Now()
+	claims := map[string]any{
 		"sub":      body.EndUserID,
 		"agentIds": body.AgentIDs,
 		"env":      env,
-		"iat":      time.Now().Unix(),
-		"exp":      time.Now().Add(1 * time.Hour).Unix(),
-	})
+		"tenantId": tenant,
+		// With microseconds, to tell it from a token of before the user was deleted.
+		"iat": float64(now.UnixMicro()) / 1e6,
+		"exp": now.Add(endUserTokenLife).Unix(),
+	}
+	if body.AccountID != "" {
+		claims["accountId"] = body.AccountID
+	}
+	token := s.signJWT(claims)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expiresIn": 3600, "environment": env})
 }
 
@@ -2117,12 +2605,15 @@ func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
 			// Filter after search to this tenant's prefix only.
 		case strings.HasPrefix(scope, tenantPrefix):
 			// Already scoped to this tenant.
-		case strings.HasPrefix(scope, "user:"):
+		case strings.HasPrefix(scope, "user:"), strings.HasPrefix(scope, "account:"):
 			scope = tenantPrefix + scope
 		default:
 			writeErr(w, http.StatusForbidden, "memory scope does not belong to this workspace")
 			return
 		}
+	}
+	if tenantPrefix == "" && strings.HasPrefix(scope, "account:") {
+		scope = "tenant:" + defaultTenant + ":" + scope
 	}
 	entries, err := s.Store.SearchMemory(scope, query)
 	if err != nil {
@@ -2193,7 +2684,7 @@ func (s *Server) handleMeteringSummary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Governance.MeteringSummaryFor(s.tenantFilter(p)))
+	writeJSON(w, http.StatusOK, s.Governance.MeteringSummaryOf(s.tenantFilter(p), r.URL.Query().Get("accountId")))
 }
 
 func (s *Server) signJWT(claims map[string]any) string { return signHS256(s.JWTSecret, claims) }
@@ -2222,14 +2713,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // Codes of the errors an app that embeds an agent may want to tell apart. They are part
 // of the API: see docs/openapi.yaml.
 const (
-	codeTokenInvalid   = "token_invalid"   // expired, or not signed by this server
-	codeRunLimit       = "run_limit"       // the end user's own limit; see Retry-After
-	codeBudgetReached  = "budget_reached"  // the workspace's monthly budget
-	codeBusy           = "busy"            // too many turns wait, or a restart; see Retry-After
-	codeNotDeployed    = "not_deployed"    // no version in this environment
-	codeAgentArchived  = "agent_archived"  // the agent takes no messages
-	codeNotFound       = "not_found"       // no such thread, or not this user's
-	codeActionAnswered = "action_answered" // the app action no longer waits
+	codeTokenInvalid   = "token_invalid"    // expired, or not signed by this server
+	codeRunLimit       = "run_limit"        // the end user's or their account's limit, by "scope"; see Retry-After
+	codeBudgetReached  = "budget_reached"   // the workspace's or the account's monthly budget, by "scope"
+	codeBusy           = "busy"             // too many turns wait, or a restart; see Retry-After
+	codeNotDeployed    = "not_deployed"     // no version in this environment
+	codeAgentArchived  = "agent_archived"   // the agent takes no messages
+	codeNotFound       = "not_found"        // no such thread, or not this user's
+	codeActionAnswered = "action_answered"  // the app action no longer waits
+	codeRunEnded       = "run_ended"        // the run takes no more messages
+	codeNotLongRunning = "not_long_running" // the agent can't take messages while it works
 )
 
 func writeErrCode(w http.ResponseWriter, status int, code, msg string) {

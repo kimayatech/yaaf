@@ -63,8 +63,11 @@ func AutoMigrate(db *sql.DB) error {
 // file-backed Store (zero-dep dev/CI) and PostgresStore (production).
 type Repository interface {
 	mcpproxy.MemoryStore
-	// DeleteMemories deletes every memory whose scope starts with scopePrefix.
-	DeleteMemories(scopePrefix string) error
+	// DeleteMemories deletes every memory whose scope starts with scopePrefix, those last
+	// written up to until if it is set.
+	DeleteMemories(scopePrefix string, until time.Time) error
+	// DeleteMemoryScope is DeleteMemories for exactly this scope.
+	DeleteMemoryScope(scope string, until time.Time) error
 	CreateAgent(a spec.AgentSpec) (AgentRecord, error)
 	// UpdateAgent saves a as the next version and moves dev to it. With basedOn, it fails
 	// with ErrVersionConflict unless that is still the latest version.
@@ -76,11 +79,20 @@ type Repository interface {
 	// CreateInternalThread is CreateThread for a conversation that the end user didn't
 	// start, such as one agent asking another. ListUserThreads leaves it out.
 	CreateInternalThread(agentID, endUserID string) (ThreadRecord, error)
+	// CreateUserThread is CreateThread, or CreateInternalThread, for a user who may belong
+	// to a customer account. repos take the place of the agent's repositories.
+	CreateUserThread(agentID string, u EndUser, internal bool, repos ...spec.Repository) (ThreadRecord, error)
+	// UserThreads returns all threads of a user on any agent, internal ones included, and
+	// without an ID those of everyone in the account. Accounts and users of different
+	// workspaces can have the same ids: check the agent's.
+	UserThreads(u EndUser) ([]ThreadRecord, error)
+	// DeleteThreads deletes threads with their events.
+	DeleteThreads(ids []string) error
 	// GetThread and ListThreads may leave Messages out; ThreadMessages has them.
 	GetThread(id string) (ThreadRecord, bool)
 	// ListUserThreads returns an end user's own threads, latest first. An empty agentID
 	// means every agent.
-	ListUserThreads(endUserID, agentID string) ([]ThreadRecord, error)
+	ListUserThreads(u EndUser, agentID string) ([]ThreadRecord, error)
 	ListThreads() []ThreadRecord
 	// ThreadMessages returns what was said in each of ids, in order. A turn that failed
 	// has no reply.
@@ -94,6 +106,7 @@ type Repository interface {
 	// failed read.
 	ReadEvents(threadID string, afterSeq int64) ([]protocol.CanonicalEvent, error)
 	ListRunEvents(threadID, runID string) []protocol.CanonicalEvent
+	ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent
 	// FirstPrompt returns the first message of a thread, or "" if it has none.
 	FirstPrompt(threadID string) string
 	AnnotateVersion(id string, version int, meta VersionMeta) (AgentRecord, error)
@@ -442,6 +455,40 @@ func (p *PostgresStore) ListRunEvents(threadID, runID string) []protocol.Canonic
 	return out
 }
 
+// ListRunEventsOfTypes reads only the matching rows, so a long thread costs no more than
+// what is asked for.
+func (p *PostgresStore) ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent {
+	out := make([]protocol.CanonicalEvent, 0)
+	if len(types) == 0 {
+		return out
+	}
+	args := []any{threadID, runID}
+	marks := make([]string, len(types))
+	for i, t := range types {
+		args = append(args, t)
+		marks[i] = fmt.Sprintf("$%d", len(args))
+	}
+	rows, err := p.db.Query(
+		`SELECT seq, id, run_id, thread_id, agent_id, harness, model, event_type, payload_json, created_at
+		 FROM canonical_events WHERE thread_id=$1 AND run_id=$2 AND event_type IN (`+strings.Join(marks, ",")+`) ORDER BY seq ASC`,
+		args...,
+	)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ev protocol.CanonicalEvent
+		var pl []byte
+		if err := rows.Scan(&ev.Seq, &ev.ID, &ev.RunID, &ev.ThreadID, &ev.AgentID, &ev.Harness, &ev.Model, &ev.Type, &pl, &ev.Timestamp); err != nil {
+			return out
+		}
+		_ = json.Unmarshal(pl, &ev.Payload)
+		out = append(out, ev)
+	}
+	return out
+}
+
 func (p *PostgresStore) ListAgents() []AgentRecord {
 	rows, err := p.db.Query(`SELECT id FROM agents ORDER BY created_at ASC`)
 	if err != nil {
@@ -461,38 +508,97 @@ func (p *PostgresStore) ListAgents() []AgentRecord {
 }
 
 func (p *PostgresStore) CreateThread(agentID, endUserID string) (ThreadRecord, error) {
-	return p.createThread(agentID, endUserID, false)
+	return p.CreateUserThread(agentID, EndUser{ID: endUserID}, false)
 }
 
 func (p *PostgresStore) CreateInternalThread(agentID, endUserID string) (ThreadRecord, error) {
-	return p.createThread(agentID, endUserID, true)
+	return p.CreateUserThread(agentID, EndUser{ID: endUserID}, true)
 }
 
-func (p *PostgresStore) createThread(agentID, endUserID string, internal bool) (ThreadRecord, error) {
-	if endUserID == "" {
-		endUserID = "user_default"
+func (p *PostgresStore) CreateUserThread(agentID string, u EndUser, internal bool, repos ...spec.Repository) (ThreadRecord, error) {
+	if u.ID == "" {
+		u.ID = "user_default"
 	}
 	tr := ThreadRecord{
 		ID:        newID("thr"),
 		AgentID:   agentID,
-		EndUserID: endUserID,
+		EndUserID: u.ID,
+		AccountID: u.AccountID,
 		Internal:  internal,
 		Messages:  []protocol.CanonicalMessage{},
 		CreatedAt: time.Now().UTC(),
 		UpdatedAt: time.Now().UTC(),
+
+		Repositories: repos,
+	}
+	var reposJSON any // NULL without any
+	if len(repos) > 0 {
+		b, err := json.Marshal(repos)
+		if err != nil {
+			return ThreadRecord{}, err
+		}
+		reposJSON = string(b)
 	}
 	_, err := p.db.Exec(
-		`INSERT INTO threads (id, agent_id, end_user_id, created_at, updated_at, internal) VALUES ($1, $2, $3, $4, $4, $5)`,
-		tr.ID, tr.AgentID, tr.EndUserID, tr.CreatedAt, internal,
+		`INSERT INTO threads (id, agent_id, end_user_id, created_at, updated_at, internal, account_id, repositories) VALUES ($1, $2, $3, $4, $4, $5, $6, $7::jsonb)`,
+		tr.ID, tr.AgentID, tr.EndUserID, tr.CreatedAt, internal, tr.AccountID, reposJSON,
 	)
 	return tr, err
+}
+
+const threadColumns = `id, agent_id, end_user_id, account_id, last_harness, last_model, created_at, updated_at, repositories`
+
+func threadFields(t *ThreadRecord) []any {
+	return []any{&t.ID, &t.AgentID, &t.EndUserID, &t.AccountID, &t.LastHarness, &t.LastModel, &t.CreatedAt, &t.UpdatedAt, (*repositoriesColumn)(&t.Repositories)}
+}
+
+// repositoriesColumn reads a thread's repositories, which are NULL for most.
+type repositoriesColumn []spec.Repository
+
+func (c *repositoriesColumn) Scan(v any) error {
+	switch b := v.(type) {
+	case nil:
+		*c = nil
+		return nil
+	case []byte:
+		return json.Unmarshal(b, c)
+	case string:
+		return json.Unmarshal([]byte(b), c)
+	default:
+		return fmt.Errorf("a thread's repositories are a %T", v)
+	}
+}
+
+func scanThreads(rows *sql.Rows, err error) ([]ThreadRecord, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ThreadRecord
+	for rows.Next() {
+		var tr ThreadRecord
+		if err := rows.Scan(threadFields(&tr)...); err != nil {
+			return nil, err
+		}
+		out = append(out, tr)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) UserThreads(u EndUser) ([]ThreadRecord, error) {
+	return scanThreads(p.db.Query(`SELECT `+threadColumns+` FROM threads WHERE account_id=$1 AND ($2='' OR end_user_id=$2)`, u.AccountID, u.ID))
+}
+
+func (p *PostgresStore) DeleteThreads(ids []string) error {
+	_, err := p.db.Exec(`DELETE FROM threads WHERE id = ANY($1::text[])`, append([]string{}, ids...)) // with their events
+	return err
 }
 
 func (p *PostgresStore) GetThread(id string) (ThreadRecord, bool) {
 	var tr ThreadRecord
 	err := p.db.QueryRow(
-		`SELECT id, agent_id, end_user_id, last_harness, last_model, created_at, updated_at FROM threads WHERE id=$1`, id,
-	).Scan(&tr.ID, &tr.AgentID, &tr.EndUserID, &tr.LastHarness, &tr.LastModel, &tr.CreatedAt, &tr.UpdatedAt)
+		`SELECT `+threadColumns+` FROM threads WHERE id=$1`, id,
+	).Scan(threadFields(&tr)...)
 	if err != nil {
 		return ThreadRecord{}, false
 	}
@@ -500,16 +606,16 @@ func (p *PostgresStore) GetThread(id string) (ThreadRecord, bool) {
 }
 
 // saidInThreads selects the messages of the threads in $1 from their events: each turn's
-// prompt when it starts, and its reply when it completes.
+// prompt when it starts, what its user said meanwhile, and its reply when it completes.
 const saidInThreads = `
 	SELECT thread_id, seq, role, content, harness, model FROM (
 		SELECT thread_id, seq,
-			CASE event_type WHEN 'run.started' THEN 'user' ELSE 'assistant' END AS role,
-			CASE event_type WHEN 'run.started' THEN payload_json->>'prompt' ELSE payload_json->>'finalText' END AS content,
-			CASE event_type WHEN 'run.started' THEN '' ELSE harness END AS harness,
-			CASE event_type WHEN 'run.started' THEN '' ELSE model END AS model
+			CASE event_type WHEN 'run.completed' THEN 'assistant' ELSE 'user' END AS role,
+			CASE event_type WHEN 'run.started' THEN payload_json->>'prompt' WHEN 'message.user' THEN payload_json->>'text' ELSE payload_json->>'finalText' END AS content,
+			CASE event_type WHEN 'run.completed' THEN harness ELSE '' END AS harness,
+			CASE event_type WHEN 'run.completed' THEN model ELSE '' END AS model
 		FROM canonical_events
-		WHERE thread_id = ANY($1::text[]) AND event_type IN ('run.started', 'run.completed')
+		WHERE thread_id = ANY($1::text[]) AND event_type IN ('run.started', 'run.completed', 'message.user')
 	) e WHERE content <> ''`
 
 func (p *PostgresStore) ThreadMessages(ids ...string) (map[string][]protocol.CanonicalMessage, error) {
@@ -552,7 +658,7 @@ func (p *PostgresStore) ThreadPreviews(ids []string) (map[string]ThreadPreview, 
 }
 
 func (p *PostgresStore) ListThreads() []ThreadRecord {
-	rows, err := p.db.Query(`SELECT id, agent_id, end_user_id, last_harness, last_model, created_at, updated_at FROM threads ORDER BY created_at ASC`)
+	rows, err := p.db.Query(`SELECT ` + threadColumns + ` FROM threads ORDER BY created_at ASC`)
 	if err != nil {
 		return []ThreadRecord{}
 	}
@@ -560,32 +666,19 @@ func (p *PostgresStore) ListThreads() []ThreadRecord {
 	out := make([]ThreadRecord, 0)
 	for rows.Next() {
 		var tr ThreadRecord
-		if rows.Scan(&tr.ID, &tr.AgentID, &tr.EndUserID, &tr.LastHarness, &tr.LastModel, &tr.CreatedAt, &tr.UpdatedAt) == nil {
+		if rows.Scan(threadFields(&tr)...) == nil {
 			out = append(out, tr)
 		}
 	}
 	return out
 }
 
-func (p *PostgresStore) ListUserThreads(endUserID, agentID string) ([]ThreadRecord, error) {
-	rows, err := p.db.Query(
-		`SELECT id, agent_id, end_user_id, last_harness, last_model, created_at, updated_at FROM threads
-		 WHERE end_user_id=$1 AND ($2='' OR agent_id=$2) AND NOT internal ORDER BY updated_at DESC, id`,
-		endUserID, agentID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ThreadRecord
-	for rows.Next() {
-		var tr ThreadRecord
-		if err := rows.Scan(&tr.ID, &tr.AgentID, &tr.EndUserID, &tr.LastHarness, &tr.LastModel, &tr.CreatedAt, &tr.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, tr)
-	}
-	return out, rows.Err()
+func (p *PostgresStore) ListUserThreads(u EndUser, agentID string) ([]ThreadRecord, error) {
+	return scanThreads(p.db.Query(
+		`SELECT `+threadColumns+` FROM threads
+		 WHERE account_id=$1 AND end_user_id=$2 AND ($3='' OR agent_id=$3) AND NOT internal ORDER BY updated_at DESC, id`,
+		u.AccountID, u.ID, agentID,
+	))
 }
 
 // AppendThreadMessage notes who answered last. The text is already in the turn's events,
@@ -705,12 +798,18 @@ func (p *PostgresStore) PutMemory(entry mcpproxy.MemoryEntry) error {
 	return err
 }
 
-// DeleteMemories deletes every memory whose scope starts with scopePrefix.
-func (p *PostgresStore) DeleteMemories(scopePrefix string) error {
+func (p *PostgresStore) DeleteMemories(scopePrefix string, until time.Time) error {
 	if scopePrefix == "" {
 		return errors.New("a memory scope prefix is required")
 	}
-	_, err := p.db.Exec(`DELETE FROM memory_entries WHERE left(scope, length($1::text)) = $1::text`, scopePrefix)
+	_, err := p.db.Exec(`DELETE FROM memory_entries WHERE left(scope, length($1::text)) = $1::text
+		AND ($2::timestamptz IS NULL OR updated_at <= $2)`, scopePrefix, sql.NullTime{Time: until, Valid: !until.IsZero()})
+	return err
+}
+
+func (p *PostgresStore) DeleteMemoryScope(scope string, until time.Time) error {
+	_, err := p.db.Exec(`DELETE FROM memory_entries WHERE scope = $1 AND ($2::timestamptz IS NULL OR updated_at <= $2)`,
+		scope, sql.NullTime{Time: until, Valid: !until.IsZero()})
 	return err
 }
 

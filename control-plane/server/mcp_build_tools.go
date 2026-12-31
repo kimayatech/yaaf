@@ -264,7 +264,13 @@ func (s *Server) mcpUpdateAgent(ctx context.Context, c mcpCaller, in updateAgent
 		note = s.harnessNote(h)
 	}
 	if in.Model != "" {
-		if err := checkModel(a.Runtime.Harness, in.Model); err != nil {
+		h := HarnessCatalogEntry{Harness: a.Runtime.Harness}
+		if h.Harness != "" {
+			if h, err = s.mcpHarness(ctx, c, h.Harness); err != nil {
+				return none, err
+			}
+		}
+		if err := checkModel(h, in.Model); err != nil {
 			return none, err
 		}
 		a.Runtime.Model = in.Model

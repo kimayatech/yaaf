@@ -32,7 +32,7 @@ export const RunStatusBadge: React.FC<{ status: RunRecord["status"] | string }> 
   const tone = status === "completed" ? "success" : status === "failed" ? "danger" : status === "running" ? "info" : "neutral";
   return (
     <Badge tone={tone} dot>
-      {status}
+      {status === "cancelled" ? "stopped" : status}
     </Badge>
   );
 };

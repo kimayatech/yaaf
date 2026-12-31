@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyRule } from "@yaaf-ai/react";
+import type { AgentSpec, GitRepository, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyRule } from "@yaaf-ai/react";
 import { Plug, Plus, Shield, Trash2, X } from "lucide-react";
-import { activeSpecOf, useAgents, useClusters, useGrantMCPServerAccess, useMCPServers, useToolGovernance } from "../../api/hooks";
+import { activeSpecOf, useAgents, useClusters, useGrantMCPServerAccess, useMCPServers, useSandboxEnvironments, useToolGovernance } from "../../api/hooks";
 import { useCan } from "../../auth";
 import { PolicyActionBadge, ToolPolicyEditor } from "../../components/app/ToolPolicyEditor";
 import {
@@ -41,6 +41,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
   const can = useCan();
   const ro = !can("developer");
   const clusters = useClusters();
+  const sandboxes = useSandboxEnvironments();
   const mcpCatalog = useMCPServers();
   const wsGov = useToolGovernance();
   const allAgents = useAgents();
@@ -64,6 +65,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
       d.tools.builtIn.delegateAgents = next.length > 0 ? next : undefined;
     });
   };
+  const sandbox = spec.runtime.sandboxEnvironment ?? "";
+  const sandboxKnown = sandboxes.data?.sandboxEnvironments.find((e) => e.id === sandbox || e.name.toLowerCase() === sandbox.toLowerCase());
   const harness = spec.runtime.harness;
   const harnessOpts = useHarnessOptions(spec.runtime.clusterId);
   const modelOptions = harnessOpts
@@ -123,6 +126,11 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                   const h = e.target.value as HarnessName;
                   d.runtime.harness = h;
                   d.runtime.model = harnessOpts.defaultModel(h);
+                  if (h !== "claude-agent-sdk") {
+                    delete d.runtime.longRunning;
+                    delete d.runtime.sandboxEnvironment;
+                    delete d.runtime.repositories;
+                  }
                   d.runtime.providerBaseUrl = "";
                 })
               }
@@ -154,6 +162,9 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
             onUseDemo={ro ? undefined : () => set((d) => {
               d.runtime.harness = "demo";
               d.runtime.model = "demo";
+              delete d.runtime.longRunning;
+              delete d.runtime.sandboxEnvironment;
+              delete d.runtime.repositories;
               d.runtime.providerBaseUrl = "";
             })}
           />
@@ -181,34 +192,46 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(e) => set((d) => void (d.runtime.providerBaseUrl = e.target.value))}
             />
           </Field>
-          <Field label="Fallback harness" htmlFor="fallback-select" hint="Used automatically when the primary harness is unavailable.">
-            <Select
-              id="fallback-select"
-              value={spec.runtime.fallback?.harness ?? ""}
-              onChange={(e) =>
-                set((d) => {
-                  const h = e.target.value as HarnessName | "";
-                  d.runtime.fallback = h ? { harness: h, model: HARNESS_DEFAULT_MODEL[h] } : undefined;
-                })
-              }
+          {harness === "claude-agent-sdk" && (sandboxes.data?.sandboxEnvironments.length || sandbox) && (
+            <Field
+              label="Sandbox environment"
+              htmlFor="sandbox-select"
+              hint="The image, packages, size and network of the machine the agent works in. It needs your own cluster or server."
             >
-              <option value="">None</option>
-              {HARNESSES.filter((h) => h !== harness).map((h) => (
-                <option key={h} value={h}>
-                  {HARNESS_LABEL[h]}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {spec.runtime.fallback && (
-            <Field className="animate-reveal" label="Fallback model" htmlFor="fallback-model">
-              <Input
-                id="fallback-model"
-                className="font-mono"
-                value={spec.runtime.fallback.model ?? ""}
-                onChange={(e) => set((d) => void (d.runtime.fallback!.model = e.target.value))}
-              />
+              <Select
+                id="sandbox-select"
+                data-testid="sandbox-select"
+                value={sandboxKnown?.id ?? sandbox}
+                onChange={(e) => set((d) => void (d.runtime.sandboxEnvironment = e.target.value || undefined))}
+              >
+                <option value="">None</option>
+                {(sandboxes.data?.sandboxEnvironments ?? []).map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+                {sandbox && !sandboxKnown && <option value={sandbox}>{sandbox} (not found)</option>}
+              </Select>
             </Field>
+          )}
+          {harness === "claude-agent-sdk" && (
+            <Repositories
+              value={spec.runtime.repositories ?? []}
+              readOnly={ro}
+              onChange={(next) => set((d) => void (d.runtime.repositories = next.length ? next : undefined))}
+            />
+          )}
+          {harness === "claude-agent-sdk" && (
+            <div className="md:col-span-2">
+              <SwitchRow
+                id="long-running"
+                label="Long-running"
+                description="For work that takes hours. A run goes on if its sandbox or the server stops, and takes messages while it works. The agent has to run on your own cluster or server."
+                checked={!!spec.runtime.longRunning}
+                disabled={ro}
+                onCheckedChange={(v) => set((d) => void (d.runtime.longRunning = v || undefined))}
+              />
+            </div>
           )}
         </CardBody>
       </Card>
@@ -743,5 +766,55 @@ const McpServerDialog: React.FC<{
         </div>
       </DialogContent>
     </Dialog>
+  );
+};
+
+/** The Git repositories that the agent works in. The JSON editor has the rarer settings. */
+const Repositories: React.FC<{ value: GitRepository[]; readOnly: boolean; onChange: (next: GitRepository[]) => void }> = ({ value, readOnly, onChange }) => {
+  const change = (i: number, next: Partial<GitRepository>) => onChange(value.map((r, n) => (n === i ? { ...r, ...next } : r)));
+  return (
+    <div className="flex flex-col gap-2 md:col-span-2" data-testid="repositories">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <div className="text-[13px] font-medium text-fg">Git repositories</div>
+          <p className="text-xs text-fg-muted">
+            Checked out in the agent's workspace. It needs your own cluster or server.{" "}
+            <Link to="/integrations" search={{ tab: "git" }} className="text-accent-text hover:underline">
+              Git access
+            </Link>{" "}
+            decides which branches it may push.
+          </p>
+        </div>
+        {!readOnly && value.length < 10 && (
+          <Button size="sm" onClick={() => onChange([...value, { url: "" }])} data-testid="add-repository">
+            <Plus /> Add repository
+          </Button>
+        )}
+      </div>
+      {value.map((r, i) => (
+        <div key={i} className="flex flex-wrap items-center gap-2" data-testid="repository-row">
+          <Input
+            aria-label="Repository address"
+            className="min-w-64 flex-1 font-mono"
+            placeholder="https://github.com/acme/shop"
+            value={r.url}
+            onChange={(e) => change(i, { url: e.target.value })}
+          />
+          <Input aria-label="Branch" className="w-40 font-mono" placeholder="Default branch" value={r.branch ?? ""} onChange={(e) => change(i, { branch: e.target.value || undefined })} />
+          <Select
+            aria-label="Pushes"
+            className="w-36"
+            value={r.readOnly ? "read" : "push"}
+            onChange={(e) => change(i, e.target.value === "read" ? { readOnly: true, push: undefined } : { readOnly: undefined })}
+          >
+            <option value="push">Can push</option>
+            <option value="read">Read only</option>
+          </Select>
+          {!readOnly && (
+            <IconButton label="Remove repository" size="sm" icon={<Trash2 />} onClick={() => onChange(value.filter((_, n) => n !== i))} />
+          )}
+        </div>
+      ))}
+    </div>
   );
 };

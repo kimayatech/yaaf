@@ -135,6 +135,8 @@ async function main(): Promise<void> {
     let streamedText = "";
     let totalIn = 0;
     let totalOut = 0;
+    let cacheRead = 0;
+    let cacheWrite = 0;
     let runError: string | undefined;
 
     agent.subscribe((ev) => {
@@ -159,10 +161,14 @@ async function main(): Promise<void> {
             : String(ev.result ?? "");
         emitter.toolResult(ev.toolCallId, ev.toolName, text, ev.isError);
       } else if (ev.type === "turn_end") {
-        const msg = ev.message as { usage?: { input?: number; output?: number }; errorMessage?: string; stopReason?: string };
+        const msg = ev.message as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }; errorMessage?: string; stopReason?: string };
         if (msg?.usage) {
-          totalIn += msg.usage.input ?? 0;
+          // Pi's input leaves out what the prompt cache served or stored.
+          totalIn += (msg.usage.input ?? 0) + (msg.usage.cacheRead ?? 0) + (msg.usage.cacheWrite ?? 0);
+          cacheRead += msg.usage.cacheRead ?? 0;
+          cacheWrite += msg.usage.cacheWrite ?? 0;
           totalOut += msg.usage.output ?? 0;
+          emitter.usageSoFar(totalIn, totalOut, cacheRead, cacheWrite);
         }
         if (msg?.stopReason === "error" && msg.errorMessage) {
           runError = msg.errorMessage;
@@ -181,7 +187,7 @@ async function main(): Promise<void> {
       throw new Error(runError || stateError);
     }
 
-    emitter.usage(totalIn, totalOut);
+    emitter.usage(totalIn, totalOut, cacheRead, cacheWrite);
     saveNativeState(cmd.nativeStatePath, {
       messageCount: agent.state.messages.length,
       lastModel: cmd.agent.runtime.model,

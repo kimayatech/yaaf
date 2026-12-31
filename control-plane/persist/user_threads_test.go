@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,15 @@ func TestPostgresUserThreads(t *testing.T) {
 		return tr.ID
 	}
 	first, delegated, last := thread(), thread(), thread()
+	repos := []spec.Repository{{URL: "https://github.com/acme/shop", Push: []string{"yaaf/*"}}}
+	with, err := st.CreateUserThread(agent.ID, store.EndUser{ID: "rae"}, false, repos...)
+	must(err)
+	if got, ok := st.GetThread(with.ID); !ok || !reflect.DeepEqual(got.Repositories, repos) {
+		t.Errorf("a thread's repositories: %+v", got)
+	}
+	if got, ok := st.GetThread(first); !ok || got.Repositories != nil {
+		t.Errorf("a thread without repositories: %+v", got)
+	}
 	st.AppendEvent(protocol.CanonicalEvent{ThreadID: first, Type: protocol.EventSubagentEvent, Payload: map[string]any{"childThreadId": delegated}})
 
 	// Back to the schema before, then upgrade. Every start migrates again.
@@ -69,12 +79,12 @@ func TestPostgresUserThreads(t *testing.T) {
 	_, err = st.CreateThread(agent.ID, "bob")
 	must(err)
 
-	got, err := st.ListUserThreads("ann", "")
+	got, err := st.ListUserThreads(store.EndUser{ID: "ann"}, "")
 	must(err)
 	if len(got) != 2 || got[0].ID != last || got[1].ID != first {
 		t.Fatalf("ann's threads: %+v, want %s and %s", got, last, first)
 	}
-	if got, err := st.ListUserThreads("ann", "agt_other"); err != nil || len(got) != 0 {
+	if got, err := st.ListUserThreads(store.EndUser{ID: "ann"}, "agt_other"); err != nil || len(got) != 0 {
 		t.Fatalf("on another agent: %v %v", got, err)
 	}
 

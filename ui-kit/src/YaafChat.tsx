@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useYaafChat, type TurnStatus } from "./useYaafChat.js";
+import { useYaafChat, type ChatTurn, type TurnStatus } from "./useYaafChat.js";
 import type { CanonicalEvent } from "./client.js";
 import { MarkdownRenderer } from "./components/MarkdownRenderer.js";
 import { ArtifactPanel } from "./components/ArtifactPanel.js";
@@ -31,32 +31,54 @@ export interface YaafChatProps {
   suggestedPrompts?: string[];
   turnOverrides?: { harness?: string; model?: string };
   onEventsChange?: (events: CanonicalEvent[]) => void;
+  /** Defaults to "Message <agentName>". */
   placeholder?: string;
+  /**
+   * Shows what a developer wants to see: harness and model of each turn, harness
+   * switches, tokens, timings and the connection state. Off by default, because the
+   * chat is usually embedded for people who only want the answer.
+   */
+  showRunDetails?: boolean;
 }
 
-function statusLabel(status: TurnStatus): string {
+function statusLabel(status: TurnStatus, details: boolean): string {
   switch (status) {
     case "awaiting_auth":
       return "Awaiting authorization";
     case "awaiting_approval":
       return "Awaiting approval";
     case "running":
-      return "Streaming";
+      return details ? "Streaming" : "Working";
     case "completed":
       return "Completed";
     case "failed":
       return "Failed";
+    case "cancelled":
+      return "Stopped";
   }
 }
 
-function emptyAssistantPlaceholder(status: TurnStatus): string {
-  switch (status) {
+/** Without details, a finished turn that only called tools has nothing to put in a card. */
+function hasAssistantCard(turn: ChatTurn, details: boolean): boolean {
+  if (details || turn.status !== "completed") return true;
+  if (turn.assistantText.trim() || turn.error || turn.artifacts.length > 0) return true;
+  // Nothing above the card either: keep it, so the turn doesn't end in silence.
+  return turn.tools.length + turn.approvals.length + turn.authRequests.length + turn.policyNotices.length === 0;
+}
+
+function emptyAssistantPlaceholder(turn: ChatTurn): string {
+  switch (turn.status) {
     case "awaiting_auth":
       return "Paused until you connect your account above.";
     case "awaiting_approval":
       return "Paused until you approve or reject the tool call above.";
     case "running":
       return "Working...";
+    case "completed":
+      // A file is a reply too.
+      return turn.artifacts.length > 0 ? "" : "No reply";
+    case "cancelled":
+      return "Stopped before it replied.";
     default:
       return "";
   }
@@ -73,7 +95,8 @@ export const YaafChat: React.FC<YaafChatProps> = ({
   suggestedPrompts = [],
   turnOverrides,
   onEventsChange,
-  placeholder = "Message your agent... (Enter to send, Shift+Enter for newline)",
+  placeholder = agentName ? `Message ${agentName}` : "Write a message",
+  showRunDetails = false,
 }) => {
   const {
     client,
@@ -81,6 +104,8 @@ export const YaafChat: React.FC<YaafChatProps> = ({
     events,
     artifacts,
     sending,
+    working,
+    stop,
     connectionState,
     errorBanner,
     dismissError,
@@ -92,6 +117,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
   const [input, setInput] = useState("");
   const [atBottom, setAtBottom] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
   const [artifactPanelOpen, setArtifactPanelOpen] = useState(false);
   const [selectedArtifact, setSelectedArtifact] = useState<string | null>(null);
@@ -153,6 +179,15 @@ export const YaafChat: React.FC<YaafChatProps> = ({
       }
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleStop = async () => {
+    setStopping(true);
+    try {
+      await stop();
+    } finally {
+      setStopping(false);
     }
   };
 
@@ -241,7 +276,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
 
           {turns.map((turn) => (
             <div key={turn.runId} className="yaaf-turn" data-testid="chat-turn">
-              {turn.switchedFrom && (
+              {showRunDetails && turn.switchedFrom && (
                 <HandoffDivider
                   fromHarness={turn.switchedFrom}
                   toHarness={turn.harness ?? ""}
@@ -265,7 +300,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
               )}
 
               {turn.tools.map((tool, i) => (
-                <ToolCallCard key={`${tool.callId}-${i}`} tool={tool} />
+                <ToolCallCard key={`${tool.callId}-${i}`} tool={tool} showDuration={showRunDetails} />
               ))}
 
               {turn.authRequests.map((ar, idx) => (
@@ -294,68 +329,80 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                 </div>
               ))}
 
-              <div
-                className="yaaf-assistant"
-                data-testid="assistant-message"
-                data-state={turn.status}
-                data-yaaf-harness={turn.harness ?? ""}
-              >
-                <div className="yaaf-assistant-meta">
-                  <span className="yaaf-harness-pill" data-testid="turn-harness-badge">
-                    <span className="yaaf-dot" data-tone="harness" />
-                    {turn.harness} / {turn.model}
-                  </span>
-                  <span className="yaaf-status-chip" data-state={turn.status}>
-                    {(turn.status === "running" ||
-                      turn.status === "awaiting_auth" ||
-                      turn.status === "awaiting_approval") && (
-                      <span
-                        className="yaaf-dot yaaf-pulse"
-                        data-tone={turn.status === "awaiting_approval" ? "warning" : "accent"}
-                      />
-                    )}
-                    {statusLabel(turn.status)}
-                  </span>
-                </div>
-
-                {turn.error ? (
-                  <div className="yaaf-turn-error" data-testid="yaaf-turn-error">
-                    <div>Error: {turn.error}</div>
-                    {turn.errorHint ? <div className="yaaf-turn-error-hint">{turn.errorHint}</div> : null}
-                  </div>
-                ) : turn.assistantText ? (
-                  <MarkdownRenderer text={turn.assistantText} />
-                ) : (
-                  <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn.status)}</div>
-                )}
-
-                {(turn.usage || turn.artifacts.length > 0 || typeof turn.durationMs === "number") && (
-                  <div className="yaaf-assistant-footer" data-testid="usage-metrics-badge">
-                    <span>
-                      {turn.usage
-                        ? `${turn.usage.inputTokens} in · ${turn.usage.outputTokens} out tokens`
-                        : ""}
-                      {typeof turn.durationMs === "number"
-                        ? `${turn.usage ? " · " : ""}${(turn.durationMs / 1000).toFixed(2)}s`
-                        : ""}
-                    </span>
-                    {turn.artifacts.length > 0 && (
-                      <span className="yaaf-artifact-chips">
-                        {turn.artifacts.map((a) => (
-                          <button
-                            key={a.name}
-                            type="button"
-                            className="yaaf-artifact-chip"
-                            onClick={() => openArtifact(a.name)}
-                          >
-                            {a.name}
-                          </button>
-                        ))}
+              {hasAssistantCard(turn, showRunDetails) && (
+                <div
+                  className="yaaf-assistant"
+                  data-testid="assistant-message"
+                  data-state={turn.status}
+                  data-yaaf-harness={showRunDetails ? (turn.harness ?? "") : undefined}
+                >
+                  {(showRunDetails || turn.status !== "completed") && (
+                    <div className="yaaf-assistant-meta">
+                      {showRunDetails && (
+                        <span className="yaaf-harness-pill" data-testid="turn-harness-badge">
+                          <span className="yaaf-dot" data-tone="harness" />
+                          {turn.harness} / {turn.model}
+                        </span>
+                      )}
+                      <span className="yaaf-status-chip" data-state={turn.status}>
+                        {(turn.status === "running" ||
+                          turn.status === "awaiting_auth" ||
+                          turn.status === "awaiting_approval") && (
+                          <span
+                            className="yaaf-dot yaaf-pulse"
+                            data-tone={turn.status === "awaiting_approval" ? "warning" : "accent"}
+                          />
+                        )}
+                        {statusLabel(turn.status, showRunDetails)}
                       </span>
-                    )}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
+
+                  {turn.error ? (
+                    <div className="yaaf-turn-error" data-testid="yaaf-turn-error">
+                      <div>Error: {turn.error}</div>
+                      {turn.errorHint ? <div className="yaaf-turn-error-hint">{turn.errorHint}</div> : null}
+                    </div>
+                  ) : turn.assistantText.trim() ? (
+                    <MarkdownRenderer text={turn.assistantText} />
+                  ) : (
+                    // Without details the status above already says it's working.
+                    (showRunDetails || turn.status !== "running") && emptyAssistantPlaceholder(turn) && (
+                      <div className="yaaf-turn-placeholder">{emptyAssistantPlaceholder(turn)}</div>
+                    )
+                  )}
+
+                  {(turn.artifacts.length > 0 ||
+                    (showRunDetails && (turn.usage || typeof turn.durationMs === "number"))) && (
+                    <div className="yaaf-assistant-footer">
+                      {showRunDetails && (
+                        <span data-testid="usage-metrics-badge">
+                          {turn.usage
+                            ? `${turn.usage.inputTokens} in · ${turn.usage.outputTokens} out tokens`
+                            : ""}
+                          {typeof turn.durationMs === "number"
+                            ? `${turn.usage ? " · " : ""}${(turn.durationMs / 1000).toFixed(2)}s`
+                            : ""}
+                        </span>
+                      )}
+                      {turn.artifacts.length > 0 && (
+                        <span className="yaaf-artifact-chips">
+                          {turn.artifacts.map((a) => (
+                            <button
+                              key={a.name}
+                              type="button"
+                              className="yaaf-artifact-chip"
+                              onClick={() => openArtifact(a.name)}
+                            >
+                              {a.name}
+                            </button>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -407,22 +454,24 @@ export const YaafChat: React.FC<YaafChatProps> = ({
             disabled={!threadId || sending}
           />
           <div className="yaaf-composer-bar">
-            <span className="yaaf-composer-hint">
-              <span
-                className="yaaf-dot"
-                data-tone={
-                  connectionState === "open" ? "success" : connectionState === "reconnecting" ? "warning" : "muted"
-                }
-              />
-              <span>
-                {!threadId
-                  ? "No active thread"
-                  : connectionState === "open"
-                    ? "Live"
-                    : connectionState}
+            {showRunDetails && (
+              <span className="yaaf-composer-hint" data-testid="composer-hint">
+                <span
+                  className="yaaf-dot"
+                  data-tone={
+                    connectionState === "open" ? "success" : connectionState === "reconnecting" ? "warning" : "muted"
+                  }
+                />
+                <span>
+                  {!threadId
+                    ? "No active thread"
+                    : connectionState === "open"
+                      ? "Live"
+                      : connectionState}
+                </span>
+                <span>· Enter to send</span>
               </span>
-              <span>· Enter to send</span>
-            </span>
+            )}
             <div className="yaaf-composer-actions">
               <input
                 ref={fileInputRef}
@@ -450,6 +499,17 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                   onClick={() => setArtifactPanelOpen((v) => !v)}
                 >
                   Artifacts ({artifacts.length})
+                </button>
+              )}
+              {working && (
+                <button
+                  type="button"
+                  className="yaaf-btn-inline"
+                  data-testid="chat-stop-btn"
+                  disabled={stopping}
+                  onClick={() => void handleStop()}
+                >
+                  {stopping ? "Stopping…" : "Stop"}
                 </button>
               )}
               <button

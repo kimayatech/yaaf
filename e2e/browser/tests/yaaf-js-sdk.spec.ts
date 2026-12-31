@@ -119,6 +119,22 @@ test("plain JavaScript app: reply, approval, in-app action, dropped connection, 
     await expect(customer).toHaveAttribute("aria-current", "true");
     await expect(chat).toContainText("Tool completed: Opened ACME-7");
 
+    // The user stops an answer halfway. What was written stays, and the next message works.
+    const stop = page.getByRole("button", { name: "Stop" });
+    await expect(stop).toBeHidden();
+    await send("Take your time with this one");
+    const answer = chat.locator("p.agent").last();
+    await expect(answer).toContainText("Acknowledged");
+    await expect(page.getByRole("status")).toHaveText("Working…");
+    await stop.click();
+    await expect(chat.getByText("Stopped", { exact: true })).toBeVisible();
+    await expect(stop).toBeHidden();
+    await expect(page.getByRole("status")).toHaveText("");
+    await expect(answer).not.toContainText("this one");
+    await send("after the stop");
+    await expect(chat).toContainText("Acknowledged: after the stop");
+    await expect(chat.getByText("Stopped", { exact: true })).toHaveCount(1);
+
     // The connection drops, and what the agent wrote meanwhile arrives after it.
     expect(proxy.cutStreams()).toBe(1);
     await send("sent while disconnected");

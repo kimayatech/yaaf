@@ -142,12 +142,12 @@
           "properties": {
             "maxTurnsPerRun": {
               "default": 15,
-              "description": "Maximum model turns in one run.",
+              "description": "Maximum model turns in one run. With `runtime.longRunning` the limit is for each sandbox, the default is 1000, and 15 counts as not set. Without it, 1000 together with a `sandboxTimeoutSec` of 28800 counts as not set.",
               "type": "integer"
             },
             "sandboxTimeoutSec": {
               "default": 120,
-              "description": "Wall-clock limit for one run's sandbox, in seconds.",
+              "description": "Time limit for one run's sandbox, in seconds. With `runtime.longRunning` the default is 28800 (8 hours), 120 counts as not set, and time spent waiting for a person or the app doesn't count.",
               "type": "integer"
             }
           },
@@ -271,12 +271,61 @@
           "description": "Per-harness native options, keyed by harness name. Only `antigravity-sdk` reads them today (Vertex AI settings).",
           "type": "object"
         },
+        "longRunning": {
+          "default": false,
+          "description": "For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. `claude-agent-sdk` only, on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "type": "boolean"
+        },
         "model": {
           "description": "Model id for the harness's provider, e.g. `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`. `GET /v1/models` lists suggestions.",
           "type": "string"
         },
         "providerBaseUrl": {
           "description": "Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key.",
+          "type": "string"
+        },
+        "repositories": {
+          "description": "Git repositories that yaaf checks out in the agent's workspace, at most 10. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "items": {
+            "properties": {
+              "branch": {
+                "description": "Branch to check out. If unset, the repository's default branch.",
+                "type": "string"
+              },
+              "depth": {
+                "description": "How many commits of history to fetch. 0 means all.",
+                "type": "integer"
+              },
+              "path": {
+                "description": "Folder in the workspace. If unset, the repository's name.",
+                "type": "string"
+              },
+              "push": {
+                "description": "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "readOnly": {
+                "default": false,
+                "description": "The agent can't push to the repository.",
+                "type": "boolean"
+              },
+              "url": {
+                "description": "The repository's address, such as `https://github.com/acme/shop`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "sandboxEnvironment": {
+          "description": "Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
           "type": "string"
         }
       },
@@ -387,6 +436,10 @@
                   "secretRef": {
                     "description": "Vault secret name, for `workspace-secret`. Names starting with `__` are reserved.",
                     "type": "string"
+                  },
+                  "sendIdentity": {
+                    "description": "Name the end user, and their customer account if they have one, in the headers of each call. Needs `workspace-secret`.",
+                    "type": "boolean"
                   },
                   "type": {
                     "default": "none",

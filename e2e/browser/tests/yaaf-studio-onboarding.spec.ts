@@ -129,7 +129,7 @@ test("setup asks for a name, then the cluster, then model keys", async ({ page }
   );
 
   await page.goto("/");
-  await expect(page.getByTestId("setup-checklist").locator("li")).toHaveCount(6);
+  await expect(page.getByTestId("setup-checklist").locator("li")).toHaveCount(8);
   const ids = await page.getByTestId("setup-checklist").locator("li").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
   expect(ids.slice(0, 3)).toEqual(["setup-step-org", "setup-step-cluster", "setup-step-model"]);
 

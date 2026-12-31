@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -45,5 +46,46 @@ func TestDistributedLimiterRejectsDoNotCount(t *testing.T) {
 	}
 	if admitted != 12 {
 		t.Fatalf("admitted %d runs, want 12 (5+5+2)", admitted)
+	}
+}
+
+// downCounter is a shared counter that can't be reached for counting up.
+type downCounter struct{ fakeCounter }
+
+func (*downCounter) IncrWithTTL(context.Context, string, time.Duration) (int64, error) {
+	return 0, errors.New("down")
+}
+
+// A run is taken back where it was counted.
+func TestGiveBackGoesWhereTheRunWasCounted(t *testing.T) {
+	down := &downCounter{fakeCounter{m: map[string]int64{}}}
+	l := newEndUserLimiter()
+	l.counter = func() distributedCounter { return down }
+	ok, _, giveBack := l.take("ann", 2, 2)
+	if !ok {
+		t.Fatal("refused the first run")
+	}
+	giveBack()
+	if len(down.m) != 0 {
+		t.Errorf("took back what the shared counter never counted: %v", down.m)
+	}
+	admitted := 0
+	for range 5 {
+		if ok, _ := l.allow("ann", 2, 2); ok {
+			admitted++
+		}
+	}
+	if admitted != 2 {
+		t.Errorf("%d runs on a limit of 2", admitted)
+	}
+
+	up := &fakeCounter{m: map[string]int64{}}
+	l.counter = func() distributedCounter { return up }
+	_, _, giveBack = l.take("bob", 2, 2)
+	giveBack()
+	for k, n := range up.m {
+		if n != 0 {
+			t.Errorf("%s is %d after the run was taken back", k, n)
+		}
 	}
 }

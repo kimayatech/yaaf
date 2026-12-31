@@ -1,6 +1,6 @@
 {
   "name": "@yaaf-ai/client",
-  "version": "0.2.0-alpha.3",
+  "version": "0.2.0-alpha.4",
   "description": "Put a yaaf agent in any JavaScript app: sessions, streaming, approvals and in-app actions, without UI or dependencies.",
   "license": "Apache-2.0",
   "repository": {

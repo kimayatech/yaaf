@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,8 @@ var errTurnInterrupted = errors.New("the server restarted while this turn was ru
 
 type activeRun struct {
 	Instance string `json:"instance"`
+	// Peer is where the other instances reach this one, when they can.
+	Peer string `json:"peer,omitempty"`
 }
 
 type lifecycle struct {
@@ -43,6 +46,8 @@ type lifecycle struct {
 	watched  map[int64]func() // turns on this instance -> look whether they must stop
 	watchSeq int64
 	unlisted map[string]bool // runs whose registration failed, so only we know them
+
+	registering sync.Mutex // held while one of them is registered after all, or ends
 
 	// How often instances report in, and how long one may be silent before the others
 	// take it for dead.
@@ -68,6 +73,32 @@ func (l *lifecycle) isDraining() bool {
 	return l.draining
 }
 
+// isUnlisted reports whether a turn on this instance could not be registered.
+func (l *lifecycle) isUnlisted(runID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.unlisted[runID]
+}
+
+func (l *lifecycle) listed(runID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.unlisted, runID)
+}
+
+// registerAgain registers a turn that could not be when it started.
+func (s *Server) registerAgain(runID string) {
+	l := s.life
+	if !l.isUnlisted(runID) {
+		return
+	}
+	l.registering.Lock() // not while the turn's outcome is claimed
+	defer l.registering.Unlock()
+	if p := s.runPersistence(); p != nil && l.isUnlisted(runID) && p.SaveState(stateActiveRun, runID, s.activeRunState()) == nil {
+		l.listed(runID)
+	}
+}
+
 func (l *lifecycle) liveRuns() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -76,7 +107,11 @@ func (l *lifecycle) liveRuns() int {
 
 // activeRunState is the registration of a turn on this instance.
 func (s *Server) activeRunState() []byte {
-	b, _ := json.Marshal(activeRun{Instance: s.life.instance})
+	a := activeRun{Instance: s.life.instance}
+	if peers := s.peers(); peers != nil {
+		a.Peer = peers.ID
+	}
+	b, _ := json.Marshal(a)
 	return b
 }
 
@@ -99,11 +134,16 @@ func (s *Server) beginRun(ctx context.Context, runID, tenant, agentID string) (r
 	s.stayAwake()
 	ctx, cancel := context.WithCancelCause(ctx)
 	stop := context.AfterFunc(l.ctx, func() { cancel(context.Cause(l.ctx)) })
-	unwatch := s.watchOwner(ctx, cancel, tenant, agentID)
+	unwatch := s.watchOwner(ctx, cancel, runID, tenant, agentID)
 	return ctx, func() {
 		stop()
 		unwatch()
 		cancel(nil)
+		if errors.Is(context.Cause(ctx), errRunMoved) {
+			s.stops.Delete(runID) // the instance that has the run now needs the request
+		} else {
+			s.forgetStop(runID)
+		}
 		l.mu.Lock()
 		l.live--
 		delete(l.unlisted, runID)
@@ -118,6 +158,20 @@ func (s *Server) claimOutcome(runID string) bool {
 	if p == nil {
 		return true
 	}
+	if s.life.isUnlisted(runID) {
+		s.life.registering.Lock()
+		defer s.life.registering.Unlock()
+	}
+	if lr := s.longRunOf(runID); lr != nil {
+		if !s.ownsRun(runID) {
+			s.runsMu.Lock()
+			delete(s.runs, runID)
+			s.runsMu.Unlock()
+			return false
+		}
+		s.forgetLongRun(p, lr)
+		_ = p.DeleteState(stateRunStop, runID)
+	}
 	ok, err := p.TakeState(stateActiveRun, runID)
 	if err != nil {
 		log.Printf("runs: ending %s: %v", runID, err)
@@ -126,9 +180,8 @@ func (s *Server) claimOutcome(runID string) bool {
 	if ok {
 		return true
 	}
-	s.life.mu.Lock()
-	unlisted := s.life.unlisted[runID]
-	s.life.mu.Unlock()
+	unlisted := s.life.isUnlisted(runID)
+	s.life.listed(runID)
 	if !unlisted {
 		// Another instance recorded the outcome: forget our copy, which says "running".
 		s.runsMu.Lock()
@@ -147,13 +200,15 @@ func (s *Server) Drain(ctx context.Context) {
 	l.mu.Unlock()
 	// New turns on connected clusters come from the other instances: let the clusters go to them.
 	s.Fleet.CloseStreams()
+	s.moveLongRuns()
 	if n := l.liveRuns(); n > 0 {
 		log.Printf("shutting down: waiting for %d running turn(s)", n)
 	}
 	if !l.waitIdle(ctx) {
 		log.Printf("shutting down: stopping %d turn(s) that didn't finish in time", l.liveRuns())
 		l.stop(errTurnInterrupted)
-		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		// Sandboxes save their threads' files first.
+		sctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		if !l.waitIdle(sctx) {
 			log.Printf("shutting down: %d turn(s) didn't stop; they are recorded as failed later", l.liveRuns())
@@ -207,12 +262,13 @@ func (s *Server) RecoverRuns(ctx context.Context, shared bool) {
 		}
 	}
 	if !shared {
-		s.failLostRuns(p, func(string) bool { return true })
 		s.failForgottenRuns(p, 0)
+		s.failLostRuns(p, func(string) bool { return true })
 		return
 	}
 	report()
 	s.failForgottenRuns(p, 24*time.Hour)
+	s.failLostRuns(p, func(string) bool { return false }) // those that were given up
 	go func() {
 		// Judge silence by our own clock: instances' clocks may differ.
 		type sighting struct {
@@ -270,18 +326,37 @@ func (s *Server) RecoverRuns(ctx context.Context, shared bool) {
 	}()
 }
 
-// failLostRuns fails the registered turns of dead instances. It reports whether it could.
+// failLostRuns fails the registered turns of dead instances, or goes on with them if they
+// are long-running. A run that its instance gave up has none. It reports whether it could look.
 func (s *Server) failLostRuns(p enterprise.Persistence, dead func(instance string) bool) bool {
 	active, err := p.ListState(stateActiveRun)
 	if err != nil {
 		log.Printf("runs: looking for interrupted turns: %v", err)
 		return false
 	}
+	type lostRun struct {
+		id, instance string
+		raw          []byte
+		at           time.Time
+	}
+	var lost []lostRun
 	for runID, b := range active {
 		var a activeRun
-		if json.Unmarshal(b, &a) != nil || a.Instance == s.life.instance || !dead(a.Instance) || !s.claimOutcome(runID) {
+		if json.Unmarshal(b, &a) != nil || a.Instance == s.life.instance || (a.Instance != "" && !dead(a.Instance)) {
 			continue
 		}
+		rec, _ := s.getRun(runID)
+		lost = append(lost, lostRun{runID, a.Instance, b, rec.CreatedAt})
+	}
+	// Runs of one thread go on in the order in which they started.
+	slices.SortFunc(lost, func(a, b lostRun) int { return a.at.Compare(b.at) })
+	onThread := map[string]*longRun{}
+	for _, l := range lost {
+		runID := l.id
+		if s.takeOver(p, runID, l.raw, onThread) || !s.claimOutcome(runID) {
+			continue
+		}
+		_ = p.DeleteState(stateLongRun, runID)
 		if strings.HasPrefix(runID, "evl_") {
 			s.failLostEval(runID)
 			continue
@@ -290,7 +365,11 @@ func (s *Server) failLostRuns(p enterprise.Persistence, dead func(instance strin
 		if !ok || rec.Status != "running" {
 			continue
 		}
-		log.Printf("run %s was interrupted: instance %s stopped", runID, a.Instance)
+		_ = p.DeleteState(stateRunStop, runID)
+		log.Printf("run %s was interrupted: instance %s stopped", runID, l.instance)
+		if rec.LongRunning {
+			s.countEarlier(rec)
+		}
 		s.finishRunRecord(runID, "failed", "", errTurnInterrupted.Error(), rec.WebhookURL)
 		s.emitFailed(rec, errTurnInterrupted)
 	}

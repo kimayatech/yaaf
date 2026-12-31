@@ -74,7 +74,7 @@ Streams the reply. Leave out the message for an interactive chat.
 yaaf logs agt_... -status failed
 ```
 
-Shows recent runs with status, tokens and cost. Leave out the id for all agents. `-n` sets how many (20 by default), and `-status` takes `running`, `completed` or `failed`.
+Shows recent runs with status, tokens and cost. Leave out the id for all agents. `-n` sets how many (20 by default), and `-status` takes `running`, `completed`, `failed` or `cancelled`.
 
 ### yaaf eval
 

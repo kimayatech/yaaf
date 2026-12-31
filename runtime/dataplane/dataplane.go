@@ -1,10 +1,13 @@
 package dataplane
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +19,8 @@ import (
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/drivers"
+	"github.com/kimayatech/yaaf/runtime/filesync"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/llmproxy"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/runtime/workspace"
@@ -28,6 +33,18 @@ type tenantCtxKey struct{}
 // resolution and host-credential checks stay strictly isolated per tenant.
 func WithTenant(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, tenantCtxKey{}, strings.TrimSpace(tenantID))
+}
+
+type accountKey struct{}
+
+// WithAccount attaches the customer account that the run's end user belongs to.
+func WithAccount(ctx context.Context, accountID string) context.Context {
+	return context.WithValue(ctx, accountKey{}, accountID)
+}
+
+func accountOf(ctx context.Context) string {
+	id, _ := ctx.Value(accountKey{}).(string)
+	return id
 }
 
 // TenantFromContext returns the tenant ID attached by WithTenant, or "" if unset.
@@ -65,6 +82,7 @@ type Config struct {
 	SecretBroker          mcpproxy.SecretBroker
 	ApprovalBroker        mcpproxy.ApprovalBroker
 	DelegationBroker      mcpproxy.DelegationBroker
+	RepositoryBroker      gitproxy.Broker // finds the credentials for Git hosts
 	ModelProviderResolver ModelProviderResolver
 	// ProxyListenHost is the interface the MCP and LLM proxies bind. It defaults to
 	// YAAF_PROXY_LISTEN_HOST, else 127.0.0.1 for the process driver and 0.0.0.0 for
@@ -94,6 +112,8 @@ type AgentPlane struct {
 	mcpProxy      *mcpproxy.Proxy
 	llmProxy      *llmproxy.Proxy
 	driver        drivers.RuntimeDriver
+	longMu        sync.Mutex
+	longRuns      map[string]turn // long-running runs in progress, by id
 	providerEnv   map[string]string
 	modelResolver ModelProviderResolver
 	// allowPrivateOverrides: see Config.AllowPrivateProviderOverrides.
@@ -104,6 +124,9 @@ type AgentPlane struct {
 	// cluster rather than the one the operator shares with customers.
 	tenantDriver bool
 	shared       *sharing
+	envs         *environments
+	git          *gitproxy.Proxy
+	gitBroker    gitproxy.Broker
 
 	reachMu    sync.Mutex
 	reachCache map[string]reachEntry
@@ -135,6 +158,12 @@ func New(cfg Config) (*AgentPlane, error) {
 		proxy.SetDelegationBroker(cfg.DelegationBroker)
 	}
 	listenHost := proxyListenHost(cfg)
+	envs, err := newEnvironments(cfg.DataDir, listenHost)
+	if err != nil {
+		return nil, err
+	}
+	git := gitproxy.New(envTrue("YAAF_ALLOW_PRIVATE_EGRESS"))
+	proxy.Egress, proxy.Archive, proxy.Git = envs.egress, envs, git
 	llmPort, mcpPort, err := proxyPorts(cfg)
 	if err != nil {
 		return nil, err
@@ -185,6 +214,18 @@ func New(cfg Config) (*AgentPlane, error) {
 				}
 			}
 		}
+		gke.ThreadVolumeSize = cmp.Or(gke.ThreadVolumeSize, strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_SIZE")))
+		gke.ThreadVolumeClass = cmp.Or(gke.ThreadVolumeClass, strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_CLASS")))
+		if gke.ThreadVolumeSize != "" && !drivers.ValidVolumeSize(gke.ThreadVolumeSize) {
+			return nil, fmt.Errorf("YAAF_THREAD_VOLUME_SIZE is %q. Give a size such as 20Gi", gke.ThreadVolumeSize)
+		}
+		if raw := strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_DAYS")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < drivers.MinThreadVolumeDays {
+				return nil, fmt.Errorf("YAAF_THREAD_VOLUME_DAYS is %q. Give a number of days, %d or more", raw, drivers.MinThreadVolumeDays)
+			}
+			gke.ThreadVolumeDays = n
+		}
 		envImages := map[string]string{
 			spec.HarnessClaudeAgentSDK: os.Getenv("YAAF_SANDBOX_IMAGE_CLAUDE"),
 			spec.HarnessOpenAIAgents:   os.Getenv("YAAF_SANDBOX_IMAGE_OPENAI"),
@@ -226,6 +267,9 @@ func New(cfg Config) (*AgentPlane, error) {
 		providerEnv:   cfg.ProviderEnv,
 		modelResolver: cfg.ModelProviderResolver,
 		shared:        &sharing{tokens: map[string]string{}},
+		envs:          envs,
+		git:           git,
+		gitBroker:     cfg.RepositoryBroker,
 
 		workerProxyURL:        cfg.HyperscalerCfg.WorkerProxyURL,
 		allowPrivateOverrides: cfg.AllowPrivateProviderOverrides || envTrue("YAAF_ALLOW_PRIVATE_PROVIDER_URLS"),
@@ -352,8 +396,13 @@ func (ap *AgentPlane) WarmPoolStats(harness string) (idle int, claimed int64, re
 }
 
 func (ap *AgentPlane) Close(ctx context.Context) error {
+	ap.StopSetups()
+	ap.envs.close(ctx)
 	if gke, ok := ap.driver.(*drivers.GKEgVisorDriver); ok && gke.WarmPool != nil {
 		gke.WarmPool.Drain(ctx)
+	}
+	if d, ok := ap.driver.(interface{ Close() }); ok {
+		d.Close()
 	}
 	var firstErr error
 	if ap.llmProxy != nil {
@@ -416,7 +465,15 @@ func (ap *AgentPlane) DeleteFiles(ctx context.Context, threadID string) error {
 	if ap.wsMgr == nil {
 		return nil
 	}
-	return ap.wsMgr.Delete(ctx, threadID)
+	if err := ap.wsMgr.Delete(ctx, threadID); err != nil {
+		return err
+	}
+	if v, ok := ap.driver.(interface {
+		DeleteVolume(ctx context.Context, threadID string) error
+	}); ok {
+		return v.DeleteVolume(ctx, threadID)
+	}
+	return nil
 }
 
 // FileCopies lists the threads whose files are on this machine.
@@ -457,20 +514,98 @@ func (ap *AgentPlane) RunTurn(
 	if err := ap.preflight(ctx, agent); err != nil {
 		return err
 	}
+	repos := repositoriesOf(ctx)
+	if err := ap.checkRepositories(agent, repos); err != nil {
+		return err
+	}
+	env, envResult := environmentOf(ctx), ""
+	if env != nil {
+		own := *env // the check changes it
+		env = &own
+		if err := ap.checkEnvironment(agent, env); err != nil {
+			return err
+		}
+		// Before the run's time begins to count.
+		var err error
+		if envResult, err = ap.setUpEnvironment(ctx, turn{runID: runID, threadID: threadID, agent: agent, onEvent: onEvent}, env); err != nil {
+			return err
+		}
+	}
 
 	wsDir, nativeStatePath, err := ap.wsMgr.Prepare(threadID, agent.Runtime.Harness, agent.Instructions.Skills)
 	if err != nil {
 		return err
 	}
 
-	sessionToken := ap.mcpProxy.RegisterSession(&mcpproxy.SessionContext{
+	t := turn{runID: runID, threadID: threadID, endUserID: endUserID, agent: agent, prompt: prompt, handoff: handoff, onEvent: onEvent, wsDir: wsDir, nativeStatePath: nativeStatePath, env: env, envResult: envResult, repos: repos}
+	if agent.Runtime.LongRunning {
+		return ap.runLong(ctx, t)
+	}
+	runCtx, sec := ctx, agent.Policies.Budgets.SandboxTimeoutSec
+	if sec > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(sec)*time.Second)
+		defer cancel()
+	}
+	_, err = ap.runSandbox(runCtx, t)
+	if err != nil && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		// Otherwise the run fails with "signal: killed", which names no limit.
+		err = fmt.Errorf("the run reached its time limit of %d seconds; raise policies.budgets.sandboxTimeoutSec to give it longer", sec)
+	}
+	return err
+}
+
+// turn is what a sandbox works on.
+type turn struct {
+	runID, threadID, endUserID string
+	agent                      spec.AgentSpec
+	prompt                     string
+	handoff                    *protocol.HandoffContext
+	onEvent                    func(protocol.CanonicalEvent)
+	wsDir, nativeStatePath     string
+	long                       *longRun                 // nil for a normal turn
+	env                        *spec.SandboxEnvironment // nil for the driver's own sandbox
+	envResult                  string                   // see setUpEnvironment
+	repos                      []spec.Repository
+}
+
+// ended says how the worker of a sandbox ended.
+type ended int
+
+const (
+	endedEarly     ended = iota // it stopped without saying anything
+	endedCompleted              // run.completed was sent
+	endedFailed                 // the worker reported that the run failed
+)
+
+// runSandbox works on a turn in one sandbox, with credentials that end with it.
+func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
+	runID, threadID, endUserID, agent, onEvent := t.runID, t.threadID, t.endUserID, t.agent, t.onEvent
+	var files *filesync.Plane
+	var filesHandler http.Handler // nil, not a nil *Plane
+	filesURL := ""
+	if ap.remoteFiles() {
+		tree, scratch := ap.wsMgr.SyncTree(threadID, agent.Runtime.Harness)
+		files = &filesync.Plane{Tree: tree, Scratch: scratch, Agreed: ap.wsMgr.AgreedPath(threadID)}
+		filesHandler = files
+		filesURL = strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.FilesPath
+	}
+	session := &mcpproxy.SessionContext{
 		RunID:        runID,
 		ThreadID:     threadID,
 		EndUserID:    endUserID,
+		AccountID:    accountOf(ctx),
 		Agent:        agent,
-		WorkspaceDir: wsDir,
+		WorkspaceDir: t.wsDir,
 		Emit:         onEvent,
-	})
+		Files:        filesHandler,
+	}
+	messagesURL := ""
+	if t.long != nil {
+		session.Messages, session.Waiting = t.long, t.long.wait
+		messagesURL = strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.MessagesPath
+	}
+	sessionToken := ap.mcpProxy.RegisterSession(session)
 	defer ap.mcpProxy.UnregisterSession(sessionToken)
 
 	// Resolve upstream LLM targets (Vault-backed workspace Model Providers -> static host ProviderEnv -> defaults)
@@ -482,6 +617,9 @@ func (ap *AgentPlane) RunTurn(
 		Token:     sessionToken,
 		RunID:     runID,
 		Providers: sessionTargets(agent.Runtime.Harness, targets),
+	}
+	if t.long != nil {
+		llmSession.Working = t.long.busy
 	}
 	ap.llmProxy.RegisterSession(llmSession)
 	defer ap.llmProxy.UnregisterSession(sessionToken)
@@ -523,7 +661,7 @@ func (ap *AgentPlane) RunTurn(
 	if ap.driver.Name() == "local-process" {
 		home, err := ap.wsMgr.HarnessHomeDir(threadID, agent.Runtime.Harness)
 		if err != nil {
-			return err
+			return endedEarly, err
 		}
 		env["HOME"] = home
 		env["USERPROFILE"] = home
@@ -534,7 +672,9 @@ func (ap *AgentPlane) RunTurn(
 
 	// Because ANTHROPIC_BASE_URL now always points at our localhost LLM proxy, tell worker-claude
 	// whether the *real* upstream target is local (simulator -> messages SDK) or remote (live -> Claude Agent SDK).
-	if env["YAAF_CLAUDE_MODE"] == "" {
+	if t.long != nil {
+		env["YAAF_CLAUDE_MODE"] = "agent-sdk" // the other mode can't go on after a restart
+	} else if env["YAAF_CLAUDE_MODE"] == "" {
 		if isLocalURL(targets["anthropic"].BaseURL) {
 			env["YAAF_CLAUDE_MODE"] = "messages"
 		} else {
@@ -576,42 +716,77 @@ func (ap *AgentPlane) RunTurn(
 		}
 	}
 
+	setup, endSetup, err := ap.sandboxSetup(t)
+	if err != nil {
+		return endedEarly, err
+	}
+	defer endSetup()
+	git, endGit := ap.gitSetup(t)
+	defer endGit()
+	sandboxAgent.Instructions.System = aboutRepositories(sandboxAgent.Instructions.System, t.repos)
 	startCmd := protocol.StartRunCommand{
 		RunID:             runID,
 		ThreadID:          threadID,
 		EndUserID:         endUserID,
 		Agent:             sandboxAgent,
-		Prompt:            prompt,
-		Handoff:           handoff,
-		NativeStatePath:   nativeStatePath,
-		WorkspaceDir:      wsDir,
+		Prompt:            t.prompt,
+		Handoff:           t.handoff,
+		NativeStatePath:   t.nativeStatePath,
+		WorkspaceDir:      t.wsDir,
 		MCPProxyURL:       ap.mcpProxy.URL(),
 		SessionToken:      sessionToken,
 		RequiredApprovals: agent.Policies.Approvals.RequireApprovalFor,
 		ProviderEnv:       env,
+		FilesURL:          filesURL,
+		MessagesURL:       messagesURL,
+		Environment:       setup,
+		Git:               git,
 	}
-
-	runCtx := ctx
-	if agent.Policies.Budgets.SandboxTimeoutSec > 0 {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, time.Duration(agent.Policies.Budgets.SandboxTimeoutSec)*time.Second)
-		defer cancel()
+	if t.long != nil {
+		startCmd.CheckpointSec = int(checkpointEvery() / time.Second)
+		startCmd.Restarted = t.long.sandboxes() > 1
 	}
 
 	var completedEvent *protocol.CanonicalEvent
-	err = ap.driver.ExecuteTurn(runCtx, startCmd, func(ev protocol.CanonicalEvent) {
+	how := endedEarly
+	err = ap.driver.ExecuteTurn(ctx, startCmd, func(ev protocol.CanonicalEvent) {
+		if t.long != nil {
+			t.long.heard()
+		}
 		if ev.Type == protocol.EventRunCompleted {
 			cp := ev
 			completedEvent = &cp
 			return
 		}
+		if ev.Type == protocol.EventRunFailed {
+			how = endedFailed
+		}
 		onEvent(ev)
 	})
+	ap.mcpProxy.UnregisterSession(sessionToken) // the worker is gone
+	endGit()
+	if files != nil {
+		files.Close()
+		if completedEvent != nil && !files.Fetched() {
+			log.Printf("WARNING: run %s: the sandbox image for %s has no yaaf-sandbox, so the thread's files don't carry over to its next turn. Use the image of this version.", runID, agent.Runtime.Harness)
+		}
+	}
 	// Snapshot workspace & native session state BEFORE emitting run.completed
 	// so durability is guaranteed when clients observe completion.
-	snapPath, snapErr := ap.wsMgr.Snapshot(threadID)
+	snapshot := ap.wsMgr.Snapshot
+	if t.long != nil {
+		if completedEvent != nil {
+			t.long.forget() // so that the snapshot doesn't have it either
+		}
+		snapshot = t.long.snapshot
+	}
+	snapPath, snapErr := snapshot(threadID)
 	if snapErr != nil {
 		log.Printf("run %s: saving the thread's files: %v", runID, snapErr)
+		onEvent(t.event(protocol.EventPolicyWarning, map[string]any{
+			"toolName": "workspace", "action": "warn",
+			"reason": "The thread's files could not be copied to the shared store, so its next turn may start with older ones. The agent plane's log has the details.",
+		}))
 	}
 	if completedEvent != nil {
 		if completedEvent.Payload == nil {
@@ -621,8 +796,9 @@ func (ap *AgentPlane) RunTurn(
 			completedEvent.Payload["snapshotPath"] = snapPath
 		}
 		onEvent(*completedEvent)
+		how = endedCompleted
 	}
-	return err
+	return how, err
 }
 
 // antigravityMode decides how the antigravity-sdk worker runs: Google's SDK

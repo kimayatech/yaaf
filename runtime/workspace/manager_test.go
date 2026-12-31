@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -271,5 +272,41 @@ func TestDeletedFilesDontComeBack(t *testing.T) {
 				t.Errorf("another thread's snapshot: %v", err)
 			}
 		})
+	}
+}
+
+// A long-running agent's files are copied while it works on them.
+func TestSnapshotWhileFilesComeAndGo(t *testing.T) {
+	m, err := NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := m.Prepare("thr_1", "claude", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 500 {
+		if err := os.WriteFile(filepath.Join(ws, fmt.Sprintf("f%d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = os.WriteFile(filepath.Join(ws, "zz"), []byte("x"), 0o644)
+				_ = os.Remove(filepath.Join(ws, "zz"))
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	for range 20 {
+		if _, err := m.Snapshot("thr_1"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
