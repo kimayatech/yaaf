@@ -126,7 +126,7 @@ func (s *Server) workHearsGitHub(ctx context.Context, a enterprise.GitAccess, na
 				continue
 			}
 			if failed {
-				if p.Heard(ev.CheckSuite.HeadSHA, ev.CheckSuite.ID) {
+				if rec.Closed != "" || p.Heard(ev.CheckSuite.HeadSHA, ev.CheckSuite.ID) {
 					return rec.ID, nil // its agent knows
 				}
 				report := s.failedChecks(ctx, a, repository, ev.CheckSuite.ID)

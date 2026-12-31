@@ -66,6 +66,11 @@ func (g *Governance) Work(tenant string) ([]work.Record, error) {
 // OpenWork lists every workspace's pieces of work that go on.
 func (g *Governance) OpenWork() ([]work.Record, error) { return g.listWork("open", "true") }
 
+// UnfinishedWork lists a workspace's pieces of work that nobody closed, the newest first.
+func (g *Governance) UnfinishedWork(tenant string) ([]work.Record, error) {
+	return g.listWork("unfinished", tenant)
+}
+
 // WorkAwaitingPulls lists a workspace's pieces of work with an open pull request.
 func (g *Governance) WorkAwaitingPulls(tenant string) ([]work.Record, error) {
 	return g.listWork("awaitsPulls", tenant)

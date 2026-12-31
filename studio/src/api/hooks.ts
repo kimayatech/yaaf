@@ -7,6 +7,7 @@ import type {
   AgentRecord,
   AgentSpec,
   AgentTriggerInput,
+  Work,
   WorkInput,
   WorkLimits,
   ChannelRoute,
@@ -962,16 +963,24 @@ export const useTestTrigger = () =>
 /** How many pieces of work the board shows at most, the newest first. */
 export const WORK_SHOWN = { open: 500, closed: 50 };
 /** The workspace's pieces of work, without their messages and runs. */
-export const useWorkList = () =>
-  useQuery({
+export function useWorkList() {
+  const qc = useQueryClient();
+  return useQuery({
     queryKey: qk.work(),
     queryFn: async () => {
-      const [open, closed] = await Promise.all([client.listWork({ closed: false, limit: WORK_SHOWN.open }), client.listWork({ closed: true, limit: WORK_SHOWN.closed })]);
-      // One that was closed between the two answers is in both.
-      return [...open.filter((w) => !closed.some((c) => c.id === w.id)), ...closed];
+      const last = qc.getQueryData<{ open: Work[]; closed: Work[]; closedAt: number }>(qk.work());
+      const open = await client.listWork({ closed: false, limit: WORK_SHOWN.open });
+      const has = (list: Work[], w: Work) => list.some((o) => o.id === w.id);
+      // Closed work rarely changes, so it is read again after a minute, or if some was closed or goes on.
+      const same = last && Date.now() - last.closedAt < 60_000 && last.open.every((w) => has(open, w)) && !last.closed.some((w) => has(open, w));
+      if (same) return { ...last, open };
+      const closed = await client.listWork({ closed: true, limit: WORK_SHOWN.closed });
+      return { open: open.filter((w) => !has(closed, w)), closed, closedAt: Date.now() };
     },
+    select: (d) => [...d.open, ...d.closed],
     refetchInterval: 5_000,
   });
+}
 export const useWork = (id: string) =>
   useQuery({
     queryKey: qk.work(id),

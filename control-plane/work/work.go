@@ -80,6 +80,8 @@ type Record struct {
 	// PullRequests are those that agents of the work opened.
 	PullRequests []PullRequest `json:"pullRequests"`
 
+	// Unfinished is the workspace's id until the work is closed, which lists such work.
+	Unfinished string `json:"unfinished,omitempty"`
 	// AwaitsPulls is the workspace's id while a pull request is open, so that events about it
 	// find the work.
 	AwaitsPulls string `json:"awaitsPulls,omitempty"`
@@ -716,7 +718,10 @@ func (r *Record) sendBack(now time.Time) (held bool) {
 		}
 		st := r.addStep(p.TaskID, now)
 		st.GoesOn, st.Feedback = true, "Checks of your pull request "+p.URL+" failed. Find out why and fix it. Push the fix to the same branch, and don't open another pull request.\n\n"+p.Failed
-		p.Failed = ""
+		p.Failed, p.GaveUp = "", ""
+		if strings.HasSuffix(r.Trouble, startedNoOther) {
+			r.Trouble = "" // the lead agent hears of this task, and then decides about all of them
+		}
 		if t != nil {
 			t.Status, t.Error, t.EndedAt, t.ToldIn, t.Settled = Running, "", nil, "", false // the lead agent hears again how it ends
 		} else {
@@ -846,12 +851,16 @@ func (r *Record) next(now time.Time) {
 			leading = r.startLead(now) != nil
 		}
 	}
-	r.Reason, r.Open, r.AwaitsPulls = "", "", ""
+	r.Reason, r.Open, r.AwaitsPulls, r.Unfinished = "", "", "", ""
 	busy := leading || working > 0
 	if !busy && !held && r.Closed == "" && r.Trouble == "" && r.merged() {
 		r.Closed, r.ByPulls = StatusDone, true
 	}
-	if r.Closed == "" && slices.ContainsFunc(r.PullRequests, func(p PullRequest) bool { return p.State == PullOpen }) {
+	if r.Closed == "" {
+		r.Unfinished = r.TenantID
+	}
+	// Work that someone marked as done may go on, so it has to know what became of them.
+	if r.Closed != StatusCancelled && slices.ContainsFunc(r.PullRequests, func(p PullRequest) bool { return p.State == PullOpen }) {
 		r.AwaitsPulls = r.TenantID
 	}
 	if busy {

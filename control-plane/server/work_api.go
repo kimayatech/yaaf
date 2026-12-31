@@ -109,7 +109,7 @@ func (s *Server) viewWork(brief bool, all ...work.Record) []workView {
 		if len(v.Approvals) > 0 && r.Status == work.StatusWorking {
 			v.Status, v.Reason = work.StatusNeedsYou, "A tool call waits for approval."
 		}
-		v.AwaitsPulls = ""
+		v.AwaitsPulls, v.Unfinished, v.ByPulls = "", "", false
 		v.PullRequests = slices.Clone(r.PullRequests)
 		for i := range v.PullRequests {
 			// Its agent gets the failure, and the rest is only for the record.
@@ -151,7 +151,11 @@ func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "closed must be true or false")
 		return
 	}
-	all, err := s.Governance.Work(tenant)
+	list := s.Governance.Work
+	if q.Get("closed") == "false" {
+		list = s.Governance.UnfinishedWork
+	}
+	all, err := list(tenant)
 	if err != nil {
 		s.workError(w, err)
 		return
