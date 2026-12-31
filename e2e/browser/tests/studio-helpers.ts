@@ -24,7 +24,7 @@ export interface AgentRecordLite {
 export async function createAgent(
   request: APIRequestContext,
   name: string,
-  runtime?: { harness: string; model?: string; clusterId?: string },
+  runtime?: { harness: string; model?: string; clusterId?: string; repositories?: { url: string; push?: string[] }[] },
 ): Promise<AgentRecordLite> {
   const res = await request.post("/v1/agents", { data: testSpec(name, runtime ? { runtime } : {}) });
   expect(res.ok(), `create agent: ${res.status()} ${await res.text()}`).toBeTruthy();

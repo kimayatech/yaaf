@@ -113,6 +113,8 @@ type SessionContext struct {
 	Emit         EventSink
 	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
 	Files http.Handler
+	// GitHub names the repositories whose pull requests the agent can work with.
+	GitHub []*GitHubRepository
 	// Messages, if set, gives a long-running run the messages sent to it meanwhile.
 	Messages Mailbox
 	// Waiting, if set, is called when the run starts to wait for a person or the app, and
@@ -422,7 +424,7 @@ func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredentia
 	// server can tie a session to whoever started it, and tools are listed before an end
 	// user has connected their account. The token itself is not part of the key, so a
 	// refreshed token keeps its session.
-	own := srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
+	own := remoteKey(srv, withCredential)
 	sc.remoteMu.Lock()
 	defer sc.remoteMu.Unlock()
 	if r := sc.remotes[own]; r != nil {
@@ -437,6 +439,11 @@ func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredentia
 	}
 	sc.remotes[own] = r
 	return r, key
+}
+
+// remoteKey names a run's session with a tool server.
+func remoteKey(srv spec.MCPServerSpec, withCredential bool) string {
+	return srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
 }
 
 // remoteRPC sends one request to a tool server within this run's session with it.
@@ -683,6 +690,8 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 	if _, ok := p.approvalBroker.(ActionBroker); ok {
 		tools = append(tools, appActionTools(sc.Agent)...)
 	}
+
+	tools = append(tools, p.listGitHubTools(ctx, sc)...)
 
 	// Discover tools from each configured external MCP server.
 	for _, srv := range sc.Agent.Tools.MCPServers {
@@ -1042,6 +1051,9 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 		if action, ok := appAction(sc.Agent, remoteToolName); ok {
 			return p.callAppAction(ctx, sc, action, args)
 		}
+	}
+	if serverName == GitHubServer && len(gitHubRepositories(sc)) > 0 {
+		return p.callGitHubTool(ctx, sc, remoteToolName, args)
 	}
 	var target *spec.MCPServerSpec
 	for i := range sc.Agent.Tools.MCPServers {

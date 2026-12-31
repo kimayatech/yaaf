@@ -6,7 +6,7 @@ import { ErrorState, RefreshError } from "../components/app/ErrorState";
 import { friendlyMessage } from "../lib/errors";
 import { relativeTime } from "../lib/format";
 import { DOCS } from "../shell/docs";
-import { Button, Card, Dialog, DialogContent, EmptyState, Field, IconButton, Input, Segmented, Sheet, SheetContent, Skeleton, Textarea, useToast } from "../ui";
+import { Button, Card, Dialog, DialogContent, EmptyState, Field, IconButton, Input, Segmented, Sheet, SheetContent, Skeleton, SwitchRow, Textarea, useToast } from "../ui";
 
 const lines = (s: string) =>
   s
@@ -77,7 +77,10 @@ export const GitAccessTab: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
                     )}
                   </td>
                   <td className="px-4 py-2.5">{KIND[a.kind]}</td>
-                  <td className="px-4 py-2.5 font-mono text-xs">{a.push.length ? a.push.join(", ") : <span className="font-sans text-fg-muted">Nothing</span>}</td>
+                  <td className="px-4 py-2.5 font-mono text-xs">
+                    {a.push.length ? a.push.join(", ") : <span className="font-sans text-fg-muted">Nothing</span>}
+                    {a.pullRequests && <span className="block font-sans text-fg-muted">and open pull requests</span>}
+                  </td>
                   <td className="px-4 py-2.5 text-fg-muted">{relativeTime(a.updatedAt)}</td>
                   <td className="px-4 py-2.5">
                     {isAdmin && (
@@ -139,16 +142,20 @@ const GitAccessForm: React.FC<{ saved: GitAccess | null; onClose: () => void }> 
   const [kind, setKind] = useState<GitAccess["kind"]>(saved?.kind ?? "github_app");
   const [repositories, setRepositories] = useState((saved?.repositories ?? []).join("\n"));
   const [push, setPush] = useState((saved?.push ?? ["yaaf/*"]).join("\n"));
+  const [pulls, setPulls] = useState(saved?.pullRequests ?? false);
   const [appId, setAppId] = useState(saved?.appId ?? "");
   const [username, setUsername] = useState(saved?.username ?? "");
   const [secret, setSecret] = useState("");
   const app = kind === "github_app";
   const keeps = saved?.kind === kind;
+  // GitHub's hosts can't be told by name: a company's own server has any. These surely aren't.
+  const mayPull = !/^(https?:\/\/)?(gitlab\.com|bitbucket\.org|codeberg\.org|dev\.azure\.com)\//i.test(lines(repositories)[0] ?? "");
 
   const input: GitAccessInput = {
     kind,
     repositories: lines(repositories),
     push: lines(push),
+    pullRequests: pulls && mayPull,
     ...(app ? { appId: appId.trim(), privateKey: secret.trim() || undefined } : { username: username.trim() || undefined, token: secret.trim() || undefined }),
   };
 
@@ -215,6 +222,15 @@ const GitAccessForm: React.FC<{ saved: GitAccess | null; onClose: () => void }> 
         >
           <Textarea id="git-push" data-testid="git-push" className="font-mono" value={push} onChange={(e) => setPush(e.target.value)} />
         </Field>
+        {mayPull && (
+          <SwitchRow
+            id="git-pulls"
+            label="Let agents open pull requests"
+            description={`Agents get GitHub's tools to open, change and comment on pull requests. They can't merge or approve.${app ? " The app also needs the permission Pull requests (read and write)." : ""}`}
+            checked={pulls}
+            onCheckedChange={setPulls}
+          />
+        )}
         {app ? (
           <>
             <Field label="App ID or client ID" htmlFor="git-app-id" hint="On the app's settings page at GitHub.">

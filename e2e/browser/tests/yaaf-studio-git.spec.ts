@@ -30,8 +30,10 @@ test("Git access: add, test, use in an agent, change and delete", async ({ page,
   await row.getByRole("button", { name: "github.com/acme/*" }).click();
   await expect(page.getByTestId("git-token")).toHaveValue("");
   await page.getByTestId("git-push").fill("yaaf/*\nbots/*");
+  await page.getByRole("switch", { name: "Let agents open pull requests" }).click();
   await page.getByTestId("git-access-save").click();
   await expect(row).toContainText("yaaf/*, bots/*");
+  await expect(row).toContainText("and open pull requests");
 
   await page.getByTestId("git-access-test").click();
   await page.getByTestId("git-test-repository").fill("github.com/other/repo");
@@ -54,6 +56,13 @@ test("Git access: add, test, use in an agent, change and delete", async ({ page,
     return agent.versions[String(agent.latestVersion)].runtime.repositories;
   };
   await expect.poll(latest).toEqual([{ url: "https://github.com/acme/shop", branch: "next" }]);
+
+  // An empty list of branches means none.
+  const { id: quietId } = await createAgent(request, uniqueName("reader"), { harness: "claude-agent-sdk", model: "claude-haiku-4-5", repositories: [{ url: "https://github.com/acme/shop", push: [] }] });
+  await page.goto(`/agents/${quietId}/build`);
+  await expect(page.getByLabel("Pushes")).toHaveValue("read");
+  await page.getByLabel("Pushes").selectOption("push");
+  await expect(page.getByLabel("Pushes")).toHaveValue("push");
 
   // This server runs agents as processes, which can't have repositories.
   const run = await (await request.post(`/v1/agents/${agentId}/runs`, { data: { prompt: "hello" } })).json();

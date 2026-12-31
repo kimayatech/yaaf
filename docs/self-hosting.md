@@ -279,6 +279,7 @@ Admins of a workspace can give agents [Git repositories](../docs-site/guides/git
 
 - The agent plane has to reach the Git host over HTTPS. For a host with a private address, or one without TLS, set `YAAF_ALLOW_PRIVATE_EGRESS=1` on the agent plane.
 - The control plane reaches GitHub's API to make tokens for a GitHub App, and the Git host when an admin tests an entry. For a host with a private address it needs `YAAF_ALLOW_PRIVATE_PROBES=1`, which lifts the same check for its other connection tests.
+- For [pull requests](../docs-site/guides/git-repositories.md#pull-requests), the agent plane calls GitHub's tool server at `api.githubcopilot.com`, or at `copilot-api.<your subdomain>.ghe.com`. GitHub doesn't run one for a GitHub Enterprise Server. Run [your own](https://github.com/github/github-mcp-server) there with its `http` command, and set `YAAF_GITHUB_MCP_URL` on the agent plane to the host and its server's address, such as `github.acme.com=https://github-mcp.acme.com`. Separate several with commas. With each call, a server gets the workspace's Git credential for its host.
 - With `docker`, runs with repositories use the `node:22` image, which has Git, unless their sandbox environment names another.
 
 ### Google harnesses
