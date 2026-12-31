@@ -558,6 +558,15 @@ export function useUpdateChannelRoutes() {
   });
 }
 
+/** Choose, or with "" turn off, the Slack channel that hears about waiting approvals. */
+export function useSetSlackApprovalsChannel() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (channel: string) => client.setSlackApprovalsChannel(channel),
+    onSuccess: () => inv(["channels"], ["audit"]),
+  });
+}
+
 // ------------------------------------------------------------------ MCP, governance & secrets
 
 export function useCreateMCPServer() {

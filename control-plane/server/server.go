@@ -64,9 +64,12 @@ type RunRecord struct {
 	DurationMs   int64   `json:"durationMs"`
 	// IsEval marks runs started by an eval. It is set only by the eval
 	// runner, never from a request, so an end-user id cannot fake it.
-	IsEval    bool      `json:"isEval,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	IsEval bool `json:"isEval,omitempty"`
+	// FromChannel marks a run that a message in Slack or Teams started. That conversation
+	// follows the run and asks for its approvals there.
+	FromChannel bool      `json:"fromChannel,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 func (r RunRecord) user() store.EndUser {
@@ -259,6 +262,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	s.OrgSAML.Keys = s.Governance.SAMLKeyPair
 	s.LookupTXT = net.DefaultResolver.LookupTXT
 	s.Channels = channels.NewGateway(st, br, s)
+	s.Channels.OnChannelApproval = s.onChannelApproval
 	s.Jobs = jobs.NewQueue(s.executeBackgroundJob, 500*time.Millisecond)
 	s.Scheduler = jobs.NewScheduler(func(sc jobs.Schedule) (string, error) {
 		job := jobs.Job{
@@ -494,6 +498,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/channels/slack/interactions", s.Channels.HandleSlackInteractions)
 	s.mux.HandleFunc("/v1/channels/teams/config", s.handleTeamsConfig)
 	s.mux.HandleFunc("/v1/channels/slack/routes", s.handleChannelRoutes)
+	s.mux.HandleFunc("/v1/channels/slack/approvals", s.handleSlackApprovalsChannel)
 	s.mux.HandleFunc("/v1/channels/teams/routes", s.handleChannelRoutes)
 	s.mux.HandleFunc("/v1/channels/teams/messages", s.Channels.HandleTeamsMessages)
 	s.mux.HandleFunc("/v1/fleet/clusters", s.handleFleetClusters)
@@ -1470,7 +1475,7 @@ func (s *Server) StartThreadRun(threadID, prompt string) (string, error) {
 	if _, ok, wait := s.userRunAllowed(agentTenant(agentRec), tr.User(), true); !ok {
 		return "", fmt.Errorf("%w: retry in %ds", channels.ErrRateLimited, retryAfterSeconds(wait))
 	}
-	rec := s.launchRun(threadID, sp, "prod", prompt, "")
+	rec := s.launchRunCtx(withFromChannel(withEnvironment(context.Background(), "prod")), threadID, sp, prompt, "", false)
 	return rec.ID, nil
 }
 
@@ -1535,6 +1540,7 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	}
 	r := newRunRecord(runID, threadID, user, agentSpec, recorded)
 	r.WebhookURL, r.IsEval, r.Environment = webhookURL, isEval, environmentOf(ctx)
+	r.FromChannel, _ = ctx.Value(fromChannelKey{}).(bool)
 	r.LongRunning = agentSpec.Runtime.LongRunning
 	rec := &r
 	s.putRun(rec)
@@ -2285,6 +2291,10 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.EditedArgs == nil && body.ModifiedArgs != nil {
 			body.EditedArgs = body.ModifiedArgs
+		}
+		if channels.ReservedApprovalReason(body.Reason) {
+			writeErr(w, http.StatusBadRequest, "reason: this wording is kept for answers given in Slack; word it another way")
+			return
 		}
 		if err := s.Broker.ResolveApprovalWithEdits(runID, callID, body.Approved, body.Reason, body.EditedArgs); err != nil {
 			writeErr(w, http.StatusNotFound, err.Error())

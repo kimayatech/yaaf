@@ -346,10 +346,11 @@ paths:
               required: [approved]
               properties:
                 approved: { type: boolean }
-                reason: { type: string }
+                reason: { type: string, description: "Shown with the outcome. It can't begin with \"Resolved in Slack by\", which is kept for answers given with a button in Slack." }
                 editedArgs: { type: object, description: Optional edited JSON arguments to use instead of the original tool input }
       responses:
         "200": { description: Resolved, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /v1/runs/{runId}/actions/{callId}:
     parameters:

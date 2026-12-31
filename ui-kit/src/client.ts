@@ -644,6 +644,8 @@ export interface ChannelStatus {
   tenantId?: string;
   apiBaseUrl?: string;
   socketMode?: boolean;
+  /** Slack: the id of the channel that hears about tool calls waiting for a person. */
+  approvalsChannel?: string;
   requireRs256?: boolean;
   openIdMetadataUrl?: string;
   threads: number;
@@ -1307,6 +1309,14 @@ export class YaafClient {
   /** Disconnects the workspace's Slack or Teams app and deletes its credentials. */
   async disconnectChannel(channel: "slack" | "teams"): Promise<void> {
     await this.json(`/v1/channels/${encodeURIComponent(channel)}/config`, "DELETE");
+  }
+
+  /**
+   * Choose the Slack channel that hears about tool calls waiting for a person, by its id
+   * (such as C0123ABCD). An empty id turns the messages off.
+   */
+  async setSlackApprovalsChannel(channel: string): Promise<ChannelStatus> {
+    return this.json<ChannelStatus>("/v1/channels/slack/approvals", "PUT", { channel });
   }
 
   /** Replace the agent links on a configured Slack or Teams channel. */
