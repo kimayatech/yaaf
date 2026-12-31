@@ -20,10 +20,7 @@ func TestE2E_RepositoriesOnAConnectedCluster(t *testing.T) {
 	}
 	host, token, ref := e2e.GitHost(t)
 	github := gitHubTools(t, token)
-	server, _, err := spec.ParseRepositoryURL(host + "/shop")
-	if err != nil {
-		t.Fatal(err)
-	}
+	server := strings.TrimSuffix(strings.TrimPrefix(host, "http://"), "/acme")
 	in := connectedDocker(t, "YAAF_ALLOW_PRIVATE_EGRESS=1", "YAAF_ALLOW_PRIVATE_PROBES=1", "YAAF_GITHUB_MCP_URL="+server+"="+github)
 	access := map[string]any{"kind": "token", "repositories": []string{host + "/*"}, "token": "wrong"}
 	path := "/v1/git-access/" + in.postJSON("/v1/git-access", access, http.StatusCreated)["id"].(string)
