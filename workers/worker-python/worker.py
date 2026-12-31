@@ -206,6 +206,11 @@ def _lines(resp: Any) -> Any:
         raise ModelUnavailable(f"The connection to the model was lost: {exc}") from exc
 
 
+def _passes(status: int) -> bool:
+    """Whether another try can help."""
+    return status in (408, 409, 425, 429) or status >= 500
+
+
 def stream_chat_completion(
     base_url: str,
     api_key: str,
@@ -255,9 +260,8 @@ def stream_chat_completion(
             detail = str(exc.reason)
         if len(detail) > 1000:
             detail = detail[:1000] + "..."
-        passing = exc.code in (408, 409, 425, 429) or exc.code >= 500
         text = f"HTTP {exc.code} {exc.reason}: {detail}" if detail else f"HTTP {exc.code} {exc.reason}"
-        if not passing or "insufficient_quota" in detail:
+        if not _passes(exc.code) or "insufficient_quota" in detail:
             raise RuntimeError(text) from exc
         after = exc.headers.get("Retry-After") or ""
         raise ModelUnavailable(text, float(after) if after.isdigit() else 0) from exc
@@ -280,7 +284,11 @@ def stream_chat_completion(
             except ValueError as exc:
                 raise ModelUnavailable(f"The model sent something that is not JSON: {data_str[:200]}") from exc
             if chunk.get("error"):
-                raise ModelUnavailable(f"The model stopped with an error: {json.dumps(chunk['error'])[:1000]}")
+                error = chunk["error"]
+                code = error.get("code") if isinstance(error, dict) else None
+                text = json.dumps(error)
+                final = "insufficient_quota" in text or (isinstance(code, int) and not _passes(code))
+                raise (RuntimeError if final else ModelUnavailable)(f"The model stopped with an error: {text[:1000]}")
             usage = chunk.get("usage")
             if isinstance(usage, dict):
                 in_tokens = int(usage.get("prompt_tokens", in_tokens) or 0)
