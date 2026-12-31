@@ -76,11 +76,25 @@ export async function checkOutRepositories(cmd: StartRunCommand, emitter: Worker
   };
 }
 
-function run(args: string[]): Promise<{ ok: boolean; out: string; missing?: boolean }> {
+function run(args: string[], env?: NodeJS.ProcessEnv): Promise<{ ok: boolean; out: string; missing?: boolean }> {
   return new Promise((resolve) => {
-    execFile("git", args, { maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+    execFile("git", args, { maxBuffer: 16 << 20, env: env ?? process.env }, (err, stdout, stderr) => {
       resolve({ ok: !err, out: stdout + stderr || (err?.message ?? ""), missing: (err as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     });
+  });
+}
+
+/**
+ * Runs a command of yaaf's own in a repository that is there already. Its settings can name
+ * programs that Git starts, and none of them may run here: not a file system monitor, a hook,
+ * or a remote that has a missing commit. Filters would run in commands that look at the content
+ * of files, so none of those is used.
+ */
+function runIn(dir: string, args: string[]) {
+  return run(["--no-pager", "-C", dir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {
+    ...process.env,
+    GIT_ALLOW_PROTOCOL: "none", // also for a Git that doesn't know the next one
+    GIT_NO_LAZY_FETCH: "1",
   });
 }
 
@@ -99,8 +113,8 @@ async function checkGit(): Promise<void> {
  * sandbox was lost right then, this goes back to the last commit that is there. The files stay.
  */
 export async function repairHead(dir: string, repo: Repository, emitter: WorkerEmitter): Promise<void> {
-  const there = async (id: string) => (await run(["-C", dir, "cat-file", "-e", `${id}^{commit}`])).ok;
-  const head = await run(["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"]);
+  const there = async (id: string) => (await runIn(dir, ["cat-file", "-e", `${id}^{commit}`])).ok;
+  const head = await runIn(dir, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   if (!head.ok || (await there("HEAD"))) return; // without commits, it isn't ok
   let log: string[] = [];
   try {
@@ -115,7 +129,7 @@ export async function repairHead(dir: string, repo: Repository, emitter: WorkerE
       break;
     }
   }
-  const repaired = good !== "" && (await run(["-C", dir, "update-ref", "HEAD", good])).ok && (await run(["-C", dir, "reset", "--quiet"])).ok;
+  const repaired = good !== "" && (await runIn(dir, ["update-ref", "HEAD", good])).ok && (await runIn(dir, ["read-tree", "HEAD"])).ok;
   emitter.emit("policy.warning", {
     toolName: "git",
     action: "warn",
@@ -149,8 +163,8 @@ async function clone(workspace: string, repo: Repository, dir: string, emitter: 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   // Both fail in a repository without commits.
-  const commit = await run(["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"]);
-  const branch = await run(["-C", dir, "symbolic-ref", "--short", "--quiet", "HEAD"]);
+  const commit = await runIn(dir, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const branch = await runIn(dir, ["symbolic-ref", "--short", "--quiet", "HEAD"]);
   emitter.emit("repository.checked_out", {
     repository: repo.url,
     path: repo.path,
