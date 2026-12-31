@@ -70,6 +70,8 @@ type BundleStepFacts struct {
 	Repositories []string `json:"repositories,omitempty"`
 	Checkout     bool     `json:"checkout,omitempty"`
 	RunsPerDay   int      `json:"runsPerDay,omitempty"`
+	// Work says an event starts a piece of work, which several agents can share.
+	Work bool `json:"work,omitempty"`
 }
 
 func toolServerFacts(name, url string, auth spec.MCPAuthSpec) BundleStepFacts {
@@ -109,7 +111,7 @@ func (a *bundleApply) facts(kind, name, action string) *BundleStepFacts {
 		for _, bt := range a.b.Triggers {
 			if bt.Name == name {
 				t, _ := bt.Trigger(a.tenant, "")
-				f := BundleStepFacts{Source: t.Source, RunsPerDay: t.RunsPerDay}
+				f := BundleStepFacts{Source: t.Source, RunsPerDay: t.RunsPerDay, Work: t.Work != nil}
 				if t.GitHub != nil {
 					f.Events, f.Repositories, f.Checkout = t.GitHub.Events, t.GitHub.Repositories, t.GitHub.Checkout
 				}
@@ -1179,6 +1181,9 @@ func (a *bundleApply) applyTriggers() error {
 		if want.GitHub != nil {
 			body["github"] = want.GitHub
 		}
+		if want.Work != nil {
+			body["work"] = want.Work
+		}
 		old, ok := current[a.prev.Triggers[bt.Name]]
 		if !ok {
 			if a.dry {
@@ -1219,6 +1224,7 @@ func (a *bundleApply) applyTriggers() error {
 			"conditions":  !(len(old.Conditions) == 0 && len(want.Conditions) == 0) && !reflect.DeepEqual(old.Conditions, want.Conditions),
 			"environment": old.Environment != want.Environment, "runsPerDay": old.RunsPerDay != want.RunsPerDay,
 			"github": !sameGitHubTrigger(old.GitHub, want.GitHub),
+			"work":   !reflect.DeepEqual(old.Work, want.Work),
 		} {
 			if differs {
 				changes = append(changes, field)

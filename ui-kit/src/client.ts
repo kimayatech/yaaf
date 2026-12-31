@@ -907,6 +907,8 @@ export interface Bundle {
     github?: { gitAccessId: string; events: string[]; repositories?: string[]; checkout?: boolean; bots?: boolean };
     prompt: string;
     conditions?: { field: string; values: string[] }[];
+    /** Start a piece of work for each event instead of a single run. */
+    work?: { about?: string; title?: string; limits?: Record<string, number> };
     /** Defaults to dev, where a bundle's agents land. */
     environment?: string;
     runsPerDay?: number;
@@ -950,6 +952,8 @@ export interface BundleStepFacts {
   checkout?: boolean;
   /** The most runs a trigger starts in a day. */
   runsPerDay?: number;
+  /** An event starts a piece of work instead of a single run. */
+  work?: boolean;
   /** An agent's action for a tool call that no rule matches. */
   defaultAction?: string;
   /** The patterns of the agent's rules that let tools run without approval. */

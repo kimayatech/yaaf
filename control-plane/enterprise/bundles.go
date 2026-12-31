@@ -82,6 +82,8 @@ type BundleTrigger struct {
 	Prompt string         `json:"prompt"`
 	// Conditions say which events count.
 	Conditions []triggers.Condition `json:"conditions,omitempty"`
+	// Work has events start pieces of work instead of single runs.
+	Work *WorkTrigger `json:"work,omitempty"`
 	// Environment is the agent's environment the runs use. A bundle's agents land in
 	// dev, so that is the default.
 	Environment string `json:"environment,omitempty"`
@@ -94,7 +96,7 @@ type BundleTrigger struct {
 func (bt BundleTrigger) Trigger(tenant, agentID string) (Trigger, error) {
 	t := Trigger{
 		TenantID: tenant, AgentID: agentID, Name: bt.Name, Source: bt.Source, GitHub: bt.GitHub, Prompt: bt.Prompt,
-		Conditions: bt.Conditions, Environment: bt.Environment, RunsPerDay: bt.RunsPerDay, Enabled: bt.Enabled == nil || *bt.Enabled,
+		Conditions: bt.Conditions, Work: bt.Work, Environment: bt.Environment, RunsPerDay: bt.RunsPerDay, Enabled: bt.Enabled == nil || *bt.Enabled,
 	}
 	if t.Environment == "" {
 		t.Environment = "dev"

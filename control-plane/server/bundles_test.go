@@ -1080,6 +1080,7 @@ func TestApplyBundleTriggers(t *testing.T) {
 			"name": "new-ticket", "agent": "lead", "enabled": enabled,
 			"prompt":     prompt,
 			"conditions": []map[string]any{{"field": "ticket.priority", "values": []string{"high"}}},
+			"work":       map[string]any{"about": "ticket.url", "limits": map[string]any{"maxTasks": 5}},
 		}}
 		return b
 	}
@@ -1127,7 +1128,7 @@ func TestApplyBundleTriggers(t *testing.T) {
 	// that choice alone.
 	made["enabled"] = true
 	if resp, _ := e.do(http.MethodPut, "/v1/triggers/"+id, "acme-admin", map[string]any{
-		"agentId": made["agentId"], "name": made["name"], "prompt": made["prompt"], "conditions": made["conditions"], "environment": "dev", "enabled": true,
+		"agentId": made["agentId"], "name": made["name"], "prompt": made["prompt"], "conditions": made["conditions"], "work": made["work"], "environment": "dev", "enabled": true,
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("switching it on: %d", resp.StatusCode)
 	}
@@ -1145,6 +1146,9 @@ func TestApplyBundleTriggers(t *testing.T) {
 		}
 	}
 	_, got := e.do(http.MethodGet, "/v1/triggers/"+id, "acme-admin", nil)
+	if w, _ := got["work"].(map[string]any); w["about"] != "ticket.url" {
+		t.Fatalf("the update dropped the trigger's work: %v", got)
+	}
 	if got["prompt"] != "Urgent for Acme: {{ticket.title}}" || got["enabled"] != true {
 		t.Fatalf("the trigger after the update: %v", got)
 	}
