@@ -5,6 +5,7 @@ import type {
   AccountLimits,
   AgentRecord,
   AgentSpec,
+  AgentTriggerInput,
   ChannelRoute,
   DeployClusterRequest,
   MCPServerRecord,
@@ -69,6 +70,7 @@ export const qk = {
   oauthTemplates: ["oauth-templates"] as const,
   mcpGallery: ["mcp-gallery"] as const,
   schedules: (agentId = "") => ["schedules", agentId] as const,
+  triggers: (agentId = "") => ["triggers", agentId] as const,
   jobs: ["jobs"] as const,
 };
 
@@ -778,6 +780,17 @@ export function useTestGitAccess() {
   return useMutation({ mutationFn: ({ id, repository }: { id: string; repository: string }) => client.testGitAccess(id, repository) });
 }
 
+export const useGitHubAppEvents = (id: string) =>
+  useQuery({ queryKey: ["git-access-events", id], queryFn: () => client.getGitHubAppEvents(id), retry: false });
+
+export function useSetGitHubAppEvents() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, replace }: { id: string; replace: boolean }) => client.setGitHubAppEvents(id, replace),
+    onSuccess: () => inv(["git-access-events"], ["audit"]),
+  });
+}
+
 export const useTraceExport = () => useQuery({ queryKey: qk.traceExport, queryFn: () => client.getTraceExport() });
 
 export function useUpdateTraceExport() {
@@ -869,6 +882,43 @@ export function useDeleteSchedule() {
     onSuccess: () => inv(["schedules"], ["audit"]),
   });
 }
+
+export const useTriggers = (agentId: string) =>
+  useQuery({
+    queryKey: qk.triggers(agentId),
+    queryFn: () => client.listTriggers(agentId),
+  });
+
+/** Creates a trigger, or changes the one with the id. */
+export function useSaveTrigger() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, ...input }: AgentTriggerInput & { id?: string }) =>
+      id ? client.updateTrigger(id, input) : client.createTrigger(input),
+    gcTime: 0, // the answer can have a secret
+    onSuccess: () => inv(["triggers"], ["audit"]),
+  });
+}
+
+export function useRenewTriggerSecret() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.renewTriggerSecret(id),
+    gcTime: 0,
+    onSuccess: () => inv(["triggers"], ["audit"]),
+  });
+}
+
+export function useDeleteTrigger() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => client.deleteTrigger(id),
+    onSuccess: () => inv(["triggers"], ["audit"]),
+  });
+}
+
+export const useTestTrigger = () =>
+  useMutation({ mutationFn: ({ id, event }: { id: string; event: unknown }) => client.testTrigger(id, event) });
 
 export const useJobs = () =>
   useQuery({

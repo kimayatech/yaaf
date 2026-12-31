@@ -28,22 +28,31 @@ func gitHubAPI(host string) string {
 	return "https://" + host + "/api/v3"
 }
 
+// signInAsApp makes the short-lived token that a GitHub App calls the API with for itself.
+func signInAsApp(a enterprise.GitAccess, key string) (string, error) {
+	private, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(key))
+	if err != nil {
+		return "", errors.New("the GitHub App's private key can't be read")
+	}
+	now := time.Now()
+	// GitHub's clock can be behind.
+	token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+		Issuer: a.AppID, IssuedAt: jwt.NewNumericDate(now.Add(-time.Minute)), ExpiresAt: jwt.NewNumericDate(now.Add(8 * time.Minute)),
+	}).SignedString(private)
+	if err != nil {
+		return "", fmt.Errorf("sign in as the GitHub App: %w", err)
+	}
+	return token, nil
+}
+
 // gitHubToken makes a token that opens one repository for an hour, with a GitHub App's key.
 // It can only read if the agent may not push. One for pull requests can't push either, so
 // that GitHub's tools are no way around the branches that agents may push.
 func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key string, repo spec.Repository, pulls bool) (gitproxy.Credential, error) {
 	none := gitproxy.Credential{}
-	private, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(key))
+	app, err := signInAsApp(a, key)
 	if err != nil {
-		return none, errors.New("the GitHub App's private key can't be read")
-	}
-	now := time.Now()
-	// GitHub's clock can be behind.
-	app, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
-		Issuer: a.AppID, IssuedAt: jwt.NewNumericDate(now.Add(-time.Minute)), ExpiresAt: jwt.NewNumericDate(now.Add(8 * time.Minute)),
-	}).SignedString(private)
-	if err != nil {
-		return none, fmt.Errorf("sign in as the GitHub App: %w", err)
+		return none, err
 	}
 	host, name, err := spec.ParseRepositoryURL(repo.URL)
 	if err != nil {

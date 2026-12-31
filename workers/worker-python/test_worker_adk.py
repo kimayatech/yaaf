@@ -262,6 +262,9 @@ class TestADKToolBridge(unittest.TestCase):
             for error, final in (
                 ({"code": "insufficient_quota", "message": "You exceeded your quota"}, True),
                 ({"code": 400, "status": "INVALID_ARGUMENT"}, True),
+                ({"type": "invalid_request_error", "code": None}, True),
+                ({"code": "invalid_api_key"}, True),
+                ({"code": 429, "message": "Quota exceeded for input tokens"}, False),
                 ({"code": 503, "status": "UNAVAILABLE"}, False),
                 ({"type": "server_error", "code": None}, False),
                 ("overloaded", False),

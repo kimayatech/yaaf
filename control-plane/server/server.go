@@ -174,6 +174,8 @@ type Server struct {
 	delegationChains sync.Map
 
 	limiter *endUserLimiter
+	// refusals are the triggers that got a delivery with a wrong signature lately.
+	refusals refusals
 
 	appClients *clientCache
 	served     servedLists
@@ -480,6 +482,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/webhooks/", s.handleWebhookByID)
 	s.sandboxEnvironmentRoutes()
 	s.gitAccessRoutes()
+	s.triggerRoutes()
 	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
 	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)

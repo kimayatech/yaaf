@@ -370,8 +370,9 @@ func (st storage) fill(t *testing.T, agent string, u store.EndUser, name string)
 	if _, err := s.Scheduler.Create(jobs.Schedule{TenantID: defaultTenant, AgentID: agent, AccountID: u.AccountID, EndUserID: u.ID, Prompt: "schedule of " + name, CronExpr: "0 9 * * *", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	s.newTestTrigger(t, enterprise.Trigger{TenantID: defaultTenant, AgentID: agent, AccountID: u.AccountID, EndUserID: u.ID, Prompt: "event for " + name})
 	s.Jobs.Enqueue(jobs.Job{TenantID: defaultTenant, AgentID: "agt_missing", AccountID: u.AccountID, EndUserID: u.ID, ThreadID: "none", Prompt: "job of " + name, MaxAttempts: 1})
-	return []string{tr.ID, "question of " + name, "memory of " + name, "schedule of " + name, "job of " + name}
+	return []string{tr.ID, "question of " + name, "memory of " + name, "schedule of " + name, "event for " + name, "job of " + name}
 }
 
 func TestDeleteUserAndAccount(t *testing.T) {

@@ -27,6 +27,7 @@ const sse = (res, events, end) => {
 function chat(res, move) {
   const chunk = (delta, finish_reason = null) => ({ id: "c", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason }] });
   if (move.cut) return sse(res, [chunk({ role: "assistant", content: "par" })], move.cut);
+  if (move.broken) return sse(res, [{ error: move.broken }], "quiet");
   if (move.empty) return sse(res, [chunk({ role: "assistant" }), chunk({}, "stop")]);
   if (move.long) return sse(res, [chunk({ role: "assistant", content: move.long }), chunk({}, "length")]);
   if (move.call !== undefined) {
@@ -50,6 +51,7 @@ function responses(res, move) {
     const cut = { ...response, status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, usage };
     return sse(res, [created, { ...delta, delta: move.long }, { type: "response.incomplete", sequence_number: 3, response: cut }], "quiet");
   }
+  if (move.broken) return sse(res, [created, { ...move.broken, type: "error", sequence_number: 1, param: null, code: String(move.broken.code) }], "quiet");
   if (move.event) return sse(res, [created, move.event], "quiet");
   const output = move.empty ? [] : [item];
   sse(res, [
@@ -153,6 +155,16 @@ for (const harness of Object.keys(harnesses)) {
     const r = await run(t, harness, [note, { status: 429, error }, { say: "done" }]);
     assert.equal(r.text, "done", r.all);
     assert.ok(Date.now() - start > 500);
+    // In the stream there is no status. Two in a row, as one alone would be answered by a summary.
+    const broken = { code: 429, message: "Quota exceeded for input tokens per minute, which exceeds the token limit" };
+    const inside = await run(t, harness, [note, { broken }, { broken }, { say: "done" }]);
+    assert.equal(inside.text, "done", inside.all);
+    assert.equal(inside.asked, 4, "it asked for a summary");
+  });
+  test(`${harness}: a refused key in the stream ends the run`, async (t) => {
+    const r = await run(t, harness, [note, { broken: { code: "invalid_api_key", type: "invalid_request_error", message: "Incorrect API key provided" } }]);
+    assert.equal(r.asked, 2, r.all);
+    assert.ok(r.error);
   });
   test(`${harness}: a tool that can't be reached doesn't end the run`, async (t) => {
     const r = await run(t, harness, [{ call: '{"text":"unreachable"}' }, { say: "done" }]);
