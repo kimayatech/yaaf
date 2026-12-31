@@ -162,11 +162,9 @@ func TestE2E_SlackChannel_SignedWebhook_ConnectAuth_HITLApproval(t *testing.T) {
 		t.Fatal("timed out waiting for Slack OAuth Connect Block Kit message")
 	}
 
-	oauthResp, err := http.Get(connectURL)
-	if err != nil || oauthResp.StatusCode != http.StatusOK {
-		t.Fatalf("oauth flow from Slack button failed: err=%v", err)
+	if err := connectAccount(connectURL); err != nil {
+		t.Fatalf("oauth flow from Slack button failed: %v", err)
 	}
-	oauthResp.Body.Close()
 
 	// Wait for final Slack thread reply containing the GitHub repos!
 	select {

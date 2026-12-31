@@ -58,6 +58,14 @@ func (c fakeConn) ExecContext(_ context.Context, q string, args []driver.NamedVa
 		}
 		f.rows[name] = fakeRow{ct: args[1].Value.([]byte), desc: args[2].Value.(string), ts: args[3].Value.(time.Time)}
 		return driver.RowsAffected(1), nil
+	case strings.HasPrefix(q, "UPDATE workspace_secrets"):
+		r, ok := f.rows[name]
+		if !ok {
+			return driver.RowsAffected(0), nil
+		}
+		r.ct, r.ts = args[1].Value.([]byte), args[2].Value.(time.Time)
+		f.rows[name] = r
+		return driver.RowsAffected(1), nil
 	case strings.HasPrefix(q, "DELETE FROM workspace_secrets"):
 		if _, ok := f.rows[name]; !ok {
 			return driver.RowsAffected(0), nil

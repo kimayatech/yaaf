@@ -152,7 +152,7 @@ sequenceDiagram
     Proxy-->>Worker: Structured MCP AuthRequired error
     Worker->>CP: Emit interrupt.auth_required (run paused)
     CP->>U: Render inline "Connect Google" card
-    U->>CP: Completes OAuth2 consent flow
+    U->>CP: Confirms on yaaf's page, then completes OAuth2 consent flow
     CP->>CP: Encrypt & store refresh token
     CP->>Worker: auth_completed, turn resumes
     Worker->>Proxy: Retry MCP call gmail.search("from:acme")

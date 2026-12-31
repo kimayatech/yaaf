@@ -58,6 +58,8 @@ test("an admin connects a workspace account, and a tool server uses it for any e
     const popupPromise = page.waitForEvent("popup");
     await page.getByTestId("workspace-account-connect-github").click();
     const popup = await popupPromise;
+    await expect(popup.locator("h1")).toContainText("Connect a github account for the workspace?");
+    await popup.getByRole("button", { name: "Continue to github" }).click();
     await expect(popup.locator("h1")).toContainText("Authorize GitHub");
     await popup.locator("#oauth-grant-btn").click();
     await expect(row).toContainText("Workspace account connected");

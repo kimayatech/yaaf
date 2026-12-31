@@ -262,9 +262,8 @@ func TestE2E_BYOC_RemoteDataPlaneFederation_ZeroInboundPorts(t *testing.T) {
 		if ev.Type == protocol.EventAuthRequired {
 			connectURL, _ := ev.Payload["connectUrl"].(string)
 			go func() {
-				resp, err := http.Get(connectURL)
-				if err == nil {
-					resp.Body.Close()
+				if err := connectAccount(connectURL); err != nil {
+					t.Errorf("connecting the account: %v", err)
 				}
 			}()
 		}

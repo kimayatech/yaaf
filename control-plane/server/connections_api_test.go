@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -56,9 +57,18 @@ func TestWorkspaceConnectionsAPI(t *testing.T) {
 	}
 	// The sign-in it leads to is the workspace's, with the scopes that were asked for.
 	state := connectURL[strings.Index(connectURL, "state=")+len("state="):]
-	redirect, _, err := v.BuildAuthorizeRedirect(state)
-	if err != nil || !strings.Contains(redirect, "scope=repo") || !strings.Contains(redirect, "client_id=shared") {
-		t.Fatalf("redirect %q, %v", redirect, err)
+	page, err := http.Get(e.ts.URL + "/v1/oauth/start?state=" + state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, _ := io.ReadAll(page.Body)
+	page.Body.Close()
+	if !strings.Contains(string(asked), "for the workspace?") || strings.Contains(string(asked), "chat user") {
+		t.Errorf("the page doesn't say that the account is for the workspace: %s", asked)
+	}
+	redirect := agreeToConnect(t, browser(t), e.ts.URL, state)
+	if !strings.Contains(redirect, "scope=repo") || !strings.Contains(redirect, "client_id=shared") {
+		t.Fatalf("redirect %q", redirect)
 	}
 
 	// Connected: acme sees it, globex neither sees nor can remove it.

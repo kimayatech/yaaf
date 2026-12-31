@@ -90,7 +90,7 @@ func newUpstreamClient(publicOnly bool) *http.Client {
 	}
 }
 
-var errPrivateUpstream = errors.New("upstream address is not public; agent-chosen provider endpoints may only reach public addresses")
+var errPrivateUpstream = errors.New("upstream address is not public, or belongs to the machine yaaf runs on; agent-chosen provider endpoints may only reach public addresses")
 
 // IsPublicIP reports whether ip is a globally routable unicast address (see
 // netguard.IsPublicIP).
