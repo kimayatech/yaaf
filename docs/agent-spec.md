@@ -151,6 +151,11 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `policies.allowedTools` | string[] |  | If set, only tools matching these patterns can run. |
 | `policies.blockedTools` | string[] |  | Tools matching these patterns never run. |
 | `policies.defaultAction` | string |  | Action for tools no rule matches. The workspace default applies if it is stricter. One of `allow`, `warn`, `approve`, `block`. Default `allow`. |
+| `policies.checks` | object[] |  | Commands that yaaf runs in the sandbox when the agent is finished with a task of a [piece of work](../docs-site/guides/work.md), such as the tests. If one fails, the agent gets its output and goes on. Other runs don't use them. They need the `docker`, `kubernetes` or `gke-gvisor` driver. |
+| `policies.checks.name` | string | yes | What the check is called. |
+| `policies.checks.command` | string | yes | A shell command. It passes if it exits with 0. |
+| `policies.checks.path` | string |  | The folder in the workspace to run it in. By default the repository's folder if the agent has exactly one, or else the workspace. |
+| `policies.checks.timeoutSec` | integer |  | Seconds after which the check is stopped and counts as failed, 3600 at most. The run's `sandboxTimeoutSec` still applies. Default `600`. |
 | `policies.workspaceDefaultAction` | string |  | Set by the control plane at run time. Values in a stored spec are ignored. |
 | `channels` | object |  | Where the agent may be reached. Channel routing is configured in Studio (Channels). *Reserved.* |
 | `channels.web` | boolean |  | Web and API. |

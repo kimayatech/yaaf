@@ -131,8 +131,10 @@ type Manager struct {
 	memoryStore    mcpproxy.MemoryStore
 	authBroker     mcpproxy.AuthBroker
 	approvalBroker mcpproxy.ApprovalBroker
-	kubeExecutor   KubeDeployExecutor // optional override for testing
-	repoRoot       string             // where deploy/helm/yaaf-dataplane lives
+	// WorkBroker answers the lead agents of pieces of work.
+	WorkBroker   mcpproxy.WorkBroker
+	kubeExecutor KubeDeployExecutor // optional override for testing
+	repoRoot     string             // where deploy/helm/yaaf-dataplane lives
 
 	tokenStore TokenHashStore
 

@@ -51,8 +51,25 @@ func (b *Box) bash(ctx context.Context, args map[string]any) (string, bool, erro
 	if err != nil {
 		return "", false, err
 	}
-	timeout := min(time.Duration(seconds)*time.Second, maxTimeout)
+	return b.run(ctx, command, min(time.Duration(seconds)*time.Second, maxTimeout),
+		fmt.Sprintf("Give it a longer timeoutSec, of %d at most, or leave it running with &", int(maxTimeout.Seconds())))
+}
 
+// Check runs a command in dir as the shell tool does, but in its own time limit. passed is
+// false if it failed, or if it couldn't run.
+func (b *Box) Check(ctx context.Context, dir, command string, timeout time.Duration) (output string, passed bool) {
+	b.mu.Lock()
+	b.cwd = dir
+	b.mu.Unlock()
+	output, failed, err := b.run(ctx, command, timeout, "Raise the check's timeoutSec if it needs longer")
+	if err != nil {
+		return "[" + err.Error() + "]", false
+	}
+	return output, !failed
+}
+
+// run runs a command in the folder of the last one. tooLong is what helps if it is stopped.
+func (b *Box) run(ctx context.Context, command string, timeout time.Duration, tooLong string) (string, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if ctx.Err() != nil {
@@ -104,7 +121,7 @@ func (b *Box) bash(ctx context.Context, args map[string]any) (string, bool, erro
 		case <-ctx.Done():
 			stopped = "the run was stopped"
 		case <-limit.C:
-			stopped = fmt.Sprintf("stopped after %d seconds. Give it a longer timeoutSec, of %d at most, or leave it running with &", int(timeout.Seconds()), int(maxTimeout.Seconds()))
+			stopped = fmt.Sprintf("stopped after %g seconds. %s", timeout.Seconds(), tooLong)
 		case <-look.C:
 			if info, err := out.Stat(); err == nil && info.Size() > maxWritten {
 				stopped = fmt.Sprintf("stopped after it printed %d MB. Send its output to a file", maxWritten>>20)

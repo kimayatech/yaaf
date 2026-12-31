@@ -54,6 +54,30 @@ type StateFieldDeleter interface {
 	DeleteStateMatching(kind string, fields map[string]string) error
 }
 
+// StateFieldLister is an optional Persistence extension that finds entries by a field of
+// their JSON without reading them all.
+type StateFieldLister interface {
+	ListStateWhere(kind, field, value string) (map[string][]byte, error)
+}
+
+// ListStateWhere returns the entries of a kind whose field has the value.
+func ListStateWhere(p Persistence, kind, field, value string) (map[string][]byte, error) {
+	if l, ok := p.(StateFieldLister); ok {
+		return l.ListStateWhere(kind, field, value)
+	}
+	all, err := p.ListState(kind)
+	if err != nil {
+		return nil, err
+	}
+	for id, raw := range all {
+		var fields map[string]any
+		if json.Unmarshal(raw, &fields) != nil || !hasFields(fields, map[string]string{field: value}) {
+			delete(all, id)
+		}
+	}
+	return all, nil
+}
+
 // DeleteStateWhere deletes the entries of a kind whose field has the value.
 func DeleteStateWhere(p Persistence, kind, field, value string) error {
 	if d, ok := p.(StateFieldDeleter); ok {
@@ -346,6 +370,9 @@ func (g *Governance) RemoveAccess(orgID, tenant string) error {
 			return err
 		}
 		if err := DeleteStateWhere(p, StateBundle, "tenantId", tenant); err != nil {
+			return err
+		}
+		if err := DeleteStateWhere(p, StateWork, "tenantId", tenant); err != nil {
 			return err
 		}
 		if err := DeleteStateWhere(p, StateAPIKey, "tenantId", tenant); err != nil {

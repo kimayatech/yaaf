@@ -376,6 +376,9 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 	if err := s.deleteTriggers(func(t enterprise.Trigger) bool { return t.TenantID == id }); err != nil {
 		return err
 	}
+	if err := s.Governance.DeleteWork(map[string]string{"tenantId": id}, time.Time{}); err != nil {
+		return err
+	}
 	if err := s.Jobs.Delete(id, ""); err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}

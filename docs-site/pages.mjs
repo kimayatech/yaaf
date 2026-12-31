@@ -23,6 +23,7 @@ export const PAGES = [
   { source: "docs-site/guides/ai-apps.md", slug: "guides/ai-apps", description: "Set up yaaf and create, test and publish agents from an AI app over MCP." },
   { source: "docs-site/guides/background-runs.mdx", slug: "guides/background-runs", description: "Start runs from your backend or on a schedule, and get results by webhook." },
   { source: "docs-site/guides/triggers.mdx", slug: "guides/triggers", description: "Start an agent when another service sends an event." },
+  { source: "docs-site/guides/work.md", slug: "guides/work", description: "Let a lead agent split work into tasks for other agents, and follow all of it in one record." },
   { source: "docs-site/guides/production.mdx", slug: "guides/production", description: "What to check before real users reach an agent, on yaaf Cloud or your own server." },
   { source: "docs-site/guides/traces.md", slug: "guides/traces", description: "Send a trace of every run to your own OpenTelemetry collector or tracing service." },
 

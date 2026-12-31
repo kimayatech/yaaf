@@ -1,0 +1,142 @@
+package enterprise
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/work"
+)
+
+// StateWork is the persistence kind for pieces of work.
+const StateWork = "agent_work"
+
+// maxOpenWork is how many pieces of work can go on in a workspace at the same time.
+const maxOpenWork = 200
+
+// NewWork saves a record and gives it its id.
+func (g *Governance) NewWork(r *work.Record) error {
+	mine, err := g.Work(r.TenantID)
+	if err != nil {
+		return err
+	}
+	open := 0
+	for _, w := range mine {
+		if w.Open != "" {
+			open++
+		}
+	}
+	if open >= maxOpenWork {
+		return fmt.Errorf("%w: this workspace already has %d pieces of work going on, the most it can have", ErrConflict, open)
+	}
+	r.ID = newGovID("work")
+	if r.EndUserID == "" {
+		r.EndUserID = "work:" + r.ID
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return g.appStore().SaveState(StateWork, r.ID, b)
+}
+
+// Work lists a workspace's pieces of work, the newest first.
+func (g *Governance) Work(tenant string) ([]work.Record, error) {
+	return g.listWork("tenantId", tenant)
+}
+
+// OpenWork lists every workspace's pieces of work that go on.
+func (g *Governance) OpenWork() ([]work.Record, error) { return g.listWork("open", "true") }
+
+func (g *Governance) listWork(field, value string) ([]work.Record, error) {
+	all, err := ListStateWhere(g.appStore(), StateWork, field, value)
+	if err != nil {
+		return nil, fmt.Errorf("reading the work: %w", err)
+	}
+	out := make([]work.Record, 0, len(all))
+	for id, raw := range all {
+		var r work.Record
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, fmt.Errorf("reading work %s: %w", id, err)
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b work.Record) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+// WorkByID finds a piece of work of any workspace.
+func (g *Governance) WorkByID(id string) (work.Record, error) {
+	r, _, err := g.readWork(id)
+	return r, err
+}
+
+func (g *Governance) readWork(id string) (r work.Record, raw []byte, err error) {
+	raw, found, err := g.appStore().GetState(StateWork, id)
+	if err != nil {
+		return r, nil, fmt.Errorf("reading work %s: %w", id, err)
+	}
+	if !found {
+		return r, nil, ErrNotFound
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return r, nil, fmt.Errorf("reading work %s: %w", id, err)
+	}
+	return r, raw, nil
+}
+
+// ErrUnchanged is returned by a change that has nothing to save.
+var ErrUnchanged = errors.New("nothing changed")
+
+// ChangeWork applies change to a record as it is now, on any instance. change runs again if
+// someone else was faster.
+func (g *Governance) ChangeWork(id string, change func(*work.Record) error) (work.Record, error) {
+	store, ok := g.appStore().(StateCreator)
+	if !ok {
+		return work.Record{}, errors.New("this store can't change work safely")
+	}
+	for try := 0; ; try++ {
+		r, raw, err := g.readWork(id)
+		if err != nil {
+			return r, err
+		}
+		if err := change(&r); errors.Is(err, ErrUnchanged) {
+			return r, nil
+		} else if err != nil {
+			return r, err
+		}
+		b, err := json.Marshal(r)
+		if err != nil {
+			return r, err
+		}
+		saved, err := store.ReplaceState(StateWork, id, raw, b)
+		if err != nil {
+			return r, fmt.Errorf("saving work %s: %w", id, err)
+		}
+		if saved {
+			return r, nil
+		}
+		if try == 100 {
+			return r, fmt.Errorf("%w: work %s changes too often; try again", ErrConflict, id)
+		}
+		time.Sleep(rand.N(time.Duration(min(try+1, 20)) * 5 * time.Millisecond))
+	}
+}
+
+// DeleteWork deletes the pieces of work that have all of fields, those created up to until if
+// it is set.
+func (g *Governance) DeleteWork(fields map[string]string, until time.Time) error {
+	if err := DeleteStateCreatedUntil(g.appStore(), StateWork, fields, until); err != nil {
+		return fmt.Errorf("work: %w", err)
+	}
+	return nil
+}

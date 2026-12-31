@@ -1,9 +1,11 @@
 package e2e_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,14 +25,32 @@ func connectedDocker(t *testing.T, env ...string) *instance {
 	if err := e2e.BuildSandboxBin(); err != nil {
 		t.Fatal(err)
 	}
+	return connectedWith(t, "docker", nil, env...)
+}
+
+// connectedKubernetes is the same with a pod for each turn.
+func connectedKubernetes(t *testing.T, env ...string) *instance {
+	t.Helper()
+	cfg, kubeCtx, ns := e2e.K8sConfig(t)
+	home, _ := os.UserHomeDir()
+	return connectedWith(t, "kubernetes", []string{
+		"KUBECONFIG=" + cmp.Or(os.Getenv("KUBECONFIG"), filepath.Join(home, ".kube", "config")), "YAAF_KUBECTL_CONTEXT=" + kubeCtx, "YAAF_SANDBOX_NAMESPACE=" + ns,
+		"YAAF_SANDBOX_RUNTIME_CLASS=" + cfg.GKEConfig.RuntimeClass, "YAAF_SANDBOX_IMAGE_PULL_POLICY=" + cfg.GKEConfig.ImagePullPolicy,
+		"YAAF_PROXY_LISTEN_HOST=" + cfg.ProxyListenHost, "YAAF_PROXY_ADVERTISE_HOST=" + cfg.GKEConfig.AdvertiseHost,
+		"YAAF_SANDBOX_IMAGE_CLAUDE=" + cfg.GKEConfig.HarnessImages[spec.HarnessClaudeAgentSDK],
+	}, env...)
+}
+
+func connectedWith(t *testing.T, driver string, planeEnv []string, env ...string) *instance {
+	t.Helper()
 	sims := simulators.Start()
 	t.Cleanup(sims.Close)
 	addr := freeAddr(t)
 	env = append(longEnv(sims), env...)
 	in := startInstanceOn(t, buildBinary(t, "../control-plane/cmd/yaaf-controlplane"), addr, tempDataDir(t), sims, env...)
 	p := newPlane(t, "http://"+addr, in.join("http://"+addr), sims)
-	p.args = []string{"-driver", "docker"}
-	p.env = append(p.env, env...)
+	p.args = []string{"-driver", driver}
+	p.env = append(append(p.env, env...), planeEnv...)
 	p.start()
 	in.waitCluster("online")
 	return in

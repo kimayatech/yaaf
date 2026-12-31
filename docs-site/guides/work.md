@@ -1,0 +1,91 @@
+# Work with several agents
+
+A piece of work has a lead agent, which can split it into tasks and give them to other agents. The tasks go on at the same time, each in its own thread and sandbox. yaaf keeps one record of all of it: the tasks, the runs, the results and the cost.
+
+Use it for something that is too large for one run, or that has parts for different agents. For a short question to another agent, whose answer the agent needs right away, use [delegation](tools.md#other-agents).
+
+## Start a piece of work
+
+```bash
+curl -X POST "$YAAF_URL/v1/work" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "agentId": "agt_lead",
+    "prompt": "Add an export to CSV, Excel and PDF to the orders page.",
+    "environment": "prod",
+    "limits": { "maxParallel": 3, "maxCostUsd": 20 }
+  }'
+```
+
+The answer has the `id` of the work. This needs a developer or admin key.
+
+## What the lead agent does
+
+In such a run, the lead agent has two more tools:
+
+- `start_task` gives a task to an agent and returns at once. The agent sees only the prompt of the task, so the lead agent has to put everything into it that the other one needs to know.
+- `list_tasks` shows the tasks with their status and results.
+
+It can give tasks to itself and to the agents in its [`tools.builtIn.delegateAgents`](../../docs/agent-spec.md). If its `policies.allowedTools` isn't empty, the two tools have to be in that list. Agents that work on a task can't start others. In `prod`, all of them run their `prod` version, and an agent without one is left out.
+
+The lead agent doesn't wait for the tasks. It ends its turn, and when all tasks have ended, it gets another one with their results. Then it starts more tasks, or says what the result is.
+
+If the server restarts during a run, the agent is started again in the same thread, twice at most.
+
+## Work in repositories
+
+Agents work in the [repositories](git-repositories.md) of their own spec. `repositories` in the request replaces those for all agents of the work. An agent that one of them asks for help with `delegate_to_agent` gets the same repositories and branch, if its own spec has repositories.
+
+Each task gets its own branch in each repository, and its agent can push no other one. The name comes from the first pattern with a `*` in the branches that the agent may push: from `yaaf/*`, a task gets a branch such as `yaaf/3f9c2ab1-7d10e4b5`. If no pattern has a `*`, tasks share the branches that you named. The lead agent can push all branches that its repositories allow.
+
+`branch` of a task shows its branch, and `pullRequests` of the work shows the pull requests that agents opened.
+
+## Check the results
+
+Give an agent checks, and yaaf runs them in its sandbox when it says that it is finished:
+
+```json
+{
+  "policies": {
+    "checks": [
+      { "name": "Tests", "command": "npm ci && npm test", "timeoutSec": 900 },
+      { "name": "Types", "command": "npx tsc --noEmit" }
+    ]
+  }
+}
+```
+
+A check passes if its command exits with 0. If one fails, the agent gets its output and goes on in the same thread, three times at most. Then the task fails, and the lead agent hears about it. `limits.maxRounds` changes how often. The agent can't skip a check, but it can change the files that a check uses, such as the tests, so look at those in the pull request.
+
+A check starts in the repository's folder if the agent has exactly one repository, or else in the workspace. `path` names another folder. It runs with the same tools and network access as the agent's shell, and its time counts toward the run's `sandboxTimeoutSec`.
+
+The lead agent's own checks run when it ends a turn and no task is open. Checks only run for a piece of work, not when someone talks with the agent. They need the `docker`, `kubernetes` or `gke-gvisor` driver.
+
+## Follow it
+
+`GET /v1/work/{id}` shows where the work is. `GET /v1/work` lists all of it, and takes `status` and `agentId`.
+
+| Status | Meaning |
+| --- | --- |
+| `working` | An agent is running. |
+| `needs_you` | A tool call waits for approval, the lead agent failed, tasks failed and the lead agent started no others, its checks still fail, or the cost limit is reached. `reason` says which. |
+| `ready` | The lead agent has nothing left to do. `summary` is what it said last. |
+| `done` | Someone marked it as done with `POST /v1/work/{id}/done`. |
+| `cancelled` | Someone stopped it with `POST /v1/work/{id}/cancel`. |
+
+`POST /v1/work/{id}/messages` with a `text` tells the lead agent something more. If it is working, it gets the message in its next turn. Otherwise it starts again, also when the work is `ready` or `done`. If the work needs you because of failed tasks, a message also tells yaaf that you have dealt with them.
+
+## Limits
+
+| Limit | Default | Most |
+| --- | --- | --- |
+| `maxTasks` | 20 | 100 |
+| `maxParallel`, the tasks that go on at the same time | 5 | 20 |
+| `maxRounds`, how often an agent goes on because its checks failed | 3 | 10 |
+| `maxCostUsd` | None | |
+
+Once the ended runs have cost `maxCostUsd`, no other run starts. Those that go on already aren't stopped, so the work can cost more than that. `PATCH /v1/work/{id}` with other `limits` lets it go on.
+
+The runs also count toward the workspace's monthly budget, and they wait for their turn when the workspace has as many runs at a time as it may have.
+
+Deleting the lead agent, or the user that the work is for, deletes the record too.
