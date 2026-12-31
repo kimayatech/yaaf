@@ -54,7 +54,7 @@ func NewLocal(dir string) (*Local, error) {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 		d.Document.Hash = d.Hash
-		l.docs[d.ID] = localDocument{d.Document, passages(d.Title, d.Text)}
+		l.docs[d.ID] = localDocument{d.Document, passages(d.Document)}
 	}
 	return l, nil
 }
@@ -62,7 +62,7 @@ func NewLocal(dir string) (*Local, error) {
 func (l *Local) file(id string) string { return filepath.Join(l.dir, id+".json") }
 
 func (l *Local) Put(_ context.Context, d Document) error {
-	cut := passages(d.Title, d.Text)
+	cut := passages(d)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.dir != "" {

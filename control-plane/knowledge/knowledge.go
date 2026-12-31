@@ -56,13 +56,15 @@ type Source struct {
 
 // Document is a text with its place in a source.
 type Document struct {
-	ID        string    `json:"id"`
-	TenantID  string    `json:"tenantId"`
-	SourceID  string    `json:"sourceId"`
-	Name      string    `json:"name"` // unique in its source, such as guides/refunds.md
-	Title     string    `json:"title"`
-	URL       string    `json:"url,omitempty"`
-	Text      string    `json:"text,omitempty"` // left out in a list
+	ID       string `json:"id"`
+	TenantID string `json:"tenantId"`
+	SourceID string `json:"sourceId"`
+	Name     string `json:"name"` // unique in its source, such as guides/refunds.md
+	Title    string `json:"title"`
+	URL      string `json:"url,omitempty"`
+	Text     string `json:"text,omitempty"` // left out in a list
+	// Hash changes with the text. An index returns none for a document that it should get again,
+	// because a part of it couldn't be saved.
 	Hash      string    `json:"-"`
 	Bytes     int64     `json:"bytes"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -122,7 +124,10 @@ func NewDocument(s Source, name, title, url, text string, now time.Time) (Docume
 		return Document{}, errors.New("the document has no text")
 	}
 	if title = oneLine(title, 200); title == "" {
-		if title = oneLine(firstHeading(text), 200); title == "" {
+		if hasHeadings(name) {
+			title = oneLine(firstHeading(text), 200)
+		}
+		if title == "" {
 			title = name[strings.LastIndexByte(name, '/')+1:]
 		}
 	}

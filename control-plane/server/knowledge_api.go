@@ -340,7 +340,7 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	title, text, err := fileText(r.Context(), q.Get("name"), r.Header.Get("Content-Type"), body)
+	title, text, err := fileText(r.Context(), q.Get("name"), q.Get("url"), r.Header.Get("Content-Type"), body)
 	if err != nil {
 		writeErr(w, http.StatusUnsupportedMediaType, err.Error())
 		return
@@ -418,12 +418,17 @@ func (s *Server) handleDocument(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// fileText returns the text of a file, and its title if the file has one.
-func fileText(ctx context.Context, name, contentType string, body []byte) (title, text string, err error) {
+// fileText returns the text of a file, and its title if the file has one. Links in it start from
+// address, if it has one.
+func fileText(ctx context.Context, name, address, contentType string, body []byte) (title, text string, err error) {
 	kind, _, _ := mime.ParseMediaType(contentType)
 	switch ext := strings.ToLower(path.Ext(name)); {
 	case ext == ".html" || ext == ".htm" || (ext == "" && kind == "text/html"):
-		title, text, cut, err := webfetch.HTMLText(ctx, body, "text/html", &url.URL{Scheme: "https", Host: "file.invalid"})
+		base, err := url.Parse(address)
+		if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
+			base = &url.URL{Scheme: "https", Host: "file.invalid"}
+		}
+		title, text, cut, err := webfetch.HTMLText(ctx, body, "text/html", base)
 		if err == nil && cut {
 			err = errors.New("the page is too long")
 		}
@@ -456,7 +461,7 @@ func (s *Server) handleKnowledgeSearch(w http.ResponseWriter, r *http.Request) {
 	if !readWorkBody(w, r, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Query) == "" || len(in.Query) > maxQuery {
+	if strings.TrimSpace(in.Query) == "" || utf8.RuneCountInString(in.Query) > maxQuery {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("query must have between 1 and %d characters", maxQuery))
 		return
 	}
@@ -505,7 +510,7 @@ func (s *Server) knowledgeTool(ctx context.Context, run RunRecord, tool string, 
 		return s.readDocument(ctx, run, args)
 	}
 	query, _ := args["query"].(string)
-	if strings.TrimSpace(query) == "" || len(query) > maxQuery {
+	if strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > maxQuery {
 		return fail(fmt.Sprintf("Give a query of at most %d characters.", maxQuery))
 	}
 	hits, err := s.findPassages(ctx, run.TenantID, run.Knowledge, run.AccountID, run.Repositories, query)

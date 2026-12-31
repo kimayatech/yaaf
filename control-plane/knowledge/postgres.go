@@ -4,19 +4,75 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 )
 
-// Postgres is an Index in the tables of migration 016.
+// Postgres is an Index in the tables of migration 017.
 type Postgres struct {
 	DB *sql.DB
 	// Embedder, if set, lets a search find passages by their meaning too.
 	Embedder *mcpproxy.OpenAIEmbedder
+
+	mu   sync.Mutex
+	down time.Time // no more tries until then
+}
+
+var (
+	embedWaits = []time.Duration{500 * time.Millisecond, 2 * time.Second, 5 * time.Second}
+	embedPause = time.Minute
+)
+
+// embed tries again if the service has too much to do. Once it fails, the documents that follow
+// don't wait for it, for a minute.
+func (p *Postgres) embed(ctx context.Context, texts []string) (out [][]float32, err error) {
+	p.mu.Lock()
+	paused := time.Now().Before(p.down)
+	p.mu.Unlock()
+	if paused {
+		return nil, errors.New("the embeddings service failed a moment ago")
+	}
+	for i := 0; ; i++ {
+		out, err = p.Embedder.EmbedAll(ctx, texts)
+		var status mcpproxy.EmbeddingsStatus
+		if err == nil {
+			for _, v := range out {
+				if len(v) != mcpproxy.EmbeddingDim {
+					return nil, fmt.Errorf("the embeddings service sent %d dimensions, not %d", len(v), mcpproxy.EmbeddingDim)
+				}
+			}
+			return out, nil
+		}
+		if again := errors.As(err, &status) && (status == http.StatusTooManyRequests || status >= 500); !again || i == len(embedWaits) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(embedWaits[i]):
+		}
+	}
+	if ctx.Err() == nil {
+		p.mu.Lock()
+		p.down = time.Now().Add(embedPause)
+		p.mu.Unlock()
+	}
+	return nil, err
+}
+
+// hashColumn leaves out the hash of a document that has passages without a vector.
+func (p *Postgres) hashColumn() string {
+	if p.Embedder == nil {
+		return "hash"
+	}
+	return "CASE WHEN EXISTS (SELECT 1 FROM knowledge_passages WHERE document_id = knowledge_documents.id AND embedding IS NULL) THEN '' ELSE hash END"
 }
 
 const (
@@ -27,7 +83,7 @@ const (
 )
 
 func (p *Postgres) Put(ctx context.Context, d Document) error {
-	cut := passages(d.Title, d.Text)
+	cut := passages(d)
 	column := func() []string { return make([]string, len(cut)) }
 	headings, bodies, vectors, tops, texts := column(), column(), column(), column(), column()
 	for i, c := range cut {
@@ -42,7 +98,7 @@ func (p *Postgres) Put(ctx context.Context, d Document) error {
 			for _, c := range cut[from:to] {
 				batch = append(batch, c.heading+"\n"+c.text)
 			}
-			got, err := p.Embedder.EmbedAll(ctx, batch)
+			got, err := p.embed(ctx, batch)
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -81,7 +137,7 @@ func (p *Postgres) Put(ctx context.Context, d Document) error {
 }
 
 func (p *Postgres) Get(ctx context.Context, id string) (d Document, err error) {
-	err = p.DB.QueryRowContext(ctx, `SELECT id, tenant_id, source_id, name, title, url, body, hash, bytes, updated_at FROM knowledge_documents WHERE id=$1`, id).
+	err = p.DB.QueryRowContext(ctx, `SELECT id, tenant_id, source_id, name, title, url, body, `+p.hashColumn()+`, bytes, updated_at FROM knowledge_documents WHERE id=$1`, id).
 		Scan(&d.ID, &d.TenantID, &d.SourceID, &d.Name, &d.Title, &d.URL, &d.Text, &d.Hash, &d.Bytes, &d.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
@@ -90,7 +146,7 @@ func (p *Postgres) Get(ctx context.Context, id string) (d Document, err error) {
 }
 
 func (p *Postgres) List(ctx context.Context, source, after string, limit int) ([]Document, error) {
-	rows, err := p.DB.QueryContext(ctx, `SELECT id, tenant_id, source_id, name, title, url, hash, bytes, updated_at FROM knowledge_documents
+	rows, err := p.DB.QueryContext(ctx, `SELECT id, tenant_id, source_id, name, title, url, `+p.hashColumn()+`, bytes, updated_at FROM knowledge_documents
 		WHERE source_id=$1 AND name COLLATE "C" > $2 ORDER BY name COLLATE "C" LIMIT $3`, source, after, limit)
 	if err != nil {
 		return nil, err

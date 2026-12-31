@@ -22,7 +22,7 @@ import (
 
 func TestPassages(t *testing.T) {
 	text := "Intro.\n\n# Refunds\n\n## Damaged goods\nWithin 40 days.\n\n```\n# not a heading\n```\n## Other\nNo.\n# Contact\nMail us."
-	got := passages("Shop help", text)
+	got := passages(Document{Title: "Shop help", Text: text})
 	want := []passage{
 		{"Shop help", "Intro."},
 		{"Shop help > Refunds > Damaged goods", "Within 40 days.\n\n```\n# not a heading\n```"},
@@ -36,7 +36,7 @@ func TestPassages(t *testing.T) {
 		"no lines": strings.Repeat("ähm. ", 3000), "no spaces": strings.Repeat("ä", 9001), "paragraphs": strings.Repeat("One two three.\n\n", 1000), "a fence": "```\n" + strings.Repeat("x y\n", 3000),
 	} {
 		total := 0
-		for _, p := range passages("t", long) {
+		for _, p := range passages(Document{Title: "t", Text: long}) {
 			if len(p.text) > passageMost || !utf8.ValidString(p.text) {
 				t.Errorf("%s: a passage of %d bytes", name, len(p.text))
 			}
@@ -46,7 +46,20 @@ func TestPassages(t *testing.T) {
 			t.Errorf("%s: %d of %d", name, total, all)
 		}
 	}
-	if got := passages("Only", "# Only"); len(got) != 1 {
+	for _, c := range []struct{ name, text, want string }{
+		{"a.md", "# Only", "[{Only Only}]"},
+		{"a.md", "# \n", "[{Only #}]"},
+		{"a.md", "# FAQ\n## Gift cards are never refundable\n## Shipping\nThree days.\n### Express\n# End",
+			"[{Only > FAQ > Gift cards are never refundable Gift cards are never refundable} {Only > FAQ > Shipping Three days.} {Only > FAQ > Shipping > Express Express} {Only > End End}]"},
+		{"a.yaml", "# One\n# Two\na: 1\n# Three", "[{Only # One\n# Two\na: 1\n# Three}]"},
+		{"https://example.com/a.b", "# One\nText", "[{Only > One Text}]"},
+	} {
+		if got := passages(Document{Name: c.name, Title: "Only", Text: c.text}); fmt.Sprint(got) != c.want {
+			t.Errorf("%q: %v", c.text, got)
+		}
+	}
+	long := strings.Repeat("long ", 50)
+	if got := passages(Document{Title: "Only", Text: "# " + long}); len(got) != 1 || !strings.Contains(got[0].text, strings.TrimSpace(long)) {
 		t.Errorf("%q", got)
 	}
 }
@@ -211,8 +224,17 @@ func TestMeaning(t *testing.T) {
 	if x == nil {
 		t.Skip("set YAAF_TEST_DATABASE_URL")
 	}
-	down := false
+	defer func(old []time.Duration) { embedWaits = old }(embedWaits)
+	embedWaits = []time.Duration{time.Millisecond, time.Millisecond}
+	down, calls, fails := false, 0, 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls++; down && fails > 0 {
+			if fails--; fails == 0 {
+				down = false
+			}
+			w.WriteHeader(429)
+			return
+		}
 		if down {
 			w.WriteHeader(500)
 			return
@@ -260,5 +282,25 @@ func TestMeaning(t *testing.T) {
 	}
 	if hits, err := x.Search(ctx, []string{"s"}, "zebra", 5); err != nil || len(hits) != 1 {
 		t.Errorf("while the service is down: %+v %v", hits, err)
+	}
+
+	// The document has no hash until it was saved whole, so the same upload saves it again.
+	hash := func() string {
+		t.Helper()
+		got, err := x.Get(ctx, d.ID)
+		list, err2 := x.List(ctx, "s", "b.md", 5)
+		if err != nil || err2 != nil || len(list) != 1 || list[0].Hash != got.Hash {
+			t.Fatal(got.Hash, list, err, err2)
+		}
+		return got.Hash
+	}
+	asked := calls
+	if err := x.Put(ctx, d); err != nil || calls != asked || hash() != "" {
+		t.Errorf("right after it failed: %d calls, %q %v", calls-asked, hash(), err)
+	}
+	x.down = time.Time{}
+	fails = 2 // and then it answers
+	if err := x.Put(ctx, d); err != nil || hash() != d.Hash {
+		t.Errorf("%q %v", hash(), err)
 	}
 }

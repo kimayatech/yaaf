@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"path"
 	"strings"
 	"unicode/utf8"
 )
@@ -25,20 +26,38 @@ func heading(line string) (level int, title string) {
 	return level, strings.TrimSpace(strings.TrimRight(strings.TrimSpace(rest), "#"))
 }
 
-// passages cuts a text at its headings and between paragraphs. Each passage knows the
+// hasHeadings says whether a line with a # in front is a heading in a document of this name. In
+// other files, such as YAML, it is a comment.
+func hasHeadings(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case "", ".md", ".mdx", ".markdown", ".html", ".htm", ".pdf", ".docx": // yaaf writes Markdown for the last four
+		return true
+	}
+	return strings.Contains(name, "://") // a web page
+}
+
+const maxHeading = 200 // characters. A longer one is text
+
+// passages cuts a document at its headings and between paragraphs. Each passage knows the
 // headings above it.
-func passages(title, text string) (out []passage) {
+func passages(d Document) (out []passage) {
+	title, text, headed := d.Title, d.Text, hasHeadings(d.Name)
 	var above [7]string
 	var b strings.Builder
+	last := 0 // the level of the last heading, until a passage has it
+	add := func(t string) {
+		at := []string{title}
+		for _, h := range above[1:] {
+			if h != "" && h != title {
+				at = append(at, h)
+			}
+		}
+		out = append(out, passage{heading: strings.Join(at, " > "), text: t})
+		last = 0
+	}
 	flush := func() {
 		if t := strings.TrimSpace(b.String()); t != "" {
-			at := []string{title}
-			for _, h := range above[1:] {
-				if h != "" && h != title {
-					at = append(at, h)
-				}
-			}
-			out = append(out, passage{heading: strings.Join(at, " > "), text: t})
+			add(t)
 		}
 		b.Reset()
 	}
@@ -51,9 +70,12 @@ func passages(title, text string) (out []passage) {
 			}
 		} else if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			fence = trimmed[:3]
-		} else if level, h := heading(line); level > 0 {
+		} else if level, h := heading(line); headed && level > 0 && utf8.RuneCountInString(h) <= maxHeading {
 			flush()
-			above[level] = oneLine(h, 200)
+			if last >= level && above[last] != "" { // nothing else would have it
+				add(above[last])
+			}
+			above[level], last = oneLine(h, maxHeading), level
 			clear(above[level+1:])
 			continue
 		}
@@ -69,7 +91,10 @@ func passages(title, text string) (out []passage) {
 		b.WriteString(line)
 	}
 	flush()
-	if len(out) == 0 { // it has only headings
+	if last > 0 && above[last] != "" {
+		add(above[last])
+	}
+	if len(out) == 0 { // such as a heading without a name
 		text = strings.TrimSpace(text)
 		if len(text) > passageMost {
 			text = text[:cutAt(text, passageSize)]

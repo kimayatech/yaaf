@@ -2336,6 +2336,9 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if endUserToken(r, false) != "" { // where an agent looks is for the team
+			rec.Knowledge, rec.Repositories = nil, nil
+		}
 		writeJSON(w, http.StatusOK, rec)
 		return
 	}

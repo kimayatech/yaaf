@@ -151,6 +151,8 @@ func TestKnowledge(t *testing.T) {
 		t.Errorf("%v", rest)
 	}
 	e.want(t, 404, "GET", inside+"/documents/"+id, nil)
+	e.want(t, 200, "POST", base+"/"+help+"/search", map[string]any{"query": strings.Repeat("返", maxQuery)})
+	e.want(t, 400, "POST", base+"/"+help+"/search", map[string]any{"query": strings.Repeat("返", maxQuery+1)})
 	e.want(t, 404, "GET", strings.Replace(inside, secret, help, 1)+"/documents", nil)
 
 	// The deletion of an account takes its documents along, and nothing else.
@@ -188,5 +190,34 @@ func TestKnowledgeOfAnotherWorkspace(t *testing.T) {
 	}
 	if got, err := e.srv.Governance.VisibleSources("mine", []string{theirs.ID}, "", nil); err != nil || len(got) != 0 {
 		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestEndUsersDontSeeWhereAnAgentLooks(t *testing.T) {
+	e := newTestEnv(t)
+	agent := e.newAgent(t, "a")
+	auth := e.endUserToken(t, "ann", agent)
+	thread := e.newThread(t, agent, auth)
+	e.srv.putRun(&RunRecord{ID: "run_1", ThreadID: thread, AgentID: agent, TenantID: defaultTenant, Status: "completed", Knowledge: []string{"kn_1"}, Repositories: []string{"https://github.com/acme/secret"}})
+	if got := e.want(t, 200, "GET", "/v1/runs/run_1", nil, "Authorization", auth); got["id"] != "run_1" || got["repositories"] != nil || got["knowledge"] != nil {
+		t.Errorf("%v", got)
+	}
+	if got := e.want(t, 200, "GET", "/v1/runs/run_1", nil); got["repositories"] == nil || got["knowledge"] == nil {
+		t.Errorf("the team: %v", got)
+	}
+}
+
+func TestLinksOfAnUploadedPage(t *testing.T) {
+	page := []byte(`<main><p>See <a href="faq.html">the FAQ</a> and <a href="/terms">the terms</a>.</main>`)
+	for address, want := range map[string]string{
+		"https://help.example.com/help/returns.html": "https://help.example.com/help/faq.html https://help.example.com/terms",
+		"": "/faq.html /terms", "help/returns": "/faq.html /terms",
+	} {
+		_, text, err := fileText(context.Background(), "returns.html", address, "text/html", page)
+		for _, link := range strings.Fields(want) {
+			if err != nil || !strings.Contains(text, "]("+link+")") {
+				t.Errorf("%q: %s %v", address, text, err)
+			}
+		}
 	}
 }

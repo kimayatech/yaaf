@@ -87,6 +87,11 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	return all[0], nil
 }
 
+// EmbeddingsStatus is the HTTP status with which the service refused a request.
+type EmbeddingsStatus int
+
+func (s EmbeddingsStatus) Error() string { return fmt.Sprintf("embeddings HTTP %d", int(s)) }
+
 // EmbedAll embeds several texts with one request.
 func (e *OpenAIEmbedder) EmbedAll(ctx context.Context, texts []string) ([][]float32, error) {
 	base := strings.TrimRight(e.BaseURL, "/")
@@ -123,7 +128,7 @@ func (e *OpenAIEmbedder) EmbedAll(ctx context.Context, texts []string) ([][]floa
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("embeddings HTTP %d", resp.StatusCode)
+		return nil, EmbeddingsStatus(resp.StatusCode)
 	}
 	var out struct {
 		Data []struct {

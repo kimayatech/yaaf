@@ -61,9 +61,9 @@ To see what a run would find, use **Try a search** on the collection's page, or 
 
 ## How the search works
 
-yaaf cuts documents into passages at headings and paragraphs. It finds passages by their words, and knows English word forms, so `refund` finds `refunded`. In languages that don't put spaces between words, such as Japanese or Chinese, a search by words finds little.
+yaaf cuts documents into passages at paragraphs, and at headings in Markdown and HTML. It finds passages by their words, and knows English word forms, so `refund` finds `refunded`. In languages that don't put spaces between words, such as Japanese or Chinese, a search by words finds little.
 
-A server with Postgres can also find passages that say the same in other words. Point `YAAF_EMBEDDING_URL`, `YAAF_EMBEDDING_API_KEY` and `YAAF_EMBEDDING_MODEL` at an OpenAI-compatible embeddings service whose vectors have 1,536 dimensions, such as `text-embedding-3-small`. That service then gets the text of all documents and questions. Documents that you uploaded before are still found by their words only, until their text changes.
+A server with Postgres can also find passages that say the same in other words. Point `YAAF_EMBEDDING_URL`, `YAAF_EMBEDDING_API_KEY` and `YAAF_EMBEDDING_MODEL` at an OpenAI-compatible embeddings service whose vectors have 1,536 dimensions, such as `text-embedding-3-small`. That service then gets the text of all documents and questions. If the service fails, a document is saved anyway and found by its words only. The same goes for documents from before you set up the service. Upload such a document again to add what is missing.
 
 ## What to watch for
 
