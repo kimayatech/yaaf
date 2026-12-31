@@ -637,6 +637,15 @@ var errUserDeleted = errors.New("this user's data was deleted; connect again")
 // storeTokenFrom is StoreToken for a token that was asked for at since, unless the user's
 // data was deleted in the meantime.
 func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec TokenRecord) error {
+	_, err := v.storeTokenWith(since, endUserID, provider, func() (bool, error) {
+		return true, v.StoreToken(endUserID, provider, rec)
+	})
+	return err
+}
+
+// storeTokenWith stores a token with store, unless its user was deleted since `since`.
+// stored is what store reported: false if it found nothing to store into.
+func (v *Vault) storeTokenWith(since time.Time, endUserID, provider string, store func() (bool, error)) (stored bool, err error) {
 	deleted := func() (bool, error) {
 		if v.DeletedSince == nil {
 			return false, nil
@@ -648,10 +657,10 @@ func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec 
 		// one the connection would be lost. It is asked again below.
 		log.Printf("vault: was the user of a new token deleted: %v", err)
 	} else if gone {
-		return errUserDeleted
+		return false, errUserDeleted
 	}
-	if err := v.StoreToken(endUserID, provider, rec); err != nil {
-		return err
+	if stored, err = store(); err != nil || !stored {
+		return stored, err
 	}
 	// A deletion that began after the first look may have been past the connections already.
 	gone, err := deleted()
@@ -659,10 +668,12 @@ func (v *Vault) storeTokenFrom(since time.Time, endUserID, provider string, rec 
 		log.Printf("vault: was the user of a new connection deleted: %v", err)
 	}
 	if !gone {
-		return nil
+		return true, nil
 	}
-	v.DeleteConnection(endUserID, provider)
-	return errUserDeleted
+	if err := v.DeleteConnection(endUserID, provider); err != nil {
+		log.Printf("vault: removing a deleted user's connection: %v", err)
+	}
+	return false, errUserDeleted
 }
 
 // StoreToken encrypts the token record with AES-256-GCM/KMS, persists to Postgres if attached,
@@ -803,7 +814,17 @@ func (v *Vault) refreshConnection(ctx context.Context, endUserID, provider strin
 	// Finish even if the turn is cancelled: the old refresh token may be used up by now.
 	refreshed, err := v.refreshToken(context.WithoutCancel(ctx), prov, rec)
 	if err == nil {
-		return refreshed.AccessToken, false, v.storeTokenFrom(enc.ConnectedAt, endUserID, provider, refreshed)
+		stored, err := v.storeTokenWith(enc.ConnectedAt, endUserID, provider, func() (bool, error) {
+			return v.replaceToken(enc, endUserID, provider, refreshed)
+		})
+		if err != nil {
+			return "", false, err
+		}
+		if !stored {
+			return "", true, nil // disconnected or connected anew meanwhile: read it again
+		}
+		v.wakeWaiters(tokenKey(endUserID, provider))
+		return refreshed.AccessToken, false, nil
 	}
 	if !errors.Is(err, errGrantEnded) {
 		return "", false, err
@@ -1087,19 +1108,65 @@ func (v *Vault) ListConnections(endUserID string) []ConnectionSummary {
 	return out
 }
 
-func (v *Vault) DeleteConnection(endUserID, provider string) {
-	v.mu.Lock()
-	delete(v.tokens, tokenKey(endUserID, provider))
-	if err := v.persistFileLocked(); err != nil {
-		log.Printf("vault: persisting connection delete: %v", err)
-	}
-	db := v.db
-	v.mu.Unlock()
-	if db != nil {
+// DeleteConnection removes a connection. With an error it may still be there.
+func (v *Vault) DeleteConnection(endUserID, provider string) error {
+	// Postgres first: it is what every instance reads, so a failure there leaves the
+	// connection in use.
+	if db := v.database(); db != nil {
 		if _, err := db.Exec(`DELETE FROM oauth_connections WHERE end_user_id=$1 AND provider=$2`, endUserID, provider); err != nil {
-			log.Printf("vault: deleting a connection from postgres: %v", err)
+			return fmt.Errorf("deleting the connection: %w", err)
 		}
 	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.tokens, tokenKey(endUserID, provider))
+	if err := v.persistFileLocked(); err != nil {
+		return fmt.Errorf("saving the vault without the connection: %w", err)
+	}
+	return nil
+}
+
+// replaceToken stores rec in place of the connection that was read as old. It reports false,
+// and stores nothing, if that connection was removed or replaced meanwhile: a refresh that
+// ends after someone disconnected must not connect the account again.
+func (v *Vault) replaceToken(old encryptedRecord, endUserID, provider string, rec TokenRecord) (bool, error) {
+	plain, err := json.Marshal(rec)
+	if err != nil {
+		return false, err
+	}
+	ct, err := v.encrypt(plain)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	k := tokenKey(endUserID, provider)
+	db := v.database()
+	if db != nil {
+		res, err := db.Exec(`UPDATE oauth_connections SET ciphertext=$4, updated_at=$5 WHERE end_user_id=$1 AND provider=$2 AND ciphertext=$3`,
+			endUserID, provider, old.Ciphertext, ct, now)
+		if err != nil {
+			return false, fmt.Errorf("persist connection: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return false, nil
+		}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if db == nil {
+		if cur, ok := v.tokens[k]; !ok || !bytes.Equal(cur.Ciphertext, old.Ciphertext) {
+			return false, nil
+		}
+	}
+	scopes := rec.Scopes
+	if len(scopes) == 0 {
+		scopes = old.Scopes
+	}
+	v.tokens[k] = encryptedRecord{Ciphertext: ct, Scopes: scopes, ConnectedAt: now}
+	if err := v.persistFileLocked(); err != nil {
+		log.Printf("vault: persisting connection: %v", err)
+	}
+	return true, nil
 }
 
 // RawCiphertextForTest exposes encrypted bytes (never plaintext) for verifying encryption-at-rest.

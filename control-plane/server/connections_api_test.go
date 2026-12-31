@@ -93,8 +93,25 @@ func TestWorkspaceConnectionsAPI(t *testing.T) {
 		t.Fatalf("a developer removed the workspace's connection through the users API: %v", got)
 	}
 
+	// The OAuth app is deleted: the account is still in use, so it is still listed.
+	if _, err := v.DeleteProviderFor("", "github"); err != nil {
+		t.Fatal(err)
+	}
+	if got := connections("acme-admin"); got["github"] == nil || got["github"]["connected"] != true || got["github"]["providerRemoved"] != true {
+		t.Fatalf("after the app was deleted: %v", got)
+	}
+	if got := connections("globex-admin"); len(got) != 0 {
+		t.Fatalf("globex after the app was deleted: %v", got)
+	}
+
 	if resp, _ := e.do(http.MethodDelete, "/v1/connections/github", "acme-admin", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("disconnect: %d", resp.StatusCode)
+	}
+	if got := connections("acme-admin"); len(got) != 0 {
+		t.Fatalf("after disconnecting: %v", got)
+	}
+	if err := v.RegisterProvider(vault.ProviderConfig{Name: "github", ClientID: "shared", ClientSecret: "s", AuthURL: "https://github.com/login/oauth/authorize", TokenURL: "https://github.com/login/oauth/access_token"}); err != nil {
+		t.Fatal(err)
 	}
 	if got := connections("acme-admin"); got["github"]["connected"] != false {
 		t.Fatalf("after disconnecting: %v", got)

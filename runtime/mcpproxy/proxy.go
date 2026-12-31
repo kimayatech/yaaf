@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -686,6 +687,7 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 	// Discover tools from each configured external MCP server.
 	for _, srv := range sc.Agent.Tools.MCPServers {
 		var bearer string
+		var missing error // why there is no credential to list with
 		if srv.Auth.Type == "workspace-secret" || srv.Auth.Type == "workspace-oauth" {
 			tok, err := p.workspaceCredential(ctx, sc, srv)
 			if errors.Is(err, errReservedSecretRef) {
@@ -694,8 +696,15 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 			}
 			// Other lookup failures list tools without credentials; calls report the error.
 			bearer = tok
+			missing = err
 		}
 		extTools, err := p.fetchRemoteTools(ctx, sc, srv, bearer)
+		if err != nil && missing != nil && srv.Auth.Type == "workspace-oauth" {
+			// The workspace's account isn't connected and the server lists nothing without
+			// it. That is the admin's to fix, and must not cost the agent its other tools.
+			log.Printf("mcpproxy: run %s: leaving out MCP server %s: %v", sc.RunID, srv.Name, missing)
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("discover mcp %s: %w", srv.Name, err)
 		}

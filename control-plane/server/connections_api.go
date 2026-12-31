@@ -19,6 +19,8 @@ type workspaceConnection struct {
 	Connected   bool       `json:"connected"`
 	ConnectedAt *time.Time `json:"connectedAt,omitempty"`
 	Scopes      []string   `json:"scopes,omitempty"`
+	// ProviderRemoved is true for a connection whose OAuth app was deleted since.
+	ProviderRemoved bool `json:"providerRemoved,omitempty"`
 }
 
 // handleConnections serves GET /v1/connections: every OAuth provider the workspace can
@@ -47,9 +49,16 @@ func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
 	for _, prov := range providers {
 		if c, ok := connected[prov.Name]; ok {
 			out = append(out, c)
+			delete(connected, prov.Name)
 		} else {
 			out = append(out, workspaceConnection{Provider: prov.Name})
 		}
+	}
+	// A connection outlives its OAuth app until its token runs out. It is listed, so that
+	// an admin can still see and remove it.
+	for _, c := range connected {
+		c.ProviderRemoved = true
+		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
 	writeJSON(w, http.StatusOK, map[string]any{"connections": out})
@@ -98,7 +107,11 @@ func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		s.Vault.DeleteConnection(mcpproxy.WorkspaceConnection(s.ownTenant(p)), provider)
+		if err := s.Vault.DeleteConnection(mcpproxy.WorkspaceConnection(s.ownTenant(p)), provider); err != nil {
+			// It may still be connected, so don't say otherwise.
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		s.Governance.RecordAudit(p, "workspace_connection.removed", provider, nil)
 		writeJSON(w, http.StatusOK, map[string]any{"status": "disconnected"})
 	default:

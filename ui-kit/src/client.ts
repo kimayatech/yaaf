@@ -789,6 +789,8 @@ export interface WorkspaceConnection {
   connected: boolean;
   connectedAt?: string;
   scopes?: string[];
+  /** The OAuth app was deleted. The account stays in use until its token runs out or an admin disconnects it. */
+  providerRemoved?: boolean;
 }
 
 export interface OAuthProviderTemplate {

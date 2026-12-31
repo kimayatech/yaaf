@@ -376,3 +376,45 @@ func TestUnknownSignInPagesAreConfirmed(t *testing.T) {
 		}
 	}
 }
+
+// An admin who disconnects while a refresh is on its way stays disconnected: the refreshed
+// token is not stored over the removal.
+func TestDisconnectDuringARefreshHolds(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(asked)
+		<-release
+		fmt.Fprint(w, `{"access_token":"new","refresh_token":"r1","expires_in":3600}`)
+	}))
+	defer idp.Close()
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL})
+	owner := "tenant:default:account:_workspace:user:workspace"
+	if err := v.StoreToken(owner, "github", TokenRecord{AccessToken: "old", RefreshToken: "r0", ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		tok string
+		ok  bool
+		err error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		tok, ok, err := v.GetAccessToken(context.Background(), owner, "github")
+		got <- answer{tok, ok, err}
+	}()
+	<-asked
+	if err := v.DeleteConnection(owner, "github"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if a := <-got; a.ok || a.tok != "" || a.err != nil {
+		t.Errorf("the call that was refreshing: %+v, want not connected", a)
+	}
+	if tok, ok, err := v.GetAccessToken(context.Background(), owner, "github"); ok || tok != "" || err != nil {
+		t.Errorf("after the refresh finished: %q %v %v, want not connected", tok, ok, err)
+	}
+	if list := v.ListConnections(owner); len(list) != 0 {
+		t.Errorf("the connection is back: %+v", list)
+	}
+}

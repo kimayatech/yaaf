@@ -3,6 +3,9 @@ package mcpproxy
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -92,5 +95,46 @@ func TestWorkspaceOAuthUsesTheWorkspacesAccount(t *testing.T) {
 	}
 	if len(auths()) != before {
 		t.Error("the server was called")
+	}
+}
+
+// A server that lists nothing without sign-in, whose workspace account isn't connected,
+// is left out. The agent keeps its other tools.
+func TestUnconnectedServerDoesNotCostTheOtherTools(t *testing.T) {
+	locked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			http.Error(w, "sign in first", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"secret","inputSchema":{"type":"object"}}]}}`)
+	}))
+	defer locked.Close()
+	healthy, _ := fakeMCPServer(t)
+	auth := &fakeAuth{tokens: map[string]string{}}
+	p := New(nil, auth, nil)
+	sc := sessionWithServer(locked.URL, "")
+	sc.Agent.Tools.MCPServers[0].Auth = spec.MCPAuthSpec{Type: "workspace-oauth", Provider: "github"}
+	sc.Agent.Tools.MCPServers = append(sc.Agent.Tools.MCPServers, spec.MCPServerSpec{ID: "mcp_ok", Name: "ok", URL: healthy.URL, Auth: spec.MCPAuthSpec{Type: "none"}})
+	names := func() string {
+		t.Helper()
+		tools, err := p.listTools(context.Background(), sc)
+		if err != nil {
+			t.Fatalf("listTools: %v", err)
+		}
+		var out []string
+		for _, tool := range tools {
+			out = append(out, tool.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := names(); !strings.Contains(got, "ok__echo") || strings.Contains(got, "ext__") {
+		t.Fatalf("tools without the account: %s", got)
+	}
+	// Connected, the server's tools are there.
+	auth.tokens[WorkspaceConnection("default")+"|github"] = "ws-token"
+	sc.remotes = nil
+	if got := names(); !strings.Contains(got, "ok__echo") || !strings.Contains(got, "ext__secret") {
+		t.Fatalf("tools with the account: %s", got)
 	}
 }

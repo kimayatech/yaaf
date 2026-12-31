@@ -734,7 +734,29 @@ const ToolGovernanceTab: React.FC<{
  * The workspace's own account at a provider. An admin connects it once, and tool servers
  * with "Workspace account" auth use it for every call.
  */
-const WorkspaceAccountRow: React.FC<{ provider: string; isAdmin: boolean }> = ({ provider, isAdmin }) => {
+/** Accounts that are still connected although their OAuth app was removed, so that an admin can end them. */
+const LeftoverWorkspaceAccounts: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
+  const left = (useWorkspaceConnections().data ?? []).filter((c) => c.providerRemoved);
+  if (left.length === 0) return null;
+  return (
+    <Card data-testid="leftover-workspace-accounts">
+      <CardHeader
+        title="Accounts without an OAuth app"
+        description="These workspace accounts stay in use until their token runs out. Disconnect them to stop that now."
+      />
+      <div className="flex flex-col gap-2 px-4 pb-4 text-[13px]">
+        {left.map((c) => (
+          <div key={c.provider} className="flex flex-col gap-1">
+            <span className="font-medium capitalize text-fg">{c.provider}</span>
+            <WorkspaceAccountRow provider={c.provider} isAdmin={isAdmin} removed />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+};
+
+const WorkspaceAccountRow: React.FC<{ provider: string; isAdmin: boolean; removed?: boolean }> = ({ provider, isAdmin, removed }) => {
   const connections = useWorkspaceConnections();
   const disconnect = useDisconnectWorkspaceAccount();
   const start = useConnectWorkspaceAccount();
@@ -798,7 +820,7 @@ const WorkspaceAccountRow: React.FC<{ provider: string; isAdmin: boolean }> = ({
           >
             <Link2Off /> Disconnect
           </Button>
-        ) : (
+        ) : removed ? null : (
           <Button size="sm" variant="secondary" loading={opening} onClick={() => void connect()} data-testid={`workspace-account-connect-${provider}`}>
             Connect
           </Button>
@@ -837,6 +859,7 @@ const OAuthProvidersTab: React.FC<{
         )}
       </div>
       <InlineError q={connectionsQuery} what="your connections" />
+      <LeftoverWorkspaceAccounts isAdmin={isAdmin} />
       {isPending ? (
         <Skeleton className="h-28" />
       ) : error ? (

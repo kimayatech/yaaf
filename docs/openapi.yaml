@@ -1337,6 +1337,7 @@ paths:
       responses:
         "200": { description: Disconnected, content: { application/json: { schema: { type: object, properties: { status: { type: string } } } } } }
         "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
   /v1/oauth/templates:
     get:
       operationId: listOAuthTemplates
@@ -1816,6 +1817,7 @@ components:
         connected: { type: boolean }
         connectedAt: { type: string, format: date-time }
         scopes: { type: array, items: { type: string } }
+        providerRemoved: { type: boolean, description: The OAuth app was deleted. The account stays in use until its token runs out or an admin disconnects it. }
     OAuthTemplate:
       type: object
       properties:

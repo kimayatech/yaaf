@@ -1037,6 +1037,16 @@ func servesEndUser(id, scopedUser string, runs []runInfo) bool {
 	if !ok {
 		return false
 	}
+	if mcpproxy.IsWorkspaceConnection(scopedUser) {
+		// The workspace's own connection has no run of its own. A cluster may use it while
+		// it runs something for that workspace, whoever the end user is.
+		for _, ar := range runs {
+			if (id == anyCluster || ar.ClusterID == id) && normalizeFleetTenant(ar.TenantID) == tenant {
+				return true
+			}
+		}
+		return id == anyCluster
+	}
 	someoneElse := false
 	for _, ar := range runs {
 		if (id != anyCluster && ar.ClusterID != id) || ar.EndUserID != endUserID {

@@ -2445,7 +2445,10 @@ func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 3 && r.Method == http.MethodDelete {
-		s.Vault.DeleteConnection(scoped, parts[2])
+		if err := s.Vault.DeleteConnection(scoped, parts[2]); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "disconnected"})
 		return
 	}
