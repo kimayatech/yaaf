@@ -203,6 +203,24 @@ func worksWithShell(t *testing.T, cfg dataplane.Config, h shellHarness) {
 		t.Errorf("asked: %v", asked)
 	}
 
+	// Rules for single commands: ls and cd may run, rm may not, and a person is asked about the
+	// rest.
+	rule := func(action, command string) spec.ToolPolicyRule {
+		return spec.ToolPolicyRule{Pattern: "workspace:bash", Action: action, Command: command}
+	}
+	l.agent.Policies = spec.PoliciesSpec{DefaultAction: "allow", ToolRules: []spec.ToolPolicyRule{
+		rule(spec.PolicyActionApprove, ""), rule(spec.PolicyActionAllow, "ls"), rule(spec.PolicyActionAllow, "cd"), rule(spec.PolicyActionBlock, "rm"),
+	}}
+	l.answer = func(string, map[string]any) (bool, map[string]any) { return true, nil }
+	got, events = l.turn(bash("(cd src && ls)"), bash("ls && /bin/rm -r src"), bash("sh src/add.sh 3 4"))
+	l.has(got[0], "add.sh")
+	l.has(got[1], `Blocked by agent rule "rm"`)
+	asked = EventsOf(events, protocol.EventApprovalRequired)
+	if len(asked) != 1 || asked[0]["args"].(map[string]any)["command"] != "sh src/add.sh 3 4" {
+		t.Errorf("asked about commands: %v", asked)
+	}
+	l.has(got[2], "7") // so src is still there
+
 	// A rule that refuses, whichever name it has for the shell.
 	l.agent.Policies = spec.PoliciesSpec{DefaultAction: "allow", ToolRules: []spec.ToolPolicyRule{{Pattern: "workspace:bash", Action: spec.PolicyActionBlock, Reason: "no shell on Fridays"}}}
 	if served {

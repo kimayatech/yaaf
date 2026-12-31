@@ -38,6 +38,14 @@ test("MCP discovery, workspace tool governance (block/warn/approve), simulator, 
     await page.getByTestId("ws-policy-rule-reason").fill("Audit GitHub reads");
     await page.getByTestId("ws-policy-add-rule-btn").click();
 
+    // A rule for one command of the shell. Its field only shows for the shell.
+    await expect(page.getByTestId("ws-policy-rule-command")).toHaveCount(0);
+    await page.getByTestId("ws-policy-rule-pattern").fill("workspace:bash");
+    await page.getByTestId("ws-policy-rule-command").fill("git push");
+    await page.getByTestId("ws-policy-rule-action").selectOption("block");
+    await page.getByTestId("ws-policy-add-rule-btn").click();
+    await expect(page.getByLabel("Command for rule 3")).toHaveValue("git push");
+
     await page.getByTestId("save-governance-btn").click();
     await expect(page.getByTestId("save-governance-btn")).toBeDisabled();
 
@@ -50,6 +58,14 @@ test("MCP discovery, workspace tool governance (block/warn/approve), simulator, 
     await page.getByTestId("sim-tool-input").fill("github:list_repos");
     await page.getByTestId("sim-run-btn").click();
     await expect(page.getByTestId("sim-result")).toContainText("Warn");
+
+    await page.getByTestId("sim-tool-input").fill("workspace:bash");
+    await page.getByTestId("sim-command-input").fill("npm test && git push --force");
+    await page.getByTestId("sim-run-btn").click();
+    await expect(page.getByTestId("sim-result")).toContainText('Blocked by workspace rule "git push"');
+    await page.getByTestId("sim-command-input").fill("npm test");
+    await page.getByTestId("sim-run-btn").click();
+    await expect(page.getByTestId("sim-result")).toContainText("Allow");
 
     // 4. Open Agent Build tab: verify inherited workspace policies, attach catalog MCP server, and add agent policy rule.
     await page.goto(`/agents/${agent.id}/build`);

@@ -616,7 +616,7 @@ export function useUpdateToolGovernance() {
 
 export function useSimulateToolPolicy() {
   return useMutation({
-    mutationFn: (req: { toolName: string; agentId?: string; agentRules?: ToolPolicyRule[] }) => client.simulateToolPolicy(req),
+    mutationFn: (req: { toolName: string; command?: string; agentId?: string; agentRules?: ToolPolicyRule[] }) => client.simulateToolPolicy(req),
   });
 }
 

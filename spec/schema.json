@@ -178,6 +178,10 @@
                 ],
                 "type": "string"
               },
+              "command": {
+                "description": "Limits a rule for `workspace:bash` to the commands that match, e.g. `git push`. `*` and `?` work here too, and `git push` also matches with arguments.",
+                "type": "string"
+              },
               "enabled": {
                 "default": true,
                 "description": "Set false to keep a rule without applying it.",

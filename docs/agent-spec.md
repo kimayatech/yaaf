@@ -139,6 +139,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `policies.toolRules` | object[] |  | Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift. |
 | `policies.toolRules.id` | string |  | Rule id. |
 | `policies.toolRules.pattern` | string | yes | Tool name pattern with `*` and `?`, e.g. `github__delete_*` or `github:*`. |
+| `policies.toolRules.command` | string |  | Limits a rule for `workspace:bash` to the commands that match, e.g. `git push`. `*` and `?` work here too, and `git push` also matches with arguments. |
 | `policies.toolRules.action` | string | yes | What happens when the rule matches. One of `allow`, `warn`, `approve`, `block`. |
 | `policies.toolRules.reason` | string |  | Shown to the user and in the trace. |
 | `policies.toolRules.scope` | string |  | Set by the control plane (`workspace` or `agent`). Values in a stored spec are ignored. |

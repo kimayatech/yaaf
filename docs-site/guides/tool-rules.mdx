@@ -42,7 +42,29 @@ Match an agent's [shell](tools.md#shell) as `workspace:bash`, whichever harness 
 { "pattern": "workspace:bash", "action": "approve" }
 ```
 
-A rule for the shell guards against mistakes. It doesn't contain an agent. Commands run in the sandbox, and so does the program that asks yaaf for permission, so an agent that may run any command could find a way around the question. A rule for `workspace:write_file` doesn't stop a command that writes a file either. What an agent must never reach has to be out of its sandbox's reach: use a driver that isolates runs, and a [sandbox environment](sandbox-environments.md) with network rules.
+Add `command` to limit a rule to some commands:
+
+```json
+{
+  "policies": {
+    "toolRules": [
+      { "pattern": "workspace:bash", "action": "approve" },
+      { "pattern": "workspace:bash", "command": "git status", "action": "allow" },
+      { "pattern": "workspace:bash", "command": "npm test", "action": "allow" },
+      { "pattern": "workspace:bash", "command": "git push", "action": "block" }
+    ]
+  }
+}
+```
+
+With these rules the agent can run `git status` and `npm test`, never `git push`, and a person is asked about everything else.
+
+- `git push` matches the command with any arguments, such as `git push --force`. `*` and `?` work as they do in patterns.
+- When a rule names a command, it replaces the general rules for the shell from the same place. That's how `npm test` gets past the first rule above. An agent's rules still can't loosen the workspace's.
+- yaaf checks each command in a line by itself, and the strictest result applies to the whole line. `npm test && git push` is blocked.
+- `block` and `approve` also match a command behind `sudo`, `env`, a path or `sh -c`. `allow` and `warn` only match the command as you wrote it, and only if it doesn't write to a file with `>` or set variables.
+
+A rule for the shell guards against mistakes. It doesn't contain an agent. Commands run in the sandbox, and so does the program that asks yaaf for permission, so an agent that may run any command could find a way around the question. Nor can yaaf see what a script does once it runs, so an agent can put a blocked command in a file. A rule for `workspace:write_file` doesn't stop a command that writes a file either. What an agent must never reach has to be out of its sandbox's reach: use a driver that isolates runs, and a [sandbox environment](sandbox-environments.md) with network rules.
 
 ## Workspace rules
 
@@ -55,6 +77,8 @@ curl -X POST "$YAAF_URL/v1/governance/tool-policies/simulate" \
   -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
   -d '{"toolName": "github__delete_repo", "agentId": "agt_..."}'
 ```
+
+For the shell, add the command to try: `{"toolName": "workspace:bash", "command": "npm test && git push"}`.
 
 ## Approvals
 

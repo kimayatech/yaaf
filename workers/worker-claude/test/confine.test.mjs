@@ -256,3 +256,15 @@ test("a call that needs approval waits for the agent plane's answer", async () =
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the agent plane decides about each command when rules name some", () => {
+  const rule = (action, more) => ({ pattern: "workspace:bash", action, ...more });
+  const opts = (toolRules) => ({ enabledTools: ["Bash", "Read"], workspaceDir: os.tmpdir(), agent: agentWith({ toolRules }) });
+  const bash = (rules) => decideToolUse("Bash", { command: "git push" }, opts(rules)).behavior;
+  assert.equal(bash([rule("block", { command: "git push" })]), "approve");
+  assert.equal(bash([rule("block"), rule("allow", { command: "ls" })]), "approve");
+  assert.equal(bash([rule("block", { command: "git push", enabled: false })]), "allow");
+  assert.equal(decideToolUse("Read", { file_path: "a" }, opts([{ pattern: "*", command: "ls", action: "block" }])).behavior, "allow");
+  assert.deepEqual(staticallyBlockedTools(["Bash"], agentWith({ toolRules: [rule("block"), rule("allow", { command: "ls" })] })), []);
+  assert.deepEqual(staticallyBlockedTools(["Bash"], agentWith({ toolRules: [rule("block")] })), ["Bash"]);
+});

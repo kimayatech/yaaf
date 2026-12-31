@@ -2,7 +2,7 @@
 // Pure helpers (no SDK imports) so they can be unit-tested directly.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { evaluateToolPolicyAny, type PolicyAgent, type ToolPolicyDecision } from "@yaaf-ai/worker-sdk";
+import { evaluateToolPolicyAny, hasCommandRules, type PolicyAgent, type ToolPolicyDecision } from "@yaaf-ai/worker-sdk";
 
 // Path-valued arguments of the file tools.
 export const PATH_ARGS: Record<string, string[]> = {
@@ -186,6 +186,11 @@ export function builtInToolPolicy(tool: string, agent: PolicyAgent): ToolPolicyD
   return evaluateToolPolicyAny([tool, ...(POLICY_ALIASES[tool] ?? [])], agent);
 }
 
+/** Whether the agent plane has to decide about each call, because rules name single commands. */
+function decidedByCommand(tool: string, agent: PolicyAgent): boolean {
+  return tool === "Bash" && hasCommandRules([tool, ...POLICY_ALIASES[tool]], agent);
+}
+
 export type PermissionDecision =
   | { behavior: "allow"; updatedInput: Record<string, unknown> }
   | { behavior: "approve"; updatedInput: Record<string, unknown> }
@@ -198,7 +203,7 @@ export interface PolicyEventSink {
 /**
  * The canUseTool decision for one call: only enabled tools, the agent's tool
  * policies, then workspace confinement with canonical paths. "approve" means
- * that a person has to agree first: see permit.
+ * that the agent plane has to be asked, which asks a person if need be: see permit.
  * yaaf's own MCP tools are governed (and approved) by the MCP proxy.
  */
 export function decideToolUse(
@@ -210,6 +215,7 @@ export function decideToolUse(
   if (!opts.enabledTools.includes(tool)) {
     return { behavior: "deny", message: `${tool} is not enabled for this agent` };
   }
+  if (decidedByCommand(tool, opts.agent)) return { behavior: "approve", updatedInput: input };
   const decision = builtInToolPolicy(tool, opts.agent);
   const eventPayload = {
     toolName: tool,
@@ -253,7 +259,7 @@ export async function permit(
   try {
     verdict = await ask([tool, ...(POLICY_ALIASES[tool] ?? [])], decision.updatedInput);
   } catch (err) {
-    return { behavior: "deny", message: `${tool} needs approval, and asking for it failed: ${err instanceof Error ? err.message : String(err)}` };
+    return { behavior: "deny", message: `${tool} needs permission, and asking for it failed: ${err instanceof Error ? err.message : String(err)}` };
   }
   if (!verdict.allowed) return { behavior: "deny", message: verdict.message || `${tool} was not approved` };
   const confined = confineToolInput(tool, verdict.args ?? decision.updatedInput, opts.workspaceDir);
@@ -309,5 +315,5 @@ export function preToolUseDecision(
  * need approval stay offered.
  */
 export function staticallyBlockedTools(tools: string[], agent: PolicyAgent): string[] {
-  return tools.filter((t) => builtInToolPolicy(t, agent).action === "block");
+  return tools.filter((t) => !decidedByCommand(t, agent) && builtInToolPolicy(t, agent).action === "block");
 }

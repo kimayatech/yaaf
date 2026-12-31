@@ -3,6 +3,8 @@ export type ToolPolicyAction = "allow" | "warn" | "approve" | "block";
 export interface ToolPolicyRule {
   id?: string;
   pattern: string;
+  /** Limits a rule for the shell (`workspace:bash`) to the commands that match, such as `git push`. */
+  command?: string;
   action: ToolPolicyAction;
   reason?: string;
   scope?: "workspace" | "agent" | "legacy";
@@ -1812,6 +1814,8 @@ export class YaafClient {
 
   async simulateToolPolicy(req: {
     toolName: string;
+    /** The command to try, when toolName is the shell. */
+    command?: string;
     agentId?: string;
     agentRules?: ToolPolicyRule[];
   }): Promise<{ toolName: string; canonicalToolName: string; decision: ToolPolicyDecision }> {

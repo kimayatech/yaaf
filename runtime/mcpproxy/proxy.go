@@ -787,7 +787,7 @@ func (p *Proxy) authorize(ctx context.Context, sc *SessionContext, names []strin
 
 	// 1. Unified Governance & HITL Policy Gate (block / approve / warn / allow),
 	// enforced identically across all harnesses at the Go Agent Plane boundary.
-	decision := spec.EvaluateToolPolicyAny(names, sc.Agent, sc.Agent.Policies.DefaultAction)
+	decision := spec.EvaluateToolCall(names, args, sc.Agent, sc.Agent.Policies.DefaultAction)
 	matchedPattern := ""
 	if decision.MatchedRule != nil {
 		matchedPattern = decision.MatchedRule.Pattern

@@ -97,6 +97,7 @@ var fieldDocs = map[string]fieldDoc{
 	"policies.toolRules":                    {Desc: "Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift."},
 	"policies.toolRules.id":                 {Desc: "Rule id."},
 	"policies.toolRules.pattern":            {Desc: "Tool name pattern with `*` and `?`, e.g. `github__delete_*` or `github:*`.", Required: true},
+	"policies.toolRules.command":            {Desc: "Limits a rule for `workspace:bash` to the commands that match, e.g. `git push`. `*` and `?` work here too, and `git push` also matches with arguments."},
 	"policies.toolRules.action":             {Desc: "What happens when the rule matches.", Enum: []string{"allow", "warn", "approve", "block"}, Required: true},
 	"policies.toolRules.reason":             {Desc: "Shown to the user and in the trace."},
 	"policies.toolRules.scope":              {Desc: "Set by the control plane (`workspace` or `agent`). Values in a stored spec are ignored."},

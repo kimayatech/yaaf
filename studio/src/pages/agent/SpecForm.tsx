@@ -374,7 +374,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                       className="inline-flex items-center gap-1.5 rounded-sm border border-line bg-surface px-2 py-1 text-xs"
                     >
                       <PolicyActionBadge action={r.action} />
-                      <span className="font-mono text-fg">{r.pattern}</span>
+                      <span className="font-mono text-fg">{r.pattern}{r.command ? ` ${r.command}` : ""}</span>
                     </span>
                   ))}
               </div>

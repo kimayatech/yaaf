@@ -92,7 +92,7 @@ import {
 import { relativeTime } from "../lib/format";
 import { RoleGate, SectionTitle } from "../components/app/common";
 import { ErrorState, InlineError } from "../components/app/ErrorState";
-import { PolicyActionBadge, ToolPolicyEditor } from "../components/app/ToolPolicyEditor";
+import { PolicyActionBadge, ToolPolicyEditor, isShellPattern } from "../components/app/ToolPolicyEditor";
 import { friendlyMessage } from "../lib/errors";
 import { GitAccessTab } from "./GitAccess";
 
@@ -563,6 +563,7 @@ const ToolGovernanceTab: React.FC<{
   const [dirty, setDirty] = useState(false);
 
   const [simTool, setSimTool] = useState("github:delete_repo");
+  const [simCommand, setSimCommand] = useState("");
   const [simAgentId, setSimAgentId] = useState("");
   const [simResult, setSimResult] = useState<{ canonicalToolName: string; decision: ToolPolicyDecision } | null>(null);
 
@@ -604,7 +605,7 @@ const ToolGovernanceTab: React.FC<{
   const runSim = () => {
     if (!simTool.trim()) return;
     simulate.mutate(
-      { toolName: simTool.trim(), agentId: simAgentId || undefined },
+      { toolName: simTool.trim(), command: (isShellPattern(simTool) && simCommand) || undefined, agentId: simAgentId || undefined },
       {
         onSuccess: (res) => setSimResult({ canonicalToolName: res.canonicalToolName, decision: res.decision }),
         onError: (e) => toast({ title: "Simulation failed", description: friendlyMessage(e), tone: "danger" }),
@@ -724,6 +725,24 @@ const ToolGovernanceTab: React.FC<{
               <Play /> Simulate
             </Button>
           </div>
+          {isShellPattern(simTool) && (
+            <Field label="Command" htmlFor="sim-command-input" hint="Rules for single commands apply to each command in the line.">
+              <Input
+                id="sim-command-input"
+                data-testid="sim-command-input"
+                className="font-mono"
+                value={simCommand}
+                placeholder="e.g. npm test && git push"
+                onChange={(e) => setSimCommand(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    runSim();
+                  }
+                }}
+              />
+            </Field>
+          )}
           {simResult && (
             <div
               className="animate-reveal flex flex-wrap items-center gap-3 rounded-sm border border-line bg-subtle px-3 py-2.5 text-[13px]"
@@ -734,7 +753,7 @@ const ToolGovernanceTab: React.FC<{
               <span className="text-xs text-fg-secondary">{simResult.decision.reason}</span>
               {simResult.decision.matchedRule?.pattern && (
                 <Badge tone="outline" className="ml-auto font-mono">
-                  {simResult.decision.source}: {simResult.decision.matchedRule.pattern}
+                  {simResult.decision.source}: {simResult.decision.matchedRule.pattern} {simResult.decision.matchedRule.command}
                 </Badge>
               )}
             </div>

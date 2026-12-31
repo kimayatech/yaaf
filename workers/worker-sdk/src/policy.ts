@@ -7,6 +7,8 @@ export type PolicyAction = "allow" | "warn" | "approve" | "block";
 export interface ToolPolicyRule {
   id?: string;
   pattern: string;
+  /** Only for these commands of the shell. The agent plane decides about them: see hasCommandRules. */
+  command?: string;
   action: string;
   reason?: string;
   scope?: string;
@@ -91,7 +93,15 @@ export function matchToolPattern(pattern: string, toolName: string): boolean {
 }
 
 function ruleEnabled(r: ToolPolicyRule): boolean {
+  if (r.command?.trim()) return false; // not a rule for the tool as a whole
   return r.enabled === undefined || r.enabled === null || r.enabled === true;
+}
+
+/** Whether a rule for single commands can apply to the tool that has these names. */
+export function hasCommandRules(names: string[], agent: PolicyAgent): boolean {
+  return (agent.policies?.toolRules ?? []).some(
+    (r) => Boolean(r.command?.trim()) && r.enabled !== false && names.some((n) => matchToolPattern(r.pattern, n)),
+  );
 }
 
 function serverAllowsTool(
