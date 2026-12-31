@@ -367,6 +367,9 @@ func (s *Server) purgeWorkspace(ctx context.Context, id string) error {
 	if err := s.Store.DeleteMemories("tenant:"+id+":", time.Time{}); err != nil {
 		return fmt.Errorf("memories: %w", err)
 	}
+	if err := s.Knowledge.DeleteTenant(ctx, id); err != nil {
+		return fmt.Errorf("documents: %w", err)
+	}
 	if err := s.Fleet.PurgeTenant(id); err != nil {
 		return fmt.Errorf("deployments: %w", err)
 	}

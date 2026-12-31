@@ -189,7 +189,7 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("repositories", "1") // and Git repositories
 	// Every harness can do all of that. The first is for control planes from before the second.
 	q.Set("harnesses", "1")
-	q.Set("harnessLevel", "3")
+	q.Set("harnessLevel", "4")
 	q.Set("plane", c.id)
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.

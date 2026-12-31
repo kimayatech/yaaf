@@ -1,0 +1,152 @@
+// Package knowledge keeps the documents that agents can search.
+//
+// A collection has sources, and a source has documents. An agent's spec names collections. A
+// source can be limited to one customer account or to runs in certain repositories, and
+// everything in it is limited alike.
+package knowledge
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	MaxCollections = 100    // in a workspace
+	MaxSources     = 5_000  // in a collection
+	MaxDocuments   = 20_000 // in a workspace
+	MaxBytes       = 200 << 20
+	MaxFile        = 10 << 20
+	MaxText        = 5 << 20 // of one document
+)
+
+type Collection struct {
+	ID          string    `json:"id"`
+	TenantID    string    `json:"tenantId"`
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	CreatedBy   string    `json:"createdBy,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// KindFiles is a source whose documents are uploaded.
+const KindFiles = "files"
+
+type Source struct {
+	ID           string `json:"id"`
+	TenantID     string `json:"tenantId"`
+	CollectionID string `json:"collectionId"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	// AccountID, if set, is the only customer account whose runs see the source.
+	AccountID string `json:"accountId,omitempty"`
+	// Repository, if set, limits it to runs that work in such a repository. It is an address
+	// without https://, or a pattern such as github.com/acme/*.
+	Repository string    `json:"repository,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// Document is a text with its place in a source.
+type Document struct {
+	ID        string    `json:"id"`
+	TenantID  string    `json:"tenantId"`
+	SourceID  string    `json:"sourceId"`
+	Name      string    `json:"name"` // unique in its source, such as guides/refunds.md
+	Title     string    `json:"title"`
+	URL       string    `json:"url,omitempty"`
+	Text      string    `json:"text,omitempty"` // left out in a list
+	Hash      string    `json:"-"`
+	Bytes     int64     `json:"bytes"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Hit is a passage that a search found.
+type Hit struct {
+	DocumentID string `json:"documentId"`
+	SourceID   string `json:"sourceId"`
+	Name       string `json:"name"`
+	Title      string `json:"title"`
+	URL        string `json:"url,omitempty"`
+	Heading    string `json:"heading,omitempty"` // the headings above it
+	Text       string `json:"text"`
+
+	n int // which passage of the document
+}
+
+// Index holds the documents. Callers decide which sources a search may use.
+type Index interface {
+	// Put saves a document in place of the one with its id.
+	Put(ctx context.Context, d Document) error
+	Get(ctx context.Context, id string) (Document, error)
+	// List returns a source's documents by name, from after on, without their texts.
+	List(ctx context.Context, source, after string, limit int) ([]Document, error)
+	Delete(ctx context.Context, id string) error
+	DeleteSource(ctx context.Context, source string) error
+	DeleteTenant(ctx context.Context, tenant string) error
+	// Usage counts what a workspace has.
+	Usage(ctx context.Context, tenant string) (documents int, bytes int64, err error)
+	// Counts returns how many documents each of the sources has.
+	Counts(ctx context.Context, sources []string) (map[string]int, error)
+	Search(ctx context.Context, sources []string, query string, limit int) ([]Hit, error)
+}
+
+var ErrNotFound = errors.New("not found")
+
+// DocumentID is the same each time that a source gets a document of this name.
+func DocumentID(source, name string) string {
+	sum := sha256.Sum256([]byte(source + "\x00" + name))
+	return "doc_" + hex.EncodeToString(sum[:12])
+}
+
+// NewDocument checks a document and fills in what follows from its text.
+func NewDocument(s Source, name, title, url, text string, now time.Time) (Document, error) {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "" || len(name) > 500 || hasControl(name):
+		return Document{}, errors.New("a document needs a name of at most 500 characters, such as guides/refunds.md")
+	case len(text) > MaxText:
+		return Document{}, fmt.Errorf("a document can have at most %d MB of text", MaxText>>20)
+	case len(url) > 2000 || hasControl(url):
+		return Document{}, errors.New("the address is too long or has control characters")
+	}
+	text = strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
+	if strings.TrimSpace(text) == "" {
+		return Document{}, errors.New("the document has no text")
+	}
+	if title = oneLine(title, 200); title == "" {
+		if title = oneLine(firstHeading(text), 200); title == "" {
+			title = name[strings.LastIndexByte(name, '/')+1:]
+		}
+	}
+	d := Document{ID: DocumentID(s.ID, name), TenantID: s.TenantID, SourceID: s.ID, Name: name, Title: title, URL: url, Text: text, Bytes: int64(len(text)), UpdatedAt: now}
+	sum := sha256.Sum256([]byte(title + "\x00" + url + "\x00" + text))
+	d.Hash = hex.EncodeToString(sum[:])
+	return d, nil
+}
+
+func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
+
+func oneLine(s string, most int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > most {
+		s = string([]rune(s)[:most]) + "…"
+	}
+	return s
+}
+
+func firstHeading(text string) string {
+	for line := range strings.Lines(text[:min(len(text), 5000)]) {
+		if level, title := heading(line); level == 1 {
+			return title
+		}
+	}
+	return ""
+}
