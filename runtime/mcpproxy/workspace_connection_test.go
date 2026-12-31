@@ -138,3 +138,38 @@ func TestUnconnectedServerDoesNotCostTheOtherTools(t *testing.T) {
 		t.Fatalf("tools with the account: %s", got)
 	}
 }
+
+// The provider has ended the account, and yaaf still holds its token. The server answers
+// 401: its tools are left out, the agent keeps the others, and a call says what to do.
+func TestRevokedWorkspaceAccount(t *testing.T) {
+	for name, body := range map[string]string{"plain text": "sign in first", "an OAuth error": `{"error":"invalid_token"}`, "nothing": ""} {
+		t.Run(name, func(t *testing.T) {
+			revoked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				io.WriteString(w, body)
+			}))
+			defer revoked.Close()
+			healthy, _ := fakeMCPServer(t)
+			auth := &fakeAuth{tokens: map[string]string{WorkspaceConnection("default") + "|github": "revoked-token"}}
+			p := New(nil, auth, nil)
+			sc := sessionWithServer(revoked.URL, "")
+			sc.Agent.Tools.MCPServers[0].Auth = spec.MCPAuthSpec{Type: "workspace-oauth", Provider: "github"}
+			sc.Agent.Tools.MCPServers = append(sc.Agent.Tools.MCPServers, spec.MCPServerSpec{ID: "mcp_ok", Name: "ok", URL: healthy.URL, Auth: spec.MCPAuthSpec{Type: "none"}})
+			tools, err := p.listTools(context.Background(), sc)
+			if err != nil {
+				t.Fatalf("listTools: %v", err)
+			}
+			var names []string
+			for _, tool := range tools {
+				names = append(names, tool.Name)
+			}
+			if got := strings.Join(names, ","); !strings.Contains(got, "ok__echo") || strings.Contains(got, "ext__") {
+				t.Fatalf("tools: %s", got)
+			}
+			res, err := p.callTool(context.Background(), sc, "ext__echo", nil)
+			if got := fmt.Sprint(res); err != nil || res["isError"] != true || !strings.Contains(got, "an admin connects it again") {
+				t.Fatalf("a call: %v, %v", res, err)
+			}
+		})
+	}
+}

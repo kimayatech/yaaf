@@ -137,3 +137,42 @@ func TestWorkspaceOAuthIsForCatalogServers(t *testing.T) {
 		t.Error("a catalog server with workspace-oauth and no provider was accepted")
 	}
 }
+
+// A connected cluster gets the workspace's account only for agents that the catalog lets
+// use a server with it.
+func TestAgentUsesWorkspaceAccount(t *testing.T) {
+	e := newTestEnv(t)
+	rec, err := e.srv.Governance.UpsertMCPServer(enterprise.MCPServerRecord{
+		Name: "gh", URL: "https://gh.example.com/mcp", Auth: spec.MCPAuthSpec{Type: "workspace-oauth", Provider: "github"},
+		Enabled: true, AccessMode: enterprise.MCPAccessOptIn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withServer := agentBody("uses-gh")
+	withServer["tools"] = map[string]any{"mcpServers": []map[string]any{{"id": rec.ID, "name": "gh", "url": rec.URL, "auth": map[string]any{"type": "workspace-oauth", "provider": "github"}}}}
+	create := func(body map[string]any) string {
+		t.Helper()
+		resp, out := e.do(http.MethodPost, "/v1/agents", "", body)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("agent: %d %v", resp.StatusCode, out)
+		}
+		return out["id"].(string)
+	}
+	uses, plain := create(withServer), create(agentBody("plain"))
+	if e.srv.agentUsesWorkspaceAccount(uses, "github") {
+		t.Error("an agent that wasn't given the server counts as using the account")
+	}
+	if _, ok := e.srv.Governance.GrantMCPServerAgentAccess(rec.ID, uses); !ok {
+		t.Fatal("grant")
+	}
+	if !e.srv.agentUsesWorkspaceAccount(uses, "github") {
+		t.Error("the agent with the server doesn't count")
+	}
+	if e.srv.agentUsesWorkspaceAccount(uses, "slack") || e.srv.agentUsesWorkspaceAccount(plain, "github") || e.srv.agentUsesWorkspaceAccount("agt_nosuch", "github") {
+		t.Error("another provider, another agent or no agent counts")
+	}
+	if e.srv.Fleet.AgentUsesWorkspaceAccount == nil {
+		t.Error("the fleet doesn't ask")
+	}
+}

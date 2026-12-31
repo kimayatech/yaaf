@@ -139,7 +139,10 @@ type Manager struct {
 	// must refuse private addresses and redirects (the control plane passes
 	// its guarded probe client). When nil the preflight is skipped: an
 	// unguarded request is never made.
-	EndpointClient func() *http.Client
+	// AgentUsesWorkspaceAccount, if set, reports whether an agent has a tool server that
+	// signs in with its workspace's own account at an OAuth provider.
+	AgentUsesWorkspaceAccount func(agentID, provider string) bool
+	EndpointClient            func() *http.Client
 
 	// WorkerProxyURL returns the public URL that workers on Vertex AI Agent
 	// Engine call back on. Nil when this control plane has no agent plane.
@@ -1063,6 +1066,29 @@ func servesEndUser(id, scopedUser string, runs []runInfo) bool {
 	return id == anyCluster && !someoneElse
 }
 
+// runUsesWorkspaceAccount narrows servesEndUser for a workspace's own connection: one of the
+// cluster's runs for that workspace must be of an agent with a tool server that signs in
+// with the workspace's account at this provider. So a cluster gets only the accounts that
+// the agents it runs were given. It is true for anyone else's connection.
+func (m *Manager) runUsesWorkspaceAccount(id, scopedUser, provider string, runs []runInfo) bool {
+	if !mcpproxy.IsWorkspaceConnection(scopedUser) || m.AgentUsesWorkspaceAccount == nil {
+		return true
+	}
+	tenant, _, _, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+	ours := false
+	for _, ar := range runs {
+		if (id != anyCluster && ar.ClusterID != id) || normalizeFleetTenant(ar.TenantID) != tenant {
+			continue
+		}
+		ours = true
+		if m.AgentUsesWorkspaceAccount(ar.AgentID, provider) {
+			return true
+		}
+	}
+	// The operator's shared secret, for a run that an instance which has died dispatched.
+	return id == anyCluster && !ours
+}
+
 func pause(ctx context.Context, d time.Duration) {
 	select {
 	case <-ctx.Done():
@@ -1532,6 +1558,10 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 		if !m.callerServesEndUser(r, req.EndUserID) {
 			m.refuseCaller(w, cluster, func(runs []runInfo) bool { return servesEndUser(cluster, req.EndUserID, runs) },
 				"no active run for this end user on this cluster")
+			return
+		}
+		if !m.runUsesWorkspaceAccount(cluster, req.EndUserID, req.Provider, m.remoteRuns(r.Context())) {
+			http.Error(w, "no active run on this cluster uses the workspace's account at this provider", http.StatusForbidden)
 			return
 		}
 		tok, ok, err := m.authBroker.GetAccessToken(r.Context(), req.EndUserID, req.Provider)

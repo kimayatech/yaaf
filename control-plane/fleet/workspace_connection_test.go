@@ -30,4 +30,22 @@ func TestClusterMayUseItsWorkspacesConnection(t *testing.T) {
 	if servesEndUser("c1", mcpproxy.WorkspaceConnection("acme"), odd) {
 		t.Error("a run in another workspace opened acme's connection")
 	}
+
+	// Of the workspace's accounts, a cluster gets those that the agents it runs use.
+	m := &Manager{AgentUsesWorkspaceAccount: func(agentID, provider string) bool { return agentID == "agt_repos" && provider == "github" }}
+	owner := mcpproxy.WorkspaceConnection("acme")
+	runs = []runInfo{{ClusterID: "c1", TenantID: "acme", AgentID: "agt_other"}}
+	if m.runUsesWorkspaceAccount("c1", owner, "github", runs) {
+		t.Error("a cluster that runs an unrelated agent got the account")
+	}
+	runs = append(runs, runInfo{ClusterID: "c1", TenantID: "acme", AgentID: "agt_repos"})
+	if !m.runUsesWorkspaceAccount("c1", owner, "github", runs) {
+		t.Error("the cluster that runs the agent was refused")
+	}
+	if m.runUsesWorkspaceAccount("c1", owner, "slack", runs) || m.runUsesWorkspaceAccount("c2", owner, "github", runs) {
+		t.Error("another provider's account, or another cluster, got through")
+	}
+	if !m.runUsesWorkspaceAccount("c1", "tenant:acme:user:ada", "slack", runs) {
+		t.Error("an end user's connection is not this check's business")
+	}
 }

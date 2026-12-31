@@ -49,9 +49,9 @@ Some tools should act as your company, not as the person in the conversation: a 
 { "name": "github", "url": "https://api.githubcopilot.com/mcp/", "auth": { "type": "workspace-oauth", "provider": "github" } }
 ```
 
-yaaf refreshes the token when it is about to expire. End users are never asked to sign in. If nobody has connected the account, or the provider has ended the connection, the tool call fails with a message that says an admin has to connect it. A server that won't even list its tools without sign-in is left out of the run until then, and the agent keeps its other tools.
+yaaf refreshes the token when it is about to expire. End users are never asked to sign in. If nobody has connected the account, or the provider has ended the connection, the tool call fails with a message that says an admin has to connect it. The same goes when the server answers 401 to the account's token. A server that won't even list its tools is left out of the run until then, and the agent keeps its other tools.
 
-Agents on your own cluster use the account the same way: the cluster gets the token while it runs something for the workspace.
+Agents on your own cluster use the account the same way. The cluster gets the token of an account only while it runs an agent that has a server with that account.
 
 Only admins can connect or disconnect the account. `GET /v1/connections` lists the providers and which ones are connected, `POST /v1/connections/{provider}/connect` returns the address to sign in at, and `DELETE /v1/connections/{provider}` disconnects.
 

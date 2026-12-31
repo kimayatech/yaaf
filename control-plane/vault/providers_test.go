@@ -418,3 +418,48 @@ func TestDisconnectDuringARefreshHolds(t *testing.T) {
 		t.Errorf("the connection is back: %+v", list)
 	}
 }
+
+// A key rotation encrypts a connection again while leaving it the same connection. A
+// refresh that was on its way stores its token into it, and the connection is kept.
+func TestKeyRotationDuringARefreshKeepsTheConnection(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.PostForm.Get("refresh_token") != "r0" {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest) // each one works once
+			return
+		}
+		once.Do(func() { close(asked) })
+		<-release
+		fmt.Fprint(w, `{"access_token":"new","refresh_token":"r1","expires_in":3600}`)
+	}))
+	defer idp.Close()
+	t.Setenv("YAAF_KMS_PROVIDER", "")
+	t.Setenv("YAAF_VAULT_KEYS", "v2=keyring-secret-version-2-xyz")
+	t.Setenv("YAAF_VAULT_ACTIVE_KEY", "")
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL})
+	if err := v.StoreToken("alice", "github", TokenRecord{AccessToken: "old", RefreshToken: "r0", ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	go func() {
+		tok, _, _ := v.GetAccessToken(context.Background(), "alice", "github")
+		got <- tok
+	}()
+	<-asked
+	if _, err := v.ConfigureKMSFromEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.RotateToLocalKey("v2"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if tok := <-got; tok != "new" {
+		t.Errorf("the call that was refreshing got %q, want the new token", tok)
+	}
+	if tok, ok, err := v.GetAccessToken(context.Background(), "alice", "github"); tok != "new" || !ok || err != nil {
+		t.Errorf("afterwards: %q %v %v, want the new token", tok, ok, err)
+	}
+}

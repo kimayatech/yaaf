@@ -815,7 +815,7 @@ func (v *Vault) refreshConnection(ctx context.Context, endUserID, provider strin
 	refreshed, err := v.refreshToken(context.WithoutCancel(ctx), prov, rec)
 	if err == nil {
 		stored, err := v.storeTokenWith(enc.ConnectedAt, endUserID, provider, func() (bool, error) {
-			return v.replaceToken(enc, endUserID, provider, refreshed)
+			return v.replaceToken(enc, rec.RefreshToken, endUserID, provider, refreshed)
 		})
 		if err != nil {
 			return "", false, err
@@ -1126,10 +1126,12 @@ func (v *Vault) DeleteConnection(endUserID, provider string) error {
 	return nil
 }
 
-// replaceToken stores rec in place of the connection that was read as old. It reports false,
-// and stores nothing, if that connection was removed or replaced meanwhile: a refresh that
-// ends after someone disconnected must not connect the account again.
-func (v *Vault) replaceToken(old encryptedRecord, endUserID, provider string, rec TokenRecord) (bool, error) {
+// replaceToken stores rec, the result of refreshing with usedRefresh, in place of the
+// connection that was read as old. It reports false, and stores nothing, if that connection
+// was removed or connected anew meanwhile: a refresh that ends after someone disconnected
+// must not connect the account again. A connection that was only encrypted again, by a key
+// rotation, is still the same one.
+func (v *Vault) replaceToken(old encryptedRecord, usedRefresh, endUserID, provider string, rec TokenRecord) (bool, error) {
 	plain, err := json.Marshal(rec)
 	if err != nil {
 		return false, err
@@ -1141,32 +1143,49 @@ func (v *Vault) replaceToken(old encryptedRecord, endUserID, provider string, re
 	now := time.Now().UTC()
 	k := tokenKey(endUserID, provider)
 	db := v.database()
-	if db != nil {
-		res, err := db.Exec(`UPDATE oauth_connections SET ciphertext=$4, updated_at=$5 WHERE end_user_id=$1 AND provider=$2 AND ciphertext=$3`,
-			endUserID, provider, old.Ciphertext, ct, now)
-		if err != nil {
-			return false, fmt.Errorf("persist connection: %w", err)
+	expect := old.Ciphertext
+	for try := 0; ; try++ {
+		swapped := false
+		if db != nil {
+			res, err := db.Exec(`UPDATE oauth_connections SET ciphertext=$4, updated_at=$5 WHERE end_user_id=$1 AND provider=$2 AND ciphertext=$3`,
+				endUserID, provider, expect, ct, now)
+			if err != nil {
+				return false, fmt.Errorf("persist connection: %w", err)
+			}
+			n, _ := res.RowsAffected()
+			swapped = n > 0
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		v.mu.Lock()
+		if db == nil {
+			cur, ok := v.tokens[k]
+			swapped = ok && bytes.Equal(cur.Ciphertext, expect)
+		}
+		if swapped {
+			scopes := rec.Scopes
+			if len(scopes) == 0 {
+				scopes = old.Scopes
+			}
+			v.tokens[k] = encryptedRecord{Ciphertext: ct, Scopes: scopes, ConnectedAt: now}
+			if err := v.persistFileLocked(); err != nil {
+				log.Printf("vault: persisting connection: %v", err)
+			}
+		}
+		v.mu.Unlock()
+		if swapped || try > 0 {
+			return swapped, nil
+		}
+		// Not the bytes that were read. If it still holds the refresh token that was just
+		// used, it is the same connection under a new key, and the new token belongs in it.
+		cur, ok, err := v.connection(context.Background(), endUserID, provider)
+		if err != nil || !ok {
+			return false, err
+		}
+		var held TokenRecord
+		if curPlain, err := v.decrypt(cur.Ciphertext); err != nil || json.Unmarshal(curPlain, &held) != nil || usedRefresh == "" || held.RefreshToken != usedRefresh {
 			return false, nil
 		}
+		expect = cur.Ciphertext
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if db == nil {
-		if cur, ok := v.tokens[k]; !ok || !bytes.Equal(cur.Ciphertext, old.Ciphertext) {
-			return false, nil
-		}
-	}
-	scopes := rec.Scopes
-	if len(scopes) == 0 {
-		scopes = old.Scopes
-	}
-	v.tokens[k] = encryptedRecord{Ciphertext: ct, Scopes: scopes, ConnectedAt: now}
-	if err := v.persistFileLocked(); err != nil {
-		log.Printf("vault: persisting connection: %v", err)
-	}
-	return true, nil
 }
 
 // RawCiphertextForTest exposes encrypted bytes (never plaintext) for verifying encryption-at-rest.

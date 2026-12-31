@@ -119,6 +119,24 @@ func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// agentUsesWorkspaceAccount reports whether any version of an agent, as its workspace's
+// catalog lets it run, has a tool server that signs in with the workspace's own account at
+// provider. Connected clusters get the account's token only for such agents.
+func (s *Server) agentUsesWorkspaceAccount(agentID, provider string) bool {
+	agent, ok := s.Store.GetAgent(agentID)
+	if !ok {
+		return false
+	}
+	for _, version := range agent.Versions {
+		for _, srv := range s.applyWorkspaceGovernanceForTenant(runTenant(version), agentID, version).Tools.MCPServers {
+			if srv.Auth.Type == "workspace-oauth" && srv.Auth.Provider == provider && srv.ID != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // connectedPage is what the person sees after the provider sent them back.
 func connectedPage(provider, scopedUser string, jsProvider []byte) string {
 	who := "You can return to the chat. Your agent has resumed."

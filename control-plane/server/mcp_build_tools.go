@@ -129,7 +129,7 @@ type toolServer struct {
 	Description string   `json:"description,omitempty"`
 	Host        string   `json:"host" jsonschema:"where it runs"`
 	Enabled     bool     `json:"enabled"`
-	SignIn      string   `json:"signIn" jsonschema:"none, workspace-secret (a stored key) or end-user-oauth (each user connects their account)"`
+	SignIn      string   `json:"signIn" jsonschema:"none, workspace-secret (a stored key), workspace-oauth (one account an admin connected for the workspace) or end-user-oauth (each user connects their account)"`
 	AllAgents   bool     `json:"allAgents" jsonschema:"every agent in the workspace may use it; if not, an admin chooses which"`
 	Tools       []string `json:"tools" jsonschema:"names of the tools found on the server, up to 100"`
 	Status      string   `json:"status,omitempty" jsonschema:"healthy, error or untested"`

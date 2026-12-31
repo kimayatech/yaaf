@@ -440,9 +440,9 @@ func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredentia
 }
 
 // remoteRPC sends one request to a tool server within this run's session with it.
-func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken, method string, params any, limit int64) ([]byte, error) {
+func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken, method string, params any, limit int64) ([]byte, int, error) {
 	r, key := p.remote(sc, srv, bearerToken != "")
-	raw, _, err := r.Call(ctx, method, params, limit, func(req *http.Request) {
+	raw, status, err := r.Call(ctx, method, params, limit, func(req *http.Request) {
 		if bearerToken != "" {
 			// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
 			req.Header.Set("Authorization", "Bearer "+bearerToken)
@@ -455,7 +455,7 @@ func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPS
 	case answered:
 		p.sessionless.Store(key, time.Now())
 	}
-	return raw, err
+	return raw, status, err
 }
 
 // beginCall returns a context for a tool call that ends with its session as well.
@@ -699,10 +699,11 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 			missing = err
 		}
 		extTools, err := p.fetchRemoteTools(ctx, sc, srv, bearer)
-		if err != nil && missing != nil && srv.Auth.Type == "workspace-oauth" {
-			// The workspace's account isn't connected and the server lists nothing without
-			// it. That is the admin's to fix, and must not cost the agent its other tools.
-			log.Printf("mcpproxy: run %s: leaving out MCP server %s: %v", sc.RunID, srv.Name, missing)
+		if err != nil && srv.Auth.Type == "workspace-oauth" {
+			// The workspace's account isn't connected, or the provider has ended it, and
+			// the server lists nothing without it. That is the admin's to fix, and must not
+			// cost the agent its other tools.
+			log.Printf("mcpproxy: run %s: leaving out MCP server %s: %v", sc.RunID, srv.Name, errors.Join(missing, err))
 			continue
 		}
 		if err != nil {
@@ -1317,7 +1318,7 @@ func (p *Proxy) getSecretBroker() SecretBroker {
 }
 
 func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken string) ([]mcpTool, error) {
-	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/list", nil, MaxToolListBytes)
+	raw, _, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/list", nil, MaxToolListBytes)
 	if err != nil {
 		return nil, fmt.Errorf("remote tools/list: %w", err)
 	}
@@ -1337,10 +1338,15 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 }
 
 func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, toolName string, args map[string]any, bearerToken string) (map[string]any, error) {
-	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/call", map[string]any{
+	raw, status, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/call", map[string]any{
 		"name":      toolName,
 		"arguments": args,
 	}, maxToolResultBytes)
+	if srv.Auth.Type == "workspace-oauth" && status == http.StatusUnauthorized {
+		// yaaf learns that a grant has ended only when it refreshes. Until then the server
+		// is the one that knows.
+		return mcpTextResult(fmt.Sprintf("The server refused the workspace's %s account (HTTP 401): an admin connects it again in Studio under Integrations", srv.Auth.Provider), true), nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("remote tools/call: %w", err)
 	}

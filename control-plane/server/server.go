@@ -231,6 +231,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	}
 	fl.RunPending = s.runPending
 	fl.PendingRuns = s.pendingRuns
+	fl.AgentUsesWorkspaceAccount = s.agentUsesWorkspaceAccount
 	if br != nil {
 		br.OnApprovalWait = s.clock.approval
 	}

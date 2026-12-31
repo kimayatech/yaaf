@@ -696,6 +696,8 @@ const McpServerDialog: React.FC<{
             >
               <option value="none">None</option>
               <option value="end-user-oauth">End-user OAuth (each user connects their own account)</option>
+              {/* Only a catalog server can have it. Shown so that such a server doesn't read as "None". */}
+              {v.auth.type === "workspace-oauth" && <option value="workspace-oauth">Workspace account (set in the catalog)</option>}
               <option value="workspace-secret">Workspace secret</option>
             </Select>
           </Field>
