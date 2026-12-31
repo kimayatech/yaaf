@@ -28,6 +28,7 @@ const MaxRepositories = 10
 
 var (
 	repositoryPath = regexp.MustCompile(`^[A-Za-z0-9_~][A-Za-z0-9._~-]*(/[A-Za-z0-9_~][A-Za-z0-9._~-]*)*$`)
+	repositoryHost = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`)
 	branchName     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/@+=#-]*$`)
 	branchPattern  = regexp.MustCompile(`^[A-Za-z0-9_*][A-Za-z0-9._/@+=#*-]*$`)
 )
@@ -43,7 +44,7 @@ func ParseRepositoryURL(raw string) (host, repo string, err error) {
 		return "", "", errors.New("a repository's address can't hold a user name or a password")
 	}
 	repo = strings.TrimPrefix(u.Path, "/")
-	if u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || !repositoryPath.MatchString(repo) {
+	if u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || !repositoryHost.MatchString(u.Host) || !repositoryPath.MatchString(repo) {
 		return "", "", fmt.Errorf("%q is not a repository's address, such as https://github.com/acme/shop", raw)
 	}
 	host = strings.ToLower(u.Host)
@@ -74,7 +75,15 @@ func (r *Repository) Validate() error {
 	if !repositoryPath.MatchString(r.Path) {
 		return fmt.Errorf("%q can't be the folder of a repository. Use letters, digits, -, _ and dots, and no hidden folders", r.Path)
 	}
-	for _, p := range r.Push {
+	return ValidateBranchPatterns(r.Push)
+}
+
+// ValidateBranchPatterns checks names of branches that may have a * in them.
+func ValidateBranchPatterns(all []string) error {
+	if len(all) > 50 {
+		return errors.New("a repository can have at most 50 branch patterns")
+	}
+	for _, p := range all {
 		if !validBranch(branchPattern, p) {
 			return fmt.Errorf("%q is not a branch or a pattern such as yaaf/*", p)
 		}

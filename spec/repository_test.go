@@ -1,6 +1,9 @@
 package spec
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestRepositories(t *testing.T) {
 	good := []Repository{{URL: " https://GitHub.com/Acme/Shop.git/ "}, {URL: "https://git.example.com:8443/a/b/c", Path: "/libs/c/", Branch: "release/1.0", Push: []string{"yaaf/*", "main"}}}
@@ -19,6 +22,8 @@ func TestRepositories(t *testing.T) {
 		{{URL: "https://github.com/a/b"}, {URL: "https://GITHUB.com/A/B.git", Path: "c"}},
 		{{URL: "https://github.com/a/b"}, {URL: "https://github.com/c/b"}},
 		{{URL: "https://github.com/a/b"}, {URL: "https://github.com/c/d", Path: "b/d"}},
+		{{URL: "https://github.com;x/a/b"}}, {{URL: "https://git*.example.com/a/b"}},
+		{{URL: "https://github.com/a/b", Push: slices.Repeat([]string{"yaaf/x"}, 51)}},
 		make([]Repository, MaxRepositories+1),
 	} {
 		if err := ValidateRepositories(bad); err == nil {
