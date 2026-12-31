@@ -575,6 +575,22 @@ export interface ChannelRoute {
   label?: string;
 }
 
+/** A tool call that waits for a person's approval. */
+export interface WaitingApproval {
+  runId: string;
+  callId: string;
+  threadId: string;
+  agentId: string;
+  agentName?: string;
+  endUserId?: string;
+  accountId?: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+  /** The tool rule's reason for asking. */
+  reason?: string;
+  requestedAt: string;
+}
+
 export interface Page<T> {
   items: T[];
   total: number;
@@ -1430,6 +1446,12 @@ export class YaafClient {
    */
   async sendRunMessage(runId: string, content: string, messageId?: string): Promise<{ runId: string; messageId: string }> {
     return this.json(`/v1/runs/${encodeURIComponent(runId)}/messages`, "POST", { content, ...(messageId ? { messageId } : {}) });
+  }
+
+  /** The tool calls of the workspace's running runs that wait for an approval, oldest first. */
+  async listApprovals(): Promise<WaitingApproval[]> {
+    const data = await this.json<{ approvals: WaitingApproval[] }>("/v1/approvals");
+    return data.approvals ?? [];
   }
 
   async resolveApproval(

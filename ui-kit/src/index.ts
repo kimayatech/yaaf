@@ -24,6 +24,7 @@ export type {
   Principal,
   Role,
   RunRecord,
+  WaitingApproval,
   SSOConfig,
   SSOSummary,
   OrgSSOConfig,

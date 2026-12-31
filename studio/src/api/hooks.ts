@@ -31,6 +31,7 @@ export const qk = {
   thread: (id: string) => ["thread", id] as const,
   threadEvents: (id: string) => ["thread-events", id] as const,
   runs: (f: object) => ["runs", f] as const,
+  approvals: ["approvals"] as const,
   run: (id: string) => ["run", id] as const,
   runEvents: (id: string) => ["run-events", id] as const,
   accounts: (f: object) => ["accounts", f] as const,
@@ -117,6 +118,17 @@ export interface RunFilter {
 }
 export const useRuns = (f: RunFilter = {}) =>
   useQuery({ queryKey: qk.runs(f), queryFn: () => client.queryRuns(f), refetchInterval: 5_000, placeholderData: keepPreviousData });
+/** Tool calls that wait for a person. Only developers and admins may list and answer them. */
+export const useApprovals = (enabled = true) =>
+  useQuery({ queryKey: qk.approvals, queryFn: () => client.listApprovals(), refetchInterval: 5_000, enabled });
+export const useAnswerApproval = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ runId, callId, approved, reason }: { runId: string; callId: string; approved: boolean; reason?: string }) =>
+      client.resolveApproval(runId, callId, approved, reason),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.approvals }),
+  });
+};
 export const useRun = (id: string) =>
   useQuery({
     queryKey: qk.run(id),

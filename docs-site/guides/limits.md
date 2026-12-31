@@ -8,7 +8,7 @@ The numbers yaaf enforces, what happens when one is reached, and which of them y
 | --- | --- | --- |
 | Runs per minute and per day for each end user | `endUserLimits` on the workspace. See [Get started](../../docs/getting-started.md#6-work-from-the-terminal-or-your-backend). | 429 with `run_limit` and `Retry-After` |
 | Runs per minute and per day, and a monthly budget, for each customer account | `accountLimits` on the workspace, or `limits` on one account. See [customer accounts](customer-accounts.md#limits). | 429 with `run_limit`, or 402 with `budget_reached`, and schedules fail |
-| Monthly budget for the workspace | **Settings → Limits & budget** | 402 with `budget_reached` |
+| Monthly budget for the workspace | **Settings → Limits & budget** | 402 with `budget_reached`. Runs that a schedule starts are not stopped by it, unless they are long-running. |
 | Model turns in one run | `policies.budgets.maxTurnsPerRun` in the [agent spec](../../docs/agent-spec.md). Default 15. | The run fails |
 | Time for one run | `policies.budgets.sandboxTimeoutSec`. Default 120 seconds. | The run fails |
 | Wait for an in-app action | `tools.appActions.timeoutSec`. Default 60 seconds, at most 600. | The agent is told the action failed |

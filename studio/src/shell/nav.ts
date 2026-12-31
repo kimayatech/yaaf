@@ -8,6 +8,7 @@ import {
   FlaskConical,
   GitBranch,
   Home,
+  Inbox,
   MessagesSquare,
   Plug,
   Radio,
@@ -26,6 +27,8 @@ export interface NavItem {
   key?: string;
   testId: string;
   minRole?: Role;
+  /** Shows how many approvals wait, next to the label. */
+  count?: "approvals";
 }
 
 export interface NavSection {
@@ -35,7 +38,10 @@ export interface NavSection {
 
 export const NAV: NavSection[] = [
   {
-    items: [{ to: "/", label: "Home", icon: Home, key: "h", testId: "nav-home" }],
+    items: [
+      { to: "/", label: "Home", icon: Home, key: "h", testId: "nav-home" },
+      { to: "/approvals", label: "Approvals", icon: Inbox, key: "p", testId: "nav-approvals", minRole: "developer", count: "approvals" },
+    ],
   },
   {
     label: "Build",

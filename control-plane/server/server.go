@@ -491,6 +491,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/metering/summary", s.handleMeteringSummary)
 	s.mux.HandleFunc("/v1/audit", s.handleAudit)
 	s.mux.HandleFunc("/v1/runs", s.handleRuns)
+	s.mux.HandleFunc("/v1/approvals", s.handleApprovals)
 	s.mux.HandleFunc("/v1/metering/timeseries", s.handleMeteringTimeseries)
 	s.mux.HandleFunc("/v1/channels", s.handleChannelsStatus)
 	s.mux.HandleFunc("/v1/me", s.handleMe)
