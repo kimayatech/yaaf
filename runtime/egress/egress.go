@@ -68,6 +68,10 @@ func New(private bool) *Proxy {
 	return &Proxy{public: newWay(false), named: newWay(private), sessions: map[string]*session{}}
 }
 
+// Transport returns one that reaches public addresses only or, with private, also private
+// ones. This machine and cloud metadata stay out of reach.
+func Transport(private bool) *http.Transport { return newWay(private).transport }
+
 func newWay(private bool) way {
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	d.Control = func(_, address string, _ syscall.RawConn) error {

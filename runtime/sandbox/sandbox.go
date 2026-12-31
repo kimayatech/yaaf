@@ -304,7 +304,7 @@ func (s *session) fetchFiles(ctx context.Context) error {
 		}
 		defer resp.Body.Close()
 		// The folders can be on two volumes, and nobody uses them yet.
-		_, err = s.tree().Unpack(resp.Body, "", nil)
+		_, _, err = s.tree().Unpack(resp.Body, "", nil)
 		if errors.Is(err, filesync.ErrTooBig) {
 			return &refusedError{msg: err.Error()}
 		}
