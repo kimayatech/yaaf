@@ -305,7 +305,11 @@ func TestE2E_LongRunOnDocker(t *testing.T) {
 
 // killSandbox kills it with SIGKILL on kind's node: nothing in the pod gets to save anything.
 func killSandbox(kubeCtx string) error {
-	return exec.Command("docker", "exec", strings.TrimPrefix(kubeCtx, "kind-")+"-control-plane", "pkill", "-KILL", "-f", "^/yaaf/bin/yaaf-sandbox").Run()
+	program := "^/yaaf/bin/yaaf-sandbox"
+	if os.Getenv("YAAF_SANDBOX_RUNTIME_CLASS") == "gvisor" {
+		program = "^runsc-sandbox" // the node sees none of the programs in it
+	}
+	return exec.Command("docker", "exec", strings.TrimPrefix(kubeCtx, "kind-")+"-control-plane", "pkill", "-KILL", "-f", program).Run()
 }
 
 func TestE2E_LongRunOnKubernetes(t *testing.T) {
