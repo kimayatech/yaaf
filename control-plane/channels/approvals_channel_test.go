@@ -308,3 +308,24 @@ func TestALatePressAfterARestartClearsTheButtons(t *testing.T) {
 		t.Fatalf("the buttons are still there: %v", m)
 	}
 }
+
+func TestApprovalsShowTheWholeCall(t *testing.T) {
+	command := map[string]any{"command": "echo `rm -rf .` <x &\n```\u202e\r", "timeoutSec": 5}
+	if got, want := slackArgs("workspace_bash", command), "\n```echo `rm -rf .` &lt;x &amp;\n`\u200b`\u200b`\\u{202e}\\u{d}```"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := slackArgs("crm__run", command); !strings.Contains(got, `"timeoutSec":5`) || !strings.Contains(got, "rm -rf") {
+		t.Errorf("another tool: %q", got)
+	}
+	long := map[string]any{"command": strings.Repeat("&", 5000) + "rm"}
+	if got := slackArgs("Bash", long); len(got) > 2900 || !strings.Contains(got, "cut off") {
+		t.Errorf("%d bytes: %q", len(got), got)
+	}
+	if got := slackArgs("Bash", nil); got != "" {
+		t.Errorf("without arguments: %q", got)
+	}
+	card, _ := json.Marshal(teamsArgs("Bash", long))
+	if blocks := teamsArgs("Bash", map[string]any{"command": "ls [a](b)"}); len(blocks) != 1 || !strings.Contains(string(card), "cut off") {
+		t.Errorf("%v\n%s", blocks, card)
+	}
+}

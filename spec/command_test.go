@@ -100,13 +100,13 @@ func TestCommandRules(t *testing.T) {
 	})
 	check("only some are allowed", with(shell("approve", ""), shell("allow", "git status"), shell("allow", "ls"), shell("warn", "make")), "allow", map[string]string{
 		"git status": "allow", "git status -s && ls": "allow", "git status; rm x": "approve", "make": "warn", "make && ls": "warn",
-		"ls $(rm x)": "approve", "ls > file": "approve", "ls 2>/dev/null": "allow", "PATH=. ls": "approve", "./ls": "approve", "sudo ls": "approve",
+		"ls $(rm x)": "approve", "ls > file": "approve", "ls 2>/dev/null": "allow", "ls 2>&1- 2>&-": "allow", "PATH=. ls": "approve", "./ls": "approve", "sudo ls": "approve",
 		"": "approve", "$(echo ls)": "approve", "ls 'x": "approve", `"ls x"`: "approve",
 	})
 	// Lines that a shell reads in another way than they look.
 	for _, line := range []string{
 		`git status $'\'' ; touch x #'`, "git status $\\\n'\\'' ; touch x #'", "git status $((touch x); (true))", "git status; ((1<<2))\ntouch x",
-		"(git status) > x", "{ git status; } > x", "for i in 1 2; do git status; done > x", "git status; > x", "git status >&2x", "git status >&2<(ls)", "git status >\\", "git status >\\2>&1",
+		"(git status) > x", "{ git status; } > x", "for i in 1 2; do git status; done > x", "git status; > x", "git status >&2x", "git status >&2024-01-01", "ls >&1-1", "ls >&-1", "git status >&2<(ls)", "git status >\\", "git status >\\2>&1",
 		"git status ${ touch x; }", "git status ${| touch x; }", `git status "${y:-"'"}" ; touch x ; ls '"'`, "function git { touch x; }; git status",
 		"git() { touch x; }; git status", "git status $(ls # it's\n) ; touch x #'", "git status `ls`", "git status <<E\nE\ntouch x", "git status $(ls",
 		"git status \\\n; touch x", "git status \r#; touch x", "git status \"$\\\n(touch x)\"", "git status & touch x", "ls | touch x", "ls <(touch x)", `ls "$(touch x)"`, "case a in a) touch x;; esac",
@@ -159,7 +159,7 @@ func TestAllowedLinesInBash(t *testing.T) {
 	}
 	parts := []string{
 		"ls", "ls", "touch made", "touch made", ";", ";", "\n", "\n", "&&", "|", "&", "(", ")", "((", "))", "{ ", " }", "$(", "$((", ")", "`", "'", "'", `"`, `"`, `"$`,
-		`\`, "\\\n", "\\\n", "$", "$'", `\'`, "#", " #", "\r", "\r#", " ", " ", " ", "\t", "<<E", "\nE\n", "<<<", "<", ">", ">&2", "2>&1", "1", "${x:-", "${x}", "}", "${ ", "if ",
+		`\`, "\\\n", "\\\n", "$", "$'", `\'`, "#", " #", "\r", "\r#", " ", " ", " ", "\t", "<<E", "\nE\n", "<<<", "<", ">", ">&2", "2>&1", ">&1-", "2>&-", "1", "${x:-", "${x}", "}", "${ ", "if ",
 		"then ", "fi", "case a in a)", ";; esac", "for i in 1; do ", " done", "function f", "f()", "f", "a", "=", "[[ a ]]", "!", "time ", "eval ", "sh -c ", "<(", ">(", "$[", "]",
 		"coproc ", "/dev/null", "${x@P}", "${!x}", "$[x]", "$((x))", "x=", `\{ `, "while ", "for PATH in ../bin; do ", "PATH=../bin ", "{x}", "\v", "\f", "~", "{a,b}", "*",
 	}

@@ -68,6 +68,9 @@ func shellCommands(line string) []shellCommand {
 	return p.found
 }
 
+// descriptor is an open file after >&, by its number.
+var descriptor = regexp.MustCompile(`^([0-9]+-?|-)(?:$|[ \t\n;&|)])`)
+
 // continued is a line break after a backslash that isn't itself escaped.
 var continued = regexp.MustCompile(`((?:^|[^\\])(?:\\\\)*)\\\n`)
 
@@ -269,8 +272,8 @@ func (p *shellParser) read(text string, depth int) {
 				i++
 			} else if strings.HasPrefix(after, "&") {
 				i++
-				if end := strings.TrimLeft(after[1:], "0123456789-"); len(end) < len(after)-1 && (end == "" || strings.ContainsRune(" \t\n;&|)", rune(end[0]))) {
-					i += len(after) - 1 - len(end) // >&2, which is no file
+				if to := descriptor.FindStringSubmatch(after[1:]); to != nil {
+					i += len(to[1]) // >&2, which is no file
 					target = ""
 				}
 			}
