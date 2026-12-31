@@ -1,7 +1,11 @@
 /** Bump WHATS_NEW_ID when the list changes so the unread dot shows again. */
-export const WHATS_NEW_ID = "2026-12g";
+export const WHATS_NEW_ID = "2026-12h";
 
 export const WHATS_NEW: { title: string; body: string }[] = [
+  {
+    title: "Approvals in a Slack channel",
+    body: "Under Channels, name a Slack channel for approvals. Runs that weren't started from Slack post their waiting tool calls there, with Approve and Reject buttons.",
+  },
   {
     title: "Known tool servers",
     body: "When you add a tool server under Integrations, pick GitHub, Linear or Stripe to have its address and sign-in filled in. Studio says which OAuth app or secret is still missing.",

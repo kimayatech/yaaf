@@ -79,6 +79,9 @@ type SlackConfig struct {
 	// Routes send messages from particular Slack channels to other agents. Match is
 	// a Slack channel ID (C0123ABCD, or D… for a DM).
 	Routes []Route `json:"routes,omitempty"`
+	// ApprovalsChannel is the Slack channel that hears about tool calls waiting for a
+	// person, in runs that weren't started from Slack. Set it with SetApprovalsChannel.
+	ApprovalsChannel string `json:"approvalsChannel,omitempty"`
 
 	workspace string
 }
@@ -169,6 +172,16 @@ type Gateway struct {
 	relaying      atomic.Int32
 	relaySlots    map[string]int // answers under way, by workspace
 
+	approvalPosts map[string]approvalPost // the messages in approvals channels, by run and call
+	// followed counts the conversations that follow each run and ask for its approvals.
+	followed map[string]int
+	// approvalOutcomes is how recently answered requests ended, by run and call.
+	approvalOutcomes map[string]approvalOutcome
+
+	// OnChannelApproval, when set, hears that a person answered an approval with a button
+	// in Slack or Teams. user is their id there.
+	OnChannelApproval func(ws, channel, user, runID, callID string, approved bool)
+
 	// TeamsLoginURL is where bots get their access tokens; empty is Microsoft's.
 	TeamsLoginURL string
 
@@ -200,6 +213,9 @@ func NewGateway(st store.Repository, br *broker.Broker, starter RunStarter) *Gat
 		teams:            make(map[string]*TeamsConfig),
 		sockets:          make(map[string]*SlackSocketModeClient),
 		relaySlots:       make(map[string]int),
+		approvalPosts:    make(map[string]approvalPost),
+		approvalOutcomes: make(map[string]approvalOutcome),
+		followed:         make(map[string]int),
 		teamsTokens:      make(map[string]teamsToken),
 		threadMap:        make(map[string]string),
 		threadChan:       make(map[string]string),
@@ -315,6 +331,10 @@ func (g *Gateway) configureSlack(ws string, cfg SlackConfig) (SlackConfig, error
 		if cfg.Routes == nil {
 			cfg.Routes = old.Routes
 		}
+	}
+	cfg.ApprovalsChannel = strings.TrimSpace(cfg.ApprovalsChannel)
+	if cfg.ApprovalsChannel != "" && !slackChannelID.MatchString(cfg.ApprovalsChannel) {
+		return SlackConfig{}, errApprovalsChannelID
 	}
 	if cfg.BotToken == "" || (!cfg.SocketMode && cfg.SigningSecret == "") {
 		return SlackConfig{}, errors.New("signingSecret and botToken are required")
@@ -834,11 +854,15 @@ func (g *Gateway) HandleSlackInteractions(w http.ResponseWriter, r *http.Request
 // resolveApproval answers an approval from a button in Slack or Teams. The request is
 // only proven to come from this workspace's own app, so it can't answer for the runs of
 // another workspace. The operator's app may serve agents of any workspace.
-func (g *Gateway) resolveApproval(ws, runID, callID string, approved bool, reason string) {
+func (g *Gateway) resolveApproval(ws, channel, user, runID, callID string, approved bool, reason string) error {
 	if ws != DefaultWorkspace && g.starter.RunTenant(runID) != ws {
-		return
+		return errors.New("the run belongs to another workspace")
 	}
-	_ = g.broker.ResolveApproval(runID, callID, approved, reason)
+	err := g.broker.ResolveApproval(runID, callID, approved, reason)
+	if err == nil && g.OnChannelApproval != nil {
+		g.OnChannelApproval(ws, channel, user, runID, callID, approved)
+	}
+	return err
 }
 
 func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error {
@@ -890,7 +914,8 @@ func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error 
 				release()
 				return err
 			}
-			g.relay(release, func() { g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
+			stop := g.followRun(runID)
+			g.relay(release, func() { defer stop(); g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
 		}
 	}
 	return nil
@@ -906,6 +931,10 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 			ActionID string `json:"action_id"`
 			Value    string `json:"value"`
 		} `json:"actions"`
+		Container struct {
+			ChannelID string `json:"channel_id"`
+			MessageTS string `json:"message_ts"`
+		} `json:"container"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return err
@@ -915,8 +944,34 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 			parts := strings.SplitN(act.Value, "|", 2)
 			if len(parts) == 2 {
 				approved := act.ActionID == "yaaf_approve"
-				reason := fmt.Sprintf("Resolved in Slack by %s", payload.User.ID)
-				g.resolveApproval(cfg.workspace, parts[0], parts[1], approved, reason)
+				reason := slackReasonPrefix + payload.User.ID
+				err := g.resolveApproval(cfg.workspace, "slack", payload.User.ID, parts[0], parts[1], approved, reason)
+				if errors.Is(err, broker.ErrNotWaiting) && cfg.ApprovalsChannel != "" && payload.Container.ChannelID == cfg.ApprovalsChannel {
+					// A second press, or one from a client that still showed the buttons.
+					// If this instance knows how the request ended, the message says so
+					// again. If it is still showing the outcome, or the request was
+					// answered where this instance didn't see it, the message is left
+					// alone, so that a late press never erases who answered; only the
+					// person who pressed is told.
+					switch outcome := g.approvalOutcome(parts[0], parts[1]); {
+					case outcome != "":
+						g.forgetApprovalPost(parts[0], parts[1])
+						g.setSlackMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, outcome)
+					case g.tracksApprovalPost(parts[0], parts[1]):
+						// ApprovalAnswered is about to show the outcome.
+					default:
+						const gone = "This request is no longer waiting for an answer."
+						// No instance tracks the message, for example after a restart. If it
+						// still shows its buttons now, they go and the note is added below
+						// what it said. The message is read first, because the press can be
+						// older than an outcome another instance has just shown.
+						if text, open := g.slackMessageWithButtons(*cfg, payload.Container.ChannelID, payload.Container.MessageTS); open {
+							g.setSlackMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, text+"\n_"+gone+"_")
+						} else {
+							g.postSlackEphemeral(*cfg, payload.Container.ChannelID, payload.User.ID, gone)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1029,6 +1084,13 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 }
 
 func (g *Gateway) postSlackMessage(cfg SlackConfig, channel, threadTS, text string, blocks []map[string]any) string {
+	ts, _ := g.postSlackMessageErr(cfg, channel, threadTS, text, blocks)
+	return ts
+}
+
+// postSlackMessageErr is postSlackMessage with the reason when Slack doesn't take the
+// message: Slack's own error code, such as not_in_channel, or the transport's error.
+func (g *Gateway) postSlackMessageErr(cfg SlackConfig, channel, threadTS, text string, blocks []map[string]any) (string, error) {
 	body := map[string]any{
 		"channel":   channel,
 		"thread_ts": threadTS,
@@ -1040,21 +1102,33 @@ func (g *Gateway) postSlackMessage(cfg SlackConfig, channel, threadTS, text stri
 	b, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, cfg.APIBaseURL+"/chat.postMessage", bytes.NewReader(b))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.BotToken)
 	resp, err := g.clientFor(cfg.workspace).Do(req)
 	if err != nil {
-		return ""
+		return "", errors.New("Slack could not be reached")
 	}
 	defer resp.Body.Close()
 	var out struct {
-		TS string `json:"ts"`
+		TS    string `json:"ts"`
+		Error string `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, maxChannelBody)).Decode(&out)
-	return out.TS
+	if out.TS == "" {
+		if out.Error == "" {
+			out.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return "", &SlackError{Code: shortenTo(out.Error, 80)}
+	}
+	return out.TS, nil
 }
+
+// SlackError is Slack's refusal of an API call, with its error code.
+type SlackError struct{ Code string }
+
+func (e *SlackError) Error() string { return "Slack answered " + e.Code }
 
 // UpdateSlackMessage updates an existing Slack message in-place (for throttled live streaming).
 func (g *Gateway) UpdateSlackMessage(cfg SlackConfig, channel, ts, text string) {
@@ -1169,7 +1243,7 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 		if action, ok := act.Value["yaafAction"].(string); ok && (action == "approve" || action == "reject") {
 			runID, _ := act.Value["runId"].(string)
 			callID, _ := act.Value["callId"].(string)
-			g.resolveApproval(cfg.workspace, runID, callID, action == "approve", "Resolved in Microsoft Teams by "+act.From.ID)
+			_ = g.resolveApproval(cfg.workspace, "teams", act.From.ID, runID, callID, action == "approve", "Resolved in Microsoft Teams by "+act.From.ID)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -1210,7 +1284,8 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		g.relay(release, func() { g.relayRunToTeams(to, runID, ch, unsub) })
+		stop := g.followRun(runID)
+		g.relay(release, func() { defer stop(); g.relayRunToTeams(to, runID, ch, unsub) })
 	}
 
 	w.WriteHeader(http.StatusAccepted)
@@ -1317,6 +1392,7 @@ type ChannelStatus struct {
 	TenantID          string  `json:"tenantId,omitempty"`
 	APIBaseURL        string  `json:"apiBaseUrl,omitempty"`
 	SocketMode        bool    `json:"socketMode,omitempty"`
+	ApprovalsChannel  string  `json:"approvalsChannel,omitempty"`
 	RequireRS256      bool    `json:"requireRs256,omitempty"`
 	OpenIDMetadataURL string  `json:"openIdMetadataUrl,omitempty"`
 	Threads           int     `json:"threads"`
@@ -1338,6 +1414,7 @@ func (g *Gateway) Status(ws string) []ChannelStatus {
 		slack.DefaultAgentID = c.DefaultAgentID
 		slack.APIBaseURL = c.APIBaseURL
 		slack.SocketMode = c.SocketMode
+		slack.ApprovalsChannel = c.ApprovalsChannel
 		slack.Routes = append([]Route(nil), c.Routes...)
 	}
 	teams := ChannelStatus{Channel: "teams", WebhookPath: "/v1/channels/teams" + suffix}

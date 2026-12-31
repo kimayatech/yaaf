@@ -45,7 +45,7 @@ The call returns at once with a run id. Send a `threadId` to continue an earlier
 
 ## When a run needs approval
 
-A background run has no conversation open where someone could answer an approval card. Its call waits on the **Approvals** page in Studio, and `approval.required` goes to your webhooks. The wait counts toward the run's `sandboxTimeoutSec`, so raise that, or set [`runtime.longRunning`](../../docs/agent-spec.md), on agents whose runs wait for people. See [approvals](tool-rules.mdx#approvals).
+A background run has no conversation open where someone could answer an approval card. Its call waits on the **Approvals** page in Studio, and `approval.required` goes to your webhooks. yaaf can also [post it to a Slack channel](channels.md#send-approvals-to-a-slack-channel) with buttons to answer it. The wait counts toward the run's `sandboxTimeoutSec`, so raise that, or set [`runtime.longRunning`](../../docs/agent-spec.md), on agents whose runs wait for people. See [approvals](tool-rules.mdx#approvals).
 
 ## Get the result
 

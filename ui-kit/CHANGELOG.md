@@ -2,6 +2,8 @@
 
 ## 0.2.0-alpha.5
 
+- `YaafClient.setSlackApprovalsChannel(channelId)` chooses the Slack channel that hears
+  about tool calls waiting for a person. `ChannelStatus.approvalsChannel` shows it.
 - `MCPServerSpec.auth.type` can be `"workspace-oauth"`: the server is called with one
   account that an admin connected for the whole workspace.
 - `YaafClient.listMCPGallery()` lists known tool servers with their address and
