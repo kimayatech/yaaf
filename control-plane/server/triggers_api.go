@@ -187,6 +187,14 @@ func (s *Server) readTrigger(w http.ResponseWriter, r *http.Request, t *enterpri
 	return ok
 }
 
+// triggerLimit is the limit set for a workspace's number of triggers, or 0 for the usual one.
+func (s *Server) triggerLimit(tenant string) int {
+	if tenant == defaultTenant {
+		return 0
+	}
+	return s.MaxSchedulesPerWorkspace
+}
+
 func (s *Server) handleTriggerCreate(w http.ResponseWriter, r *http.Request) {
 	p, tenant, ok := s.authorizeSelected(w, r, enterprise.RoleDeveloper)
 	if !ok {
@@ -196,11 +204,7 @@ func (s *Server) handleTriggerCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.readTrigger(w, r, &t) {
 		return
 	}
-	limit := 0
-	if tenant != defaultTenant {
-		limit = s.MaxSchedulesPerWorkspace
-	}
-	if err := s.Governance.NewTrigger(&t, limit); err != nil {
+	if err := s.Governance.NewTrigger(&t, s.triggerLimit(tenant)); err != nil {
 		s.triggerError(w, err)
 		return
 	}

@@ -23,7 +23,7 @@ import { ErrorBoundary } from "../components/app/ErrorState";
 import { ProviderSetupNotice, useHarnessOptions } from "../components/app/ProviderSetup";
 
 const STEP_VERB: Record<string, string> = { create: "Create", update: "Update", unchanged: "Keep", delete: "Delete" };
-const STEP_KIND: Record<string, string> = { toolServer: "tool server", agent: "agent", schedule: "schedule", access: "access", evals: "eval cases" };
+const STEP_KIND: Record<string, string> = { toolServer: "tool server", agent: "agent", schedule: "schedule", trigger: "trigger", access: "access", evals: "eval cases" };
 
 type Confirm = {
   bundle: Bundle;
@@ -67,7 +67,8 @@ const DEFAULT_ACTION: Record<string, string> = {
 
 /**
  * What a person should see before they agree to a step: where a new tool server is and
- * what is sent to it, when a schedule runs and whether a new one starts switched on, and
+ * what is sent to it, when a schedule runs, what starts a trigger, whether a new one of
+ * either starts switched on, and
  * what an agent's tools do without a rule. The server reads these from the bundle as it
  * applies it, so the lines can't differ from what happens.
  */
@@ -77,6 +78,13 @@ function stepFacts(s: BundleStep): string[] {
   if (s.kind === "toolServer") return [serverText(f)];
   if (s.kind === "schedule") {
     return [`${f.cron ?? ""} (UTC)${f.enabled === undefined ? "" : `, starts switched ${f.enabled ? "on" : "off"}`}`];
+  }
+  if (s.kind === "trigger") {
+    const from =
+      f.source === "github"
+        ? `Starts on GitHub events ${(f.events ?? []).join(", ")}${f.repositories?.length ? ` in ${f.repositories.join(", ")}` : ""}${f.checkout ? ", and the agent works in the event's repository" : ""}`
+        : "Starts on a signed webhook";
+    return [`${from}, at most ${f.runsPerDay ?? 0} runs a day${f.enabled === undefined ? "" : `, starts switched ${f.enabled ? "on" : "off"}`}`];
   }
   if (s.kind === "agent") {
     return [
@@ -223,6 +231,7 @@ const Assistant: React.FC = () => {
           void qc.invalidateQueries({ queryKey: ["agents"] });
           void qc.invalidateQueries({ queryKey: qk.mcpServers });
           void qc.invalidateQueries({ queryKey: ["schedules"] });
+          void qc.invalidateQueries({ queryKey: ["triggers"] });
         }
       },
     }),

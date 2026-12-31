@@ -17,6 +17,7 @@ test("the setup assistant plans a bundle and applies it after the person agrees"
       },
     ],
     schedules: [{ name: "weekly", agent: "helper", cron: "0 9 * * 1", prompt: "Report.", enabled: false }],
+    triggers: [{ name: "new-ticket", agent: "helper", prompt: "Look at {{ticket.title}}", enabled: false }],
   };
   const created: string[] = [];
   try {
@@ -54,6 +55,7 @@ test("the setup assistant plans a bundle and applies it after the person agrees"
       "https://tools.example.com/mcp, sends the workspace secret orders-key",
     );
     await expect(confirm.getByTestId("assistant-confirm-facts-schedule")).toHaveText("0 9 * * 1 (UTC), starts switched off");
+    await expect(confirm.getByTestId("assistant-confirm-facts-trigger")).toHaveText("Starts on a signed webhook, at most 200 runs a day, starts switched off");
     await expect(confirm.getByTestId("assistant-confirm-facts-agent")).toContainText("wait for approval");
     await page.getByTestId("assistant-confirm-decline").click();
     await expect(confirm).toHaveCount(0);
@@ -84,7 +86,11 @@ test("the setup assistant plans a bundle and applies it after the person agrees"
       const meta = a.versions[String(a.latestVersion)]?.metadata;
       if (meta?.name === name || meta?.labels?.["yaaf.ai/setup-assistant"] === "true") created.push(a.id);
     }
-    // The schedule and the tool server the bundle made go too.
+    // The trigger, the schedule and the tool server the bundle made go too.
+    const triggers = (await (await request.get("/v1/triggers")).json()) as { triggers?: { id: string; agentId: string }[] };
+    for (const tr of triggers.triggers ?? []) {
+      if (created.includes(tr.agentId)) await request.delete(`/v1/triggers/${tr.id}`).catch(() => {});
+    }
     const schedules = (await (await request.get("/v1/schedules")).json()) as { schedules?: { id: string; agentId: string }[] };
     for (const sch of schedules.schedules ?? []) {
       if (created.includes(sch.agentId)) await request.delete(`/v1/schedules/${sch.id}`).catch(() => {});

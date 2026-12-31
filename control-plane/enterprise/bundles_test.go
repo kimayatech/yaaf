@@ -239,3 +239,40 @@ func TestCustomerSupportTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestBundleTriggers(t *testing.T) {
+	b := Bundle{
+		Name: "desk", Version: "1",
+		Questions: []BundleQuestion{{Key: "company", Prompt: "Company?", Required: true}},
+		Agents:    []BundleAgent{{Name: "lead"}},
+		Triggers:  []BundleTrigger{{Name: "new-ticket", Agent: "lead", Prompt: "For {{company}}: {{ticket.title}} {{ action }}"}},
+	}
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// The answer is filled in. What isn't a question is the event's, and stays.
+	got, err := b.Fill(map[string]string{"company": "Acme"})
+	if err != nil || got.Triggers[0].Prompt != "For Acme: {{ticket.title}} {{ action }}" {
+		t.Fatalf("filled: %q %v", got.Triggers[0].Prompt, err)
+	}
+	// Only there: elsewhere a key without a question is still a mistake.
+	b.Triggers[0].Name = "{{ticket}}"
+	if _, err := b.Fill(map[string]string{"company": "Acme"}); err == nil {
+		t.Error("a key without a question outside a trigger's prompt was accepted")
+	}
+	tr, err := got.Triggers[0].Trigger("acme", "agt_1")
+	if err != nil || tr.Environment != "dev" || tr.Source != TriggerWebhook || !tr.Enabled || tr.RunsPerDay != DefaultTriggerRunsPerDay {
+		t.Errorf("the trigger: %+v %v", tr, err)
+	}
+	for name, bad := range map[string]BundleTrigger{
+		"no agent":  {Name: "t", Agent: "nobody", Prompt: "x"},
+		"no prompt": {Name: "t", Agent: "lead"},
+		"twice":     {Name: "new-ticket", Agent: "lead", Prompt: "x"},
+	} {
+		c := b
+		c.Triggers = []BundleTrigger{{Name: "new-ticket", Agent: "lead", Prompt: "x"}, bad}
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

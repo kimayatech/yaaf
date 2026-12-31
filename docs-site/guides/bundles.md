@@ -1,6 +1,6 @@
 # Bundles
 
-A bundle describes a whole setup in one JSON document: agents that hand work to each other, the tool servers they use, and their schedules and evals. Applying it to a workspace creates all of it in one call. Applying a newer version changes only what differs.
+A bundle describes a whole setup in one JSON document: agents that hand work to each other, the tool servers they use, and their schedules, triggers and evals. Applying it to a workspace creates all of it in one call. Applying a newer version changes only what differs.
 
 ## Start from a template
 
@@ -74,7 +74,39 @@ The assistant is an agent in your workspace, called Setup assistant. Its only to
 - Each agent's `spec` is an ordinary [agent spec](../../docs/agent-spec.md). `toolServers` and `delegates` refer to the bundle's own tool servers and agents by name, so a spec in a bundle never contains ids.
 - An agent's spec can leave out `runtime.harness` and `runtime.model`. Then whoever applies the bundle chooses them: `"runtime": { "harness": "…", "model": "…" }` beside `bundle` in the API call, or `-harness` and `-model` with `yaaf apply`. This lets one bundle work in workspaces with different model keys.
 - `schedules` name their agent the same way. Set `"enabled": false` to create one switched off.
+- `triggers` start an agent when an event arrives. See [Triggers in a bundle](#triggers-in-a-bundle).
 - `evals` are saved with the bundle so the cases travel with it. Applying a bundle doesn't run them.
+
+## Triggers in a bundle
+
+A bundle can carry [triggers](triggers.mdx), which start one of its agents on a signed webhook or on events of a GitHub App:
+
+```json
+"triggers": [
+  {
+    "name": "new-ticket",
+    "agent": "lead",
+    "prompt": "A ticket came in for {{company}}: {{ticket.title}}",
+    "conditions": [{ "field": "ticket.priority", "values": ["high"] }],
+    "enabled": false
+  },
+  {
+    "name": "labelled-issue",
+    "agent": "lead",
+    "source": "github",
+    "github": { "gitAccessId": "{{git_access}}", "events": ["issues.labeled"], "checkout": true },
+    "prompt": "Work on issue #{{issue.number}}: {{issue.title}}"
+  }
+]
+```
+
+- The fields are those of a trigger, with `agent` in place of `agentId`.
+- In `prompt`, `{{key}}` is an answer if the bundle asks that question. Any other `{{…}}` is a field of the event and is filled in when the event arrives.
+- `environment` defaults to `dev`, because a bundle's agents land there. Change the trigger to `prod` after you publish the agent.
+- A GitHub trigger needs the id of a Git access in the workspace that receives events. Ask for it in a question, as above. The apply is refused before anything is created if the workspace has no such Git access.
+- A webhook trigger gets its address when it is created. The apply doesn't return a signing secret: make one on the agent's Deploy tab, or with `POST /v1/triggers/{id}/secret`.
+
+A new version of the bundle changes a trigger in place, so its address and secret stay. As with schedules, whether an existing trigger is switched on is the workspace's choice. A trigger can't change its source: give the changed one another name.
 
 ## Keep a bundle in a folder
 
@@ -137,7 +169,7 @@ The answer lists each part and what happened to it:
 
 Everything is created in dev. Publishing an agent to prod stays a separate step.
 
-Applying needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role, so the first apply of a bundle with tool servers has to come from an admin. The request is refused before anything is created if the caller's role doesn't cover it, or if one of its agents, schedules or new tool servers isn't valid.
+Applying needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role, so the first apply of a bundle with tool servers has to come from an admin. The request is refused before anything is created if the caller's role doesn't cover it, or if one of its agents, schedules, triggers or new tool servers isn't valid.
 
 ## See what an apply would change
 
@@ -165,14 +197,14 @@ A changed schedule replaces the old one, which doesn't count against the workspa
 
 If someone changed an agent after the bundle wrote it, the step's `detail` says so. The bundle's version goes on top, and the hand-made changes stay in the agent's version history.
 
-Removing an agent or a schedule from a bundle doesn't delete it from the workspace. Delete it yourself if you no longer want it.
+Removing an agent, a schedule or a trigger from a bundle doesn't delete it from the workspace. Delete it yourself if you no longer want it.
 
 ## List applied bundles
 
-`GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents and schedules it created. If an apply stopped halfway, the record has `"incomplete": true`. Its `version` is still the last one that finished, or empty if none has, and `attempted` is the version that apply was writing. Apply again to finish: the next apply goes on from what the stopped one made, and `yaaf apply` reuses the answers of the stopped one.
+`GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents, schedules and triggers it created. If an apply stopped halfway, the record has `"incomplete": true`. Its `version` is still the last one that finished, or empty if none has, and `attempted` is the version that apply was writing. Apply again to finish: the next apply goes on from what the stopped one made, and `yaaf apply` reuses the answers of the stopped one.
 
-An apply saves its record before it makes anything and after each part it makes. If the record can't be saved at the start, the apply answers 503 and makes nothing. If it can't be saved later, the apply answers 500. When everything it made is already on record, the error says to apply again. Otherwise the error and the answer's `made` field name the agents and schedules that exist but aren't on record.
+An apply saves its record before it makes anything and after each part it makes. If the record can't be saved at the start, the apply answers 503 and makes nothing. If it can't be saved later, the apply answers 500. When everything it made is already on record, the error says to apply again. Otherwise the error and the answer's `made` field name the agents, schedules and triggers that exist but aren't on record.
 
 ## Limits
 
-A bundle holds at most 20 agents, 20 questions, and 50 tool servers, 50 schedules and 50 evals.
+A bundle holds at most 20 agents, 20 questions, and 50 each of tool servers, schedules, triggers and evals.
