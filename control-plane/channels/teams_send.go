@@ -86,15 +86,15 @@ func (g *Gateway) teamsAccessToken(cfg TeamsConfig) (string, error) {
 	return out.AccessToken, nil
 }
 
-func (g *Gateway) postTeamsActivity(to teamsConversation, activity map[string]any) {
+func (g *Gateway) postTeamsActivity(to teamsConversation, activity map[string]any) error {
 	if to.serviceURL == "" {
-		return
+		return errNoConversation
 	}
 	endpoint := fmt.Sprintf("%s/v3/conversations/%s/activities", strings.TrimRight(to.serviceURL, "/"), to.id)
 	b, _ := json.Marshal(activity)
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
-		return
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	ws := to.cfg.workspace
@@ -102,7 +102,7 @@ func (g *Gateway) postTeamsActivity(to teamsConversation, activity map[string]an
 		tok, err := g.teamsAccessToken(to.cfg)
 		if err != nil {
 			log.Printf("teams: getting the access token of workspace %s's bot: %v", ws, err)
-			return
+			return err
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
@@ -113,10 +113,12 @@ func (g *Gateway) postTeamsActivity(to teamsConversation, activity map[string]an
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("teams: posting a reply for workspace %s: %v", ws, err)
-		return
+		return err
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		log.Printf("teams: posting a reply for workspace %s: HTTP %d", ws, resp.StatusCode)
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	return nil
 }

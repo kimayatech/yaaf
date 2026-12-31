@@ -263,6 +263,11 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	s.LookupTXT = net.DefaultResolver.LookupTXT
 	s.Channels = channels.NewGateway(st, br, s)
 	s.Channels.OnChannelApproval = s.onChannelApproval
+	s.Channels.OnAskFailed = func(runID string, n channels.ApprovalNotice) {
+		if rec, ok := s.getRun(runID); ok {
+			s.postApproval(rec, n)
+		}
+	}
 	s.Jobs = jobs.NewQueue(s.executeBackgroundJob, 500*time.Millisecond)
 	s.Scheduler = jobs.NewScheduler(func(sc jobs.Schedule) (string, error) {
 		job := jobs.Job{

@@ -195,3 +195,81 @@ func TestConversationsHearOfARequestMissedAtTheStart(t *testing.T) {
 	e.wantPost("all done")
 	e.wantDone()
 }
+
+// A request the conversation can't be shown is handed on, so that someone hears of it.
+func TestRequestsThatCannotBeShownAreHandedOn(t *testing.T) {
+	e := startRelay(t, "slack", time.Minute, time.Hour)
+	failed := make(chan ApprovalNotice, 1)
+	e.g.OnAskFailed = func(_ string, n ApprovalNotice) { failed <- n }
+	e.g.mu.Lock()
+	delete(e.g.slack, "ws")
+	e.g.mu.Unlock()
+	e.br.Publish(e.store(protocol.EventApprovalRequired, map[string]any{"callId": "c1", "toolName": "crm:delete"}))
+	select {
+	case n := <-failed:
+		if n.RunID != "run_1" || n.CallID != "c1" || n.ToolName != "crm:delete" {
+			t.Fatalf("handed on %+v", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nobody hears of the request")
+	}
+	e.br.Publish(e.store(protocol.EventRunCompleted, nil))
+	e.wantDone()
+}
+
+// The address of a Teams conversation was vouched for by the signer of that time. The
+// password that comes with another signer must not go there; a new password alone may.
+func TestNewTeamsCredentialsStayAwayFromOldAddresses(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAgent(spec.AgentSpec{
+		Metadata: spec.AgentMetadata{ID: "agt_1", Name: "a"}, Instructions: spec.InstructionsSpec{System: "hi"},
+		Runtime: spec.RuntimeSpec{Harness: spec.HarnessDemo, Model: "demo"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms := newFakeTeams(t)
+	for name, c := range map[string]struct {
+		cfg     TeamsConfig
+		replies int
+	}{
+		"new password": {TeamsConfig{AppID: "app", AppPassword: "new", OpenIDMetadataURL: ms.URL + "/openid"}, 1},
+		"new signer":   {TeamsConfig{AppID: "app", AppPassword: "new", OpenIDMetadataURL: ms.URL + "/other"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := &oneRun{thread: make(chan string, 1)}
+			br := broker.New()
+			g := NewGateway(st, br, run)
+			g.TeamsLoginURL = ms.URL
+			g.SetAllowPrivateURLs(true)
+			if _, err := g.ConfigureTeams(TeamsConfig{AppID: "app", AppPassword: "old", OpenIDMetadataURL: ms.URL + "/openid", DefaultAgentID: "agt_1"}); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := json.Marshal(map[string]any{"type": "message", "text": "hi", "serviceUrl": ms.URL, "conversation": map[string]any{"id": "conv1"}, "from": map[string]any{"id": "u"}})
+			r := httptest.NewRequest("POST", "/v1/channels/teams/messages", bytes.NewReader(b))
+			r.Header.Set("Authorization", ms.token("app", ms.URL))
+			w := httptest.NewRecorder()
+			g.HandleTeamsMessages(w, r)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("teams message: %d %s", w.Code, w.Body)
+			}
+			thread := <-run.thread
+			if _, err := g.ConfigureTeams(c.cfg); err != nil {
+				t.Fatal(err)
+			}
+			br.Publish(st.AppendEvent(protocol.CanonicalEvent{RunID: "run_1", ThreadID: thread, Type: protocol.EventRunCompleted, Payload: map[string]any{"finalText": "done"}}))
+			g.relays.Wait()
+			if len(ms.logins) != c.replies || len(ms.replies) != c.replies {
+				t.Fatalf("%d sign-ins and %d replies, want %d", len(ms.logins), len(ms.replies), c.replies)
+			}
+			for range c.replies {
+				if login := <-ms.logins; !strings.HasSuffix(login, " new") {
+					t.Fatalf("signed in with %q", login)
+				}
+				<-ms.replies
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package channels
 
 import (
+	"errors"
 	"log"
 	"time"
 
@@ -23,11 +24,13 @@ const (
 	relayLost    = "The run has ended, but yaaf couldn't get its answer. Look for the run in yaaf Studio."
 )
 
+var errNoConversation = errors.New("the conversation can't be reached with the current settings")
+
 // relayTo is the conversation that a run's outcome goes to.
 type relayTo struct {
 	say func(text string)
 	// ask shows a request to connect an account or to approve a tool call.
-	ask func(ev protocol.CanonicalEvent)
+	ask func(ev protocol.CanonicalEvent) error
 }
 
 // subscription is what a relay hears of a thread.
@@ -63,7 +66,13 @@ func (g *Gateway) follow(runID string, sub subscription, to relayTo) {
 				return false
 			}
 			seen[ev.Seq] = true
-			to.ask(ev)
+			if err := to.ask(ev); err != nil && ev.Type == protocol.EventApprovalRequired && g.OnAskFailed != nil {
+				n := ApprovalNotice{RunID: runID}
+				n.CallID, _ = ev.Payload["callId"].(string)
+				n.ToolName, _ = ev.Payload["toolName"].(string)
+				n.Args, _ = ev.Payload["args"].(map[string]any)
+				g.OnAskFailed(runID, n)
+			}
 			return false
 		case protocol.EventRunCompleted:
 			to.say(text)

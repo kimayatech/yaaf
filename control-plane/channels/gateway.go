@@ -188,6 +188,10 @@ type Gateway struct {
 	// in Slack or Teams. user is their id there.
 	OnChannelApproval func(ws, channel, user, runID, callID string, approved bool)
 
+	// OnAskFailed, when set, hears of a request for approval that couldn't be shown in the
+	// conversation that follows the run.
+	OnAskFailed func(runID string, n ApprovalNotice)
+
 	// TeamsLoginURL is where bots get their access tokens; empty is Microsoft's.
 	TeamsLoginURL string
 
@@ -996,26 +1000,28 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 
 func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID string, sub subscription) {
 	// The run can outlive the settings it started with, such as a token replaced since.
-	post := func(text string, blocks []map[string]any) {
+	post := func(text string, blocks []map[string]any) error {
 		g.mu.RLock()
 		cur := g.slack[cfg.workspace]
 		g.mu.RUnlock()
 		if cur == nil {
 			log.Printf("slack: workspace %s disconnected Slack while run %s was going, so its conversation hears no more", cfg.workspace, runID)
-			return
+			return errNoConversation
 		}
-		if _, err := g.postSlackMessageErr(*cur, channel, threadTS, text, blocks); err != nil {
+		_, err := g.postSlackMessageErr(*cur, channel, threadTS, text, blocks)
+		if err != nil {
 			log.Printf("slack: posting to the conversation of run %s: %v", runID, err)
 		}
+		return err
 	}
-	say := func(text string) { post(text, nil) }
-	ask := func(ev protocol.CanonicalEvent) {
+	say := func(text string) { _ = post(text, nil) }
+	ask := func(ev protocol.CanonicalEvent) error {
 		switch ev.Type {
 		case protocol.EventAuthRequired:
 			provider, _ := ev.Payload["provider"].(string)
 			connectURL, _ := ev.Payload["connectUrl"].(string)
 			toolName, _ := ev.Payload["toolName"].(string)
-			post(
+			return post(
 				fmt.Sprintf("Connect %s to continue (%s)", provider, toolName),
 				[]map[string]any{
 					{
@@ -1044,7 +1050,7 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 			toolName, _ := ev.Payload["toolName"].(string)
 			args, _ := ev.Payload["args"].(map[string]any)
 			val := runID + "|" + callID
-			post(
+			return post(
 				fmt.Sprintf("Approval required for %s", toolName),
 				[]map[string]any{
 					{
@@ -1076,6 +1082,7 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 				},
 			)
 		}
+		return nil
 	}
 	g.follow(runID, sub, relayTo{say, ask})
 }
@@ -1290,25 +1297,31 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, sub subscription) {
 	// The run can outlive the settings it started with, such as a password replaced since.
-	send := func(activity map[string]any) {
+	send := func(activity map[string]any) error {
 		g.mu.RLock()
 		cur := g.teams[to.cfg.workspace]
 		g.mu.RUnlock()
 		if cur == nil {
 			log.Printf("teams: workspace %s disconnected Teams while run %s was going, so its conversation hears no more", to.cfg.workspace, runID)
-			return
+			return errNoConversation
+		}
+		// The reply's address was checked against the settings of that time. Credentials
+		// entered for another bot or signer must not go there.
+		if cur.AppID != to.cfg.AppID || cur.OpenIDMetadataURL != to.cfg.OpenIDMetadataURL || cur.RequireRS256 != to.cfg.RequireRS256 {
+			log.Printf("teams: workspace %s set up another bot or signer while run %s was going, so its conversation hears no more", to.cfg.workspace, runID)
+			return errNoConversation
 		}
 		now := to
 		now.cfg = *cur
-		g.postTeamsActivity(now, activity)
+		return g.postTeamsActivity(now, activity)
 	}
-	say := func(text string) { send(map[string]any{"type": "message", "text": text}) }
-	ask := func(ev protocol.CanonicalEvent) {
+	say := func(text string) { _ = send(map[string]any{"type": "message", "text": text}) }
+	ask := func(ev protocol.CanonicalEvent) error {
 		switch ev.Type {
 		case protocol.EventAuthRequired:
 			provider, _ := ev.Payload["provider"].(string)
 			connectURL, _ := ev.Payload["connectUrl"].(string)
-			send(map[string]any{
+			return send(map[string]any{
 				"type": "message",
 				"text": "Connect " + provider,
 				"attachments": []map[string]any{
@@ -1327,7 +1340,7 @@ func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, sub subscr
 			callID, _ := ev.Payload["callId"].(string)
 			toolName, _ := ev.Payload["toolName"].(string)
 			args, _ := ev.Payload["args"].(map[string]any)
-			send(map[string]any{
+			return send(map[string]any{
 				"type": "message",
 				"text": "Approval required for " + toolName,
 				"attachments": []map[string]any{
@@ -1346,6 +1359,7 @@ func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, sub subscr
 				},
 			})
 		}
+		return nil
 	}
 	g.follow(runID, sub, relayTo{say, ask})
 }
