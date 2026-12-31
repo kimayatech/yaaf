@@ -79,11 +79,11 @@ func readInstructions(dir, name string) (text string, cut bool, err error) {
 
 // guides lists the instruction files in the folders of a repository.
 func guides(ctx context.Context, dir string, repo spec.Repository) (files []string) {
-	args := []string{"-C", dir, "ls-files", "-z", "--"}
+	args := []string{"ls-files", "-z", "--"}
 	for _, name := range instructionFiles {
 		args = append(args, ":(glob)*/**/"+name)
 	}
-	out, err := git(ctx, args...)
+	out, err := gitIn(ctx, dir, args...)
 	if err != nil {
 		return nil
 	}

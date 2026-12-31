@@ -47,12 +47,16 @@ const argsCut = "The rest is cut off. Open the run in Studio to see all of it be
 
 // slackArgs shows a call's arguments in a Slack message, on lines of their own.
 func slackArgs(toolName string, args map[string]any) string {
-	text, cut := approvalArgs(toolName, args, slackText)
+	text, cut := approvalArgs(toolName, args, func(s string) string {
+		if s == "`" {
+			return "\u200b`\u200b" // three in a row would end the block, and what follows look like yaaf's own words
+		}
+		return slackText(s)
+	})
 	if text == "" {
 		return ""
 	}
-	// Three backquotes would end the block, and what follows look like yaaf's own words.
-	text = "\n```" + strings.ReplaceAll(text, "```", "`\u200b`\u200b`") + "```"
+	text = "\n```" + text + "```"
 	if cut {
 		text += "\n:warning: " + argsCut
 	}

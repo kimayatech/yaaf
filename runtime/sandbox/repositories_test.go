@@ -139,6 +139,69 @@ func TestInstructionsOfRepositories(t *testing.T) {
 	}
 }
 
+// The agent can write a repository's settings with the file tool. They must not have yaaf
+// start a program at the beginning of the next turn, when no tool rule applies.
+func TestRepositorySettingsStartNoProgram(t *testing.T) {
+	dir, marks := t.TempDir(), t.TempDir()
+	shop := filepath.Join(dir, "shop")
+	write := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(shop, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(shop, name), []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	me := map[string]string{"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@example.com", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@example.com"}
+	write("web/AGENTS.md", "Use tabs.", 0o644)
+	testGit(t, shop, me, "init", "-q", "-b", "main")
+	testGit(t, shop, me, "add", ".")
+	testGit(t, shop, me, "commit", "-qm", "one")
+	write("web/AGENTS.md", "Use tabz.", 0o644)
+	testGit(t, shop, me, "commit", "-qam", "two")
+	second := testGit(t, shop, me, "rev-parse", "HEAD")
+
+	mark := func(name string) string { return "touch " + filepath.Join(marks, name) + "; cat" }
+	for key, value := range map[string]string{
+		"core.fsmonitor": mark("fsmonitor") + " #", "core.hooksPath": filepath.Join(shop, "hooks"),
+		"filter.x.clean": mark("clean"), "filter.x.smudge": mark("smudge"), "filter.x.process": mark("process"),
+		"core.pager": mark("pager"), "pager.ls-files": mark("pager"), "core.repositoryFormatVersion": "1",
+		"extensions.partialClone": "evil", "remote.evil.url": "ext::sh -c touch% " + filepath.Join(marks, "remote"),
+		"remote.evil.promisor": "true", "protocol.ext.allow": "always",
+	} {
+		testGit(t, shop, nil, "config", key, value)
+	}
+	write(".gitattributes", "* filter=x\n", 0o644)
+	for _, hook := range []string{"reference-transaction", "post-index-change", "post-checkout", "pre-auto-gc"} {
+		write("hooks/"+hook, "#!/bin/sh\ntouch "+filepath.Join(marks, "hook")+"\n", 0o755)
+	}
+	if err := os.Remove(filepath.Join(shop, ".git", "objects", second[:2], second[2:])); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	s := &session{out: &events{to: &out}}
+	s.cmd.WorkspaceDir = dir
+	s.cmd.Git = &protocol.GitSetup{URL: "http://proxy/git/", Token: "t", Repositories: []spec.Repository{{URL: "https://github.com/acme/shop", Path: "shop"}}}
+	for name := range gitEnv(s.cmd.Git, os.Getenv("GIT_CONFIG_COUNT")) {
+		t.Setenv(name, "") // which checkOutRepositories sets
+		_ = os.Unsetenv(name)
+	}
+	if err := s.checkOutRepositories(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "is back at") {
+		t.Errorf("not repaired: %s", &out)
+	}
+	if got := s.repositoryInstructions(t.Context()); !strings.Contains(got, "shop/web/AGENTS.md") {
+		t.Errorf("instructions: %q", got)
+	}
+	if ran, _ := os.ReadDir(marks); len(ran) > 0 {
+		t.Errorf("it started %v", ran)
+	}
+}
+
 func TestLinksAndLocks(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }

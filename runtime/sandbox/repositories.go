@@ -83,7 +83,20 @@ func (s *session) warnGit(reason string) {
 }
 
 func git(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	return run(exec.CommandContext(ctx, "git", args...))
+}
+
+// gitIn runs a command of yaaf's own in a repository that is there already. The agent can write
+// its settings, which can name programs that Git starts. None of them may run here, where no
+// tool rule applies: not a file system monitor, a hook, or a remote that has a missing commit.
+// Filters would run in commands that look at the content of files, so none of those is used.
+func gitIn(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-C", dir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_ALLOW_PROTOCOL=none", "GIT_NO_LAZY_FETCH=1")
+	return run(cmd)
+}
+
+func run(cmd *exec.Cmd) (string, error) {
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -114,10 +127,10 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 // commit that is there. The files stay.
 func (s *session) repairHead(ctx context.Context, dir, name string) {
 	there := func(id string) bool {
-		_, err := git(ctx, "-C", dir, "cat-file", "-e", id+"^{commit}")
+		_, err := gitIn(ctx, dir, "cat-file", "-e", id+"^{commit}")
 		return err == nil
 	}
-	if _, err := git(ctx, "-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil || there("HEAD") || ctx.Err() != nil {
+	if _, err := gitIn(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil || there("HEAD") || ctx.Err() != nil {
 		return // without commits, it fails
 	}
 	history, _ := os.ReadFile(filepath.Join(dir, ".git", "logs", "HEAD")) // without it there is nothing to go back to
@@ -135,9 +148,9 @@ search:
 		}
 	}
 	repaired := good != ""
-	for _, args := range [][]string{{"update-ref", "HEAD", good}, {"reset", "--quiet"}} {
+	for _, args := range [][]string{{"update-ref", "HEAD", good}, {"read-tree", "HEAD"}} {
 		if repaired {
-			_, err := git(ctx, append([]string{"-C", dir}, args...)...)
+			_, err := gitIn(ctx, dir, args...)
 			repaired = err == nil
 		}
 	}
@@ -192,7 +205,7 @@ func (s *session) clone(ctx context.Context, repo spec.Repository, dir string) e
 	}
 	// Both fail in a repository without commits.
 	one := func(args ...string) string {
-		out, err := git(ctx, append([]string{"-C", dir}, args...)...)
+		out, err := gitIn(ctx, dir, args...)
 		if err != nil {
 			return ""
 		}

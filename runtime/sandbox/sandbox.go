@@ -190,9 +190,9 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// A program that the agent left running can hold on to the output. WaitDelay ends that.
 	werr := proc.Wait()
 	endTools() // before the files are saved
-	s.saveLinks()
 	endBackground()
 	running.Wait()
+	s.saveLinks() // not while a checkpoint does
 	if errors.Is(werr, exec.ErrWaitDelay) {
 		werr = nil
 	}
