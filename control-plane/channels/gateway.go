@@ -176,7 +176,7 @@ type Gateway struct {
 	OnRelay func()
 }
 
-var errPrivateChannelURL = errors.New("channel metadata address is not public; private and loopback addresses are refused")
+var errPrivateChannelURL = errors.New("channel metadata address is not public, or belongs to the machine yaaf runs on; private and loopback addresses are refused")
 
 func newGuardedChannelClient(allowPrivate bool) *http.Client {
 	dialer := netguard.Dialer(10*time.Second, !allowPrivate, errPrivateChannelURL)

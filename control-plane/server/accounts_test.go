@@ -739,8 +739,11 @@ func TestConnectionOfADeletedUserIsNotStored(t *testing.T) {
 				t.Fatal(err)
 			}
 			state := link[strings.LastIndex(link, "=")+1:]
+			if _, err := e.srv.Vault.ConfirmSignIn(t.Context(), state, "browser"); err != nil {
+				t.Fatal(err)
+			}
 			return func() error {
-				_, _, err := e.srv.Vault.ExchangeCallback(t.Context(), "", state, "code")
+				_, _, err := e.srv.Vault.ExchangeCallback(t.Context(), "", state, "code", "browser")
 				return err
 			}
 		}

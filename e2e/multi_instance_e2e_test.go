@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"log"
 	"net"
@@ -244,13 +243,8 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 
 	// A's turn waits for a sign-in, which the user finishes on B.
 	run = send(a, thread, "check github")
-	resp, err := http.Get(waitFor(events, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sign-in on B: %d", resp.StatusCode)
+	if err := connectAccount(waitFor(events, run, protocol.EventAuthRequired).Payload["connectUrl"].(string)); err != nil {
+		t.Fatalf("sign-in on B: %v", err)
 	}
 	if got := finalTextOf(waitForRunCompletion(t, events, run, nil)); !strings.Contains(got, "yaaf-dev/yaaf") {
 		t.Fatalf("after the sign-in: %s", got)
@@ -384,21 +378,12 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	frank := call("/v1/threads", map[string]any{"agentId": theirs, "endUserId": "frank"}, http.StatusCreated)["id"].(string)
 	frankEvents := b.openSSE(ctx, frank, 0)
 	run = send(a, frank, "check github")
-	page, err := http.Get(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
+	ended, _, err := connectAccountAt(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
-	asked, _ := io.ReadAll(page.Body)
-	page.Body.Close()
-	_, link, _ := strings.Cut(string(asked), `id="oauth-continue" href="`)
-	link, _, _ = strings.Cut(link, `"`)
-	signIn, err := http.Get(html.UnescapeString(link))
-	if err != nil {
-		t.Fatalf("%v, from the page %s", err, asked)
-	}
-	signIn.Body.Close()
-	if signIn.StatusCode != http.StatusOK || signIn.Request.URL.Path != "/v1/oauth/workspaces/acme/callback" {
-		t.Fatalf("connecting through acme's app ended at %s: %d", signIn.Request.URL.Path, signIn.StatusCode)
+	if ended != "/v1/oauth/workspaces/acme/callback" {
+		t.Fatalf("connecting through acme's app ended at %s", ended)
 	}
 	if got := finalTextOf(waitForRunCompletion(t, frankEvents, run, nil)); !strings.Contains(got, "yaaf-dev/yaaf") {
 		t.Fatalf("acme's turn after connecting: %s", got)
@@ -579,11 +564,9 @@ func TestE2E_SeveralInstancesWithAConnectedCluster(t *testing.T) {
 	// On B, which gets the plane's requests but doesn't have its stream, and then on A,
 	// which has the stream but doesn't get the requests.
 	run := send(b, "check github")
-	resp, err := http.Get(waitFor(run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
-	if err != nil {
+	if err := connectAccount(waitFor(run, protocol.EventAuthRequired).Payload["connectUrl"].(string)); err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
 	finish(run, "yaaf-dev/yaaf")
 	finish(send(a, "write file"), "Tool completed")
 	finish(send(b, "read file"), "Project Phoenix")

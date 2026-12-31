@@ -42,7 +42,7 @@ The credential is added by yaaf's proxy after the call leaves the worker. The mo
 Some tools should act as your company, not as the person in the conversation: a shared GitHub organization, a support inbox, a CRM. With `workspace-oauth`, an admin signs in once and every call to the server uses that account.
 
 1. Register the OAuth app under **Integrations > OAuth providers**, if it isn't there yet.
-2. On the provider's card, choose **Connect** in the workspace account row and sign in.
+2. On the provider's card, choose **Connect** in the workspace account row. A yaaf page names the workspace the account will be linked to. Continue there and sign in.
 3. Add the server to the catalog with **Workspace account** as its authentication, and pick the provider.
 
 ```json

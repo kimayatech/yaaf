@@ -218,8 +218,8 @@ func TestE2E_SignedWebhooks_RunAndApprovalLifecycle(t *testing.T) {
 				case protocol.EventAuthRequired:
 					if connectURL, _ := ev.Payload["connectUrl"].(string); connectURL != "" {
 						go func(u string) {
-							if resp, err := http.Get(u); err == nil {
-								resp.Body.Close()
+							if err := connectAccount(u); err != nil {
+								t.Errorf("connecting the account: %v", err)
 							}
 						}(connectURL)
 					}
