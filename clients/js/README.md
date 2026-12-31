@@ -96,6 +96,8 @@ Text from an agent is untrusted. Render it as text, or sanitize the HTML you mak
 | `runAction(callId)`, `resolveAction(callId, output)` | Answers an [in-app action](#in-app-actions) yourself |
 | `reconnect()`, `dismissError()`, `destroy()` | |
 
+An agent can leave its approvals to your team (`policies.approvals.approvers: "staff"`). Its waiting calls then have `approvers: "staff"` in `pending.approvals`, and `approve` and `reject` with an end-user token fail with the code `staff_approval`. Don't offer buttons for those: say that the call waits for the team.
+
 `send`, `retry`, `stop`, `approve`, `reject`, `upload`, `download` and the action methods don't throw. They resolve to `{ ok: true, value }` or `{ ok: false, error }`, and the error is also in the state.
 
 The SDK sends messages, files and action results again when yaaf is briefly unreachable. Messages go out one at a time, in the order you sent them. Each message has an id, so yaaf never runs it twice. A dropped stream resumes after the last event it got.
@@ -111,6 +113,7 @@ The SDK sends messages, files and action results again when yaaf is briefly unre
 | `busy` | yaaf is restarting or has too many turns waiting |
 | `not_deployed`, `agent_archived` | The agent has no version in this environment, or was archived |
 | `not_found` | The conversation doesn't exist or belongs to someone else |
+| `staff_approval` | Only the workspace's team can answer this approval |
 | `network` | yaaf can't be reached |
 
 There may be new codes later. Show `message` for the ones you don't know.

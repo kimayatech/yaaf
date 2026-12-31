@@ -41,7 +41,7 @@ nothing.
 | `message.completed` | The assistant message is complete | `text` |
 | `tool.call.started` | A tool call begins | `callId`, `toolName`, `args` |
 | `tool.call.result` | A tool call returned | `callId`, `toolName`, `output`, `isError` |
-| `interrupt.approval_required` | A tool call waits for a person | `callId`, `toolName`, `args`, `reason` |
+| `interrupt.approval_required` | A tool call waits for a person | `callId`, `toolName`, `args`, `reason`, and `approvers` (`staff`) when only the workspace's team can answer |
 | `interrupt.approval_resolved` | The approval was answered | `callId`, `toolName`, `approved`, `reason` |
 | `interrupt.action_required` | The agent calls an [in-app action](../clients/js/README.md#in-app-actions) and waits for the app | `callId`, `toolName` (`app:<name>`), `name`, `args`, `timeoutSec` |
 | `interrupt.action_resolved` | The app answered, or didn't in time | `callId`, `toolName`, `name`, `isError`, and `reason` when no answer came |

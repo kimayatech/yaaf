@@ -152,3 +152,82 @@ func TestRunEventsOfTypesOnPostgres(t *testing.T) {
 		t.Fatalf("no types asked for, got %+v", got)
 	}
 }
+
+// An agent can leave its approvals to the workspace's team: the person it works for
+// can't answer one with their own token, and the team still can.
+func TestStaffApprovalsRefuseTheEndUser(t *testing.T) {
+	e := tenantEnv(t)
+	body := agentBody("refunds")
+	body["policies"] = map[string]any{"approvals": map[string]any{"approvers": "staff"}}
+	resp, agent := e.do(http.MethodPost, "/v1/agents", "acme-dev", body)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("agent: %d %v", resp.StatusCode, agent)
+	}
+	agentID := agent["id"].(string)
+	rec, _ := e.srv.Store.GetAgent(agentID)
+	if !rec.Versions[rec.LatestVersion].StaffApprovals() {
+		t.Fatalf("the setting was not kept: %+v", rec.Versions[rec.LatestVersion].Policies.Approvals)
+	}
+	bad := agentBody("refunds-2")
+	bad["policies"] = map[string]any{"approvals": map[string]any{"approvers": "managers"}}
+	if resp, out := e.do(http.MethodPost, "/v1/agents", "acme-dev", bad); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("an unknown approvers value: %d %v, want 400", resp.StatusCode, out)
+	}
+
+	_, thread := e.do(http.MethodPost, "/v1/threads", "acme-dev", map[string]any{"agentId": agentID, "endUserId": "alice"})
+	threadID := thread["id"].(string)
+	_, tok := e.do(http.MethodPost, "/v1/auth/end-user-token", "acme-dev", map[string]any{"endUserId": "alice", "agentIds": []string{agentID}})
+	jwt, _ := tok["token"].(string)
+	if jwt == "" {
+		t.Fatalf("no token in %v", tok)
+	}
+	answer := func(run, key string, hdr ...string) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/runs/"+run+"/approvals/c1", key, map[string]any{"approved": true}, hdr...)
+	}
+	waitFor := func(run string) chan error {
+		asked := make(chan error, 1)
+		go func() {
+			_, _, err := e.srv.Broker.RequestApproval(context.Background(), run, "c1", "orders:refund_order", nil)
+			asked <- err
+		}()
+		return asked
+	}
+	until := func(what string, try func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !try(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+
+	e.srv.putRun(&RunRecord{ID: "run_staff", ThreadID: threadID, AgentID: agentID, TenantID: "acme", EndUserID: "alice", Status: "running", CreatedAt: time.Now(), StaffApprovals: true})
+	asked := waitFor("run_staff")
+	resp, out := answer("run_staff", "", "Authorization", "Bearer "+jwt)
+	if resp.StatusCode != http.StatusForbidden || out["code"] != "staff_approval" {
+		t.Fatalf("alice answering for the team: %d %v, want 403 staff_approval", resp.StatusCode, out)
+	}
+	select {
+	case err := <-asked:
+		t.Fatalf("the refused answer let the call go: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	until("the team could not answer", func() bool {
+		resp, _ := answer("run_staff", "acme-dev")
+		return resp.StatusCode == http.StatusOK
+	})
+	if err := <-asked; err != nil {
+		t.Fatal(err)
+	}
+
+	// Without the setting she answers her own, as before.
+	e.srv.putRun(&RunRecord{ID: "run_own", ThreadID: threadID, AgentID: agentID, TenantID: "acme", EndUserID: "alice", Status: "running", CreatedAt: time.Now()})
+	asked = waitFor("run_own")
+	until("alice could not answer her own call", func() bool {
+		resp, _ := answer("run_own", "", "Authorization", "Bearer "+jwt)
+		return resp.StatusCode == http.StatusOK
+	})
+	if err := <-asked; err != nil {
+		t.Fatal(err)
+	}
+}

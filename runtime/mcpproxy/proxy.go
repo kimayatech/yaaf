@@ -875,6 +875,19 @@ func (p *Proxy) authorize(ctx context.Context, sc *SessionContext, names []strin
 				reasonText = "Tool requires human-in-the-loop approval by agent policy"
 			}
 			if sc.Emit != nil {
+				payload := map[string]any{
+					"callId":   callID,
+					"toolName": policyName,
+					"args":     args,
+					"reason":   reasonText,
+					"pattern":  matchedPattern,
+					"source":   decision.Source,
+				}
+				if sc.Agent.StaffApprovals() {
+					// Tells a chat not to offer its user the answer. The control plane
+					// enforces it from the run's record, not from this.
+					payload["approvers"] = spec.ApproversStaff
+				}
 				sc.Emit(protocol.CanonicalEvent{
 					RunID:     sc.RunID,
 					ThreadID:  sc.ThreadID,
@@ -883,14 +896,7 @@ func (p *Proxy) authorize(ctx context.Context, sc *SessionContext, names []strin
 					Model:     sc.Agent.Runtime.Model,
 					Type:      protocol.EventApprovalRequired,
 					Timestamp: time.Now().UTC(),
-					Payload: map[string]any{
-						"callId":   callID,
-						"toolName": policyName,
-						"args":     args,
-						"reason":   reasonText,
-						"pattern":  matchedPattern,
-						"source":   decision.Source,
-					},
+					Payload:   payload,
 				})
 			}
 			var (

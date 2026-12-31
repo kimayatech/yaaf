@@ -297,7 +297,21 @@ func ValidMCPServerName(name string) error {
 
 type ApprovalPolicy struct {
 	RequireApprovalFor []string `json:"requireApprovalFor,omitempty"`
+	// Approvers says who may answer this agent's approvals. "" or "anyone": whoever
+	// talks to the agent, and the workspace's team. "staff": only the workspace's team,
+	// in Studio, with an API key or in the workspace's approvals channel in Slack. The
+	// agent's own user is then told that the call waits for the team.
+	Approvers string `json:"approvers,omitempty"`
 }
+
+// The values of ApprovalPolicy.Approvers.
+const (
+	ApproversAnyone = "anyone"
+	ApproversStaff  = "staff"
+)
+
+// StaffApprovals reports whether only the workspace's team may answer the agent's approvals.
+func (a AgentSpec) StaffApprovals() bool { return a.Policies.Approvals.Approvers == ApproversStaff }
 
 type BudgetPolicy struct {
 	MaxTurnsPerRun    int `json:"maxTurnsPerRun,omitempty"`
@@ -427,6 +441,11 @@ func (a *AgentSpec) Validate() error {
 	}
 	if err := ValidateChecks(a.Policies.Checks); err != nil {
 		return err
+	}
+	switch a.Policies.Approvals.Approvers {
+	case "", ApproversAnyone, ApproversStaff:
+	default:
+		return fmt.Errorf("policies.approvals.approvers %q is invalid: use anyone or staff", a.Policies.Approvals.Approvers)
 	}
 	if a.Policies.DefaultAction != "" && !ValidPolicyAction(a.Policies.DefaultAction) {
 		return fmt.Errorf("policies.defaultAction %q is invalid", a.Policies.DefaultAction)

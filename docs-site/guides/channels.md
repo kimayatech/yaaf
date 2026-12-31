@@ -38,6 +38,8 @@ A run that a message in Slack started asks for approval in its own conversation.
 
 When such a run waits for a person, yaaf posts the tool's name, the agent and the arguments there, with **Approve** and **Reject** buttons. After an answer, from Slack or from the [Approvals page](background-runs.mdx#when-a-run-needs-approval), the message shows the outcome and loses its buttons. For a shell command, the message shows the command. After about 2,000 characters the text is cut off, and the message says so.
 
+An agent whose approvals only [your team can answer](tool-rules.mdx#who-can-approve) always asks in this channel, also when its run started in Slack. The conversation with the agent only says that the call is waiting.
+
 If yaaf restarts while a request waits and the request then ends, its message keeps its buttons until someone presses one. The press removes them if the app may read the channel's history (the `channels:history` scope, or `groups:history` for a private channel). Without that, the person who pressed gets a private note and the message stays as it is.
 
 Anyone in the channel can answer, so use a private channel with the people who may approve. The audit log records the Slack user ID of whoever pressed the button. The call also stays on the Approvals page, and `approval.required` still goes to your webhooks.

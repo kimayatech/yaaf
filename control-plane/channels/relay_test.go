@@ -29,8 +29,9 @@ func (r *oneRun) StartThreadRun(threadID, _ string) (string, error) {
 	r.thread <- threadID
 	return "run_1", nil
 }
-func (r *oneRun) RunTenant(string) string { return "ws" }
-func (r *oneRun) RunOver(string) bool     { return r.over.Load() }
+func (r *oneRun) RunTenant(string) string       { return "ws" }
+func (r *oneRun) RunOver(string) bool           { return r.over.Load() }
+func (r *oneRun) RunStaffApprovals(string) bool { return false }
 
 type relayEnv struct {
 	*testing.T

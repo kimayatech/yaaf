@@ -94,6 +94,7 @@ var fieldDocs = map[string]fieldDoc{
 	"policies":                              {Desc: "Governance for tool calls and spend."},
 	"policies.approvals":                    {Desc: "Human-in-the-loop approvals."},
 	"policies.approvals.requireApprovalFor": {Desc: "Tool patterns that pause for approval. Prefer `toolRules` with action `approve`."},
+	"policies.approvals.approvers":          {Desc: "Who may answer the agent's approvals. `anyone` (default): the person talking to the agent, and the workspace's team. `staff`: only the team, in Studio, with an API key or in the Slack approvals channel.", Enum: []string{"anyone", "staff"}},
 	"policies.budgets":                      {Desc: "Limits per run."},
 	"policies.budgets.maxTurnsPerRun":       {Desc: "Maximum model turns in one run. With `runtime.longRunning` the limit is for each sandbox, the default is 1000, and 15 counts as not set. Without it, 1000 together with a `sandboxTimeoutSec` of 28800 counts as not set.", Default: 15},
 	"policies.budgets.sandboxTimeoutSec":    {Desc: "Time limit for one run's sandbox, in seconds. With `runtime.longRunning` the default is 28800 (8 hours), 120 counts as not set, and time spent waiting for a person or the app doesn't count.", Default: 120},

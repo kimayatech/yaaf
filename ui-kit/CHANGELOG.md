@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An agent can leave its approvals to your team: `policies.approvals.approvers: "staff"`.
+  `<YaafChat>` with an end-user token then shows that the call waits for the team, without
+  Approve and Reject. `<ApprovalCard waitsForTeam>` does the same in your own layout, and
+  `PendingApprovalState.approvers` says when it applies.
 - `<YaafChat actions={...}>` and a fifth argument of `useYaafChat` run in-app actions:
   functions of your page that the agent calls as tools, by the names in the agent's
   `tools.appActions`. New type `ActionHandler`.

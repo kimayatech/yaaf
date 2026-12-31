@@ -30,6 +30,8 @@ export interface Approval {
   args: unknown;
   reason?: string;
   resolved?: "approved" | "rejected";
+  /** "staff": only the workspace's team can answer. An end-user token can't. */
+  approvers?: "staff";
 }
 
 export interface AuthRequest {
@@ -196,7 +198,14 @@ export function applyEvent(turns: Turn[], ev: YaafEvent): Turn[] {
     case "interrupt.approval_required":
       t.approvals = [
         ...t.approvals,
-        { runId: ev.runId, callId, toolName: str(p.toolName), args: p.args, reason: str(p.reason) },
+        {
+          runId: ev.runId,
+          callId,
+          toolName: str(p.toolName),
+          args: p.args,
+          reason: str(p.reason),
+          ...(p.approvers === "staff" ? { approvers: "staff" as const } : {}),
+        },
       ];
       t.status = "awaiting_approval";
       break;

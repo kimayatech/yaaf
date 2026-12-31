@@ -91,7 +91,27 @@ Developers and admins also see every call that waits on the **Approvals** page i
 
 ### Who can approve
 
-An end user can approve calls in their own thread, as can a developer or admin in the workspace. In Slack, anyone who can press the button can. Approval is a confirmation step, not a permission check: if a user must never do something, use `block`.
+By default an end user can approve calls in their own thread, as can a developer or admin in the workspace. In Slack, anyone who can press the button can. That makes approval a confirmation step, not a permission check.
+
+To leave an agent's approvals to your team, set `approvers` to `staff`, or choose **Your team only** under **Who can approve** in the agent's settings:
+
+```json
+{
+  "policies": {
+    "approvals": { "approvers": "staff" },
+    "toolRules": [{ "pattern": "orders:refund_order", "action": "approve", "reason": "Refunds move money" }]
+  }
+}
+```
+
+Then:
+
+- The person talking to the agent sees that the call is waiting for the team. The embedded chat shows no buttons, and Slack and Teams conversations get a message without them.
+- An answer sent with an end-user token is refused with `403` and the code `staff_approval`.
+- Developers and admins answer on the **Approvals** page, with an API key, or in the [Slack approvals channel](channels.md). A button pressed anywhere else in Slack doesn't count.
+- Agents that this agent delegates to follow the same setting for that run.
+
+If a user must never do something at all, use `block`.
 
 ### How long an approval waits
 

@@ -63,6 +63,11 @@ function render(s) {
     }
   }
   for (const a of s.pending.approvals) {
+    // An agent can leave its approvals to your team. Then the user only waits.
+    if (a.approvers === "staff") {
+      out.push(el("p", "note", `${a.toolName} is waiting for the team to approve it.`));
+      continue;
+    }
     out.push(
       el("p", "note", `The assistant wants to use ${a.toolName}: ${JSON.stringify(a.args)} `, [
         button("Allow", () => chat.approve(a.callId)),
