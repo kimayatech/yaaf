@@ -3,6 +3,8 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
@@ -360,7 +363,7 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	title, text, err := fileText(r.Context(), q.Get("name"), q.Get("url"), r.Header.Get("Content-Type"), body)
+	title, text, err := s.fileText(r.Context(), q.Get("name"), q.Get("url"), r.Header.Get("Content-Type"), body)
 	if err != nil {
 		writeErr(w, http.StatusUnsupportedMediaType, err.Error())
 		return
@@ -369,6 +372,7 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 		title = t
 	}
 	d, err := knowledge.NewDocument(src, q.Get("name"), title, q.Get("url"), text, time.Now().UTC())
+	d.FileHash = fileHash(d.Name, body)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -399,7 +403,7 @@ func (s *Server) saveDocument(ctx context.Context, d knowledge.Document) error {
 	if err != nil && !errors.Is(err, knowledge.ErrNotFound) {
 		return err
 	}
-	if exists && old.Hash == d.Hash {
+	if exists && old.Hash == d.Hash && old.FileHash == d.FileHash {
 		return nil
 	}
 	n, bytes, err := s.Knowledge.Usage(ctx, d.TenantID)
@@ -448,9 +452,19 @@ func (s *Server) handleDocument(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// fileHash tells whether a file that takes long to read changed. The number goes up when yaaf
+// reads such files in another way.
+func fileHash(name string, body []byte) string {
+	if filetext.Kind(name, body) == "" {
+		return ""
+	}
+	sum := sha256.Sum256(body)
+	return "1:" + hex.EncodeToString(sum[:])
+}
+
 // fileText returns the text of a file, and its title if the file has one. Links in it start from
 // address, if it has one.
-func fileText(ctx context.Context, name, address, contentType string, body []byte) (title, text string, err error) {
+func (s *Server) fileText(ctx context.Context, name, address, contentType string, body []byte) (title, text string, err error) {
 	kind, _, _ := mime.ParseMediaType(contentType)
 	switch ext := strings.ToLower(path.Ext(name)); {
 	case ext == ".html" || ext == ".htm" || (ext == "" && kind == "text/html"):
@@ -463,8 +477,15 @@ func fileText(ctx context.Context, name, address, contentType string, body []byt
 			err = errors.New("the page is too long")
 		}
 		return title, strings.ReplaceAll(text, "https://file.invalid/", "/"), err
+	case filetext.Kind(name, body) != "":
+		title, text, err := s.Files.Read(ctx, filetext.Kind(name, body), body)
+		if problem := filetext.Problem(""); err != nil && !errors.As(err, &problem) {
+			log.Printf("knowledge: read a file: %v", err)
+			err = errors.New("yaaf couldn't read the file")
+		}
+		return title, text, err
 	case !utf8.Valid(body) || slices.Contains(body, 0):
-		return "", "", errors.New("this isn't a text file in UTF-8. yaaf reads Markdown, text, HTML, CSV and JSON")
+		return "", "", errors.New("this isn't a text file in UTF-8. yaaf reads PDF, Word (.docx), Markdown, text, HTML, CSV and JSON")
 	}
 	return "", strings.TrimPrefix(string(body), "\ufeff"), nil
 }

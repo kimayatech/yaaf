@@ -36,6 +36,21 @@ test("someone fills a collection, tries a search and gives it to an agent", asyn
     await expect(articles.getByTestId("document-row")).toHaveCount(1);
     await expect(articles).toContainText("1 document");
 
+    // A PDF, which the server reads in a process of its own.
+    const draw = "BT /F1 12 Tf 72 720 Td (A heron needs no plug.) Tj ET";
+    const pdf = `%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Count 1/Kids[4 0 R]>>endobj
+3 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R>>endobj
+5 0 obj<</Length ${draw.length}>>stream
+${draw}
+endstream endobj
+trailer<</Root 1 0 R>>
+%%EOF`;
+    await page.getByLabel("Files for Articles").setInputFiles({ name: "herons.pdf", mimeType: "application/pdf", buffer: Buffer.from(pdf) });
+    await expect(articles.getByTestId("document-row")).toHaveCount(2, { timeout: 30_000 });
+
     await addSource("Contract", account);
     const contract = page.getByRole("region", { name: "Contract", exact: true });
     await page.getByLabel("Files for Contract").setInputFiles({ name: "contract.md", mimeType: "text/markdown", buffer: Buffer.from("# Contract\n\nThis customer returns a lamp within 90 days.") });

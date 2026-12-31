@@ -30,6 +30,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/protocol"
@@ -101,6 +102,8 @@ type Server struct {
 	Governance       *enterprise.Governance
 	// Knowledge has the documents that agents search.
 	Knowledge knowledge.Index
+	// Files reads PDF and Word files.
+	Files     *filetext.Reader
 	syncNow   chan struct{} // see syncSoon
 	announced announced
 	Jobs      *jobs.Queue
@@ -238,6 +241,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 
 		Store:      st,
 		Knowledge:  local,
+		Files:      &filetext.Reader{MaxText: knowledge.MaxText},
 		syncNow:    make(chan struct{}, 1),
 		Vault:      v,
 		Broker:     br,

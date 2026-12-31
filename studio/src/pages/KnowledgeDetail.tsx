@@ -23,7 +23,7 @@ import { friendlyMessage, isNotFound } from "../lib/errors";
 import { CollectionDialog } from "../components/app/CollectionDialog";
 import { ErrorBanner, ErrorState } from "../components/app/ErrorState";
 
-const FILES = ".md,.markdown,.txt,.html,.htm,.csv,.tsv,.json,.yaml,.yml,.xml,.rst,.log,text/*";
+const FILES = ".pdf,.docx,.md,.markdown,.txt,.html,.htm,.csv,.tsv,.json,.yaml,.yml,.xml,.rst,.log,text/*";
 const SHOWN = 50;
 
 const documents = (n: number) => `${num(n)} ${n === 1 ? "document" : "documents"}`;
@@ -72,7 +72,7 @@ const Documents: React.FC<{ source: KnowledgeSource; canChange: boolean; onOpen:
   if (q.isPending) return <Skeleton className="m-4 h-16" />;
   if (!q.data) return <ErrorState error={q.error} what="the documents" onRetry={() => void q.refetch()} retrying={q.isFetching} />;
   if (all.length === 0)
-    return <p className="px-4 py-3 text-[13px] text-fg-muted">No documents yet.{source.kind === "files" && canChange && " Upload Markdown, HTML or other text files."}</p>;
+    return <p className="px-4 py-3 text-[13px] text-fg-muted">No documents yet.{source.kind === "files" && canChange && " Upload PDF, Word, Markdown, HTML or other text files."}</p>;
   const deletable = canChange && source.kind === "files";
   return (
     <>
@@ -350,7 +350,7 @@ const NewSource: React.FC<{ collection: string; onClose: () => void }> = ({ coll
                   <Input id="source-branch" className="font-mono" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
                 </Field>
               </div>
-              <Field label="Files" htmlFor="source-files" hint="Empty means Markdown, text and HTML files.">
+              <Field label="Files" htmlFor="source-files" hint="Empty means Markdown, text and HTML files. PDF and Word files need *.pdf and *.docx.">
                 <Input id="source-files" className="font-mono" value={files} onChange={(e) => setFiles(e.target.value)} placeholder="*.md *.txt" />
               </Field>
             </>

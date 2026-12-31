@@ -176,7 +176,10 @@ func (s *Server) syncSource(ctx context.Context, src knowledge.Source, y knowled
 	if errors.Is(err, knowledge.ErrSameCommit) {
 		res.Skipped, res.SkippedWhy, err = y.Skipped, y.SkippedWhy, nil
 	} else if err == nil {
-		err = s.dropOthers(limited, src.ID, res.kept)
+		var whole bool
+		if whole, err = s.dropOthers(limited, src.ID, res.kept); !whole {
+			res.Commit = "" // the next time also saves again what lacks a part
+		}
 	}
 	res.Error = ""
 	switch {
@@ -245,7 +248,7 @@ func (r *syncResult) skip(what string, why error) {
 }
 
 // take saves a document of a source.
-func (s *Server) take(ctx context.Context, src knowledge.Source, r *syncResult, name, title, address, text string) error {
+func (s *Server) take(ctx context.Context, src knowledge.Source, r *syncResult, name, title, address, text, hash string) error {
 	d, err := knowledge.NewDocument(src, name, title, address, text, time.Now().UTC())
 	if err != nil {
 		if strings.TrimSpace(text) != "" { // else there is nothing to miss
@@ -253,6 +256,7 @@ func (s *Server) take(ctx context.Context, src knowledge.Source, r *syncResult, 
 		}
 		return nil
 	}
+	d.FileHash = hash
 	r.kept[d.ID] = true
 	if err := s.saveDocument(ctx, d); errors.Is(err, enterprise.ErrConflict) || errors.Is(err, enterprise.ErrNotFound) {
 		return err
@@ -262,24 +266,28 @@ func (s *Server) take(ctx context.Context, src knowledge.Source, r *syncResult, 
 	return nil
 }
 
-// dropOthers deletes a source's documents that aren't there any more.
-func (s *Server) dropOthers(ctx context.Context, source string, kept map[string]bool) error {
+// dropOthers deletes a source's documents that aren't there any more. It says whether the others
+// were saved whole.
+func (s *Server) dropOthers(ctx context.Context, source string, kept map[string]bool) (whole bool, err error) {
 	after := ""
+	whole = true
 	for {
 		docs, err := s.Knowledge.List(ctx, source, after, 500)
 		if err != nil {
-			return fmt.Errorf("%w: %w", errKnowledgeStore, err)
+			return false, fmt.Errorf("%w: %w", errKnowledgeStore, err)
 		}
 		for _, d := range docs {
-			if !kept[d.ID] {
+			if kept[d.ID] {
+				whole = whole && d.Hash != ""
+			} else {
 				if err := s.Knowledge.Delete(ctx, d.ID); err != nil && !errors.Is(err, knowledge.ErrNotFound) {
-					return fmt.Errorf("%w: %w", errKnowledgeStore, err)
+					return false, fmt.Errorf("%w: %w", errKnowledgeStore, err)
 				}
 			}
 			after = d.Name
 		}
 		if len(docs) < 500 {
-			return nil
+			return whole, nil
 		}
 	}
 }
@@ -308,12 +316,19 @@ func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResul
 			r.skip(file, fmt.Errorf("a file can have at most %d MB", knowledge.MaxFile>>20))
 			return nil
 		}
-		title, text, err := fileText(ctx, file, "", body)
+		address, hash := fileAddress(src.Git.URL, at.Branch, file), fileHash(file, body)
+		if id := knowledge.DocumentID(src.ID, file); hash != "" {
+			if old, err := s.Knowledge.Get(ctx, id); err == nil && old.Hash != "" && old.FileHash == hash && old.URL == address {
+				r.kept[id] = true
+				return nil
+			}
+		}
+		title, text, err := s.fileText(ctx, file, address, "", body)
 		if err != nil {
 			r.skip(file, err)
 			return ctx.Err()
 		}
-		return s.take(ctx, src, r, file, title, fileAddress(src.Git.URL, at.Branch, file), text)
+		return s.take(ctx, src, r, file, title, address, text, hash)
 	})
 	if found.Branch != "" {
 		r.Branch = found.Branch
@@ -402,7 +417,7 @@ func (s *Server) syncPages(ctx context.Context, src knowledge.Source, r *syncRes
 			err = errors.New("the page has no text. It may need a browser to show it")
 		}
 		if err == nil {
-			if err := s.take(ctx, src, r, address, p.Title, p.URL, p.Text); err != nil {
+			if err := s.take(ctx, src, r, address, p.Title, p.URL, p.Text, ""); err != nil {
 				return err
 			}
 			continue

@@ -26,6 +26,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/persist"
 	"github.com/kimayatech/yaaf/control-plane/server"
@@ -67,6 +68,7 @@ func webURL(name string) string {
 }
 
 func main() {
+	filetext.Main() // if the server started this process to read a file
 	addr := flag.String("addr", envOr("YAAF_ADDR", ":8080"), "Control plane HTTP listen address")
 	dataDir := flag.String("data-dir", envOr("YAAF_DATA_DIR", ".yaaf"), "Data directory for local state, workspaces, and snapshots")
 	repoRoot := flag.String("repo-root", envOr("YAAF_REPO_ROOT", "."), "Repository root containing workers/")
@@ -342,6 +344,10 @@ func main() {
 	srv.RecoverRuns(bgCtx, pgDB != nil)
 	srv.Jobs.Start(bgCtx, 4)
 	srv.WatchWork(bgCtx)
+	if srv.Files.Program, err = os.Executable(); err != nil {
+		log.Printf("WARNING: PDF and Word files are read without limits: %v", err)
+	}
+	defer srv.Files.Close()
 	srv.WatchKnowledge(bgCtx)
 	srv.Scheduler.Start(bgCtx, 15*time.Second)
 

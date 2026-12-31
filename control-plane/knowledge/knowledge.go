@@ -177,6 +177,7 @@ type Document struct {
 	// Hash changes with the text. An index returns none for a document that it should get again,
 	// because a part of it couldn't be saved.
 	Hash      string    `json:"-"`
+	FileHash  string    `json:"-"` // of a file that takes long to read, such as a PDF
 	Bytes     int64     `json:"bytes"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

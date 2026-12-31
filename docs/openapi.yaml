@@ -1587,7 +1587,7 @@ paths:
         - { name: name, in: query, required: true, description: "Its name in the source, such as guides/returns.md", schema: { type: string, maxLength: 500 } }
         - { name: title, in: query, description: By default the first heading, schema: { type: string } }
         - { name: url, in: query, description: Where people can read it, schema: { type: string } }
-      requestBody: { required: true, description: "A text file in UTF-8, or HTML. 10 MB at most", content: { "*/*": { schema: { type: string, format: binary } } } }
+      requestBody: { required: true, description: "A PDF, a Word file (.docx), HTML or another text file in UTF-8. 10 MB at most", content: { "*/*": { schema: { type: string, format: binary } } } }
       responses:
         "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/KnowledgeDocument" } } } }
         "400": { $ref: "#/components/responses/Error" }

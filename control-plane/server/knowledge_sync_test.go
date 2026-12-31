@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 )
 
 // docsHost is a Git host with one private repository, acme/shop, that takes the password
@@ -241,6 +243,58 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 		t.Errorf("%v", hits)
 	}
 
+	// A Word file is read once, and again when it changed.
+	word := func(text string) string {
+		var b bytes.Buffer
+		z := zip.NewWriter(&b)
+		w, _ := z.Create("word/document.xml")
+		_, _ = io.WriteString(w, `<w:document><w:body><w:p><w:r><w:t>`+text+`</w:t></w:r></w:p></w:body></w:document>`)
+		_ = z.Close()
+		return b.String()
+	}
+	filed := e.want(t, 201, "POST", c+"/sources", map[string]any{"name": "Files", "kind": "git", "git": map[string]any{"url": host.url, "files": []string{"*.docx"}}})["id"].(string)
+	host.commit(map[string]string{"docs/lamps.docx": word("A wombat lamp"), "docs/other.docx": word("Other")})
+	e.srv.syncDue(ctx)
+	id := knowledge.DocumentID(filed, "docs/lamps.docx")
+	first, err := e.srv.Knowledge.Get(ctx, id)
+	if err != nil || strings.TrimSpace(first.Text) != "A wombat lamp" || first.FileHash == "" {
+		t.Fatalf("%+v %v", first, err)
+	}
+	reader := e.srv.Files
+	e.srv.Files = &filetext.Reader{Program: "false"} // it would fail
+	host.commit(map[string]string{"docs/unrelated.md": "x"})
+	e.want(t, 202, "POST", c+"/sources/"+filed+"/refresh", nil)
+	e.srv.syncDue(ctx)
+	if y := e.syncOf(t, c+"/sources/"+filed); y["skipped"] != nil || y["error"] != nil {
+		t.Errorf("it read the files again: %v", y)
+	}
+	e.srv.Files = reader
+	host.commit(map[string]string{"docs/lamps.docx": word("A new wombat lamp"), "docs/unrelated.md": ""})
+	e.want(t, 202, "POST", c+"/sources/"+filed+"/refresh", nil)
+	e.srv.syncDue(ctx)
+	if d, err := e.srv.Knowledge.Get(ctx, id); err != nil || strings.TrimSpace(d.Text) != "A new wombat lamp" {
+		t.Errorf("%+v %v", d, err)
+	}
+	e.want(t, 204, "DELETE", c+"/sources/"+filed, nil)
+
+	// While a part of a document isn't saved, each sync reads the same commit again.
+	index := &partialIndex{Index: e.srv.Knowledge}
+	e.srv.Knowledge = index
+	host.commit(map[string]string{"docs/other.md": "other"})
+	refresh()
+	refresh()
+	index.whole = true
+	refresh()
+	if index.puts != 2 {
+		t.Errorf("saved %d times", index.puts)
+	}
+	if y := refresh(); index.puts != 2 || y["commit"] == nil {
+		t.Errorf("saved %d times: %v", index.puts, y)
+	}
+	e.srv.Knowledge = index.Index
+	host.commit(map[string]string{"docs/other.md": ""})
+	refresh()
+
 	// The documents stay while the host refuses.
 	host.commit(map[string]string{"docs/new.md": "new"})
 	access := e.want(t, 200, "GET", "/v1/git-access", nil)["gitAccess"].([]any)[0].(map[string]any)["id"].(string)
@@ -266,6 +320,39 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	if n, _, err := e.srv.Knowledge.Usage(ctx, defaultTenant); err != nil || n != 0 {
 		t.Errorf("%d documents, %v", n, err)
 	}
+}
+
+// partialIndex says that docs/other.md lacks a part until whole is set, and counts how often it
+// is saved.
+type partialIndex struct {
+	knowledge.Index
+	whole bool
+	puts  int
+}
+
+func (x *partialIndex) Put(ctx context.Context, d knowledge.Document) error {
+	if d.Name == "docs/other.md" {
+		x.puts++
+	}
+	return x.Index.Put(ctx, d)
+}
+
+func (x *partialIndex) Get(ctx context.Context, id string) (knowledge.Document, error) {
+	d, err := x.Index.Get(ctx, id)
+	if d.Name == "docs/other.md" && !x.whole {
+		d.Hash = ""
+	}
+	return d, err
+}
+
+func (x *partialIndex) List(ctx context.Context, source, after string, limit int) ([]knowledge.Document, error) {
+	all, err := x.Index.List(ctx, source, after, limit)
+	for i := range all {
+		if all[i].Name == "docs/other.md" && !x.whole {
+			all[i].Hash = ""
+		}
+	}
+	return all, err
 }
 
 func TestKnowledgeSyncIsDoneByOne(t *testing.T) {
