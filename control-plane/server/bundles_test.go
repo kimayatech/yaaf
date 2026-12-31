@@ -540,13 +540,17 @@ func TestApplyBundleChecksInItsOwnWorkspace(t *testing.T) {
 type refusingDeletes struct {
 	enterprise.Persistence
 	refuse atomic.Bool
-	// refuseSaves refuses to save schedules, and refuseRecords to save bundle records.
-	refuseSaves, refuseRecords atomic.Bool
+	// refuseSaves refuses to save schedules, refuseRecords to save bundle records, and
+	// refuseLastRecord only the record of an apply that finished.
+	refuseSaves, refuseRecords, refuseLastRecord atomic.Bool
 }
 
 func (p *refusingDeletes) SaveState(kind, id string, data []byte) error {
 	if (kind == jobs.StateSchedule && p.refuseSaves.Load()) || (kind == enterprise.StateBundle && p.refuseRecords.Load()) {
 		return errors.New("the store is away")
+	}
+	if kind == enterprise.StateBundle && p.refuseLastRecord.Load() && !strings.Contains(string(data), `"incomplete":true`) {
+		return errors.New("the store went away")
 	}
 	return p.Persistence.SaveState(kind, id, data)
 }
@@ -653,18 +657,84 @@ func TestApplyBundleKeepsTheScheduleWhenTheNewOneIsNotSaved(t *testing.T) {
 	}
 	p.refuseSaves.Store(false)
 
-	// If the record can't be saved before the old one is deleted, nothing is replaced.
+	// A store that can't save the record stops the apply before it makes anything.
 	p.refuseRecords.Store(true)
-	resp, out := apply(v2)
-	if resp.StatusCode == http.StatusOK {
+	v3 := bundleBody("1.2.0", "Be kinder.")
+	resp, out := apply(v3)
+	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an apply whose record can't be saved: %d %v", resp.StatusCode, out)
 	}
-	if list := storedSchedules(t, p); len(list) != 1 || list[0].ID != oldID {
-		t.Fatalf("schedules after it: %v", list)
+	p.refuseRecords.Store(false)
+	_, plan := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": v3, "answers": map[string]string{"company": "Acme"}, "dryRun": true})
+	if got := stepsOf(t, plan); got["agent/lead"] != "update" {
+		t.Errorf("the agent was changed although the record could not be saved: %v", got)
 	}
-	// Agents were updated and nothing could record it: the answer says what was made.
-	if out["made"] == nil || !strings.Contains(fmt.Sprint(out["error"]), "could not be recorded") {
-		t.Errorf("the answer when nothing could be recorded: %v", out)
+}
+
+// Every step works and only the last save of the record fails: the answer names what
+// was made, and the next apply goes on from it instead of making it all again.
+func TestApplyBundleWhenTheLastSaveFails(t *testing.T) {
+	e := tenantEnv(t)
+	p := &refusingDeletes{Persistence: enterprise.NewMemoryPersistence()}
+	e.persistIn(p)
+	if err := e.srv.Scheduler.UsePersistence(p); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}
+	p.refuseLastRecord.Store(true)
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", body)
+	made, _ := out["made"].(map[string]any)
+	if resp.StatusCode != http.StatusInternalServerError || made == nil || len(made["agents"].(map[string]any)) != 2 || len(out["steps"].([]any)) == 0 {
+		t.Fatalf("an apply whose last save fails: %d %v", resp.StatusCode, out)
+	}
+	leadID := made["agents"].(map[string]any)["lead"].(map[string]any)["id"].(string)
+	if !strings.Contains(fmt.Sprint(out["error"]), leadID) {
+		t.Errorf("the error doesn't name what was made: %v", out["error"])
+	}
+	p.refuseLastRecord.Store(false)
+	resp, out = e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", body)
+	if resp.StatusCode != http.StatusOK || out["incomplete"] != true {
+		t.Fatalf("the next apply: %d %v", resp.StatusCode, out)
+	}
+	// The eval cases go with the record of an apply that finished, so they are new.
+	for what, action := range stepsOf(t, out) {
+		if action != "unchanged" && !strings.HasPrefix(what, "evals/") {
+			t.Errorf("the next apply: %s is %s", what, action)
+		}
+	}
+	_, agents := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil)
+	if n := len(agents["agents"].([]any)); n != 2 {
+		t.Errorf("%d agents after both applies", n)
+	}
+	if n := len(storedSchedules(t, p)); n != 1 {
+		t.Errorf("%d schedules after both applies", n)
+	}
+}
+
+// An apply that is refused before it makes anything leaves no record behind.
+func TestApplyBundleRefusedLeavesNoRecord(t *testing.T) {
+	e := tenantEnv(t)
+	// A developer can't add the tool server, which is found out after the checks.
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-dev", map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("a developer adding a tool server: %d %v", resp.StatusCode, out)
+	}
+	if _, list := e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil); len(list["bundles"].([]any)) != 0 {
+		t.Errorf("a refused apply left a record: %v", list)
+	}
+}
+
+// Two names that become one once the answers are in are refused.
+func TestApplyBundleNamesThatBecomeOne(t *testing.T) {
+	e := tenantEnv(t)
+	body := bundleBody("1.0.0", "Be kind.")
+	body["schedules"] = []map[string]any{
+		{"name": "for {{company}}", "agent": "lead", "cron": "0 9 * * *", "prompt": "One."},
+		{"name": "for {{tone}}", "agent": "lead", "cron": "0 10 * * *", "prompt": "Two."},
+	}
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"company": "x", "tone": "x"}, "dryRun": true})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "with the answers filled in") {
+		t.Errorf("two schedules of one name: %d %v", resp.StatusCode, out)
 	}
 }
 

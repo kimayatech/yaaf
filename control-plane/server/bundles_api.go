@@ -214,6 +214,12 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Again with the answers in: two names can become one, and an answer can leave a
+	// field empty.
+	if err := b.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, "with the answers filled in: "+err.Error())
+		return
+	}
 	// One apply of a bundle at a time in a workspace: two would each create the agents.
 	unlock, err := s.Broker.LockThread(r.Context(), "bundle:"+tenant+"/"+b.Name)
 	if err != nil {
@@ -248,20 +254,25 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 		// What was made before the failure stays, and is recorded, so that the next apply
 		// goes on from there instead of making it again.
 		out := map[string]any{"error": err.Error(), "steps": res.Steps}
-		if !req.DryRun && a.changed {
+		switch {
+		case req.DryRun:
+		case a.changed:
 			a.incomplete = true
 			if saveErr := a.record(req.Answers); saveErr != nil {
-				// Nothing remembers what this apply made, so the answer has to.
-				out["error"] = fmt.Sprintf("%s. What this apply made could not be recorded either (%v): check the agents and schedules listed here by hand before applying again", err.Error(), saveErr)
-				out["made"] = map[string]any{"agents": a.agents, "schedules": a.schedules, "staleSchedules": a.stale}
+				a.unrecorded(out, err.Error(), saveErr)
 			}
+		case a.opened && !had:
+			// Nothing was made: the record that was opened for this apply goes again.
+			_ = s.Governance.ForgetAppliedBundle(tenant, b.Name)
 		}
 		writeJSON(w, code, out)
 		return
 	}
 	if !req.DryRun {
 		if err := a.record(req.Answers); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			out := map[string]any{"steps": res.Steps}
+			a.unrecorded(out, "the bundle was applied", err)
+			writeJSON(w, http.StatusInternalServerError, out)
 			return
 		}
 		res.Applied = true
@@ -292,6 +303,26 @@ type bundleApply struct {
 	stale []string
 	// answers are the ones this apply was given, for the record.
 	answers map[string]string
+	// opened says the record was saved once before anything was made.
+	opened bool
+}
+
+// unrecorded fills the answer for an apply whose record could not be saved. Nothing
+// remembers what it made, so the answer names it, in the error text too, for callers
+// that show only that.
+func (a *bundleApply) unrecorded(out map[string]any, what string, saveErr error) {
+	var ids []string
+	for _, name := range slices.Sorted(maps.Keys(a.agents)) {
+		ids = append(ids, "agent "+name+" "+a.agents[name].ID)
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.schedules)) {
+		ids = append(ids, "schedule "+name+" "+a.schedules[name])
+	}
+	for _, id := range a.stale {
+		ids = append(ids, "replaced schedule "+id)
+	}
+	out["error"] = fmt.Sprintf("%s. What this apply made could not be recorded (%v), so the next apply would make it again. Delete these by hand first, or keep them and remove them from the bundle: %s", what, saveErr, strings.Join(ids, ", "))
+	out["made"] = map[string]any{"agents": a.agents, "schedules": a.schedules, "staleSchedules": a.stale}
 }
 
 func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
@@ -317,6 +348,21 @@ func (a *bundleApply) run() error {
 	a.stale = slices.Clone(a.prev.StaleSchedules)
 	if err := a.check(); err != nil {
 		return err
+	}
+	// The record is saved once before anything is made: a store that can't save stops
+	// the apply here, and not after it has made what nothing would then remember.
+	if !a.dry {
+		for name, was := range a.prev.Agents {
+			a.agents[name] = was
+		}
+		for name, id := range a.prev.Schedules {
+			a.schedules[name] = id
+		}
+		if err := a.recordProgress(); err != nil {
+			a.agents, a.schedules = map[string]enterprise.AppliedAgent{}, map[string]string{}
+			return &bundleStepError{code: http.StatusServiceUnavailable, msg: err.Error()}
+		}
+		a.opened = true
 	}
 	if err := a.toolServers(); err != nil {
 		return err
@@ -564,6 +610,10 @@ func (a *bundleApply) applyAgents() error {
 		created[ba.Name] = specHash(sp)
 		a.agents[ba.Name] = enterprise.AppliedAgent{ID: rec.ID, Version: rec.LatestVersion, SpecHash: created[ba.Name], Spec: &sp}
 		a.step("agent", ba.Name, "create", rec.ID, "")
+		// Each new part is recorded as it is made, so a later failure can't orphan it.
+		if err := a.recordProgress(); err != nil {
+			return err
+		}
 	}
 	for _, ba := range a.b.Agents {
 		id := ids[ba.Name]
@@ -735,9 +785,14 @@ func (a *bundleApply) applySchedules() error {
 			// and the store with it, the next apply still knows what to delete.
 			a.stale = append(a.stale, old.ID)
 			if err := a.recordProgress(); err != nil {
-				_ = s.Scheduler.Delete(made.ID)
-				delete(a.schedules, bs.Name)
+				// Back to the old one. If the new one can't be deleted either, it is
+				// the one that is left over.
+				a.schedules[bs.Name] = old.ID
 				a.stale = a.stale[:len(a.stale)-1]
+				if delErr := s.Scheduler.Delete(made.ID); delErr != nil {
+					a.stale = append(a.stale, made.ID)
+					return fmt.Errorf("schedule %s: %w; the changed one (%s) was made and could not be deleted again: %v", bs.Name, err, made.ID, delErr)
+				}
 				return fmt.Errorf("schedule %s: %w", bs.Name, err)
 			}
 			if err := s.Scheduler.Delete(old.ID); err != nil {
@@ -774,6 +829,10 @@ func (a *bundleApply) createSchedule(bs enterprise.BundleSchedule, agentID strin
 		return "", err
 	}
 	a.schedules[bs.Name] = made.ID
+	a.changed = true
+	if err := a.recordProgress(); err != nil {
+		return "", err
+	}
 	return made.ID, nil
 }
 
