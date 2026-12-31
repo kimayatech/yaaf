@@ -127,6 +127,10 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			return 1
 		}
+		if text := s.repositoryInstructions(ctx); text != "" {
+			system := &cmd.StartRun.Agent.Instructions.System
+			*system = strings.TrimSpace(strings.TrimSpace(*system) + "\n\n" + text)
+		}
 		cmd.StartRun.Git = nil // done, and the worker has no use for it
 	}
 	if s.cmd.SandboxTools {

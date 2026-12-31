@@ -84,6 +84,61 @@ func TestRepositoryWhoseLastCommitIsMissing(t *testing.T) {
 	}
 }
 
+func TestInstructionsOfRepositories(t *testing.T) {
+	workspace := t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		at := filepath.Join(workspace, name)
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(to, name string) {
+		t.Helper()
+		if err := os.Symlink(to, filepath.Join(workspace, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &session{}
+	s.cmd.WorkspaceDir, s.cmd.Git = workspace, &protocol.GitSetup{}
+	for _, name := range []string{"both", "linked", "imports", "outside", "long", "none"} {
+		write(name+"/a.txt", "a")
+		testGit(t, filepath.Join(workspace, name), nil, "init", "-q")
+		s.cmd.Git.Repositories = append(s.cmd.Git.Repositories, spec.Repository{Path: name})
+	}
+	if got := s.repositoryInstructions(t.Context()); got != "" {
+		t.Errorf("without any: %q", got)
+	}
+	write("secret.txt", "a secret")
+	write("both/AGENTS.md", "Use tabs.\n")
+	write("both/CLAUDE.md", "Use Opus.\n")
+	write("both/api/v1/AGENTS.md", "Only for the API.")
+	testGit(t, filepath.Join(workspace, "both"), nil, "add", ".")
+	write("linked/AGENTS.md", "Run make.")
+	link("AGENTS.md", "linked/CLAUDE.md")
+	write("imports/AGENTS.md", "Run npm test.")
+	write("imports/CLAUDE.md", "@AGENTS.md\n")
+	link("../secret.txt", "outside/AGENTS.md")
+	link(filepath.Join(workspace, "secret.txt"), "outside/CLAUDE.md")
+	write("long/AGENTS.md", strings.Repeat("long ", 10_000))
+
+	got := s.repositoryInstructions(t.Context())
+	for text, want := range map[string]int{
+		"## both/AGENTS.md\n\nUse tabs.": 1, "## both/CLAUDE.md\n\nUse Opus.": 1, "both/api/v1/AGENTS.md": 1, "Only for the API": 0,
+		"Run make.": 1, "Run npm test.": 1, "@AGENTS.md": 0, "a secret": 0, "outside": 0, "The file goes on.": 1, "none": 0,
+	} {
+		if n := strings.Count(got, text); n != want {
+			t.Errorf("%q is there %d times, want %d", text, n, want)
+		}
+	}
+	if len(got) > maxInstructions+2000 {
+		t.Errorf("%d bytes", len(got))
+	}
+}
+
 func TestLinksAndLocks(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }

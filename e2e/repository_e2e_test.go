@@ -56,9 +56,12 @@ const gitHostSetup = `set -e
 export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 mkdir -p /tmp/w && cd /tmp/w && git init -q -b main .
 echo one > a.txt && ln -s a.txt link && printf '#!/bin/sh\ngrep -q two a.txt && echo tests pass || { echo tests fail; exit 1; }\n' > test.sh && chmod +x test.sh
+echo 'The secret code is OTTER-31.' > AGENTS.md
 git add . && git commit -qm first
 for r in shop other; do git clone -q --bare . /repos/acme/$r.git; git -C /repos/acme/$r.git config http.receivepack true; done
 echo ready`
+
+const gitHostCode = "OTTER-31" // in the repository's AGENTS.md
 
 func startGitHost(t *testing.T) *gitHost {
 	t.Helper()
@@ -100,7 +103,7 @@ func GitHost(t *testing.T) (address, token string, ref func(repo, branch string)
 }
 
 // GitHostWith starts a Git server whose repository shop has other files. show returns one of
-// them on a branch.
+// them on a branch, or the branch's last commit without a file.
 func GitHostWith(t *testing.T, files map[string]string) (url string, access gitproxy.Broker, show func(branch, file string) string) {
 	h := startGitHost(t)
 	script := "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; cd /tmp/w; git rm -rqf .\n"
@@ -111,7 +114,10 @@ func GitHostWith(t *testing.T, files map[string]string) (url string, access gitp
 		t.Fatalf("add the files: %s", got)
 	}
 	return h.url("shop"), h, func(branch, file string) string {
-		return h.sh("git -c safe.directory='*' -C /repos/acme/shop.git show " + branch + ":" + file)
+		if file != "" {
+			branch += ":" + file
+		}
+		return h.sh("git -c safe.directory='*' -C /repos/acme/shop.git show " + branch)
 	}
 }
 
@@ -253,6 +259,8 @@ fi`}
 			l.has(got[i], w)
 		}
 	}
+	l.has(l.say("repeat the code"), gitHostCode)
+
 	first := host.ref("shop", "heads/yaaf/change")
 	if pushed := EventsOf(events, protocol.EventRepositoryPushed); first == "" || len(pushed) != 1 || pushed[0]["commit"] != first {
 		t.Errorf("pushed %q: %v", first, pushed)

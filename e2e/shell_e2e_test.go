@@ -108,6 +108,24 @@ func (l *shellLab) turn(calls ...toolCall) (results []string, events []protocol.
 		args, _ := json.Marshal(c.args)
 		fmt.Fprintf(&b, "%s %s ;; ", c.name, args)
 	}
+	results, events = l.prompt(b.String() + "end")
+	if len(results) != len(calls) {
+		out, _ := json.MarshalIndent(events, "", " ")
+		l.t.Fatalf("%d results for %d calls\n%s", len(results), len(calls), out)
+	}
+	return results, events
+}
+
+// say returns the agent's answer to a prompt.
+func (l *shellLab) say(prompt string) string {
+	l.t.Helper()
+	_, events := l.prompt(prompt)
+	text, _ := EventsOf(events, protocol.EventRunCompleted)[0]["finalText"].(string)
+	return text
+}
+
+func (l *shellLab) prompt(prompt string) (results []string, events []protocol.CanonicalEvent) {
+	l.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if l.env != nil {
@@ -119,7 +137,7 @@ func (l *shellLab) turn(calls ...toolCall) (results []string, events []protocol.
 	var mu sync.Mutex
 	completed := false
 	start := time.Now()
-	err := l.dp.RunTurn(ctx, run, "thr_shell", "usr_shell", l.agent, b.String()+"end", nil, func(ev protocol.CanonicalEvent) {
+	err := l.dp.RunTurn(ctx, run, "thr_shell", "usr_shell", l.agent, prompt, nil, func(ev protocol.CanonicalEvent) {
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, ev)
@@ -139,9 +157,9 @@ func (l *shellLab) turn(calls ...toolCall) (results []string, events []protocol.
 		}
 	})
 	l.t.Logf("%s took %s: %q", run, time.Since(start).Round(time.Millisecond), results)
-	if err != nil || !completed || len(results) != len(calls) {
+	if err != nil || !completed {
 		out, _ := json.MarshalIndent(events, "", " ")
-		l.t.Fatalf("%v, completed %v, %d results for %d calls\n%s", err, completed, len(results), len(calls), out)
+		l.t.Fatalf("%v, completed %v\n%s", err, completed, out)
 	}
 	return results, events
 }
