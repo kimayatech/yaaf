@@ -640,8 +640,8 @@ func TestE2E_SemanticVectorMemoryAndMultiAgentDelegation(t *testing.T) {
 		Emit: func(ev protocol.CanonicalEvent) {
 			if ev.Type == protocol.EventApprovalRequired {
 				callID, _ := ev.Payload["callId"].(string)
+				br.Publish(ev) // as the server does: the call waits from here on
 				go func() {
-					time.Sleep(40 * time.Millisecond)
 					_ = br.ResolveApprovalWithEdits("run_edit_1", callID, true, "Sanitized value", map[string]any{
 						"key":   "release_window",
 						"value": "EDITED_SAFE_VALUE",
