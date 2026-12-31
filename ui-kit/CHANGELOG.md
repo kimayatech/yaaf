@@ -8,6 +8,10 @@
   `AppliedBundle`.
 - `ToolPolicyRule` has a `command`, which limits a rule for the shell to some commands. `simulateToolPolicy` takes a `command` to try.
 - `AgentSpec.tools.builtIn` has `webFetch`, which lets an agent read web pages.
+- `YaafClient.listTriggers()`, `createTrigger()`, `updateTrigger()`, `deleteTrigger()`,
+  `renewTriggerSecret()` and `testTrigger()` manage what starts an agent when another
+  service sends an event. New types `AgentTrigger`, `AgentTriggerInput`,
+  `TriggerCondition` and `TriggerDelivery`.
 
 ## 0.2.0-alpha.5
 

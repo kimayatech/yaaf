@@ -39,6 +39,7 @@ tags:
   - name: Connected apps
   - name: Evals
   - name: Schedules & Jobs
+  - name: Triggers
   - name: Security
   - name: Workspace
   - name: Organizations
@@ -1296,6 +1297,110 @@ paths:
       responses:
         "200": { description: Deleted, content: { application/json: { schema: { type: object } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/triggers:
+    get:
+      operationId: listTriggers
+      tags: [Triggers]
+      summary: List what starts agents when another service sends an event
+      parameters:
+        - { name: agentId, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Triggers, content: { application/json: { schema: { type: object, properties: { triggers: { type: array, items: { $ref: "#/components/schemas/Trigger" } } } } } } }
+    post:
+      operationId: createTrigger
+      tags: [Triggers]
+      summary: Create a trigger. The answer has its signing secret, which isn't shown again
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/TriggerInput" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Trigger" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/triggers/{triggerId}:
+    parameters: [{ name: triggerId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getTrigger
+      tags: [Triggers]
+      summary: Get a trigger and what became of its last delivery
+      responses:
+        "200": { description: Trigger, content: { application/json: { schema: { $ref: "#/components/schemas/Trigger" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateTrigger
+      tags: [Triggers]
+      summary: Change a trigger. Its secret stays
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/TriggerInput" } } }
+      responses:
+        "200": { description: Changed, content: { application/json: { schema: { $ref: "#/components/schemas/Trigger" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTrigger
+      tags: [Triggers]
+      summary: Delete a trigger
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/triggers/{triggerId}/secret:
+    parameters: [{ name: triggerId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: renewTriggerSecret
+      tags: [Triggers]
+      summary: Make a new signing secret. The old one stops working at once
+      responses:
+        "200": { description: The trigger with its new secret, content: { application/json: { schema: { $ref: "#/components/schemas/Trigger" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/triggers/{triggerId}/test:
+    parameters: [{ name: triggerId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: testTrigger
+      tags: [Triggers]
+      summary: Show what an event would do, without starting the agent
+      requestBody:
+        required: true
+        content: { application/json: { schema: { description: An example event } } }
+      responses:
+        "200":
+          description: Whether the event starts the agent, and with which prompt
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [starts]
+                properties:
+                  starts: { type: boolean }
+                  reason: { type: string, description: Why the event is ignored }
+                  prompt: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /v1/triggers/{triggerId}/events:
+    parameters:
+      - { name: triggerId, in: path, required: true, schema: { type: string } }
+      - { name: webhook-id, in: header, required: true, description: The id of the delivery. A second delivery with the same id starts nothing, schema: { type: string } }
+      - { name: webhook-timestamp, in: header, required: true, description: When it was sent, in seconds since 1970. At most five minutes from now, schema: { type: string } }
+      - { name: webhook-signature, in: header, required: true, description: "`v1,` and the base64 HMAC-SHA256 of `id.timestamp.body`, as in Standard Webhooks. The key is the secret after `whsec_`, decoded from base64", schema: { type: string } }
+    post:
+      operationId: sendTriggerEvent
+      tags: [Triggers]
+      summary: Send an event. Its signature authorizes it, so it needs no API key
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { description: Any JSON value of at most 2 MB } } }
+      responses:
+        "200": { description: The event was ignored or came before, content: { application/json: { schema: { $ref: "#/components/schemas/TriggerDelivery" } } } }
+        "202": { description: The agent starts, content: { application/json: { schema: { $ref: "#/components/schemas/TriggerDelivery" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/jobs:
     get:
       operationId: listJobs
@@ -1917,6 +2022,63 @@ components:
         lastJobId: { type: string }
         nextRunAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
+    TriggerInput:
+      type: object
+      required: [agentId, name, prompt]
+      properties:
+        agentId: { type: string }
+        name: { type: string }
+        environment: { $ref: "#/components/schemas/Environment" }
+        prompt: { type: string, description: "What the agent is told. `{{issue.title}}` stands for a field of the event, `{{.}}` for all of it" }
+        conditions:
+          type: array
+          description: The event must meet each of them. With none, each event starts the agent
+          items:
+            type: object
+            required: [field, values]
+            properties:
+              field: { type: string, description: "A field of the event, such as `issue.state`" }
+              values: { type: array, items: { type: string }, description: The field must have one of these values }
+        endUserId: { type: string, description: The user the runs are for. By default one of the trigger's own }
+        accountId: { type: string, description: The end user's customer account }
+        runsPerDay: { type: integer, minimum: 1, maximum: 100000, default: 200 }
+        enabled: { type: boolean, default: true }
+    Trigger:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        agentId: { type: string }
+        name: { type: string }
+        environment: { $ref: "#/components/schemas/Environment" }
+        prompt: { type: string, description: "What the agent is told. `{{issue.title}}` stands for a field of the event, `{{.}}` for all of it" }
+        conditions:
+          type: array
+          description: The event must meet each of them. With none, each event starts the agent
+          items:
+            type: object
+            required: [field, values]
+            properties:
+              field: { type: string, description: "A field of the event, such as `issue.state`" }
+              values: { type: array, items: { type: string }, description: The field must have one of these values }
+        endUserId: { type: string, description: The user the runs are for. By default one of the trigger's own }
+        accountId: { type: string, description: The end user's customer account }
+        runsPerDay: { type: integer, minimum: 1, maximum: 100000, default: 200 }
+        enabled: { type: boolean, default: true }
+        path: { type: string, description: Where events go on this server }
+        url: { type: string, format: uri, description: "The whole address, if the server knows its public one" }
+        secret: { type: string, description: Only when it is new }
+        lastDelivery: { $ref: "#/components/schemas/TriggerDelivery" }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    TriggerDelivery:
+      type: object
+      properties:
+        at: { type: string, format: date-time }
+        status: { type: string, enum: [started, duplicate, ignored, refused] }
+        reason: { type: string }
+        jobId: { type: string }
     BackgroundJob:
       type: object
       properties:
@@ -1929,6 +2091,7 @@ components:
         environment: { type: string }
         webhookUrl: { type: string }
         scheduleId: { type: string }
+        triggerId: { type: string }
         prompt: { type: string }
         status: { type: string, enum: [queued, running, completed, dead_letter] }
         attempts: { type: integer }

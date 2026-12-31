@@ -959,6 +959,56 @@ export interface AgentSchedule {
   createdAt: string;
 }
 
+/** What starts an agent when another service sends a signed event. */
+export interface AgentTrigger {
+  id: string;
+  tenantId: string;
+  agentId: string;
+  name: string;
+  environment: string;
+  /** What the agent is told. `{{issue.title}}` stands for a field of the event. */
+  prompt: string;
+  /** The event must meet each of them. */
+  conditions?: TriggerCondition[];
+  endUserId: string;
+  accountId?: string;
+  runsPerDay: number;
+  enabled: boolean;
+  /** Where events go on the server, and the whole address if the server knows its own. */
+  path: string;
+  url?: string;
+  /** Only in the answer that made it. */
+  secret?: string;
+  lastDelivery?: TriggerDelivery;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TriggerCondition {
+  field: string;
+  values: string[];
+}
+
+export interface TriggerDelivery {
+  at: string;
+  status: "started" | "duplicate" | "ignored" | "refused";
+  reason?: string;
+  jobId?: string;
+}
+
+export interface AgentTriggerInput {
+  agentId: string;
+  name: string;
+  prompt: string;
+  environment?: string;
+  conditions?: TriggerCondition[];
+  endUserId?: string;
+  accountId?: string;
+  runsPerDay?: number;
+  enabled?: boolean;
+}
+
 export interface BackgroundJob {
   id: string;
   tenantId?: string;
@@ -969,6 +1019,7 @@ export interface BackgroundJob {
   environment?: string;
   webhookUrl?: string;
   scheduleId?: string;
+  triggerId?: string;
   status: "queued" | "running" | "completed" | "dead_letter";
   attempts: number;
   maxAttempts: number;
@@ -1771,6 +1822,35 @@ export class YaafClient {
 
   async deleteSchedule(id: string): Promise<void> {
     await this.json(`/v1/schedules/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async listTriggers(agentId?: string): Promise<AgentTrigger[]> {
+    const q = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
+    const data = await this.json<{ triggers: AgentTrigger[] }>(`/v1/triggers${q}`);
+    return data.triggers ?? [];
+  }
+
+  /** The answer has the trigger's signing secret, which isn't shown again. */
+  async createTrigger(trigger: AgentTriggerInput): Promise<AgentTrigger> {
+    return this.json<AgentTrigger>("/v1/triggers", "POST", trigger);
+  }
+
+  async updateTrigger(id: string, trigger: AgentTriggerInput): Promise<AgentTrigger> {
+    return this.json<AgentTrigger>(`/v1/triggers/${encodeURIComponent(id)}`, "PUT", trigger);
+  }
+
+  async deleteTrigger(id: string): Promise<void> {
+    await this.json(`/v1/triggers/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Makes a new signing secret. The old one stops working at once. */
+  async renewTriggerSecret(id: string): Promise<AgentTrigger> {
+    return this.json<AgentTrigger>(`/v1/triggers/${encodeURIComponent(id)}/secret`, "POST");
+  }
+
+  /** Shows what an event would do, without starting the agent. */
+  async testTrigger(id: string, event: unknown): Promise<{ starts: boolean; reason?: string; prompt?: string }> {
+    return this.json(`/v1/triggers/${encodeURIComponent(id)}/test`, "POST", event);
   }
 
   async listJobs(): Promise<BackgroundJob[]> {

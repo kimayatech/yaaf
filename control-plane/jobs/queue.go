@@ -40,6 +40,7 @@ type Job struct {
 	Environment string    `json:"environment,omitempty"`
 	WebhookURL  string    `json:"webhookUrl,omitempty"`
 	ScheduleID  string    `json:"scheduleId,omitempty"`
+	TriggerID   string    `json:"triggerId,omitempty"`
 	Status      Status    `json:"status"`
 	Attempts    int       `json:"attempts"`
 	MaxAttempts int       `json:"maxAttempts"`

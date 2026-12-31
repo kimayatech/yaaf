@@ -255,6 +255,11 @@ func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error 
 	} else if gone {
 		return errUserDeleted
 	}
+	if job.TriggerID != "" { // events come from outside, as many as others send
+		if err := s.budgetError(agentTenant(rec)); err != nil {
+			return err
+		}
+	}
 	thrID := job.ThreadID
 	if thrID == "" {
 		thr, err := s.Store.CreateUserThread(job.AgentID, user, true)
