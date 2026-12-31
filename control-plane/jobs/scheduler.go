@@ -364,14 +364,21 @@ func (s *Scheduler) Create(sc Schedule) (Schedule, error) {
 
 	s.mu.Lock()
 	cp := sc
-	s.schedules[sc.ID] = &cp
 	p := s.persist
-	s.mu.Unlock()
 	if p != nil {
-		if b, err := json.Marshal(cp); err == nil {
-			_ = p.SaveState(StateSchedule, cp.ID, b)
+		// Saved before it counts as made: a schedule that is only in this instance's
+		// memory is gone at the next read from the store.
+		b, err := json.Marshal(cp)
+		if err == nil {
+			err = p.SaveState(StateSchedule, cp.ID, b)
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return Schedule{}, fmt.Errorf("saving the schedule: %w", err)
 		}
 	}
+	s.schedules[sc.ID] = &cp
+	s.mu.Unlock()
 	s.tellNext()
 	return cp, nil
 }
@@ -477,10 +484,10 @@ func (s *Scheduler) deleteWhere(fields map[string]string, until time.Time, match
 
 // reloadLocked refreshes the in-memory schedules from persistence so that
 // schedules created, changed or deleted on another replica take effect here.
-func (s *Scheduler) reloadLocked(p enterprise.Persistence) {
+func (s *Scheduler) reloadLocked(p enterprise.Persistence) error {
 	all, err := p.ListState(StateSchedule)
 	if err != nil {
-		return
+		return err
 	}
 	fresh := make(map[string]*Schedule, len(all))
 	for id, raw := range all {
@@ -499,17 +506,19 @@ func (s *Scheduler) reloadLocked(p enterprise.Persistence) {
 		fresh[id] = &sc
 	}
 	s.schedules = fresh
+	return nil
 }
 
 // Refresh reads the schedules from the shared store now, without waiting for the next
 // tick. A caller that is about to decide from List what exists calls it first, so that
 // it sees what another replica has just made or deleted.
-func (s *Scheduler) Refresh() {
+func (s *Scheduler) Refresh() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.persist != nil {
-		s.reloadLocked(s.persist)
+	if s.persist == nil {
+		return nil
 	}
+	return s.reloadLocked(s.persist)
 }
 
 // Tick evaluates all enabled schedules at now and triggers any whose NextRunAt <= now.
@@ -523,7 +532,7 @@ func (s *Scheduler) Tick(now time.Time) int {
 	s.mu.Lock()
 	p := s.persist
 	if p != nil {
-		s.reloadLocked(p)
+		_ = s.reloadLocked(p) // on a failed read this tick goes by the copy it has
 	}
 	for _, sc := range s.schedules {
 		if !sc.Enabled || sc.NextRunAt.IsZero() || sc.NextRunAt.After(now) {

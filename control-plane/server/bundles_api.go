@@ -238,7 +238,7 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	a := &bundleApply{s: s, r: r, p: p, tenant: tenant, b: b, prev: prev, dry: req.DryRun, res: &res}
+	a := &bundleApply{s: s, r: r, p: p, tenant: tenant, b: b, prev: prev, dry: req.DryRun, res: &res, answers: req.Answers}
 	if err := a.run(); err != nil {
 		var step *bundleStepError
 		code := http.StatusBadRequest
@@ -247,11 +247,16 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 		}
 		// What was made before the failure stays, and is recorded, so that the next apply
 		// goes on from there instead of making it again.
+		out := map[string]any{"error": err.Error(), "steps": res.Steps}
 		if !req.DryRun && a.changed {
 			a.incomplete = true
-			a.record(req.Answers)
+			if saveErr := a.record(req.Answers); saveErr != nil {
+				// Nothing remembers what this apply made, so the answer has to.
+				out["error"] = fmt.Sprintf("%s. What this apply made could not be recorded either (%v): check the agents and schedules listed here by hand before applying again", err.Error(), saveErr)
+				out["made"] = map[string]any{"agents": a.agents, "schedules": a.schedules, "staleSchedules": a.stale}
+			}
 		}
-		writeJSON(w, code, map[string]any{"error": err.Error(), "steps": res.Steps})
+		writeJSON(w, code, out)
 		return
 	}
 	if !req.DryRun {
@@ -285,6 +290,8 @@ type bundleApply struct {
 	incomplete bool
 	// stale are schedules that a changed one replaced and that are still to delete.
 	stale []string
+	// answers are the ones this apply was given, for the record.
+	answers map[string]string
 }
 
 func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
@@ -300,7 +307,13 @@ func (a *bundleApply) run() error {
 	a.schedules = map[string]string{}
 	// The scheduler's list is this instance's copy. Another instance may have applied
 	// the bundle a moment ago, so it is read again before anything is decided from it.
-	a.s.Scheduler.Refresh()
+	// The same goes for the catalog of tool servers.
+	if err := a.s.Scheduler.Refresh(); err != nil {
+		return &bundleStepError{code: http.StatusServiceUnavailable, msg: "reading the workspace's schedules: " + err.Error()}
+	}
+	if err := a.s.Governance.Reload(); err != nil {
+		return &bundleStepError{code: http.StatusServiceUnavailable, msg: "reading the workspace's tool servers: " + err.Error()}
+	}
 	a.stale = slices.Clone(a.prev.StaleSchedules)
 	if err := a.check(); err != nil {
 		return err
@@ -349,7 +362,11 @@ func (a *bundleApply) check() error {
 	added := 0
 	has := map[string]bool{}
 	for _, sc := range s.Scheduler.List(a.tenant, "") {
-		has[sc.ID] = true
+		// What an earlier apply replaced and still has to delete goes before
+		// anything is made, so it doesn't count.
+		if !slices.Contains(a.stale, sc.ID) {
+			has[sc.ID] = true
+		}
 	}
 	for _, bs := range a.b.Schedules {
 		// Every schedule, also one that only changes: the changed one replaces the old.
@@ -714,10 +731,19 @@ func (a *bundleApply) applySchedules() error {
 			}
 			a.schedules[bs.Name] = made.ID
 			a.changed = true
+			// The record learns of both before the old one goes. If the delete fails,
+			// and the store with it, the next apply still knows what to delete.
+			a.stale = append(a.stale, old.ID)
+			if err := a.recordProgress(); err != nil {
+				_ = s.Scheduler.Delete(made.ID)
+				delete(a.schedules, bs.Name)
+				a.stale = a.stale[:len(a.stale)-1]
+				return fmt.Errorf("schedule %s: %w", bs.Name, err)
+			}
 			if err := s.Scheduler.Delete(old.ID); err != nil {
-				a.stale = append(a.stale, old.ID)
 				return fmt.Errorf("schedule %s: the changed one is made, but the one it replaces (%s) could not be deleted: %w. Apply again to delete it", bs.Name, old.ID, err)
 			}
+			a.stale = a.stale[:len(a.stale)-1]
 			s.Governance.RecordAudit(a.p, "schedule.create", made.ID, map[string]any{"agentId": made.AgentID, "cronExpr": made.CronExpr, "replaces": old.ID})
 			id := made.ID
 			a.step("schedule", bs.Name, "update", id, kept, changes...)
@@ -751,17 +777,24 @@ func (a *bundleApply) createSchedule(bs enterprise.BundleSchedule, agentID strin
 	return made.ID, nil
 }
 
+// recordProgress saves, in the middle of an apply, what it has made so far.
+func (a *bundleApply) recordProgress() error {
+	a.incomplete = true
+	defer func() { a.incomplete = false }()
+	return a.record(a.answers)
+}
+
 // record saves what the workspace now has of the bundle.
 func (a *bundleApply) record(answers map[string]string) error {
 	rec := enterprise.AppliedBundle{
 		TenantID: a.tenant, Name: a.b.Name, Version: a.b.Version, Title: a.b.Title, Answers: answers,
-		Agents: a.agents, Schedules: a.schedules, Evals: a.b.Evals,
+		Agents: maps.Clone(a.agents), Schedules: maps.Clone(a.schedules), Evals: a.b.Evals,
 		AppliedBy: a.p.Subject, AppliedAt: time.Now().UTC(), CreatedAt: a.prev.CreatedAt,
 	}
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = rec.AppliedAt
 	}
-	rec.StaleSchedules = a.stale
+	rec.StaleSchedules = slices.Clone(a.stale)
 	if a.incomplete {
 		// The version stays the last one that finished. The answers are this apply's,
 		// because the agents it reached were written with them.

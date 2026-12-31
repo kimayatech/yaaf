@@ -893,6 +893,10 @@ export interface BundleApplyResult {
   applied: boolean;
   /** The version the workspace had applied before. */
   previous?: string;
+  /** The last apply of this bundle stopped halfway; this one goes on from what it made. */
+  incomplete?: boolean;
+  /** The version the apply that stopped was writing. */
+  attempted?: string;
   steps: BundleStep[];
   /** What the workspace still has to set up before the agents can use a tool server. */
   needs?: { kind: "oauthApp" | "account" | "secret"; name: string; toolServer: string }[];

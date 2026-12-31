@@ -7,6 +7,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -539,6 +540,15 @@ func TestApplyBundleChecksInItsOwnWorkspace(t *testing.T) {
 type refusingDeletes struct {
 	enterprise.Persistence
 	refuse atomic.Bool
+	// refuseSaves refuses to save schedules, and refuseRecords to save bundle records.
+	refuseSaves, refuseRecords atomic.Bool
+}
+
+func (p *refusingDeletes) SaveState(kind, id string, data []byte) error {
+	if (kind == jobs.StateSchedule && p.refuseSaves.Load()) || (kind == enterprise.StateBundle && p.refuseRecords.Load()) {
+		return errors.New("the store is away")
+	}
+	return p.Persistence.SaveState(kind, id, data)
 }
 
 func (p *refusingDeletes) DeleteState(kind, id string) error {
@@ -592,6 +602,72 @@ func TestApplyBundleOnAnotherInstance(t *testing.T) {
 	}
 }
 
+// The same for the catalog of tool servers: an instance whose copy is old must not add
+// a server that another instance added a moment ago.
+func TestApplyBundleSeesAnotherInstancesToolServers(t *testing.T) {
+	p := enterprise.NewMemoryPersistence()
+	a, b := tenantEnv(t), tenantEnv(t)
+	a.persistIn(p)
+	b.persistIn(p)
+	// The first instance adds the server the bundle names. The second has not read
+	// the store since.
+	if resp, out := a.do(http.MethodPost, "/v1/mcp-servers", "acme-admin", map[string]any{"name": "crm", "url": "https://crm.example.com/mcp"}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add a server: %d %v", resp.StatusCode, out)
+	}
+	body := map[string]any{"name": "desk", "version": "1.0.0",
+		"toolServers": []map[string]any{{"name": "crm", "url": "https://crm.example.com/mcp"}},
+		"agents":      []map[string]any{{"name": "helper", "spec": agentBodyWith("Helper", "Help."), "toolServers": []string{"crm"}}}}
+	resp, out := b.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body})
+	if got := stepsOf(t, out); resp.StatusCode != http.StatusOK || got["toolServer/crm"] != "unchanged" {
+		t.Fatalf("the apply on the other instance: %d %v", resp.StatusCode, out)
+	}
+	all, err := p.ListState(enterprise.StateMCPServer)
+	if err != nil || len(all) != 1 {
+		t.Errorf("the store holds %d tool servers (%v)", len(all), err)
+	}
+}
+
+// A changed schedule whose save fails leaves the old one in place.
+func TestApplyBundleKeepsTheScheduleWhenTheNewOneIsNotSaved(t *testing.T) {
+	e := tenantEnv(t)
+	p := &refusingDeletes{Persistence: enterprise.NewMemoryPersistence()}
+	e.persistIn(p)
+	if err := e.srv.Scheduler.UsePersistence(p); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(body map[string]any) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"company": "Acme"}})
+	}
+	if resp, out := apply(bundleBody("1.0.0", "Be kind.")); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, out)
+	}
+	oldID := storedSchedules(t, p)[0].ID
+	v2 := bundleBody("1.1.0", "Be kind.")
+	v2["schedules"].([]map[string]any)[0]["prompt"] = "Sum up the week for {{company}}."
+	p.refuseSaves.Store(true)
+	if resp, out := apply(v2); resp.StatusCode == http.StatusOK {
+		t.Fatalf("an apply whose schedule can't be saved: %d %v", resp.StatusCode, out)
+	}
+	if list := storedSchedules(t, p); len(list) != 1 || list[0].ID != oldID {
+		t.Fatalf("schedules after it: %v", list)
+	}
+	p.refuseSaves.Store(false)
+
+	// If the record can't be saved before the old one is deleted, nothing is replaced.
+	p.refuseRecords.Store(true)
+	resp, out := apply(v2)
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("an apply whose record can't be saved: %d %v", resp.StatusCode, out)
+	}
+	if list := storedSchedules(t, p); len(list) != 1 || list[0].ID != oldID {
+		t.Fatalf("schedules after it: %v", list)
+	}
+	// Agents were updated and nothing could record it: the answer says what was made.
+	if out["made"] == nil || !strings.Contains(fmt.Sprint(out["error"]), "could not be recorded") {
+		t.Errorf("the answer when nothing could be recorded: %v", out)
+	}
+}
+
 // A replaced schedule that could not be deleted is deleted by the next apply.
 func TestApplyBundleDeletesWhatItCouldNot(t *testing.T) {
 	e := tenantEnv(t)
@@ -618,6 +694,9 @@ func TestApplyBundleDeletesWhatItCouldNot(t *testing.T) {
 		t.Fatalf("%d schedules while the old one can't be deleted", n)
 	}
 	p.refuse.Store(false)
+	// The leftover doesn't count against the limit: the apply deletes it first.
+	e.srv.MaxSchedulesPerWorkspace = 2
+	v2["schedules"] = append(v2["schedules"].([]map[string]any), map[string]any{"name": "weekly", "agent": "lead", "cron": "0 9 * * 1", "prompt": "Sum up the week."})
 	// The plan shows the delete, and the apply does it.
 	_, plan := apply(v2, true)
 	if plan["incomplete"] != true || stepsOf(t, plan)["schedule/daily (replaced)"] != "delete" {
@@ -627,7 +706,7 @@ func TestApplyBundleDeletesWhatItCouldNot(t *testing.T) {
 		t.Fatalf("the next apply: %d %v", resp.StatusCode, out)
 	}
 	list := storedSchedules(t, p)
-	if len(list) != 1 || list[0].ID == oldID || list[0].Prompt != "Sum up the week for Acme." {
+	if len(list) != 2 || slices.ContainsFunc(list, func(sc jobs.Schedule) bool { return sc.ID == oldID }) {
 		t.Errorf("schedules after the next apply: %v", list)
 	}
 	_, plan = apply(v2, true)
