@@ -124,6 +124,7 @@ test("a lost sandbox doesn't cost an earlier answer of the run", async (t) => {
   const { run, sent } = await lab(t);
   sent.push({ at: 2, text: "and red" });
   await run({}, [{ answer: "FIRST" }, { lost: true }]);
+  sent[0].at = 1; // the next sandbox gets it with the prompt
   const log = await run({ restarted: true }, [{ answer: "SECOND" }]);
   assert.deepEqual(log.at(-1), { completed: "FIRST\n\nSECOND" });
   sent.length = 0;
