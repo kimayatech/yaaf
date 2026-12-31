@@ -289,7 +289,7 @@
           "type": "string"
         },
         "repositories": {
-          "description": "Git repositories that yaaf checks out in the agent's workspace, at most 10. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "description": "Git repositories that yaaf checks out in the agent's workspace, at most 10. Every harness but `demo`, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
           "items": {
             "properties": {
               "branch": {
@@ -333,7 +333,7 @@
           "type": "array"
         },
         "sandboxEnvironment": {
-          "description": "Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "description": "Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. Every harness but `demo`, on the `docker`, `gke-gvisor` and `kubernetes` drivers. One with its own image doesn't work with `google-adk` and `antigravity-sdk`.",
           "type": "string"
         }
       },

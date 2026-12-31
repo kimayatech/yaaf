@@ -282,6 +282,11 @@ func (a *AgentSpec) ApplyDefaults() {
 	}
 }
 
+// PythonHarness reports whether a harness's worker is in Python and not in Node.
+func PythonHarness(harness string) bool {
+	return harness == HarnessGoogleADK || harness == HarnessAntigravitySDK
+}
+
 // Validate verifies the portable AgentSpec is well-formed.
 func (a *AgentSpec) Validate() error {
 	a.ApplyDefaults()
@@ -298,12 +303,12 @@ func (a *AgentSpec) Validate() error {
 		return fmt.Errorf("runtime.longRunning needs the %s harness", HarnessClaudeAgentSDK)
 	}
 	a.Runtime.SandboxEnvironment = strings.TrimSpace(a.Runtime.SandboxEnvironment)
-	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness != HarnessClaudeAgentSDK {
-		return fmt.Errorf("runtime.sandboxEnvironment needs the %s harness", HarnessClaudeAgentSDK)
+	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness == HarnessDemo {
+		return fmt.Errorf("runtime.sandboxEnvironment doesn't work with the %s harness, which has no sandbox", HarnessDemo)
 	}
 	if len(a.Runtime.Repositories) > 0 {
-		if a.Runtime.Harness != HarnessClaudeAgentSDK {
-			return fmt.Errorf("runtime.repositories needs the %s harness", HarnessClaudeAgentSDK)
+		if a.Runtime.Harness == HarnessDemo {
+			return fmt.Errorf("runtime.repositories doesn't work with the %s harness, which has no sandbox", HarnessDemo)
 		}
 		// On a copy, because it fills in the folders.
 		if err := ValidateRepositories(slices.Clone(a.Runtime.Repositories)); err != nil {

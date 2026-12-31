@@ -4,7 +4,7 @@ An agent can work in your Git repositories. yaaf clones them into the agent's wo
 
 ## What you need
 
-- The `claude-agent-sdk` harness, with the shell turned on under **Tools**.
+- Any harness except `demo`, with the shell turned on under **Tools**.
 - An agent plane on the `docker`, `kubernetes` or `gke-gvisor` [driver](../../docs/self-hosting.md#runtime-drivers). Runs on other drivers fail with a message that says so.
 - If your workspace is on someone else's yaaf server, a cluster of your own. Agents with repositories don't run on the shared cluster.
 - Git 2.31 or later in the sandbox. yaaf's own images have it. If the agent uses a [sandbox environment](sandbox-environments.md) with another image, that image needs Git.

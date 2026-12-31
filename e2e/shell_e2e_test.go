@@ -52,6 +52,9 @@ type shellLab struct {
 	// answer decides about calls that need approval.
 	answer func(tool string, args map[string]any) (bool, map[string]any)
 	n      int
+	// env and repos are what the runs' sandboxes have, if set.
+	env   *spec.SandboxEnvironment
+	repos []spec.Repository
 }
 
 func newShellLab(t *testing.T, cfg dataplane.Config, h shellHarness) *shellLab {
@@ -107,6 +110,10 @@ func (l *shellLab) turn(calls ...toolCall) (results []string, events []protocol.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	if l.env != nil {
+		ctx = dataplane.WithSandboxEnvironment(ctx, l.env)
+	}
+	ctx = dataplane.WithRepositories(ctx, l.repos)
 	l.n++
 	run := fmt.Sprintf("run_shell_%d", l.n)
 	var mu sync.Mutex
@@ -250,10 +257,15 @@ func TestE2E_ShellOnDocker(t *testing.T) {
 // Needs the worker images of the harnesses, by the names that the variables give.
 func TestE2E_ShellOnKubernetes(t *testing.T) {
 	cfg, _, _ := k8sConfig(t)
+	onEveryImage(t, cfg, func(t *testing.T, h shellHarness) { worksWithShell(t, cfg, h) })
+}
+
+// onEveryImage runs a test for each harness whose image is set, one by one, because the
+// proxies have fixed ports.
+func onEveryImage(t *testing.T, cfg dataplane.Config, test func(t *testing.T, h shellHarness)) {
 	images := map[string]string{
 		spec.HarnessOpenAIAgents: "OPENAI", spec.HarnessPi: "PI", spec.HarnessGoogleADK: "PYTHON", spec.HarnessAntigravitySDK: "ANTIGRAVITY",
 	}
-	cfg.GKEConfig.HarnessImages = map[string]string{spec.HarnessClaudeAgentSDK: cfg.GKEConfig.HarnessImages[spec.HarnessClaudeAgentSDK]}
 	for harness, name := range images {
 		cfg.GKEConfig.HarnessImages[harness] = os.Getenv("YAAF_SANDBOX_IMAGE_" + name)
 	}
@@ -262,7 +274,7 @@ func TestE2E_ShellOnKubernetes(t *testing.T) {
 			if cfg.GKEConfig.HarnessImages[h.harness] == "" {
 				t.Skip("no YAAF_SANDBOX_IMAGE_" + images[h.harness])
 			}
-			worksWithShell(t, cfg, h) // one by one: the proxies have fixed ports
+			test(t, h)
 		})
 	}
 }

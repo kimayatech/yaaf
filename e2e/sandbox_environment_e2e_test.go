@@ -393,27 +393,34 @@ func TestE2E_SandboxEnvironmentOnDocker(t *testing.T) {
 	}
 }
 
+const closedPolicy = "yaaf-sandbox-proxy-only"
+
+// closeSandboxes applies the network policy for sandboxes with an environment, until the end
+// of the test.
+func closeSandboxes(t *testing.T, cfg dataplane.Config, kubeCtx, ns string) {
+	t.Helper()
+	policy := (&drivers.GKEgVisorDriver{Cfg: cfg.GKEConfig}).BuildClosedNetworkPolicy()
+	// The agent plane of these tests is no pod, so the rule for it names its address.
+	egress := policy["spec"].(map[string]any)["egress"].([]map[string]any)
+	egress[0] = map[string]any{"to": []map[string]any{{"ipBlock": map[string]any{"cidr": cfg.GKEConfig.AdvertiseHost + "/32"}}}, "ports": egress[0]["ports"]}
+	b, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := k8sCmd(context.Background(), kubeCtx, "apply", "-f", "-")
+	c.Stdin = strings.NewReader(string(b))
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("apply the policy: %v\n%s", err, out)
+	}
+	t.Cleanup(func() {
+		_ = k8sCmd(context.Background(), kubeCtx, "delete", "networkpolicy", closedPolicy, "-n", ns, "--ignore-not-found=true").Run()
+	})
+}
+
 func TestE2E_SandboxEnvironmentOnKubernetes(t *testing.T) {
 	cfg, kubeCtx, ns := k8sConfig(t)
 	cfg.GKEConfig.WarmPoolSize = 1 // which these runs must not use
-	apply := func(t *testing.T, policy map[string]any) {
-		t.Helper()
-		b, err := json.Marshal(policy)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := k8sCmd(context.Background(), kubeCtx, "apply", "-f", "-")
-		c.Stdin = strings.NewReader(string(b))
-		if out, err := c.CombinedOutput(); err != nil {
-			t.Fatalf("apply the policy: %v\n%s", err, out)
-		}
-	}
-	const name = "yaaf-sandbox-proxy-only"
-	remove := func() {
-		_ = k8sCmd(context.Background(), kubeCtx, "delete", "networkpolicy", name, "-n", ns, "--ignore-not-found=true").Run()
-	}
-	remove()
-	t.Cleanup(remove)
+	_ = k8sCmd(context.Background(), kubeCtx, "delete", "networkpolicy", closedPolicy, "-n", ns, "--ignore-not-found=true").Run()
 
 	l := newEnvironmentLab(t, cfg)
 	t.Run("without the policy", func(t *testing.T) {
@@ -422,11 +429,7 @@ func TestE2E_SandboxEnvironmentOnKubernetes(t *testing.T) {
 			t.Errorf("a cluster that doesn't close the sandbox: %v", err)
 		}
 	})
-	// The agent plane of this test is no pod, so the rule for it names its address.
-	policy := (&drivers.GKEgVisorDriver{Cfg: cfg.GKEConfig}).BuildClosedNetworkPolicy()
-	egress := policy["spec"].(map[string]any)["egress"].([]map[string]any)
-	egress[0] = map[string]any{"to": []map[string]any{{"ipBlock": map[string]any{"cidr": cfg.GKEConfig.AdvertiseHost + "/32"}}}, "ports": egress[0]["ports"]}
-	apply(t, policy)
+	closeSandboxes(t, cfg, kubeCtx, ns)
 	l.checks("python:3.12-slim")
 	t.Run("thread volume", func(t *testing.T) {
 		_ = l.dp.Close(context.Background()) // which has the ports

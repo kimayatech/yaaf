@@ -34,13 +34,15 @@ exit $fail
 `
 )
 
-// TestE2E_LiveShell has a real model on each harness repair a program in a container. It has
-// to run the checks to know what is wrong, and again to know that it is done.
+// TestE2E_LiveShell has a real model on each harness repair a program in a Git repository and
+// push a branch, from a container with no network of its own. It has to run the checks to know
+// what is wrong, and again to know that it is done.
 func TestE2E_LiveShell(t *testing.T) {
 	requireLive(t)
 	if err := e2e.BuildSandboxBin(); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("YAAF_ALLOW_PRIVATE_EGRESS", "true") // for the Git server
 	adk := livePi(t)
 	adk.harness, adk.env = spec.HarnessGoogleADK, map[string]string{"GEMINI_API_KEY": adk.env["PI_API_KEY"]}
 	for _, h := range []liveHarness{liveClaude(t), liveOpenAI(t), liveGemini(t), livePi(t), adk} {
@@ -55,23 +57,15 @@ func TestE2E_LiveShell(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			url, access, show := e2e.GitHostWith(t, map[string]string{"slug.sh": slugScript, "check.sh": slugCheck})
 			dp, err := dataplane.New(dataplane.Config{
 				DataDir: dir, RepoRoot: repo, DriverMode: "docker", ProviderEnv: h.env,
-				MemoryStore: st, AuthBroker: vault.New("live-shell-vault-key", ""), ApprovalBroker: broker.New(),
+				MemoryStore: st, AuthBroker: vault.New("live-shell-vault-key", ""), ApprovalBroker: broker.New(), RepositoryBroker: access,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = dp.Close(context.Background()) })
-			files := dp.WorkspaceDir("thr_slug")
-			if err := os.MkdirAll(files, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for name, text := range map[string]string{"slug.sh": slugScript, "check.sh": slugCheck} {
-				if err := os.WriteFile(filepath.Join(files, name), []byte(text), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
 			agent := spec.AgentSpec{
 				Metadata:     spec.AgentMetadata{ID: "agt_slug", Name: "repairs"},
 				Instructions: spec.InstructionsSpec{System: "You repair programs in your workspace. Run them to see what they do."},
@@ -81,8 +75,10 @@ func TestE2E_LiveShell(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
+			ctx = dataplane.WithSandboxEnvironment(ctx, &spec.SandboxEnvironment{ID: "senv_slug", Name: "slug"})
+			ctx = dataplane.WithRepositories(ctx, []spec.Repository{{URL: url, Push: []string{"yaaf/*"}}})
 			var events []protocol.CanonicalEvent
-			err = dp.RunTurn(ctx, "run_slug", "thr_slug", "usr_slug", agent, "`sh check.sh` fails. Repair slug.sh until it passes, and don't change check.sh.", nil, func(ev protocol.CanonicalEvent) { events = append(events, ev) })
+			err = dp.RunTurn(ctx, "run_slug", "thr_slug", "usr_slug", agent, "In the repository shop, `sh check.sh` fails. Repair slug.sh until it passes, and don't change check.sh. Then commit it and push it as the branch yaaf/slug.", nil, func(ev protocol.CanonicalEvent) { events = append(events, ev) })
 			shell := 0
 			for _, call := range e2e.EventsOf(events, protocol.EventToolCallStarted) {
 				t.Logf("%v %.300v", call["toolName"], call["args"])
@@ -96,14 +92,20 @@ func TestE2E_LiveShell(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if check, _ := os.ReadFile(filepath.Join(files, "check.sh")); string(check) != slugCheck {
-				t.Error("it changed the checks")
+			if strings.TrimSpace(show("yaaf/slug", "check.sh")) != strings.TrimSpace(slugCheck) {
+				t.Error("it changed the checks, or pushed nothing")
+			}
+			files := t.TempDir()
+			script := show("yaaf/slug", "slug.sh")
+			for name, text := range map[string]string{"slug.sh": script, "check.sh": slugCheck} {
+				if err := os.WriteFile(filepath.Join(files, name), []byte(text+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			cmd := exec.Command("sh", "check.sh")
 			cmd.Dir = files
 			out, err := cmd.CombinedOutput()
 			if err != nil || !strings.Contains(string(out), "all checks pass") || shell == 0 {
-				script, _ := os.ReadFile(filepath.Join(files, "slug.sh"))
 				t.Errorf("%d commands, and then: %v\n%s\n%s", shell, err, out, script)
 			}
 		})

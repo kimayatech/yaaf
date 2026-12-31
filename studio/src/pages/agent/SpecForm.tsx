@@ -68,6 +68,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
   const sandbox = spec.runtime.sandboxEnvironment ?? "";
   const sandboxKnown = sandboxes.data?.sandboxEnvironments.find((e) => e.id === sandbox || e.name.toLowerCase() === sandbox.toLowerCase());
   const harness = spec.runtime.harness;
+  // The workers of these harnesses only run in yaaf's own image.
+  const ownImageOnly = harness === "google-adk" || harness === "antigravity-sdk";
   const harnessOpts = useHarnessOptions(spec.runtime.clusterId);
   const modelOptions = harnessOpts
     .models(harness)
@@ -126,8 +128,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                   const h = e.target.value as HarnessName;
                   d.runtime.harness = h;
                   d.runtime.model = harnessOpts.defaultModel(h);
-                  if (h !== "claude-agent-sdk") {
-                    delete d.runtime.longRunning;
+                  if (h !== "claude-agent-sdk") delete d.runtime.longRunning;
+                  if (h === "demo") {
                     delete d.runtime.sandboxEnvironment;
                     delete d.runtime.repositories;
                   }
@@ -192,7 +194,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(e) => set((d) => void (d.runtime.providerBaseUrl = e.target.value))}
             />
           </Field>
-          {harness === "claude-agent-sdk" && (sandboxes.data?.sandboxEnvironments.length || sandbox) && (
+          {harness !== "demo" && (sandboxes.data?.sandboxEnvironments.length || sandbox) && (
             <Field
               label="Sandbox environment"
               htmlFor="sandbox-select"
@@ -206,15 +208,16 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               >
                 <option value="">None</option>
                 {(sandboxes.data?.sandboxEnvironments ?? []).map((e) => (
-                  <option key={e.id} value={e.id}>
+                  <option key={e.id} value={e.id} disabled={ownImageOnly && !!e.image && e.id !== sandboxKnown?.id}>
                     {e.name}
+                    {ownImageOnly && e.image ? ` (${HARNESS_LABEL[harness]} can't use its image)` : ""}
                   </option>
                 ))}
                 {sandbox && !sandboxKnown && <option value={sandbox}>{sandbox} (not found)</option>}
               </Select>
             </Field>
           )}
-          {harness === "claude-agent-sdk" && (
+          {harness !== "demo" && (
             <Repositories
               value={spec.runtime.repositories ?? []}
               readOnly={ro}

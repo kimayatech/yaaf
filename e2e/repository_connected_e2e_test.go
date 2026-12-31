@@ -18,6 +18,9 @@ func TestE2E_RepositoriesOnAConnectedCluster(t *testing.T) {
 	if os.Getenv("YAAF_DOCKER_E2E") != "1" {
 		t.Skip("set YAAF_DOCKER_E2E=1 with a running Docker daemon to run this test")
 	}
+	if err := e2e.BuildSandboxBin(); err != nil {
+		t.Fatal(err)
+	}
 	host, token, ref := e2e.GitHost(t)
 	github := gitHubTools(t, token)
 	server := strings.TrimSuffix(strings.TrimPrefix(host, "http://"), "/acme")

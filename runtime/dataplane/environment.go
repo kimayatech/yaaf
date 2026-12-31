@@ -104,8 +104,8 @@ func (ap *AgentPlane) checkEnvironment(agent spec.AgentSpec, env *spec.SandboxEn
 	if !ap.SupportsEnvironments() {
 		return fmt.Errorf("the agent has the sandbox environment %q, which needs the docker, kubernetes or gke-gvisor driver. This agent plane uses %s", env.Name, ap.driver.Name())
 	}
-	if agent.Runtime.Harness != spec.HarnessClaudeAgentSDK {
-		return fmt.Errorf("the agent has the sandbox environment %q, which needs the %s harness", env.Name, spec.HarnessClaudeAgentSDK)
+	if env.Image != "" && spec.PythonHarness(agent.Runtime.Harness) {
+		return fmt.Errorf("the sandbox environment %q has the image %s, and agents with the %s harness only work in yaaf's own image. Give the agent an environment without an image, or another harness", env.Name, env.Image, agent.Runtime.Harness)
 	}
 	for _, limit := range []struct {
 		name, variable string
@@ -127,8 +127,12 @@ func (ap *AgentPlane) checkEnvironment(agent spec.AgentSpec, env *spec.SandboxEn
 }
 
 // setupKey names the result of a setup by everything that goes into it.
-func setupKey(tenant string, env *spec.SandboxEnvironment) string {
-	b, _ := json.Marshal([]any{tenant, env.ID, env.Image, env.Packages, env.SetupScript, env.Revision})
+func setupKey(tenant, harness string, env *spec.SandboxEnvironment) string {
+	parts := []any{tenant, env.ID, env.Image, env.Packages, env.SetupScript, env.Revision}
+	if spec.PythonHarness(harness) {
+		parts = append(parts, "python") // yaaf's image for these is another one
+	}
+	b, _ := json.Marshal(parts)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:16])
 }
@@ -145,7 +149,7 @@ func (ap *AgentPlane) setUpEnvironment(ctx context.Context, t turn, env *spec.Sa
 		tenant = t.agent.Metadata.Labels["tenantId"]
 	}
 	e := ap.envs
-	key := setupKey(tenant, env)
+	key := setupKey(tenant, t.agent.Runtime.Harness, env)
 	path := filepath.Join(e.dir, key)
 	e.mu.Lock()
 	if _, err := os.Stat(path); err == nil {
