@@ -163,6 +163,6 @@ A page can contain text that tries to give the agent instructions. And an agent 
 
 Adds `delegate_to_agent`, which hands a task to one of the listed agents in the same workspace and returns its answer. Delegation can go three levels deep. Runs in `prod` only call the `prod` version of the other agent. If it has none, the call fails and the agent is told why, so your users never get an answer from a draft. Promote the other agent to `prod` as well as this one. Studio and `yaaf promote` warn you when one is missing.
 
-The agent waits for the answer, two minutes at most. For larger parts of a job that several agents do at the same time, start a [piece of work](work.md).
+The agent waits for the answer for two minutes, or for the other agent's `policies.budgets.sandboxTimeoutSec` if that is longer, up to 30 minutes. Give the other agent a longer limit if its tool calls wait for a person's approval. The agent that waits still has to finish within its own limit. For larger parts of a job that several agents do at the same time, start a [piece of work](work.md).
 
 Runs outside `prod`, such as a test in Studio or an API request that leaves out `environment`, call the other agent's latest version. The exception is a test of the same version that `prod` is on, which calls the other agent's `prod` version if it has one.

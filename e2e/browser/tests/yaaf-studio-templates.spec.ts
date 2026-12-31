@@ -122,8 +122,11 @@ test("a setup that stopped halfway is finished, not started again under a new na
 test("a setup whose answer was lost is chosen for the next try", async ({ page }) => {
   const earlier = { name: "support-assistant", version: "1.0.0", answers: { product: "Earlier" }, agents: {}, schedules: {}, appliedAt: "", createdAt: "" };
   let done = false;
+  let down = false;
   await page.route("**/v1/bundles", (route) =>
-    route.fulfill({ json: { bundles: done ? [earlier, { ...earlier, name: "support-assistant-2", answers: { product: "Later" } }] : [earlier] } }),
+    down
+      ? route.fulfill({ status: 500, json: { error: "restarting" } })
+      : route.fulfill({ json: { bundles: done ? [earlier, { ...earlier, name: "support-assistant-2", answers: { product: "Later" } }] : [earlier] } }),
   );
   await page.route("**/v1/bundles/apply", async (route) => {
     const body = route.request().postDataJSON() as { dryRun?: boolean };
@@ -136,9 +139,41 @@ test("a setup whose answer was lost is chosen for the next try", async ({ page }
   await page.getByTestId("template-q-product").fill("Later");
   await page.getByTestId("template-harness").selectOption("demo");
   await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
+  down = true;
   await page.getByTestId("template-apply").click();
+  // The list can't be read for a while, and the person corrects an answer meanwhile. The
+  // setup the try made is still chosen once the list loads, with the corrected answer.
+  await expect(page.getByTestId("template-applied-error")).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId("template-q-product").fill("Later Ltd");
+  down = false;
+  await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByTestId("template-target")).toHaveValue("support-assistant-2");
-  await expect(page.getByTestId("template-q-product")).toHaveValue("Later");
+  await expect(page.getByTestId("template-q-product")).toHaveValue("Later Ltd");
+  await expect(page.getByTestId("template-apply")).toHaveText("Update");
+});
+
+// The support desk is four agents. The page asks where the order system's tool server is,
+// plans them all and says which keys and accounts are still missing.
+test("the customer support template plans its four agents and their connections", async ({ page }) => {
+  await page.goto("/agents/new?api=http://127.0.0.1:18080");
+  await waitForShell(page);
+  await page.getByTestId("new-agent-template-customer-support").click();
+  await page.getByTestId("wizard-next").click();
+  await expect(page).toHaveURL(/\/agents\/templates\/customer-support/);
+  await expect(page.getByTestId("template-contents")).toContainText("front-desk");
+  await page.getByTestId("template-q-company").fill("Acme");
+  await expect(page.getByTestId("template-plan-waiting")).toBeVisible();
+  await page.getByTestId("template-q-orders_url").fill("https://tools.example.com/mcp");
+  await page.getByTestId("template-harness").selectOption("demo");
+  const plan = page.getByTestId("template-plan");
+  for (const agent of ["front-desk", "orders", "billing", "bug-desk"]) {
+    await expect(plan).toContainText(`Create the agent ${agent}`);
+  }
+  await expect(plan).toContainText("Create the tool server orders");
+  const needs = page.getByTestId("template-needs");
+  await expect(needs).toContainText("orders-api-key");
+  await expect(needs).toContainText("stripe-api-key");
+  await expect(needs).toContainText("linear");
 });
 
 // A choice made after a failed try stands: when the list loads again, the page doesn't go
