@@ -43,6 +43,13 @@ export function compactNum(n?: number | null): string {
   return compact.format(n ?? 0);
 }
 
+/** A size such as "12 kB", in steps of 1024 like the limits. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  return kb < 1024 ? `${Math.round(kb)} kB` : `${(kb / 1024).toFixed(kb < 10240 ? 1 : 0)} MB`;
+}
+
 export function usd(n?: number | null): string {
   const v = n ?? 0;
   if (v > 0 && v < 0.01) return `$${v.toFixed(4)}`;

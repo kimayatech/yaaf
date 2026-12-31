@@ -553,6 +553,9 @@ func (s *Server) deleteUserJobs(d userDeletion, until time.Time) error {
 // until if it is set.
 func (s *Server) deleteUserMemory(d userDeletion, until time.Time) (err error) {
 	if d.UserID == "" {
+		if err := s.deleteAccountKnowledge(d.TenantID, d.AccountID, until); err != nil {
+			return err
+		}
 		err = s.Store.DeleteMemories(mcpproxy.AccountScope(d.TenantID, d.AccountID), until)
 	} else {
 		err = s.Store.DeleteMemoryScope(mcpproxy.MemoryScope(d.TenantID, d.AccountID, d.UserID), until)
