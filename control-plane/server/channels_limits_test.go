@@ -51,11 +51,20 @@ func TestOnlyRunsFromAChannelSkipTheApprovalsChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	pa := broker.PendingApproval{RunID: "run_1", CallID: "call_1", ToolName: "crm:delete"}
+	stop := e.srv.Channels.FollowRunForTest("run_1")
 	e.srv.announceApproval(RunRecord{ID: "run_1", ThreadID: "thr_1", FromChannel: true}, pa)
 	select {
 	case p := <-posts:
-		t.Fatalf("a run from a channel was posted: %s", p)
+		t.Fatalf("a run its conversation follows was posted: %s", p)
 	case <-time.After(200 * time.Millisecond):
+	}
+	// The conversation has stopped following a long run: the channel hears of it.
+	stop()
+	e.srv.announceApproval(RunRecord{ID: "run_1", ThreadID: "thr_1", FromChannel: true}, pa)
+	select {
+	case <-posts:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a run no conversation follows any more was not posted")
 	}
 	e.srv.announceApproval(RunRecord{ID: "run_1", ThreadID: "thr_1"}, pa)
 	select {

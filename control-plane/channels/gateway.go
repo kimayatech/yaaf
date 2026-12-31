@@ -173,6 +173,8 @@ type Gateway struct {
 	relaySlots    map[string]int // answers under way, by workspace
 
 	approvalPosts map[string]approvalPost // the messages in approvals channels, by run and call
+	// followed counts the conversations that follow each run and ask for its approvals.
+	followed map[string]int
 	// approvalOutcomes is how recently answered requests ended, by run and call.
 	approvalOutcomes map[string]approvalOutcome
 
@@ -213,6 +215,7 @@ func NewGateway(st store.Repository, br *broker.Broker, starter RunStarter) *Gat
 		relaySlots:       make(map[string]int),
 		approvalPosts:    make(map[string]approvalPost),
 		approvalOutcomes: make(map[string]approvalOutcome),
+		followed:         make(map[string]int),
 		teamsTokens:      make(map[string]teamsToken),
 		threadMap:        make(map[string]string),
 		threadChan:       make(map[string]string),
@@ -911,7 +914,8 @@ func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error 
 				release()
 				return err
 			}
-			g.relay(release, func() { g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
+			stop := g.followRun(runID)
+			g.relay(release, func() { defer stop(); g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
 		}
 	}
 	return nil
@@ -944,15 +948,20 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 				err := g.resolveApproval(cfg.workspace, "slack", payload.User.ID, parts[0], parts[1], approved, reason)
 				if errors.Is(err, broker.ErrNotWaiting) && cfg.ApprovalsChannel != "" && payload.Container.ChannelID == cfg.ApprovalsChannel {
 					// A second press, or one from a client that still showed the buttons.
-					// The message says how the request ended if this instance knows, so
-					// that a double click doesn't erase who answered. Otherwise it was
-					// answered where this instance didn't see it, and the buttons go.
-					text := "This request is no longer waiting for an answer."
-					if outcome := g.approvalOutcome(parts[0], parts[1]); outcome != "" {
-						text = outcome
+					// If this instance knows how the request ended, the message says so
+					// again. If it is still showing the outcome, or the request was
+					// answered where this instance didn't see it, the message is left
+					// alone, so that a late press never erases who answered; only the
+					// person who pressed is told.
+					switch outcome := g.approvalOutcome(parts[0], parts[1]); {
+					case outcome != "":
+						g.forgetApprovalPost(parts[0], parts[1])
+						g.setSlackMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, outcome)
+					case g.tracksApprovalPost(parts[0], parts[1]):
+						// ApprovalAnswered is about to show the outcome.
+					default:
+						g.postSlackEphemeral(*cfg, payload.Container.ChannelID, payload.User.ID, "This request is no longer waiting for an answer.")
 					}
-					g.forgetApprovalPost(parts[0], parts[1])
-					g.setSlackMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, text)
 				}
 			}
 		}
@@ -1266,7 +1275,8 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		g.relay(release, func() { g.relayRunToTeams(to, runID, ch, unsub) })
+		stop := g.followRun(runID)
+		g.relay(release, func() { defer stop(); g.relayRunToTeams(to, runID, ch, unsub) })
 	}
 
 	w.WriteHeader(http.StatusAccepted)

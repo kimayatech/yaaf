@@ -114,6 +114,53 @@ func (g *Gateway) approvalOutcome(runID, callID string) string {
 	return o.text
 }
 
+// followRun notes that a Slack or Teams conversation follows a run until stop is called.
+func (g *Gateway) followRun(runID string) (stop func()) {
+	g.mu.Lock()
+	g.followed[runID]++
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		if g.followed[runID]--; g.followed[runID] <= 0 {
+			delete(g.followed, runID)
+		}
+		g.mu.Unlock()
+	}
+}
+
+// Following says whether a Slack or Teams conversation on this instance follows the run
+// now, and so asks for its approvals there. A conversation stops following a long run
+// after a while.
+func (g *Gateway) Following(runID string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.followed[runID] > 0
+}
+
+// FollowRunForTest marks a run as followed, as a conversation's relay does.
+func (g *Gateway) FollowRunForTest(runID string) (stop func()) { return g.followRun(runID) }
+
+func (g *Gateway) tracksApprovalPost(runID, callID string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	_, ok := g.approvalPosts[runID+"|"+callID]
+	return ok
+}
+
+// postSlackEphemeral tells one person in a channel something, without changing a message.
+func (g *Gateway) postSlackEphemeral(cfg SlackConfig, channel, user, text string) {
+	b, _ := json.Marshal(map[string]any{"channel": channel, "user": user, "text": text})
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, cfg.APIBaseURL+"/chat.postEphemeral", bytes.NewReader(b))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cfg.BotToken)
+	if resp, err := g.clientFor(cfg.workspace).Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
 // slackText makes s safe to show in a Slack message.
 func slackText(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)

@@ -490,7 +490,9 @@ func (s *Server) handleSlackApprovalsChannel(w http.ResponseWriter, r *http.Requ
 // announceApproval tells the workspace's approvals channel about a tool call that waits
 // for a person. A run that was started from Slack or Teams asks in its own conversation.
 func (s *Server) announceApproval(rec RunRecord, pa broker.PendingApproval) {
-	if rec.FromChannel {
+	// A conversation follows its run for a while, not for as long as a long run can take.
+	// Once it has stopped, the approvals channel is where the request can be seen.
+	if rec.FromChannel && s.Channels.Following(rec.ID) {
 		return
 	}
 	n := channels.ApprovalNotice{RunID: pa.RunID, CallID: pa.CallID, ToolName: pa.ToolName, Args: pa.Args}

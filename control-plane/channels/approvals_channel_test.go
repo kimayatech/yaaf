@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/broker"
 )
 
 // slackRecorder is a Slack that keeps what it is sent, and can be slow to take a message.
@@ -191,5 +193,69 @@ func TestCheckApprovalsChannelSaysWhySlackRefused(t *testing.T) {
 func TestReservedApprovalReason(t *testing.T) {
 	if !ReservedApprovalReason("Resolved in Slack by U123") || !ReservedApprovalReason("  Resolved in Slack by anyone") || ReservedApprovalReason("looks fine") {
 		t.Fatal("wrong")
+	}
+}
+
+// A press on a request that no longer waits never erases what the message says.
+func TestALatePressLeavesTheMessageAlone(t *testing.T) {
+	srv, got := slackRecorder(t, nil)
+	g := NewGateway(nil, broker.New(), noRuns{})
+	if _, err := g.ConfigureSlack(SlackConfig{SigningSecret: "s", BotToken: "xoxb", APIBaseURL: srv.URL, DefaultAgentID: "agt_1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetApprovalsChannel(DefaultWorkspace, "C0123ABCD"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := g.ConfigsFor(DefaultWorkspace)
+	cfg.workspace = DefaultWorkspace
+	press := func(run string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"type": "block_actions", "user": map[string]any{"id": "U2"},
+			"actions":   []map[string]any{{"action_id": "yaaf_approve", "value": run + "|call_1"}},
+			"container": map[string]any{"channel_id": "C0123ABCD", "message_ts": "17.42"},
+		})
+		if err := g.dispatchSlackInteractionPayload(cfg, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Answered where this instance didn't see it: only the person who pressed is told.
+	press("run_elsewhere")
+	if m := <-got; m["method"] != "chat.postEphemeral" || m["user"] != "U2" || !strings.Contains(m["text"].(string), "no longer waiting") {
+		t.Fatalf("Slack got %v", m)
+	}
+
+	// This instance posted the request and the answer is on its way: nothing is sent, and
+	// the outcome still reaches the message.
+	g.AnnounceApproval(DefaultWorkspace, ApprovalNotice{RunID: "run_1", CallID: "call_1", ToolName: "crm:delete"})
+	<-got
+	press("run_1")
+	select {
+	case m := <-got:
+		t.Fatalf("Slack got %v", m)
+	case <-time.After(50 * time.Millisecond):
+	}
+	g.ApprovalAnswered("run_1", "call_1", true, slackReasonPrefix+"U1")
+	if m := <-got; m["method"] != "chat.update" || !strings.Contains(m["text"].(string), "*Approved* by <@U1>") {
+		t.Fatalf("Slack got %v", m)
+	}
+	// After the answer, a press shows the same outcome again.
+	press("run_1")
+	if m := <-got; m["method"] != "chat.update" || !strings.Contains(m["text"].(string), "*Approved* by <@U1>") {
+		t.Fatalf("Slack got %v", m)
+	}
+}
+
+func TestFollowingARun(t *testing.T) {
+	g := NewGateway(nil, nil, nil)
+	stop1, stop2 := g.followRun("run_1"), g.followRun("run_1")
+	stop1()
+	if !g.Following("run_1") || g.Following("run_2") {
+		t.Fatal("wrong while one conversation still follows")
+	}
+	stop2()
+	if g.Following("run_1") {
+		t.Fatal("still followed")
 	}
 }
