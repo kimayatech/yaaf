@@ -126,9 +126,6 @@ func (c *RedisRESPClient) SubscribeAllThreads(ctx context.Context, readyCh chan<
 	}
 }
 
-// maxRedisBulk is Redis's own limit for one string. A longer length is a broken message.
-const maxRedisBulk = 512 << 20
-
 func readRESPArray(r *bufio.Reader) ([]string, error) {
 	line, err := r.ReadString('\n')
 	if err != nil {
@@ -152,7 +149,7 @@ func readRESPArray(r *bufio.Reader) ([]string, error) {
 		switch {
 		case strings.HasPrefix(hdr, "$"):
 			sz, err := strconv.Atoi(hdr[1:])
-			if err != nil || sz > maxRedisBulk {
+			if err != nil || sz > maxRedisReply {
 				return nil, fmt.Errorf("invalid RESP string len %q", hdr)
 			}
 			if sz < 0 {
