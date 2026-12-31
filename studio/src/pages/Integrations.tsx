@@ -42,6 +42,9 @@ import {
   useMCPServers,
   useModelProviders,
   useOAuthProviders,
+  useWorkspaceConnections,
+  useDisconnectWorkspaceAccount,
+  useConnectWorkspaceAccount,
   useOAuthTemplates,
   useRegisterOAuthProvider,
   useSecrets,
@@ -374,7 +377,9 @@ const MCPCatalogTab: React.FC<{
                   <Badge tone={s.auth.type === "end-user-oauth" ? "accent" : "outline"}>
                     {s.auth.type === "end-user-oauth"
                       ? `End-user OAuth · ${s.auth.provider}`
-                      : s.auth.type === "workspace-secret"
+                      : s.auth.type === "workspace-oauth"
+                        ? `Workspace account · ${s.auth.provider}`
+                        : s.auth.type === "workspace-secret"
                         ? `Vault secret · ${s.auth.secretRef || "?"}`
                         : "No auth"}
                   </Badge>
@@ -738,6 +743,105 @@ const ToolGovernanceTab: React.FC<{
   );
 };
 
+/**
+ * The workspace's own account at a provider. An admin connects it once, and tool servers
+ * with "Workspace account" auth use it for every call.
+ */
+/** Accounts that are still connected although their OAuth app was removed, so that an admin can end them. */
+const LeftoverWorkspaceAccounts: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
+  const left = (useWorkspaceConnections().data ?? []).filter((c) => c.providerRemoved);
+  if (left.length === 0) return null;
+  return (
+    <Card data-testid="leftover-workspace-accounts">
+      <CardHeader
+        title="Accounts without an OAuth app"
+        description="The OAuth apps of these workspace accounts were removed. An account from an app shared with every workspace stays in use until its token runs out. One from this workspace's own app stops working at the next call. Disconnect them to remove them now."
+      />
+      <div className="flex flex-col gap-2 px-4 pb-4 text-[13px]">
+        {left.map((c) => (
+          <div key={c.provider} className="flex flex-col gap-1">
+            <span className="font-medium capitalize text-fg">{c.provider}</span>
+            <WorkspaceAccountRow provider={c.provider} isAdmin={isAdmin} removed />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+};
+
+const WorkspaceAccountRow: React.FC<{ provider: string; isAdmin: boolean; removed?: boolean }> = ({ provider, isAdmin, removed }) => {
+  const connections = useWorkspaceConnections();
+  const disconnect = useDisconnectWorkspaceAccount();
+  const start = useConnectWorkspaceAccount();
+  const toast = useToast();
+  const [opening, setOpening] = useState(false);
+  const refetch = connections.refetch;
+  // The sign-in happens in another window, which says so when it is done. Coming back to
+  // this one asks again too, for a window that couldn't say.
+  useEffect(() => {
+    const done = (e: MessageEvent) => {
+      if ((e.data as { type?: string } | null)?.type === "yaaf:oauth_complete") void refetch();
+    };
+    const back = () => void refetch();
+    window.addEventListener("message", done);
+    window.addEventListener("focus", back);
+    return () => {
+      window.removeEventListener("message", done);
+      window.removeEventListener("focus", back);
+    };
+  }, [refetch]);
+  const conn = connections.data?.find((c) => c.provider === provider);
+  const connect = async () => {
+    // Opened before the request, or the browser takes it for a pop-up nobody asked for.
+    const win = window.open("", "_blank");
+    setOpening(true);
+    try {
+      const url = await start.mutateAsync(provider);
+      if (win) win.location.href = url;
+      else window.location.href = url;
+    } catch (e) {
+      win?.close();
+      toast({ title: "Couldn't start the sign-in", description: friendlyMessage(e), tone: "danger" });
+    } finally {
+      setOpening(false);
+    }
+  };
+  return (
+    <div
+      className="flex items-center justify-between gap-2 rounded-sm border border-line-subtle bg-subtle px-3 py-2 text-xs text-fg-secondary"
+      data-testid={`workspace-account-${provider}`}
+    >
+      <span>
+        {connections.isError && !connections.data
+          ? "Couldn't load the workspace account"
+          : conn?.connected
+            ? `Workspace account connected ${conn.connectedAt ? relativeTime(conn.connectedAt) : ""}`
+            : "No workspace account connected"}
+      </span>
+      {isAdmin &&
+        (conn?.connected ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid={`workspace-account-disconnect-${provider}`}
+            onClick={() =>
+              disconnect.mutate(provider, {
+                onSuccess: () => toast({ title: `Disconnected the workspace's ${provider} account`, tone: "success" }),
+                onError: (e) => toast({ title: "Couldn't disconnect", description: friendlyMessage(e), tone: "danger" }),
+              })
+            }
+          >
+            <Link2Off /> Disconnect
+          </Button>
+        ) : removed ? null : (
+          <Button size="sm" variant="secondary" loading={opening} onClick={() => void connect()} data-testid={`workspace-account-connect-${provider}`}>
+            Connect
+          </Button>
+        ))}
+    </div>
+  );
+};
+
 /* ============================================================================
  * Tab 3: OAuth Providers & End-User Connections
  * ========================================================================== */
@@ -768,6 +872,7 @@ const OAuthProvidersTab: React.FC<{
         )}
       </div>
       <InlineError q={connectionsQuery} what="your connections" />
+      <LeftoverWorkspaceAccounts isAdmin={isAdmin} />
       {isPending ? (
         <Skeleton className="h-28" />
       ) : error ? (
@@ -819,6 +924,7 @@ const OAuthProvidersTab: React.FC<{
                       </Badge>
                     ))}
                   </div>
+                  <WorkspaceAccountRow provider={p.name} isAdmin={isAdmin} />
                   {conn && (
                     <div className="flex items-center justify-between gap-2 rounded-sm border border-line-subtle bg-subtle px-3 py-2 text-xs text-fg-secondary">
                       <span>Your Studio test user connected {relativeTime(conn.connectedAt)}</span>
@@ -982,6 +1088,7 @@ const MCP_STEP_HELP: Record<string, string> = {
 const AUTH_OPTIONS: { value: MCPServerSpec["auth"]["type"]; title: string; description: string }[] = [
   { value: "none", title: "None", description: "The server is public or sits on a private network." },
   { value: "end-user-oauth", title: "End-user OAuth", description: "Each user connects their own account the first time a tool needs it." },
+  { value: "workspace-oauth", title: "Workspace account", description: "One account that an admin connected for the whole workspace, under OAuth providers." },
   { value: "workspace-secret", title: "Workspace secret", description: "One shared bearer token from the vault, for service accounts." },
 ];
 
@@ -1053,6 +1160,9 @@ const MCPServerWizard: React.FC<{
         provider: provider.trim(),
         scopes: scopes.split(",").map((x) => x.trim()).filter(Boolean),
       };
+    }
+    if (authType === "workspace-oauth") {
+      return { type: "workspace-oauth", provider: provider.trim() };
     }
     if (authType === "workspace-secret") {
       return { type: "workspace-secret", secretRef: secretRef.trim(), ...(sendIdentity ? { sendIdentity } : {}) };
@@ -1242,6 +1352,27 @@ const MCPServerWizard: React.FC<{
                 <Input id="cat-mcp-scopes" value={scopes} onChange={(e) => setScopes(e.target.value)} placeholder="repo:read, issues:write" />
               </Field>
             </div>
+          )}
+          {authType === "workspace-oauth" && (
+            <Field
+              className="animate-reveal"
+              label="OAuth provider"
+              htmlFor="cat-mcp-workspace-provider"
+              hint="Connect the workspace's account under OAuth providers. Every call to this server uses it, whoever the end user is."
+            >
+              <Input
+                id="cat-mcp-workspace-provider"
+                value={provider}
+                onChange={(e) => setProvider(e.target.value)}
+                placeholder="github"
+                list="oauth-provider-options"
+              />
+              <datalist id="oauth-provider-options">
+                {oauthProviders.map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+            </Field>
           )}
           {authType === "workspace-secret" && (
             <Field className="animate-reveal" label="Vault secret reference" htmlFor="cat-mcp-secret" hint="yaaf's MCP proxy adds it to each call. It never enters the sandbox.">

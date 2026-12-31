@@ -133,6 +133,11 @@ func (s *Server) handleMCPServerByID(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if req.Auth.Type == "workspace-oauth" && !s.Governance.RequireRole(caller, enterprise.RoleAdmin) {
+			// The same goes for the workspace's connected account.
+			writeErr(w, http.StatusForbidden, "only admins can test with the workspace's connected account")
+			return
+		}
 		tools, lat, err := s.probeMCPServerForTenant(r.Context(), s.ownTenant(caller), req.URL, req.Auth)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -327,6 +332,11 @@ func (s *Server) probeMCPServerForTenant(ctx context.Context, tenant, rawURL str
 	var bearer string
 	if auth.Type == "workspace-secret" && auth.SecretRef != "" && !spec.IsReservedSecretRef(auth.SecretRef) && s.Vault != nil {
 		if tok, ok, err := s.Vault.GetWorkspaceSecretForTenant(ctx, tenant, auth.SecretRef); err == nil && ok {
+			bearer = tok
+		}
+	}
+	if auth.Type == "workspace-oauth" && auth.Provider != "" && s.Vault != nil {
+		if tok, _, err := s.Vault.ConnectionAccessToken(ctx, tenant, auth.Provider); err == nil {
 			bearer = tok
 		}
 	}
@@ -632,7 +642,7 @@ func (s *Server) applyWorkspaceGovernanceForTenant(tenantID, agentID string, in 
 			}
 			// Vault secrets belong to catalog servers that an admin set up;
 			// an agent-defined server cannot borrow one.
-			if srv.Auth.Type == "workspace-secret" {
+			if srv.Auth.Type == "workspace-secret" || srv.Auth.Type == "workspace-oauth" {
 				continue
 			}
 			filtered = append(filtered, srv)

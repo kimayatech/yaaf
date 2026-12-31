@@ -376,3 +376,146 @@ func TestUnknownSignInPagesAreConfirmed(t *testing.T) {
 		}
 	}
 }
+
+// An admin who disconnects while a refresh is on its way stays disconnected: the refreshed
+// token is not stored over the removal.
+func TestDisconnectDuringARefreshHolds(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(asked)
+		<-release
+		fmt.Fprint(w, `{"access_token":"new","refresh_token":"r1","expires_in":3600}`)
+	}))
+	defer idp.Close()
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL})
+	owner := "tenant:default:account:_workspace:user:workspace"
+	if err := v.StoreToken(owner, "github", TokenRecord{AccessToken: "old", RefreshToken: "r0", ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		tok string
+		ok  bool
+		err error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		tok, ok, err := v.GetAccessToken(context.Background(), owner, "github")
+		got <- answer{tok, ok, err}
+	}()
+	<-asked
+	if err := v.DeleteConnection(owner, "github"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if a := <-got; a.ok || a.tok != "" || a.err != nil {
+		t.Errorf("the call that was refreshing: %+v, want not connected", a)
+	}
+	if tok, ok, err := v.GetAccessToken(context.Background(), owner, "github"); ok || tok != "" || err != nil {
+		t.Errorf("after the refresh finished: %q %v %v, want not connected", tok, ok, err)
+	}
+	if list := v.ListConnections(owner); len(list) != 0 {
+		t.Errorf("the connection is back: %+v", list)
+	}
+}
+
+// A key rotation encrypts a connection again while leaving it the same connection. A
+// refresh that was on its way stores its token into it, and the connection is kept.
+func TestKeyRotationDuringARefreshKeepsTheConnection(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.PostForm.Get("refresh_token") != "r0" {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest) // each one works once
+			return
+		}
+		once.Do(func() { close(asked) })
+		<-release
+		fmt.Fprint(w, `{"access_token":"new","refresh_token":"r1","expires_in":3600}`)
+	}))
+	defer idp.Close()
+	t.Setenv("YAAF_KMS_PROVIDER", "")
+	t.Setenv("YAAF_VAULT_KEYS", "v2=keyring-secret-version-2-xyz")
+	t.Setenv("YAAF_VAULT_ACTIVE_KEY", "")
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL})
+	if err := v.StoreToken("alice", "github", TokenRecord{AccessToken: "old", RefreshToken: "r0", ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	go func() {
+		tok, _, _ := v.GetAccessToken(context.Background(), "alice", "github")
+		got <- tok
+	}()
+	<-asked
+	if _, err := v.ConfigureKMSFromEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.RotateToLocalKey("v2"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if tok := <-got; tok != "new" {
+		t.Errorf("the call that was refreshing got %q, want the new token", tok)
+	}
+	if tok, ok, err := v.GetAccessToken(context.Background(), "alice", "github"); tok != "new" || !ok || err != nil {
+		t.Errorf("afterwards: %q %v %v, want the new token", tok, ok, err)
+	}
+}
+
+// A refresh keeps the time the account was connected, and its scopes.
+func TestRefreshKeepsTheSignInTime(t *testing.T) {
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"access_token":"new","refresh_token":"r1","expires_in":3600}`)
+	}))
+	defer idp.Close()
+	v := New("k", "https://yaaf.test")
+	register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL})
+	signedIn := time.Now().Add(-90 * 24 * time.Hour).UTC().Truncate(time.Second)
+	if err := v.StoreToken("alice", "github", TokenRecord{AccessToken: "old", RefreshToken: "r0", Scopes: []string{"repo"}, ExpiresAt: time.Now().Add(-time.Hour), SignedInAt: signedIn}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, _, err := v.GetAccessToken(context.Background(), "alice", "github"); tok != "new" || err != nil {
+		t.Fatalf("refresh: %q %v", tok, err)
+	}
+	got := v.ListSignedInConnections("alice")
+	if len(got) != 1 || !got[0].ConnectedAt.Equal(signedIn) || len(got[0].Scopes) != 1 || got[0].Scopes[0] != "repo" {
+		t.Errorf("after a refresh: %+v, want connected at %v with scope repo", got, signedIn)
+	}
+}
+
+// A connection records the scopes it has: what the provider says it granted, or else what
+// was asked for, which is the app's own list when the request names none.
+func TestConnectionRecordsItsScopes(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer string
+		asked  []string
+		want   string
+	}{
+		"the provider says":      {`{"access_token":"t","scope":"repo,read:user"}`, []string{"repo"}, "repo read:user"},
+		"the provider says none": {`{"access_token":"t","scope":""}`, []string{"repo"}, ""},
+		"asked by name":          {`{"access_token":"t"}`, []string{"gist"}, "gist"},
+		"the app's own scope":    {`{"access_token":"t"}`, nil, "repo"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, c.answer) }))
+			defer idp.Close()
+			v := New("k", "https://yaaf.test")
+			v.SetAllowPrivateEndpoints(true)
+			register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL, Scopes: []string{"repo"}})
+			connect, _, err := v.BeginConnectAuth(context.Background(), "", "alice", "github", c.asked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, _ := url.Parse(connect)
+			if _, _, err := v.ExchangeCallback(context.Background(), "", u.Query().Get("state"), "code"); err != nil {
+				t.Fatal(err)
+			}
+			got := v.ListSignedInConnections("alice")
+			if len(got) != 1 || strings.Join(got[0].Scopes, " ") != c.want {
+				t.Errorf("%+v, want scopes %q", got, c.want)
+			}
+		})
+	}
+}
