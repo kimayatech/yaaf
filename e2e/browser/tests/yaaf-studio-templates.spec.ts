@@ -117,6 +117,30 @@ test("a setup that stopped halfway is finished, not started again under a new na
   await expect.poll(() => sent).toEqual(["support-assistant-2", "support-assistant-2"]);
 });
 
+// The same holds when the apply finished and only its answer was lost: the setup is on
+// record, not as unfinished, and the next press changes it instead of making a third.
+test("a setup whose answer was lost is chosen for the next try", async ({ page }) => {
+  const earlier = { name: "support-assistant", version: "1.0.0", answers: { product: "Earlier" }, agents: {}, schedules: {}, appliedAt: "", createdAt: "" };
+  let done = false;
+  await page.route("**/v1/bundles", (route) =>
+    route.fulfill({ json: { bundles: done ? [earlier, { ...earlier, name: "support-assistant-2", answers: { product: "Later" } }] : [earlier] } }),
+  );
+  await page.route("**/v1/bundles/apply", async (route) => {
+    const body = route.request().postDataJSON() as { dryRun?: boolean };
+    if (body.dryRun) return route.continue();
+    done = true;
+    return route.abort("connectionreset");
+  });
+  await page.goto("/agents/templates/support-assistant?api=http://127.0.0.1:18080");
+  await waitForShell(page);
+  await page.getByTestId("template-q-product").fill("Later");
+  await page.getByTestId("template-harness").selectOption("demo");
+  await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
+  await page.getByTestId("template-apply").click();
+  await expect(page.getByTestId("template-target")).toHaveValue("support-assistant-2");
+  await expect(page.getByTestId("template-q-product")).toHaveValue("Later");
+});
+
 // Without the list of what the workspace has applied, the page can't tell a new setup
 // from one it would overwrite, so it sets up nothing.
 test("a template is not set up while the applied bundles can't be read", async ({ page }) => {

@@ -183,6 +183,13 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   const upToDate = settled === input;
   const changes = (plan.data?.steps ?? []).filter((s) => s.action !== "unchanged").length;
 
+  const failed = useRef("");
+  useEffect(() => {
+    if (!failed.current || applied.isError || !copies.some((b) => b.name === failed.current)) return;
+    setTarget(failed.current);
+    failed.current = "";
+  }, [copies, applied.isError]);
+
   const submit = async () => {
     if (!input) return;
     try {
@@ -203,8 +210,10 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
     } catch (err) {
       // What stopped halfway is on record under the name that was sent. The next press
       // finishes it, and doesn't start another setup under the next free name.
-      const now = await applied.refetch();
-      if (now.data?.some((b) => b.name === input.bundle.name && b.incomplete)) setTarget(input.bundle.name);
+      // That also holds when the apply finished and only its answer was lost, or when the
+      // list can't be read just now: the name is chosen as soon as a list has it.
+      failed.current = input.bundle.name;
+      void applied.refetch();
       toast({ title: "Couldn't set up the template", description: friendlyMessage(err), tone: "danger" });
     }
   };
@@ -319,6 +328,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
               clusterId={ws.data?.defaultClusterId || "local"}
               onUseDemo={() => {
                 touched.current = true;
+                edits.current++;
+                setLookingUp(false);
                 setHarness("demo" as HarnessName);
                 setModel("demo");
               }}
@@ -387,7 +398,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
           <div className="flex gap-2">
             <Button
               onClick={() => void submit()}
-              disabled={!input || !upToDate || !plan.data || apply.isPending}
+              disabled={!input || applied.isError || !upToDate || !plan.data || apply.isPending}
               loading={apply.isPending}
               data-testid="template-apply"
             >
