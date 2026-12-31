@@ -114,7 +114,7 @@ func (l *endUserLimiter) allowDistributed(rc distributedCounter, key string, now
 		if err != nil {
 			return false, 0, false // fall back to local limiter if Redis is transiently unreachable
 		}
-		if int(n) > perDay {
+		if n > int64(perDay) {
 			_ = rc.Decr(ctx, dayKey)
 			midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
 			return false, midnight.Sub(now), true
@@ -129,7 +129,7 @@ func (l *endUserLimiter) allowDistributed(rc distributedCounter, key string, now
 			}
 			return false, 0, false
 		}
-		if int(n) > perMinute {
+		if n > int64(perMinute) {
 			_ = rc.Decr(ctx, minKey)
 			if dayKey != "" {
 				_ = rc.Decr(ctx, dayKey)

@@ -3,6 +3,7 @@ package simulators
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -921,7 +922,7 @@ func (b *Bundle) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
     <button type="submit" id="oauth-grant-btn" style="padding: 10px 18px; background: #16a34a; color: white; border: none; border-radius: 6px; font-size: 16px; cursor: pointer;">Grant Access</button>
   </form>
 </body>
-</html>`, scope, redirectURI, state)
+</html>`, html.EscapeString(scope), html.EscapeString(redirectURI), html.EscapeString(state))
 }
 
 func (b *Bundle) handleOAuthApprove(w http.ResponseWriter, r *http.Request) {

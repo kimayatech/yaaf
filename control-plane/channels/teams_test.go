@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,5 +122,41 @@ func TestTeamsRepliesCarryTheBotsToken(t *testing.T) {
 	}
 	if a, b := g.Status("ws_a")[1].Threads, g.Status(DefaultWorkspace)[1].Threads; a != 1 || b != 0 {
 		t.Fatalf("threads: %d and %d", a, b)
+	}
+}
+
+// With verification off anyone can send an activity, so the address in it must not lead
+// into the operator's network.
+func TestUnverifiedTeamsActivityCannotReachPrivateAddresses(t *testing.T) {
+	var hits atomic.Int32
+	inside := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer inside.Close()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAgent(spec.AgentSpec{
+		Metadata: spec.AgentMetadata{ID: "agt_1", Name: "a"}, Instructions: spec.InstructionsSpec{System: "hi"},
+		Runtime: spec.RuntimeSpec{Harness: spec.HarnessDemo, Model: "demo"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g := NewGateway(st, broker.New(), noRuns{})
+	send := func() {
+		b, _ := json.Marshal(map[string]any{"type": "message", "text": "hi", "serviceUrl": inside.URL, "conversation": map[string]any{"id": "c"}, "from": map[string]any{"id": "u"}})
+		g.HandleTeamsMessages(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/channels/teams/messages", bytes.NewReader(b)))
+		g.relays.Wait()
+	}
+	if _, err := g.ConfigureTeams(TeamsConfig{AppID: "app", DefaultAgentID: "agt_1"}); err != nil {
+		t.Fatal(err)
+	}
+	send()
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("reached a private address %d times", n)
+	}
+	g.SetAllowPrivateURLs(true) // what YAAF_ALLOW_PRIVATE_PROBES=1 does, for a local emulator
+	send()
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("a local emulator got %d replies, want 1", n)
 	}
 }

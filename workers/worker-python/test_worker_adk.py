@@ -245,6 +245,9 @@ class TestADKToolBridge(unittest.TestCase):
         try:
             self.assertFalse(worker.should_use_google_adk("http://10.0.0.5:8091/google"))
             self.assertTrue(worker.should_use_google_adk("https://generativelanguage.googleapis.com/v1beta"))
+            self.assertTrue(worker.should_use_google_adk("https://us-central1-aiplatform.googleapis.com/v1"))
+            self.assertFalse(worker.should_use_google_adk("https://proxy.example/generativelanguage.googleapis.com"))
+            self.assertFalse(worker.should_use_google_adk("https://generativelanguage.googleapis.com.example/v1beta"))
         finally:
             if old is None:
                 os.environ.pop("YAAF_ADK_MODE", None)

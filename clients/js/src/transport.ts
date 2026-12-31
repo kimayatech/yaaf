@@ -1,4 +1,5 @@
 import { YaafError, errorFrom } from "./errors.js";
+import { trimSlashes } from "./url.js";
 
 /** What your server gives the browser: see createYaafServer in "@yaaf-ai/client/server". */
 export interface YaafSession {
@@ -113,7 +114,7 @@ export class Transport {
 
   private async send(s: Current, path: string, init: RequestInit): Promise<Response> {
     try {
-      return await this.doFetch(s.baseUrl.replace(/\/+$/, "") + path, {
+      return await this.doFetch(trimSlashes(s.baseUrl) + path, {
         ...init,
         cache: "no-store",
         headers: {
