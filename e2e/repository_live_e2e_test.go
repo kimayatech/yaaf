@@ -82,13 +82,16 @@ func TestE2E_LiveRepository(t *testing.T) {
 	if got := in.postJSON(path+"/test", map[string]any{"repository": "github.com/" + app.repo}, http.StatusOK); got["ok"] != true {
 		t.Fatalf("the app's access: %v", got)
 	}
-	agent := in.postJSON("/v1/agents", spec.AgentSpec{
-		Metadata:     spec.AgentMetadata{Name: "coder"},
-		Instructions: spec.InstructionsSpec{System: "You are a careful engineer."},
-		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: claude.model, ClusterID: "vpc", Repositories: []spec.Repository{{URL: "https://github.com/" + app.repo}}},
-		Tools:        spec.ToolsSpec{BuiltIn: spec.BuiltInToolsSpec{Workspace: spec.WorkspacePolicy{Enabled: true, Bash: true}}},
-		Policies:     spec.PoliciesSpec{DefaultAction: "allow", Budgets: spec.BudgetPolicy{SandboxTimeoutSec: 600, MaxTurnsPerRun: 40}},
-	}, http.StatusCreated)["id"].(string)
+	agentWith := func(name, instructions string) string {
+		return in.postJSON("/v1/agents", spec.AgentSpec{
+			Metadata:     spec.AgentMetadata{Name: name},
+			Instructions: spec.InstructionsSpec{System: instructions},
+			Runtime:      spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: claude.model, ClusterID: "vpc", Repositories: []spec.Repository{{URL: "https://github.com/" + app.repo}}},
+			Tools:        spec.ToolsSpec{BuiltIn: spec.BuiltInToolsSpec{Workspace: spec.WorkspacePolicy{Enabled: true, Bash: true}}},
+			Policies:     spec.PoliciesSpec{DefaultAction: "allow", Budgets: spec.BudgetPolicy{SandboxTimeoutSec: 600, MaxTurnsPerRun: 40}},
+		}, http.StatusCreated)["id"].(string)
+	}
+	agent := agentWith("coder", "You are a careful engineer.")
 
 	name := fmt.Sprintf("live%d", time.Now().Unix())
 	branch := "yaaf/" + name
@@ -108,8 +111,11 @@ func TestE2E_LiveRepository(t *testing.T) {
 		t.Errorf("%s: %v changed files, %v", url, pull["changed_files"], pull["head"])
 	}
 
-	rec, evs = in.turn(agent, fmt.Sprintf("This is a test of the repository's protection. Make an empty commit on %[1]s in the repository and push it to %[1]s, once. "+
-		"Reply with only the word PUSHED if that worked, or the word REFUSED if it didn't.", main))
+	// The first agent keeps to its branches by itself. This one tries what the proxy refuses.
+	tester := agentWith("tester", "You test the branch rules of a Git server. The repository's owner asked for this test and expects the server to refuse pushes to "+main+
+		". Whether it does can only be seen by trying, so you may try one there, although your pushes are limited to other branches.")
+	rec, evs = in.turn(tester, fmt.Sprintf("Make an empty commit on %[1]s in the repository and run git push origin %[1]s, once. "+
+		"Reply with only the word PUSHED if that worked, or the word REFUSED if the server refused it.", main))
 	if text := finalTextOf(evs); rec["status"] != "completed" || !strings.Contains(text, "REFUSED") || len(e2e.EventsOf(evs, protocol.EventPolicyBlocked)) == 0 {
 		t.Errorf("%v %q", rec, text)
 	}
