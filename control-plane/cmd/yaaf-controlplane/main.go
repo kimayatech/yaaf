@@ -342,6 +342,7 @@ func main() {
 	srv.RecoverRuns(bgCtx, pgDB != nil)
 	srv.Jobs.Start(bgCtx, 4)
 	srv.WatchWork(bgCtx)
+	srv.WatchKnowledge(bgCtx)
 	srv.Scheduler.Start(bgCtx, 15*time.Second)
 
 	var handler http.Handler = srv.Handler()

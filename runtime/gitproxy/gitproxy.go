@@ -115,6 +115,12 @@ func New(private bool) *Proxy {
 	return &Proxy{transport: t, plain: private, sessions: map[string]*session{}}
 }
 
+// NewThrough returns a proxy that reaches Git hosts through rt, for a caller with address
+// checks of its own.
+func NewThrough(rt http.RoundTripper, plain bool) *Proxy {
+	return &Proxy{transport: rt, plain: plain, sessions: map[string]*session{}}
+}
+
 // Check refuses repositories that this proxy can't reach.
 func (p *Proxy) Check(repos []spec.Repository) error {
 	if err := spec.ValidateRepositories(repos); err != nil {

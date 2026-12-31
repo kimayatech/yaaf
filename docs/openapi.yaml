@@ -1538,7 +1538,9 @@ paths:
               required: [name]
               properties:
                 name: { type: string, maxLength: 100 }
-                kind: { type: string, enum: [files], default: files }
+                kind: { type: string, enum: [files, git, pages], default: files, description: "Where the documents come from: uploads, a Git repository or web pages" }
+                git: { $ref: "#/components/schemas/KnowledgeGitOrigin" }
+                pages: { type: array, minItems: 1, maxItems: 100, items: { type: string }, description: "Addresses of web pages, for the kind pages" }
                 accountId: { type: string, description: The only customer account whose runs see the source }
                 repository: { type: string, description: "Only runs in such a repository see the source: an address such as github.com/acme/shop, or github.com/acme/*" }
       responses:
@@ -1555,6 +1557,16 @@ paths:
       responses:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/knowledge/{collectionId}/sources/{sourceId}/refresh:
+    parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }, { name: sourceId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: refreshKnowledgeSource
+      tags: [Knowledge]
+      summary: Look for changes in a repository or on web pages now
+      responses:
+        "202": { description: It starts in a moment, content: { application/json: { schema: { $ref: "#/components/schemas/KnowledgeSync" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/knowledge/{collectionId}/sources/{sourceId}/documents:
     parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }, { name: sourceId, in: path, required: true, schema: { type: string } }]
     get:
@@ -2474,13 +2486,37 @@ components:
         id: { type: string }
         tenantId: { type: string }
         collectionId: { type: string }
-        kind: { type: string, enum: [files] }
+        kind: { type: string, enum: [files, git, pages] }
+        git: { $ref: "#/components/schemas/KnowledgeGitOrigin" }
+        pages: { type: array, items: { type: string } }
+        sync: { $ref: "#/components/schemas/KnowledgeSync" }
         name: { type: string }
         accountId: { type: string, description: The only customer account whose runs see it }
         repository: { type: string, description: Only runs in such a repository see it }
         documents: { type: integer, description: How many it has }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    KnowledgeGitOrigin:
+      type: object
+      required: [url]
+      description: What a source of the kind git takes from a repository. yaaf reads it with the workspace's Git access
+      properties:
+        url: { type: string, description: "The repository's address, such as github.com/acme/shop" }
+        branch: { type: string, description: By default the repository's main one }
+        folder: { type: string, description: "Only files in this folder, such as docs" }
+        files: { type: array, maxItems: 20, items: { type: string }, description: "Patterns for file names, such as *.md. By default *.md, *.mdx, *.markdown, *.txt, *.rst, *.adoc and *.html" }
+    KnowledgeSync:
+      type: object
+      description: How a source with documents from a repository or web pages is kept up to date
+      properties:
+        running: { type: boolean, description: yaaf is reading it, or starts in a moment }
+        at: { type: string, format: date-time, description: When yaaf last finished reading it }
+        next: { type: string, format: date-time, description: When yaaf looks again }
+        commit: { type: string, description: The commit that the documents are from }
+        branch: { type: string }
+        error: { type: string, description: Why the last try failed. The documents from before stay }
+        skipped: { type: integer, description: How many files or pages couldn't be read }
+        skippedWhy: { type: array, items: { type: string }, description: Why a few of them couldn't }
     KnowledgeDocument:
       type: object
       properties:

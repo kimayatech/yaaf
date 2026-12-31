@@ -1,0 +1,421 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/triggers"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
+	"github.com/kimayatech/yaaf/runtime/webfetch"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+const (
+	gitEvery   = time.Hour
+	pagesEvery = 24 * time.Hour
+	syncRetry  = time.Hour // after an error
+	syncSweep  = 30 * time.Second
+	syncLimit  = 10 * time.Minute
+	// syncLease is after when another instance takes over from one that died.
+	syncLease  = syncLimit + 5*time.Minute
+	syncsAtOn  = 2 // of an instance at a time
+	skippedMax = 5
+)
+
+// syncView is what people see of a source with documents from elsewhere.
+type syncView struct {
+	Running    bool      `json:"running"`
+	At         time.Time `json:"at,omitzero"`
+	Next       time.Time `json:"next,omitzero"`
+	Commit     string    `json:"commit,omitempty"`
+	Branch     string    `json:"branch,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Skipped    int       `json:"skipped,omitempty"`
+	SkippedWhy []string  `json:"skippedWhy,omitempty"`
+}
+
+func viewSync(y knowledge.Sync) *syncView {
+	now := time.Now()
+	// One that is due starts in a moment.
+	return &syncView{Running: y.Until.After(now) || !y.Next.After(now), At: y.At, Next: y.Next, Commit: y.Commit, Branch: y.Branch,
+		Error: y.Error, Skipped: y.Skipped, SkippedWhy: y.SkippedWhy}
+}
+
+// handleSourceRefresh looks for changes now.
+func (s *Server) handleSourceRefresh(w http.ResponseWriter, r *http.Request) {
+	src, p, ok := s.sourceFor(w, r, enterprise.RoleDeveloper)
+	if !ok {
+		return
+	}
+	if src.Kind == knowledge.KindFiles {
+		writeErr(w, http.StatusConflict, "someone uploads the documents of this source, so there is nowhere to look for changes")
+		return
+	}
+	y, err := s.Governance.ChangeSync(src.ID, func(y *knowledge.Sync) error {
+		y.Next = time.Now().UTC()
+		return nil
+	})
+	if err != nil {
+		s.knowledgeError(w, err)
+		return
+	}
+	s.Governance.RecordAudit(p, "knowledge.source.refresh", src.ID, map[string]any{"collectionId": src.CollectionID})
+	s.syncSoon()
+	writeJSON(w, http.StatusAccepted, viewSync(y))
+}
+
+// syncSoon has this instance look for sources that are due, without waiting for the next time.
+func (s *Server) syncSoon() {
+	select {
+	case s.syncNow <- struct{}{}:
+	default:
+	}
+}
+
+// WatchKnowledge keeps documents from elsewhere up to date until ctx ends.
+func (s *Server) WatchKnowledge(ctx context.Context) {
+	for range syncsAtOn {
+		go func() {
+			t := time.NewTicker(syncSweep)
+			defer t.Stop()
+			for {
+				if !s.life.isDraining() {
+					s.syncDue(ctx)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.syncNow:
+				case <-t.C:
+				}
+			}
+		}()
+	}
+}
+
+// syncDue takes the sources that are due, one after the other.
+func (s *Server) syncDue(ctx context.Context) {
+	all, err := s.Governance.KnowledgeSyncs("")
+	if err != nil {
+		log.Printf("knowledge: looking for sources to refresh: %v", err)
+		return
+	}
+	due := func(y knowledge.Sync) bool {
+		now := time.Now()
+		return !y.Next.After(now) && !y.Until.After(now)
+	}
+	all = slices.DeleteFunc(all, func(y knowledge.Sync) bool { return !due(y) })
+	rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+	for _, y := range all {
+		if ctx.Err() != nil || s.life.isDraining() {
+			return
+		}
+		src, err := s.Governance.KnowledgeSourceByID(y.SourceID)
+		if errors.Is(err, enterprise.ErrNotFound) {
+			// It was deleted, or is being created. The second takes no minute.
+			if time.Since(y.Next) > time.Minute {
+				err = s.Governance.DeleteKnowledgeSource(y.SourceID)
+			} else {
+				err = nil
+			}
+			if err != nil {
+				log.Printf("knowledge: %v", err)
+			}
+			continue
+		} else if err != nil {
+			log.Printf("knowledge: %v", err)
+			continue
+		}
+		every := gitEvery
+		if src.Kind == knowledge.KindPages {
+			every = pagesEvery
+		}
+		mine, err := s.Governance.ChangeSync(src.ID, func(y *knowledge.Sync) error {
+			if !due(*y) {
+				return enterprise.ErrUnchanged
+			}
+			now := time.Now().UTC()
+			// Not all at the same minute. A push meanwhile sets Next again.
+			y.Next, y.Until = now.Add(every+rand.N(every/10)), now.Add(syncLease)
+			return nil
+		})
+		if errors.Is(err, enterprise.ErrUnchanged) || errors.Is(err, enterprise.ErrNotFound) {
+			continue // another instance has it
+		} else if err != nil {
+			log.Printf("knowledge: %v", err)
+			continue
+		}
+		s.syncSource(ctx, src, mine)
+	}
+}
+
+// syncSource brings a source up to date and notes how that went.
+func (s *Server) syncSource(ctx context.Context, src knowledge.Source, y knowledge.Sync) {
+	limited, cancel := context.WithTimeout(ctx, syncLimit)
+	defer cancel()
+	res := &syncResult{Sync: y, kept: map[string]bool{}}
+	res.Skipped, res.SkippedWhy = 0, nil
+	var err error
+	if src.Kind == knowledge.KindGit {
+		err = s.syncGit(limited, src, res)
+	} else {
+		err = s.syncPages(limited, src, res)
+	}
+	if errors.Is(err, knowledge.ErrSameCommit) {
+		res.Skipped, res.SkippedWhy, err = y.Skipped, y.SkippedWhy, nil
+	} else if err == nil {
+		err = s.dropOthers(limited, src.ID, res.kept)
+	}
+	res.Error = ""
+	switch {
+	case ctx.Err() != nil: // this instance is going away
+		res.Sync, res.Next = y, time.Now().UTC()
+	case errors.Is(err, enterprise.ErrNotFound): // deleted meanwhile
+		return
+	case err != nil:
+		if limited.Err() != nil {
+			err = fmt.Errorf("it took longer than %d minutes", int(syncLimit.Minutes()))
+		}
+		log.Printf("knowledge: source %s: %v", src.ID, err)
+		res.Error = syncError(err)
+		res.Commit = "" // read it all again
+	}
+	_, err = s.Governance.ChangeSync(src.ID, func(now *knowledge.Sync) error {
+		next := now.Next
+		if !now.Until.Equal(y.Until) {
+			return enterprise.ErrUnchanged // another instance took over
+		}
+		if res.Error != "" {
+			next = earlier(next, time.Now().UTC().Add(syncRetry))
+		}
+		*now = res.Sync
+		now.Next, now.Until = earlier(next, res.Next), time.Time{}
+		if ctx.Err() == nil {
+			now.At = time.Now().UTC()
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, enterprise.ErrNotFound) && !errors.Is(err, enterprise.ErrUnchanged) {
+		log.Printf("knowledge: source %s: %v", src.ID, err)
+	}
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// syncError is what people see. The store's errors are for the log only.
+func syncError(err error) string {
+	if errors.Is(err, enterprise.ErrStore) || errors.Is(err, errKnowledgeStore) {
+		return "the documents couldn't be saved"
+	}
+	text := strings.TrimPrefix(err.Error(), enterprise.ErrConflict.Error()+": ")
+	if r := []rune(text); len(r) > 500 {
+		text = string(r[:500]) + "…"
+	}
+	return text
+}
+
+var errKnowledgeStore = errors.New("the documents' store failed")
+
+type syncResult struct {
+	knowledge.Sync
+	kept map[string]bool // ids of the documents that the source has now
+}
+
+func (r *syncResult) skip(what string, why error) {
+	if r.Skipped++; len(r.SkippedWhy) < skippedMax {
+		r.SkippedWhy = append(r.SkippedWhy, fmt.Sprintf("%.200s: %.200s", what, why))
+	}
+}
+
+// take saves a document of a source.
+func (s *Server) take(ctx context.Context, src knowledge.Source, r *syncResult, name, title, address, text string) error {
+	d, err := knowledge.NewDocument(src, name, title, address, text, time.Now().UTC())
+	if err != nil {
+		if strings.TrimSpace(text) != "" { // else there is nothing to miss
+			r.skip(name, err)
+		}
+		return nil
+	}
+	r.kept[d.ID] = true
+	if err := s.saveDocument(ctx, d); errors.Is(err, enterprise.ErrConflict) || errors.Is(err, enterprise.ErrNotFound) {
+		return err
+	} else if err != nil {
+		return fmt.Errorf("%w: %w", errKnowledgeStore, err)
+	}
+	return nil
+}
+
+// dropOthers deletes a source's documents that aren't there any more.
+func (s *Server) dropOthers(ctx context.Context, source string, kept map[string]bool) error {
+	after := ""
+	for {
+		docs, err := s.Knowledge.List(ctx, source, after, 500)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errKnowledgeStore, err)
+		}
+		for _, d := range docs {
+			if !kept[d.ID] {
+				if err := s.Knowledge.Delete(ctx, d.ID); err != nil && !errors.Is(err, knowledge.ErrNotFound) {
+					return fmt.Errorf("%w: %w", errKnowledgeStore, err)
+				}
+			}
+			after = d.Name
+		}
+		if len(docs) < 500 {
+			return nil
+		}
+	}
+}
+
+/* ---- Repositories ---- */
+
+// workspaceGit finds the credential for a repository in a workspace's Git access. It can only
+// read.
+type workspaceGit struct {
+	s      *Server
+	tenant string
+}
+
+func (g workspaceGit) RepositoryCredential(ctx context.Context, _, url string, _ bool) (gitproxy.Credential, error) {
+	return g.s.credentialForRun(ctx, g.tenant, []spec.Repository{{URL: url}}, url, false)
+}
+
+func (workspaceGit) PullRequestCredential(context.Context, string, string) (gitproxy.Credential, error) {
+	return gitproxy.Credential{}, errors.New("not for documents")
+}
+
+func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResult) error {
+	reader := knowledge.GitReader{Proxy: gitproxy.NewThrough(s.probeClient(false).Transport, s.AllowPrivateProbes), Broker: workspaceGit{s, src.TenantID}}
+	found, err := reader.Read(ctx, *src.Git, r.Commit, func(at knowledge.Commit, file string, body []byte) error {
+		if len(body) > knowledge.MaxFile {
+			r.skip(file, fmt.Errorf("a file can have at most %d MB", knowledge.MaxFile>>20))
+			return nil
+		}
+		title, text, err := fileText(ctx, file, "", body)
+		if err != nil {
+			r.skip(file, err)
+			return ctx.Err()
+		}
+		return s.take(ctx, src, r, file, title, fileAddress(src.Git.URL, at.Branch, file), text)
+	})
+	if found.Branch != "" {
+		r.Branch = found.Branch
+	}
+	if err == nil {
+		r.Commit = found.ID
+	}
+	return err
+}
+
+// fileAddress is where people see a file of a repository, if yaaf knows how its host shows files.
+func fileAddress(repository, branch, file string) string {
+	u, err := url.Parse(strings.TrimSuffix(repository, ".git"))
+	if err != nil || branch == "" || u.Host == "bitbucket.org" {
+		return ""
+	}
+	u.Path = path.Join(u.Path, "blob", branch, file) // GitLab takes this too
+	return u.String()
+}
+
+// knowledgeHearsPush has sources read a repository again that someone pushed to.
+func (s *Server) knowledgeHearsPush(a enterprise.GitAccess, name string, event any) error {
+	if name != "push" {
+		return nil
+	}
+	full, _ := triggers.Text(event, "repository.full_name")
+	ref, _ := triggers.Text(event, "ref")
+	main, _ := triggers.Text(event, "repository.default_branch")
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if full == "" || !ok {
+		return nil
+	}
+	host := strings.TrimPrefix(gitHost(a), "http://")
+	all, err := s.Governance.GitSources(a.TenantID)
+	if err != nil {
+		return err
+	}
+	for _, src := range all {
+		h, repo, err := spec.ParseRepositoryURL(src.Git.URL)
+		wanted := src.Git.Branch
+		if wanted == "" {
+			wanted = main
+		}
+		if err != nil || h != host || !strings.EqualFold(repo, full) || wanted != branch || !a.Covers(src.Git.URL) {
+			continue
+		}
+		if _, err := s.Governance.ChangeSync(src.ID, func(y *knowledge.Sync) error {
+			y.Next = time.Now().UTC()
+			return nil
+		}); err != nil && !errors.Is(err, enterprise.ErrNotFound) {
+			return err
+		}
+		s.syncSoon()
+	}
+	return nil
+}
+
+/* ---- Web pages ---- */
+
+const pagesAtOnce = 4
+
+func (s *Server) syncPages(ctx context.Context, src knowledge.Source, r *syncResult) error {
+	type got struct {
+		page webfetch.Page
+		err  error
+	}
+	pages := make([]got, len(src.Pages))
+	slots := make(chan struct{}, pagesAtOnce)
+	var wg sync.WaitGroup
+	for i, address := range src.Pages {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			pages[i].page, pages[i].err = webfetch.Get(ctx, s.probeClient(false).Transport, address)
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i, address := range src.Pages {
+		p, err := pages[i].page, pages[i].err
+		if err == nil && p.Cut {
+			err = errors.New("the page is too long")
+		} else if err == nil && strings.TrimSpace(p.Text) == "" {
+			err = errors.New("the page has no text. It may need a browser to show it")
+		}
+		if err == nil {
+			if err := s.take(ctx, src, r, address, p.Title, p.URL, p.Text); err != nil {
+				return err
+			}
+			continue
+		}
+		var refused *webfetch.Refused
+		gone := errors.As(err, &refused) && (refused.Status == http.StatusNotFound || refused.Status == http.StatusGone)
+		if refused != nil {
+			err = fmt.Errorf("the server answered %d", refused.Status)
+		}
+		r.skip(address, webfetch.Explain(err))
+		if !gone { // the site may only be down
+			r.kept[knowledge.DocumentID(src.ID, address)] = true
+		}
+	}
+	return nil
+}

@@ -147,6 +147,7 @@ func main() {
 	defer vertex.Close()
 	cp.Fleet.VertexAPIBase = vertex.URL
 	cp.AllowPrivateProbes = true // MCP and model provider simulators listen on 127.0.0.1
+	cp.WatchKnowledge(context.Background())
 	// Seed the live GitHub MCP simulator into the workspace MCP catalog in opt-in mode,
 	// explicitly opted in only for the seeded ops-copilot agent.
 	_, _ = cp.Governance.UpsertMCPServer(enterprise.MCPServerRecord{

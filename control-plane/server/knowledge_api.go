@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ func (s *Server) knowledgeRoutes() {
 	s.mux.HandleFunc("POST /v1/knowledge/{id}/search", s.handleKnowledgeSearch)
 	s.mux.HandleFunc("POST /v1/knowledge/{id}/sources", s.handleSourceCreate)
 	s.mux.HandleFunc("DELETE /v1/knowledge/{id}/sources/{source}", s.handleSourceDelete)
+	s.mux.HandleFunc("POST /v1/knowledge/{id}/sources/{source}/refresh", s.handleSourceRefresh)
 	s.mux.HandleFunc("GET /v1/knowledge/{id}/sources/{source}/documents", s.handleDocuments)
 	s.mux.HandleFunc("PUT /v1/knowledge/{id}/sources/{source}/documents", s.handleDocumentPut)
 	s.mux.HandleFunc("GET /v1/knowledge/{id}/sources/{source}/documents/{document}", s.handleDocument)
@@ -88,7 +90,8 @@ func (s *Server) sourceFor(w http.ResponseWriter, r *http.Request, role enterpri
 
 type sourceView struct {
 	knowledge.Source
-	Documents int `json:"documents"`
+	Documents int       `json:"documents"`
+	Sync      *syncView `json:"sync,omitempty"` // of a source with documents from elsewhere
 }
 
 type collectionView struct {
@@ -103,10 +106,23 @@ func (s *Server) viewCollection(ctx context.Context, c knowledge.Collection) (co
 		return out, err
 	}
 	counts, err := s.Knowledge.Counts(ctx, sourceIDs(all))
-	for _, src := range all {
-		out.Sources = append(out.Sources, sourceView{src, counts[src.ID]})
+	if err != nil {
+		return out, err
 	}
-	return out, err
+	syncs := map[string]*syncView{}
+	if slices.ContainsFunc(all, func(src knowledge.Source) bool { return src.Kind != knowledge.KindFiles }) {
+		list, err := s.Governance.KnowledgeSyncs(c.TenantID)
+		if err != nil {
+			return out, err
+		}
+		for _, y := range list {
+			syncs[y.SourceID] = viewSync(y)
+		}
+	}
+	for _, src := range all {
+		out.Sources = append(out.Sources, sourceView{src, counts[src.ID], syncs[src.ID]})
+	}
+	return out, nil
 }
 
 func sourceIDs(all []knowledge.Source) []string {
@@ -240,28 +256,32 @@ func (s *Server) handleSourceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name       string `json:"name"`
-		Kind       string `json:"kind"`
-		AccountID  string `json:"accountId"`
-		Repository string `json:"repository"`
+		Name       string               `json:"name"`
+		Kind       string               `json:"kind"`
+		AccountID  string               `json:"accountId"`
+		Repository string               `json:"repository"`
+		Git        *knowledge.GitOrigin `json:"git"`
+		Pages      []string             `json:"pages"`
 	}
 	if !readWorkBody(w, r, &in) {
-		return
-	}
-	if in.Kind != "" && in.Kind != knowledge.KindFiles {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("kind must be %q", knowledge.KindFiles))
 		return
 	}
 	if in.AccountID != "" && !s.knownAccount(w, c.TenantID, in.AccountID) {
 		return
 	}
-	src := knowledge.Source{TenantID: c.TenantID, CollectionID: c.ID, Kind: knowledge.KindFiles, Name: noNUL(in.Name), AccountID: in.AccountID, Repository: in.Repository}
+	src := knowledge.Source{TenantID: c.TenantID, CollectionID: c.ID, Kind: cmp.Or(in.Kind, knowledge.KindFiles), Name: noNUL(in.Name),
+		AccountID: in.AccountID, Repository: in.Repository, Git: in.Git, Pages: in.Pages}
 	if err := s.Governance.AddSource(&src); err != nil {
 		s.refuseKnowledge(w, err)
 		return
 	}
-	s.Governance.RecordAudit(p, "knowledge.source.create", src.ID, map[string]any{"collectionId": c.ID, "accountId": src.AccountID, "repository": src.Repository})
-	writeJSON(w, http.StatusCreated, sourceView{Source: src})
+	s.Governance.RecordAudit(p, "knowledge.source.create", src.ID, map[string]any{"collectionId": c.ID, "kind": src.Kind, "accountId": src.AccountID, "repository": src.Repository})
+	out := sourceView{Source: src}
+	if src.Kind != knowledge.KindFiles {
+		out.Sync = &syncView{Running: true}
+		s.syncSoon()
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 // knownAccount records a customer account that a request names, unless it is being deleted.
@@ -327,7 +347,7 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) {
 // handleDocumentPut saves the body as the document that ?name= names.
 func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 	src, p, ok := s.sourceFor(w, r, enterprise.RoleDeveloper)
-	if !ok {
+	if !ok || !takesFiles(w, src) {
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, knowledge.MaxFile))
@@ -360,6 +380,16 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 	s.Governance.RecordAudit(p, "knowledge.document.save", d.ID, map[string]any{"sourceId": src.ID, "name": d.Name})
 	d.Text = ""
 	writeJSON(w, http.StatusOK, d)
+}
+
+// takesFiles refuses changes to documents that come from elsewhere: the next look there would
+// undo them.
+func takesFiles(w http.ResponseWriter, src knowledge.Source) bool {
+	if src.Kind != knowledge.KindFiles {
+		writeErr(w, http.StatusConflict, "the documents of this source come from elsewhere. Change them there")
+		return false
+	}
+	return true
 }
 
 // saveDocument saves a document unless it is there already or the workspace is full.
@@ -397,7 +427,7 @@ func (s *Server) handleDocument(w http.ResponseWriter, r *http.Request) {
 		role = enterprise.RoleDeveloper
 	}
 	src, p, ok := s.sourceFor(w, r, role)
-	if !ok {
+	if !ok || (r.Method == http.MethodDelete && !takesFiles(w, src)) {
 		return
 	}
 	d, err := s.Knowledge.Get(r.Context(), r.PathValue("document"))

@@ -27,6 +27,7 @@ import type {
   EvalTarget,
   SandboxEnvironmentInput,
   GitAccessInput,
+  KnowledgeSourceInput,
 } from "@yaaf-ai/react";
 import { client, STUDIO_END_USER } from "./client";
 
@@ -1003,7 +1004,7 @@ export function useChangeWork(id: string) {
 }
 
 export const useCollections = () => useQuery({ queryKey: qk.knowledge(), queryFn: () => client.listCollections() });
-export const useCollection = (id: string) => useQuery({ queryKey: qk.knowledge(id), queryFn: () => client.getCollection(id) });
+export const useCollection = (id: string) => useQuery({ queryKey: qk.knowledge(id), queryFn: () => client.getCollection(id), refetchInterval: (q) => (q.state.data?.sources.some((s) => s.sync?.running) ? 2_000 : 60_000) });
 export function useSaveCollection() {
   const inv = useInvalidate();
   return useMutation({
@@ -1018,17 +1019,23 @@ export function useDeleteCollection() {
 export function useCreateSource(collection: string) {
   const inv = useInvalidate();
   return useMutation({
-    mutationFn: (input: { name: string; accountId?: string; repository?: string }) => client.createKnowledgeSource(collection, input),
+    mutationFn: (input: KnowledgeSourceInput) => client.createKnowledgeSource(collection, input),
     onSuccess: () => inv(["knowledge"], ["audit"]),
   });
+}
+export function useRefreshSource(collection: string) {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.refreshKnowledgeSource(collection, id), onSuccess: () => inv(["knowledge"], ["audit"]) });
 }
 export function useDeleteSource(collection: string) {
   const inv = useInvalidate();
   return useMutation({ mutationFn: (id: string) => client.deleteKnowledgeSource(collection, id), onSuccess: () => inv(["knowledge"], ["audit"]) });
 }
-export const useDocuments = (collection: string, source: string) =>
+/** `version` changes when the documents may have, for a source that yaaf fills. */
+export const useDocuments = (collection: string, source: string, version = "") =>
   useInfiniteQuery({
-    queryKey: ["knowledge", collection, source],
+    queryKey: ["knowledge", collection, source, { version }],
+    placeholderData: keepPreviousData,
     queryFn: ({ pageParam }) => client.listDocuments(collection, source, { after: pageParam || undefined, limit: 50 }),
     initialPageParam: "",
     getNextPageParam: (last) => last.next,

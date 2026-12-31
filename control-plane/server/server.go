@@ -101,6 +101,7 @@ type Server struct {
 	Governance       *enterprise.Governance
 	// Knowledge has the documents that agents search.
 	Knowledge knowledge.Index
+	syncNow   chan struct{} // see syncSoon
 	announced announced
 	Jobs      *jobs.Queue
 	Scheduler *jobs.Scheduler
@@ -237,6 +238,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 
 		Store:      st,
 		Knowledge:  local,
+		syncNow:    make(chan struct{}, 1),
 		Vault:      v,
 		Broker:     br,
 		DataPlane:  dp,

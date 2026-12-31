@@ -26,6 +26,34 @@ curl -X PUT "$YAAF_URL/v1/knowledge/$COLLECTION/sources/$SOURCE/documents?name=r
 
 yaaf reads Markdown, HTML and other text files in UTF-8, such as CSV and JSON. `name` identifies the document in its source, so an upload with the same name replaces it. `url` is optional. The agent gets it with each passage, so it can link to the page. `title` is optional too, and defaults to the first heading.
 
+## Take documents from a Git repository
+
+Choose **Git repository** when you add a source, or set `kind` to `git`:
+
+```json
+{
+  "name": "Handbook",
+  "kind": "git",
+  "git": { "url": "github.com/acme/handbook", "folder": "docs", "files": ["*.md"] }
+}
+```
+
+`branch`, `folder` and `files` are optional. By default yaaf takes the main branch, all folders, and Markdown, text and HTML files. It reads a private repository with your workspace's [Git access](git-repositories.md).
+
+yaaf looks for changes every hour. If your GitHub App sends its events to yaaf and is subscribed to **Push**, a push refreshes the source at once. You can also press **Refresh**, or call `POST /v1/knowledge/{id}/sources/{sourceId}/refresh`. A file that disappears from the repository disappears from the source too.
+
+## Take documents from web pages
+
+Choose **Web pages**, or set `kind` to `pages` and list the addresses:
+
+```json
+{ "name": "Help center", "kind": "pages", "pages": ["https://help.example.com/returns"] }
+```
+
+yaaf reads these pages only, and doesn't follow their links. It can't sign in or run JavaScript. It reads them again once a day. A page that answers 404 or 410 is removed. If a page can't be read for another reason, its last text stays.
+
+If yaaf can't read a repository, a file or a page, the source says why in Studio, and in `sync` in the API.
+
 ## Let an agent search
 
 Add the collections on the agent's Build tab in Studio, under **Knowledge**, or name them in its spec:
@@ -67,7 +95,7 @@ A server with Postgres can also find passages that say the same in other words. 
 
 ## What to watch for
 
-A document can contain text that tries to give the agent instructions. Its tool rules and approvals apply as always, but choose carefully who can write to a source.
+A document can contain text that tries to give the agent instructions. Its tool rules and approvals apply as always, but choose carefully who can write to a source. For a Git repository that is everyone who can push to the branch, and for a web page whoever runs the site.
 
 ## Limits
 
@@ -79,5 +107,7 @@ A document can contain text that tries to give the agent instructions. Its tool 
 | Documents in a workspace | 20,000 |
 | Text in a workspace | 200 MB |
 | One file | 10 MB, with 5 MB of text |
+| Files that a source takes from a repository | 5,000, and 100 MB to download |
+| Web pages in a source | 100 |
 
 If an agent runs in a cluster that you connected before this version, upgrade the agent plane there first. An older one refuses agents with collections.
