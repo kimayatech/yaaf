@@ -1,0 +1,119 @@
+package e2e_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kimayatech/yaaf/protocol"
+)
+
+// The customer support template, applied as it comes, with a simulated tool server standing
+// in for the order system. A read runs at once. A change waits, the customer can't approve
+// it with their own token, and it goes through when the team does.
+func TestE2E_CustomerSupportTemplate(t *testing.T) {
+	env := setupTestEnv(t)
+	get := func(path string) map[string]any {
+		t.Helper()
+		resp, err := http.Get(env.cpSrv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	var desk map[string]any
+	for _, raw := range get("/v1/bundle-templates")["templates"].([]any) {
+		if b := raw.(map[string]any); b["name"] == "customer-support" {
+			desk = b
+		}
+	}
+	if desk == nil {
+		t.Fatal("the server has no customer-support template")
+	}
+	env.postJSON("/v1/secrets", map[string]any{"name": "orders-api-key", "value": "orders-test-key"}, http.StatusCreated)
+	applied := env.postJSON("/v1/bundles/apply", map[string]any{
+		"bundle":  desk,
+		"answers": map[string]string{"company": "Acme", "orders_url": env.sims.NotebookMCPURL()},
+		"runtime": map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"},
+	}, http.StatusOK)
+	ids := map[string]string{}
+	for _, raw := range applied["steps"].([]any) {
+		if s := raw.(map[string]any); s["kind"] == "agent" {
+			ids[s["name"].(string)], _ = s["id"].(string)
+		}
+	}
+	if len(ids) != 4 || ids["orders"] == "" {
+		t.Fatalf("the template's agents: %v", applied["steps"])
+	}
+	// Still to set up: Stripe's key and Linear's account. The order system's key is there.
+	needs, _ := json.Marshal(applied["needs"])
+	if !strings.Contains(string(needs), "stripe-api-key") || !strings.Contains(string(needs), "linear") || strings.Contains(string(needs), "orders-api-key") {
+		t.Errorf("needs: %s", needs)
+	}
+
+	orders := ids["orders"]
+	threadID := env.postJSON("/v1/threads", map[string]any{"agentId": orders, "endUserId": "dana"}, http.StatusCreated)["id"].(string)
+	token := env.postJSON("/v1/auth/end-user-token", map[string]any{"endUserId": "dana", "agentIds": []string{orders}, "environment": "dev"}, http.StatusOK)["token"].(string)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream := env.openSSE(ctx, threadID, 0)
+
+	// The template allows the order system's reads: orders__list_* runs without a person.
+	run := env.postJSON("/v1/threads/"+threadID+"/messages", map[string]any{"content": `call tool: orders__list_notes {}`}, http.StatusAccepted)
+	for _, ev := range waitForRunCompletion(t, stream, run["runId"].(string), nil) {
+		if ev.Type == protocol.EventApprovalRequired {
+			t.Fatalf("a read waited for approval: %v", ev.Payload)
+		}
+	}
+
+	// A change waits for the team.
+	run = env.postJSON("/v1/threads/"+threadID+"/messages", map[string]any{"content": `call tool: orders__add_note {"text":"cancel order 42"}`}, http.StatusAccepted)
+	runID := run["runId"].(string)
+	var callID string
+	for timeout := time.After(30 * time.Second); callID == ""; {
+		select {
+		case ev := <-stream:
+			if ev.RunID == runID && ev.Type == protocol.EventApprovalRequired {
+				if ev.Payload["approvers"] != "staff" {
+					t.Fatalf("the change doesn't wait for the team: %v", ev.Payload)
+				}
+				callID, _ = ev.Payload["callId"].(string)
+			}
+		case <-timeout:
+			t.Fatal("the change never asked for approval")
+		}
+	}
+	answer := func(authorization string) int {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"approved": true})
+		req, _ := http.NewRequest(http.MethodPost, env.cpSrv.URL+"/v1/runs/"+runID+"/approvals/"+callID, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := answer("Bearer " + token); code != http.StatusForbidden {
+		t.Fatalf("the customer approving their own change: %d, want 403", code)
+	}
+	if code := answer(""); code != http.StatusOK {
+		t.Fatalf("the team approving: %d", code)
+	}
+	if final := finalTextOf(waitForRunCompletion(t, stream, runID, nil)); !strings.Contains(final, "notes in notebook-") {
+		t.Fatalf("the run after the approval: %q", final)
+	}
+}

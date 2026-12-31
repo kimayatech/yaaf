@@ -263,7 +263,7 @@ func TestApplyBundleTemplates(t *testing.T) {
 	e := tenantEnv(t)
 	resp, out := e.do(http.MethodGet, "/v1/bundle-templates", "acme-dev", nil)
 	templates, _ := out["templates"].([]any)
-	if resp.StatusCode != http.StatusOK || len(templates) != 3 {
+	if resp.StatusCode != http.StatusOK || len(templates) != 4 {
 		t.Fatalf("templates: %d %v", resp.StatusCode, out)
 	}
 	runtime := map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}
@@ -272,8 +272,12 @@ func TestApplyBundleTemplates(t *testing.T) {
 		b := raw.(map[string]any)
 		answers := map[string]string{}
 		for _, q := range b["questions"].([]any) {
-			if q := q.(map[string]any); q["required"] == true {
+			q := q.(map[string]any)
+			if q["required"] == true {
 				answers[q["key"].(string)] = "Acme"
+			}
+			if strings.HasSuffix(q["key"].(string), "_url") {
+				answers[q["key"].(string)] = "https://tools.example.com/mcp"
 			}
 		}
 		resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": answers, "runtime": runtime})
@@ -297,8 +301,34 @@ func TestApplyBundleTemplates(t *testing.T) {
 	if all := scheds["schedules"].([]any); len(all) != 1 || all[0].(map[string]any)["enabled"] != false || all[0].(map[string]any)["cronExpr"] != "0 9 * * 1" {
 		t.Errorf("schedules: %v", scheds)
 	}
-	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 2 {
+	// GitHub, Linear and Stripe from the list of known servers, and the support desk's own.
+	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 4 {
 		t.Errorf("catalog: %v", catalog)
+	}
+	// The support desk's front desk hands over to its three agents, and the team answers
+	// the approvals of all four.
+	_, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil)
+	desk := 0
+	for _, raw := range list["agents"].([]any) {
+		sp := latestSpec(raw.(map[string]any))
+		name, _ := sp["metadata"].(map[string]any)["name"].(string)
+		if !strings.HasPrefix(name, "Acme ") || name == "Acme copilot" || name == "Acme reporter" || name == "Acme assistant" {
+			continue
+		}
+		desk++
+		policies, _ := sp["policies"].(map[string]any)
+		if approvals, _ := policies["approvals"].(map[string]any); approvals["approvers"] != "staff" {
+			t.Errorf("%s: approvals are %v", name, policies["approvals"])
+		}
+		if name == "Acme front desk" {
+			d, _ := sp["tools"].(map[string]any)["builtIn"].(map[string]any)["delegateAgents"].([]any)
+			if len(d) != 3 {
+				t.Errorf("the front desk hands over to %v", d)
+			}
+		}
+	}
+	if desk != 4 {
+		t.Errorf("%d support desk agents, want 4", desk)
 	}
 }
 

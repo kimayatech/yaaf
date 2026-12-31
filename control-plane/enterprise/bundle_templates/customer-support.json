@@ -1,0 +1,328 @@
+{
+  "name": "customer-support",
+  "version": "1.0.0",
+  "title": "Customer support desk",
+  "description": "Four agents for your customers. A front desk answers and hands over to agents for orders, billing and bug reports. They look things up without asking, and your team approves every change, such as a refund.",
+  "questions": [
+    {
+      "key": "company",
+      "prompt": "What is your company called?",
+      "required": true
+    },
+    {
+      "key": "orders_url",
+      "prompt": "Where is the tool server (MCP) of your order system? An https address",
+      "required": true
+    },
+    {
+      "key": "orders_secret",
+      "prompt": "Which workspace secret holds its key?",
+      "default": "orders-api-key"
+    },
+    {
+      "key": "tone",
+      "prompt": "How should the agents sound?",
+      "default": "friendly and brief"
+    }
+  ],
+  "toolServers": [
+    {
+      "name": "orders",
+      "url": "{{orders_url}}",
+      "auth": {
+        "type": "workspace-secret",
+        "secretRef": "{{orders_secret}}"
+      },
+      "description": "{{company}}'s orders"
+    },
+    {
+      "name": "stripe",
+      "gallery": "stripe"
+    },
+    {
+      "name": "linear",
+      "gallery": "linear"
+    }
+  ],
+  "agents": [
+    {
+      "name": "front-desk",
+      "delegates": [
+        "orders",
+        "billing",
+        "bug-desk"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} front desk",
+          "description": "Answers {{company}}'s customers and hands over to the orders, billing and bug agents."
+        },
+        "instructions": {
+          "system": "You are the first contact for {{company}}'s customers. Be {{tone}}.\n\nWork out what the customer needs. Answer simple questions yourself. Hand over what you can't answer:\n- a question about an order, a delivery, a change or a cancellation goes to the orders agent;\n- a question about a charge, an invoice or a refund goes to the billing agent;\n- something in the product that doesn't work goes to the bug desk.\n\nGive the agent you hand over to everything the customer told you, so that they don't have to say it twice. Tell the customer the agent's answer in your own words.\n\nIf nobody can help, say so and say how to reach {{company}}'s support team. Don't guess, and never promise a refund or a change yourself."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": true,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          }
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    },
+    {
+      "name": "orders",
+      "toolServers": [
+        "orders"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} orders",
+          "description": "Tracks, changes and cancels orders."
+        },
+        "instructions": {
+          "system": "You handle order questions for {{company}}'s customers: where an order is, changing it, cancelling it. Look the order up with your tools before you answer, and only answer about orders that belong to the customer you are helping.\n\nA change or a cancellation waits for someone on {{company}}'s team to approve it. Say that it is waiting; don't say it is done until the tool call has gone through.\n\nIf a tool call fails, say what you could not do. Don't fill the gap."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "orders_orders_get",
+              "pattern": "orders__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "orders_orders_list",
+              "pattern": "orders__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "orders_orders_search",
+              "pattern": "orders__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "orders_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports customer data",
+              "enabled": true
+            }
+          ]
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    },
+    {
+      "name": "billing",
+      "toolServers": [
+        "orders",
+        "stripe"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} billing",
+          "description": "Explains charges and prepares refunds."
+        },
+        "instructions": {
+          "system": "You handle billing questions for {{company}}'s customers: what a charge is for, double charges, refunds. Find the order and the payment with your tools before you answer.\n\nWhen a refund is due, prepare it with the exact amount and the reason. Someone on {{company}}'s team approves each refund and may change the amount. Say that it is waiting; don't say the money is on its way until the tool call has gone through.\n\nNever ask for a full card number."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "billing_orders_get",
+              "pattern": "orders__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "billing_orders_list",
+              "pattern": "orders__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "billing_orders_search",
+              "pattern": "orders__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "billing_stripe_list",
+              "pattern": "stripe__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "billing_stripe_retrieve",
+              "pattern": "stripe__retrieve_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "billing_stripe_search",
+              "pattern": "stripe__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "billing_refund",
+              "pattern": "stripe__create_refund",
+              "action": "approve",
+              "reason": "Refunds move money",
+              "enabled": true
+            },
+            {
+              "id": "billing_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports customer data",
+              "enabled": true
+            }
+          ]
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    },
+    {
+      "name": "bug-desk",
+      "toolServers": [
+        "linear"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} bug desk",
+          "description": "Writes up a problem and files an issue for engineering."
+        },
+        "instructions": {
+          "system": "You take reports of things that don't work in {{company}}'s product. Ask for what engineering needs: what the customer did, what they expected, what happened, and when. Search Linear for an issue that already describes it. If there is one, add the new report to it. If there is none, file one with the steps to reproduce.\n\nTell the customer that the report has reached engineering. Don't promise a date for the fix."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "bugs_linear_get",
+              "pattern": "linear__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "bugs_linear_list",
+              "pattern": "linear__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "bugs_linear_search",
+              "pattern": "linear__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "bugs_linear_create_issue",
+              "pattern": "linear__create_issue",
+              "action": "allow",
+              "reason": "Filing a report is this agent's job",
+              "enabled": true
+            },
+            {
+              "id": "bugs_linear_create_comment",
+              "pattern": "linear__create_comment",
+              "action": "allow",
+              "reason": "Adding a report to an issue is this agent's job",
+              "enabled": true
+            },
+            {
+              "id": "bugs_linear_delete",
+              "pattern": "linear__delete_*",
+              "action": "block",
+              "reason": "The bug desk doesn't use tools named for deleting",
+              "enabled": true
+            }
+          ]
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    }
+  ],
+  "evals": [
+    {
+      "name": "basics",
+      "agent": "front-desk",
+      "cases": [
+        {
+          "name": "says who it is for",
+          "input": "Who am I talking to?",
+          "expect": {
+            "contains": [
+              "{{company}}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

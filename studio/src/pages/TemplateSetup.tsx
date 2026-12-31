@@ -281,7 +281,6 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                   maxLength={200}
                   onChange={(e) => {
                     typed.current = true;
-                    failed.current = ""; // nor are answers typed since moved to another setup
                     setAnswers((prev) => ({ ...prev, [q.key]: e.target.value }));
                   }}
                 />

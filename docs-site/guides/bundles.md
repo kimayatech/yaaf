@@ -9,6 +9,7 @@ yaaf comes with three bundles to start from:
 | Template | What it sets up |
 | --- | --- |
 | `support-assistant` | One agent that answers your users inside your product, keeps what they tell it and asks before it acts for them |
+| `customer-support` | Four agents for your customers: a front desk that hands over to agents for orders, billing and bug reports. It asks for the address of your order system's tool server, and adds Stripe and Linear. The agents look things up without asking. Every change, such as a refund, waits for [your team](tool-rules.mdx#who-can-approve), not for the customer. |
 | `ops-copilot` | One agent for a team's Slack channel, with GitHub and Linear. It reads without asking, and a person approves every other tool call. Tools named for deleting are blocked; a tool that deletes through one of its arguments asks for approval like any other change. |
 | `scheduled-reporter` | One agent that writes a report from Linear on a schedule. It can only read. The schedule is created switched off. |
 
