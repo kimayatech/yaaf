@@ -93,6 +93,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   const bundle = useMemo(() => ({ ...template, name: existing ? existing.name : copyName }), [template, existing, copyName]);
   // Changing a setup starts from what it has: its answers, and its agent's harness and
   // model. The lookup counts only if nothing was chosen or picked while it ran.
+  const failed = useRef("");
   const edits = useRef(0);
   const typed = useRef(false);
   const [lookingUp, setLookingUp] = useState(false);
@@ -118,6 +119,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
     }
   };
   const choose = (name: string) => {
+    failed.current = ""; // a choice made since a failed try stands
     const b = copies.find((c) => c.name === name);
     setTarget(name);
     setAnswers(b?.answers ?? {});
@@ -183,6 +185,12 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   const upToDate = settled === input;
   const changes = (plan.data?.steps ?? []).filter((s) => s.action !== "unchanged").length;
 
+  useEffect(() => {
+    if (!failed.current || applied.isError || !copies.some((b) => b.name === failed.current)) return;
+    setTarget(failed.current);
+    failed.current = "";
+  }, [copies, applied.isError]);
+
   const submit = async () => {
     if (!input) return;
     try {
@@ -203,8 +211,10 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
     } catch (err) {
       // What stopped halfway is on record under the name that was sent. The next press
       // finishes it, and doesn't start another setup under the next free name.
-      const now = await applied.refetch();
-      if (now.data?.some((b) => b.name === input.bundle.name && b.incomplete)) setTarget(input.bundle.name);
+      // That also holds when the apply finished and only its answer was lost, or when the
+      // list can't be read just now: the name is chosen as soon as a list has it.
+      failed.current = input.bundle.name;
+      void applied.refetch();
       toast({ title: "Couldn't set up the template", description: friendlyMessage(err), tone: "danger" });
     }
   };
@@ -271,6 +281,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                   maxLength={200}
                   onChange={(e) => {
                     typed.current = true;
+                    failed.current = ""; // nor are answers typed since moved to another setup
                     setAnswers((prev) => ({ ...prev, [q.key]: e.target.value }));
                   }}
                 />
@@ -319,6 +330,8 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
               clusterId={ws.data?.defaultClusterId || "local"}
               onUseDemo={() => {
                 touched.current = true;
+                edits.current++;
+                setLookingUp(false);
                 setHarness("demo" as HarnessName);
                 setModel("demo");
               }}
@@ -387,7 +400,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
           <div className="flex gap-2">
             <Button
               onClick={() => void submit()}
-              disabled={!input || !upToDate || !plan.data || apply.isPending}
+              disabled={!input || applied.isError || !upToDate || !plan.data || apply.isPending}
               loading={apply.isPending}
               data-testid="template-apply"
             >

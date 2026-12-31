@@ -232,6 +232,7 @@ export function specFieldChanges(a: AgentSpec | undefined, b: AgentSpec | undefi
     ["In-app actions", (s) => fmtList((s.tools.appActions ?? []).map((a) => a.name))],
     ["MCP servers", (s) => fmtList((s.tools.mcpServers ?? []).map((m) => `${m.name}${m.auth?.type === "end-user-oauth" ? " (OAuth)" : ""}`))],
     ["Require approval for", (s) => fmtList(s.policies.approvals.requireApprovalFor)],
+    ["Who can approve", (s) => (s.policies.approvals.approvers === "staff" ? "Your team only" : "Anyone in the conversation")],
     ["Max turns per run", (s) => String(s.policies.budgets?.maxTurnsPerRun ?? "Unlimited")],
     ["Sandbox timeout", (s) => (s.policies.budgets?.sandboxTimeoutSec ? `${s.policies.budgets.sandboxTimeoutSec}s` : "Default")],
     ["Channels", (s) => fmtList((["web", "slack", "teams"] as const).filter((c) => s.channels?.[c]))],

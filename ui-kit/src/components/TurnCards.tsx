@@ -173,7 +173,9 @@ export const ApprovalCard: React.FC<{
     reason?: string,
     editedArgs?: Record<string, unknown>,
   ) => Promise<void>;
-}> = ({ approval, onResolve }) => {
+  /** The person here can't answer: the workspace's team does. Shows no buttons. */
+  waitsForTeam?: boolean;
+}> = ({ approval, onResolve, waitsForTeam }) => {
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState(false);
   const [argsText, setArgsText] = useState(() => JSON.stringify(approval.args ?? {}, null, 2));
@@ -215,7 +217,7 @@ export const ApprovalCard: React.FC<{
       <div className="yaaf-approval-head">
         <span className="yaaf-approval-title">
           <span className="yaaf-dot" data-tone="warning" />
-          Human Approval Required
+          {waitsForTeam ? "Waiting for approval" : "Human Approval Required"}
         </span>
         <span className="yaaf-approval-tool-pill">{approval.toolName}</span>
       </div>
@@ -227,7 +229,7 @@ export const ApprovalCard: React.FC<{
         <div>
           <div className="yaaf-tool-section-head">
             <span className="yaaf-tool-section-label">Tool Arguments</span>
-            {!approval.resolved && (
+            {!approval.resolved && !waitsForTeam && (
               <button
                 type="button"
                 className="yaaf-btn-inline"
@@ -265,7 +267,11 @@ export const ApprovalCard: React.FC<{
           )}
         </div>
 
-        {!approval.resolved ? (
+        {!approval.resolved && waitsForTeam ? (
+          <div className="yaaf-approval-reason" data-testid="approval-waits-for-team">
+            The team has to approve this. It continues once they answer.
+          </div>
+        ) : !approval.resolved ? (
           <div className="yaaf-approval-actions">
             <input
               type="text"

@@ -492,7 +492,9 @@ func (s *Server) handleSlackApprovalsChannel(w http.ResponseWriter, r *http.Requ
 func (s *Server) announceApproval(rec RunRecord, pa broker.PendingApproval) {
 	// A conversation follows its run until the end, unless this server restarted and went
 	// on with the run. Then the approvals channel is where the request can be seen.
-	if rec.FromChannel && s.Channels.Following(rec.ID) {
+	// A run whose approvals only the team answers always asks in the channel: its own
+	// conversation shows no buttons.
+	if rec.FromChannel && s.Channels.Following(rec.ID) && !rec.StaffApprovals {
 		return // if it can't be shown there, OnAskFailed posts it
 	}
 	s.postApproval(rec, channels.ApprovalNotice{RunID: pa.RunID, CallID: pa.CallID, ToolName: pa.ToolName, Args: pa.Args})

@@ -46,6 +46,9 @@ export interface YaafChatProps {
   actions?: Record<string, ActionHandler>;
 }
 
+/** An end-user token is a JWT. Without one the chat runs on a team member's session. */
+const isEndUserToken = (token: string | undefined) => token?.split(".").length === 3;
+
 function statusLabel(status: TurnStatus, details: boolean): string {
   switch (status) {
     case "awaiting_auth":
@@ -318,6 +321,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
                   key={ap.callId}
                   approval={ap}
                   onResolve={resolveApproval}
+                  waitsForTeam={ap.approvers === "staff" && isEndUserToken(token)}
                 />
               ))}
 

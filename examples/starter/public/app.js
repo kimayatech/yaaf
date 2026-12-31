@@ -101,6 +101,11 @@ function render(s) {
   }
   // A tool rule makes refunds wait here until the customer answers.
   for (const a of s.pending.approvals) {
+    // An agent can leave its approvals to your team. Then the customer only waits.
+    if (a.approvers === "staff") {
+      out.push(el("p", "note", `The refund of order ${a.args?.id ?? ""} is waiting for our team.`));
+      continue;
+    }
     out.push(
       el("p", "note", `The assistant wants to refund order ${a.args?.id ?? ""}. `, [
         button("Refund it", () => chat.approve(a.callId)),
