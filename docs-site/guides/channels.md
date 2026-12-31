@@ -34,7 +34,7 @@ The default agent answers everywhere. To send one channel to another agent, open
 
 ## Send approvals to a Slack channel
 
-A run that was started from Slack asks for approval in its own conversation. Other runs, such as scheduled ones and those your app starts, have no conversation in Slack. To have them ask in a channel, open **Channels → Approvals in Slack**, enter the channel's ID and save. Invite the bot to that channel first.
+A run that a message in Slack started asks for approval in its own conversation. Other runs, such as scheduled ones and those your app starts, aren't followed by a conversation in Slack. That includes a run your app starts in a thread that began in Slack. To have them ask in a channel, open **Channels → Approvals in Slack**, enter the channel's ID and save. Invite the bot to that channel first: when you save, the bot posts one line there, and the save is refused if Slack doesn't take it.
 
 When such a run waits for a person, yaaf posts the tool's name, the agent and the arguments there, with **Approve** and **Reject** buttons. After an answer, from Slack or from the [Approvals page](background-runs.mdx#when-a-run-needs-approval), the message shows the outcome and loses its buttons. Arguments longer than 600 characters are cut off in the message.
 

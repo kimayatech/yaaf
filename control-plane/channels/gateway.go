@@ -173,6 +173,8 @@ type Gateway struct {
 	relaySlots    map[string]int // answers under way, by workspace
 
 	approvalPosts map[string]approvalPost // the messages in approvals channels, by run and call
+	// approvalOutcomes is how recently answered requests ended, by run and call.
+	approvalOutcomes map[string]approvalOutcome
 
 	// OnChannelApproval, when set, hears that a person answered an approval with a button
 	// in Slack or Teams. user is their id there.
@@ -210,6 +212,7 @@ func NewGateway(st store.Repository, br *broker.Broker, starter RunStarter) *Gat
 		sockets:          make(map[string]*SlackSocketModeClient),
 		relaySlots:       make(map[string]int),
 		approvalPosts:    make(map[string]approvalPost),
+		approvalOutcomes: make(map[string]approvalOutcome),
 		teamsTokens:      make(map[string]teamsToken),
 		threadMap:        make(map[string]string),
 		threadChan:       make(map[string]string),
@@ -325,9 +328,10 @@ func (g *Gateway) configureSlack(ws string, cfg SlackConfig) (SlackConfig, error
 		if cfg.Routes == nil {
 			cfg.Routes = old.Routes
 		}
-		cfg.ApprovalsChannel = old.ApprovalsChannel
-	} else {
-		cfg.ApprovalsChannel = ""
+	}
+	cfg.ApprovalsChannel = strings.TrimSpace(cfg.ApprovalsChannel)
+	if cfg.ApprovalsChannel != "" && !slackChannelID.MatchString(cfg.ApprovalsChannel) {
+		return SlackConfig{}, errApprovalsChannelID
 	}
 	if cfg.BotToken == "" || (!cfg.SocketMode && cfg.SigningSecret == "") {
 		return SlackConfig{}, errors.New("signingSecret and botToken are required")
@@ -939,10 +943,16 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 				reason := slackReasonPrefix + payload.User.ID
 				err := g.resolveApproval(cfg.workspace, "slack", payload.User.ID, parts[0], parts[1], approved, reason)
 				if errors.Is(err, broker.ErrNotWaiting) && cfg.ApprovalsChannel != "" && payload.Container.ChannelID == cfg.ApprovalsChannel {
-					// Answered somewhere else, by an instance that didn't know of this
-					// message. The buttons go, so nobody presses them again.
+					// A second press, or one from a client that still showed the buttons.
+					// The message says how the request ended if this instance knows, so
+					// that a double click doesn't erase who answered. Otherwise it was
+					// answered where this instance didn't see it, and the buttons go.
+					text := "This request is no longer waiting for an answer."
+					if outcome := g.approvalOutcome(parts[0], parts[1]); outcome != "" {
+						text = outcome
+					}
 					g.forgetApprovalPost(parts[0], parts[1])
-					g.setSlackMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, "This request is no longer waiting for an answer.")
+					g.setSlackMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, text)
 				}
 			}
 		}
@@ -1056,6 +1066,13 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 }
 
 func (g *Gateway) postSlackMessage(cfg SlackConfig, channel, threadTS, text string, blocks []map[string]any) string {
+	ts, _ := g.postSlackMessageErr(cfg, channel, threadTS, text, blocks)
+	return ts
+}
+
+// postSlackMessageErr is postSlackMessage with the reason when Slack doesn't take the
+// message: Slack's own error code, such as not_in_channel, or the transport's error.
+func (g *Gateway) postSlackMessageErr(cfg SlackConfig, channel, threadTS, text string, blocks []map[string]any) (string, error) {
 	body := map[string]any{
 		"channel":   channel,
 		"thread_ts": threadTS,
@@ -1067,21 +1084,33 @@ func (g *Gateway) postSlackMessage(cfg SlackConfig, channel, threadTS, text stri
 	b, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, cfg.APIBaseURL+"/chat.postMessage", bytes.NewReader(b))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.BotToken)
 	resp, err := g.clientFor(cfg.workspace).Do(req)
 	if err != nil {
-		return ""
+		return "", errors.New("Slack could not be reached")
 	}
 	defer resp.Body.Close()
 	var out struct {
-		TS string `json:"ts"`
+		TS    string `json:"ts"`
+		Error string `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, maxChannelBody)).Decode(&out)
-	return out.TS
+	if out.TS == "" {
+		if out.Error == "" {
+			out.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return "", &SlackError{Code: shortenTo(out.Error, 80)}
+	}
+	return out.TS, nil
 }
+
+// SlackError is Slack's refusal of an API call, with its error code.
+type SlackError struct{ Code string }
+
+func (e *SlackError) Error() string { return "Slack answered " + e.Code }
 
 // UpdateSlackMessage updates an existing Slack message in-place (for throttled live streaming).
 func (g *Gateway) UpdateSlackMessage(cfg SlackConfig, channel, ts, text string) {

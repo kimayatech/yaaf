@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // approvalPost is a message in a workspace's approvals channel.
@@ -33,7 +35,7 @@ var slackChannelID = regexp.MustCompile(`^[CG][A-Z0-9]{2,20}$`)
 func (g *Gateway) SetApprovalsChannel(ws, channelID string) error {
 	channelID = strings.TrimSpace(channelID)
 	if channelID != "" && !slackChannelID.MatchString(channelID) {
-		return errors.New("approvals channel: give the channel's id, such as C0123ABCD; Slack shows it at the end of the channel's details")
+		return errApprovalsChannelID
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -44,6 +46,72 @@ func (g *Gateway) SetApprovalsChannel(ws, channelID string) error {
 	c.ApprovalsChannel = channelID
 	g.slack[ws] = &c
 	return nil
+}
+
+var errApprovalsChannelID = errors.New("approvals channel: give the channel's id, such as C0123ABCD; Slack shows it at the end of the channel's details")
+
+// CheckApprovalsChannel posts a short message to a channel with the workspace's Slack app,
+// to find out before the channel is saved whether the app can post there.
+func (g *Gateway) CheckApprovalsChannel(ws, channelID string) error {
+	channelID = strings.TrimSpace(channelID)
+	if !slackChannelID.MatchString(channelID) {
+		return errApprovalsChannelID
+	}
+	g.mu.RLock()
+	c := g.slack[ws]
+	g.mu.RUnlock()
+	if c == nil {
+		return ErrNotConfigured
+	}
+	_, err := g.postSlackMessageErr(*c, channelID, "", "Tool calls that wait for a person's approval will be posted in this channel.", nil)
+	var refused *SlackError
+	if errors.As(err, &refused) {
+		switch refused.Code {
+		case "not_in_channel":
+			return fmt.Errorf("approvals channel: the Slack app isn't in that channel. Invite it there, then save again (%w)", err)
+		case "channel_not_found":
+			return fmt.Errorf("approvals channel: Slack doesn't know that channel, or the app can't see it. Check the id, and invite the app if the channel is private (%w)", err)
+		}
+		return fmt.Errorf("approvals channel: the Slack app couldn't post there (%w)", err)
+	}
+	return err
+}
+
+// approvalOutcome is how a request ended, kept for a while after it was answered.
+type approvalOutcome struct {
+	text string
+	at   time.Time
+}
+
+const approvalOutcomeKept = time.Hour
+
+func (g *Gateway) rememberApprovalOutcome(key, text string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if len(g.approvalOutcomes) >= 2000 {
+		for k, o := range g.approvalOutcomes {
+			if now.Sub(o.at) > approvalOutcomeKept {
+				delete(g.approvalOutcomes, k)
+			}
+		}
+		if len(g.approvalOutcomes) >= 2000 {
+			clear(g.approvalOutcomes)
+		}
+	}
+	g.approvalOutcomes[key] = approvalOutcome{text: text, at: now}
+}
+
+// approvalOutcome is the text that says how a request ended, or "" if this instance
+// doesn't know.
+func (g *Gateway) approvalOutcome(runID, callID string) string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	o, ok := g.approvalOutcomes[runID+"|"+callID]
+	if !ok || time.Since(o.at) > approvalOutcomeKept {
+		return ""
+	}
+	return o.text
 }
 
 // slackText makes s safe to show in a Slack message.
@@ -86,7 +154,7 @@ func (g *Gateway) AnnounceApproval(ws string, n ApprovalNotice) {
 	g.mu.Lock()
 	g.approvalPosts[val] = approvalPost{ws: ws, channel: cfg.ApprovalsChannel, what: what}
 	g.mu.Unlock()
-	ts := g.postSlackMessage(cfg, cfg.ApprovalsChannel, "", "Approval needed for "+n.ToolName, []map[string]any{
+	ts, postErr := g.postSlackMessageErr(cfg, cfg.ApprovalsChannel, "", "Approval needed for "+n.ToolName, []map[string]any{
 		{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": text}},
 		{"type": "actions", "elements": []map[string]any{
 			{"type": "button", "action_id": "yaaf_approve", "style": "primary", "value": val, "text": map[string]any{"type": "plain_text", "text": "Approve"}},
@@ -105,7 +173,7 @@ func (g *Gateway) AnnounceApproval(ws string, n ApprovalNotice) {
 	g.mu.Unlock()
 	switch {
 	case ts == "":
-		log.Printf("channels: workspace %s: couldn't post the approval for run %s to Slack channel %s", ws, n.RunID, cfg.ApprovalsChannel)
+		log.Printf("channels: workspace %s: couldn't post the approval for run %s to Slack channel %s: %v", ws, n.RunID, cfg.ApprovalsChannel, postErr)
 	case post.outcome != "":
 		// Answered while the message was on its way.
 		g.setSlackMessage(cfg, cfg.ApprovalsChannel, ts, post.outcome)
@@ -135,12 +203,15 @@ func (g *Gateway) ApprovalAnswered(runID, callID string, approved bool, reason s
 	if approved {
 		outcome = "*Approved*"
 	}
-	if user, ok := strings.CutPrefix(reason, slackReasonPrefix); ok {
-		outcome += " by <@" + slackText(user) + ">"
-	} else if !approved && reason != "" {
+	// The API refuses reasons that begin like this one (ReservedApprovalReason), so only
+	// a press in Slack gets a name here.
+	if user, ok := strings.CutPrefix(reason, slackReasonPrefix); ok && slackUserID.MatchString(user) {
+		outcome += " by <@" + user + ">"
+	} else if !approved && reason != "" && !ok {
 		outcome += " (" + slackText(shortenTo(reason, 200)) + ")"
 	}
 	outcome += ": " + post.what
+	g.rememberApprovalOutcome(key, outcome)
 	g.mu.Lock()
 	post, ok = g.approvalPosts[key]
 	if ok && post.ts == "" {
@@ -158,6 +229,14 @@ func (g *Gateway) ApprovalAnswered(runID, callID string, approved bool, reason s
 }
 
 const slackReasonPrefix = "Resolved in Slack by "
+
+var slackUserID = regexp.MustCompile(`^[UW][A-Z0-9_]{1,20}$`)
+
+// ReservedApprovalReason says whether a reason reads like the one a press in Slack gives.
+// Only the gateway may give such a reason: the approvals channel shows the name in it.
+func ReservedApprovalReason(reason string) bool {
+	return strings.HasPrefix(strings.TrimSpace(reason), slackReasonPrefix)
+}
 
 func shortenTo(s string, n int) string {
 	if len(s) <= n {

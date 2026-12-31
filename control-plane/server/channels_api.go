@@ -49,7 +49,15 @@ func (s *Server) channelAgentsExist(w http.ResponseWriter, p enterprise.Principa
 func (s *Server) handleSlackConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg channels.SlackConfig
 	s.handleChannelConfig(w, r, "slack", &cfg, func() (string, []channels.Route) { return cfg.DefaultAgentID, cfg.Routes },
-		func(ws string) error { _, err := s.Channels.ConfigureSlackFor(ws, cfg); return err })
+		func(ws string) error {
+			// The approvals channel has its own call; saving the app keeps it.
+			cfg.ApprovalsChannel = ""
+			if cur, _ := s.Channels.ConfigsFor(ws); cur != nil {
+				cfg.ApprovalsChannel = cur.ApprovalsChannel
+			}
+			_, err := s.Channels.ConfigureSlackFor(ws, cfg)
+			return err
+		})
 }
 
 // POST /v1/channels/teams/config connects the selected workspace's Teams bot.
@@ -461,6 +469,14 @@ func (s *Server) handleSlackApprovalsChannel(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusConflict, "set up the slack channel before choosing where approvals go")
 		return
 	}
+	// A channel the app can't post to would lose every approval without a word, so the
+	// app posts a line there first.
+	if strings.TrimSpace(body.Channel) != "" {
+		if err := s.Channels.CheckApprovalsChannel(ws, body.Channel); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if err := s.changeChannel(r.Context(), ws, "slack", func() error {
 		return s.Channels.SetApprovalsChannel(ws, body.Channel)
 	}); err != nil {
@@ -474,7 +490,7 @@ func (s *Server) handleSlackApprovalsChannel(w http.ResponseWriter, r *http.Requ
 // announceApproval tells the workspace's approvals channel about a tool call that waits
 // for a person. A run that was started from Slack or Teams asks in its own conversation.
 func (s *Server) announceApproval(rec RunRecord, pa broker.PendingApproval) {
-	if s.Channels.ChannelForThread(rec.ThreadID) != "" {
+	if rec.FromChannel {
 		return
 	}
 	n := channels.ApprovalNotice{RunID: pa.RunID, CallID: pa.CallID, ToolName: pa.ToolName, Args: pa.Args}

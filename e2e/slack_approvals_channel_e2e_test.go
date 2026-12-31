@@ -29,6 +29,10 @@ func TestE2E_ApprovalsInASlackChannel(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		calls <- call{strings.TrimPrefix(r.URL.Path, "/"), body}
 		w.Header().Set("Content-Type", "application/json")
+		if body["channel"] == "C0NOTINVITED" {
+			_, _ = w.Write([]byte(`{"ok":false,"error":"not_in_channel"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"ok":true,"ts":"1700000000.0042"}`))
 	}))
 	defer slackMock.Close()
@@ -65,6 +69,15 @@ func TestE2E_ApprovalsInASlackChannel(t *testing.T) {
 	if got := env.putJSON("/v1/channels/slack/approvals", map[string]any{"channel": "C0APPROVALS"}, http.StatusOK); got["approvalsChannel"] != "C0APPROVALS" {
 		t.Fatalf("status after setting the channel: %v", got)
 	}
+	// The app posts a line there first, so a channel it can't post to is found out now.
+	if hello := next("chat.postMessage"); hello["channel"] != "C0APPROVALS" || hello["blocks"] != nil {
+		t.Fatalf("the first message: %v", hello)
+	}
+	refused := env.putJSON("/v1/channels/slack/approvals", map[string]any{"channel": "C0NOTINVITED"}, http.StatusBadRequest)
+	if msg, _ := refused["error"].(string); !strings.Contains(msg, "isn't in that channel") || !strings.Contains(msg, "not_in_channel") {
+		t.Fatalf("a channel the app isn't in: %v", refused)
+	}
+	next("chat.postMessage")
 	// Saving the credentials again keeps it.
 	env.postJSON("/v1/channels/slack/config", map[string]any{
 		"signingSecret": signingSecret, "botToken": "xoxb-test-bot-token", "apiBaseUrl": slackMock.URL, "defaultAgentId": agentID,
@@ -143,10 +156,10 @@ func TestE2E_ApprovalsInASlackChannel(t *testing.T) {
 		t.Errorf("the audit log doesn't name who approved run %s: %.600s", runID, log.String())
 	}
 
-	// A second press finds nothing waiting, and the message says so.
+	// A second press finds nothing waiting. The message still says who answered.
 	press(approve["value"].(string))
-	if text, _ := next("chat.update")["text"].(string); !strings.Contains(text, "no longer waiting") {
-		t.Fatalf("after a late press: %q", text)
+	if text, _ := next("chat.update")["text"].(string); !strings.Contains(text, "Approved") || !strings.Contains(text, "<@U_LEAD>") {
+		t.Fatalf("after a second press: %q", text)
 	}
 
 	// With the channel turned off, the next approval is asked for in Studio only.
@@ -170,6 +183,9 @@ func TestE2E_ApprovalsInASlackChannel(t *testing.T) {
 	if callID == "" {
 		t.Fatal("the second run never waited for an approval")
 	}
+	// An answer through the API can't word its reason like a press in Slack, which would
+	// put someone else's name on the message.
+	env.postJSON("/v1/runs/"+run["runId"].(string)+"/approvals/"+callID, map[string]any{"approved": true, "reason": "Resolved in Slack by U_OTHER"}, http.StatusBadRequest)
 	env.postJSON("/v1/runs/"+run["runId"].(string)+"/approvals/"+callID, map[string]any{"approved": false, "reason": "not today"}, http.StatusOK)
 	waitForRunCompletion(t, stream, run["runId"].(string), nil)
 	select {

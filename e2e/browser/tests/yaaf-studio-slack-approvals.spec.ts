@@ -47,6 +47,11 @@ test("a waiting approval is posted to the Slack channel chosen in Studio, and up
     await page.getByTestId("slack-approvals-channel").fill("C0APPROVALS");
     await page.getByTestId("slack-approvals-save").click();
     await expect(card).toContainText("On");
+    // Saving made the bot post one line there, which shows that it can.
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0].body.channel).toBe("C0APPROVALS");
+    expect(calls[0].body.blocks).toBeUndefined();
+    calls.length = 0;
 
     const started = await request.post(`/v1/agents/${agent.id}/runs`, {
       data: { prompt: `call tool: memory_store {"key":"drink","value":"likes tea"}`, endUserId: "ada" },

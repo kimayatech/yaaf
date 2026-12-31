@@ -123,3 +123,73 @@ func TestAnswerBeforeSlackTookTheMessage(t *testing.T) {
 		t.Errorf("kept %v", g.approvalPosts)
 	}
 }
+
+// Loading a stored config sets the approvals channel it holds, also to none: that is how a
+// restarted instance, and every other running one, gets the channel.
+func TestStoredConfigCarriesTheApprovalsChannel(t *testing.T) {
+	srv, _ := slackRecorder(t, nil)
+	first := approvalsGateway(t, srv.URL)
+	if err := first.SetApprovalsChannel(DefaultWorkspace, "C0123ABCD"); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := first.ConfigsFor(DefaultWorkspace)
+	raw, _ := json.Marshal(stored)
+	load := func(g *Gateway, raw []byte) {
+		t.Helper()
+		var c SlackConfig
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.ConfigureSlack(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	channelOf := func(g *Gateway) string {
+		c, _ := g.ConfigsFor(DefaultWorkspace)
+		return c.ApprovalsChannel
+	}
+
+	restarted := NewGateway(nil, nil, nil)
+	load(restarted, raw)
+	if got := channelOf(restarted); got != "C0123ABCD" {
+		t.Fatalf("after a restart the channel is %q", got)
+	}
+	// Another running instance had another channel, and then the channel is turned off.
+	running := approvalsGateway(t, srv.URL)
+	_ = running.SetApprovalsChannel(DefaultWorkspace, "C0OLDOLD")
+	load(running, raw)
+	if got := channelOf(running); got != "C0123ABCD" {
+		t.Fatalf("a running instance has %q", got)
+	}
+	_ = first.SetApprovalsChannel(DefaultWorkspace, "")
+	stored, _ = first.ConfigsFor(DefaultWorkspace)
+	raw, _ = json.Marshal(stored)
+	load(running, raw)
+	if got := channelOf(running); got != "" {
+		t.Fatalf("turned off, a running instance still has %q", got)
+	}
+	if _, err := running.ConfigureSlack(SlackConfig{SigningSecret: "s", BotToken: "xoxb", APIBaseURL: srv.URL, ApprovalsChannel: "#approvals"}); err == nil {
+		t.Fatal("a config with a channel name was accepted")
+	}
+}
+
+func TestCheckApprovalsChannelSaysWhySlackRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":false,"error":"not_in_channel"}`))
+	}))
+	t.Cleanup(srv.Close)
+	g := approvalsGateway(t, srv.URL)
+	err := g.CheckApprovalsChannel(DefaultWorkspace, "C0123ABCD")
+	if err == nil || !strings.Contains(err.Error(), "isn't in that channel") || !strings.Contains(err.Error(), "not_in_channel") {
+		t.Fatalf("got %v", err)
+	}
+	if err := g.CheckApprovalsChannel(DefaultWorkspace, "approvals"); err == nil {
+		t.Fatal("a name passed for an id")
+	}
+}
+
+func TestReservedApprovalReason(t *testing.T) {
+	if !ReservedApprovalReason("Resolved in Slack by U123") || !ReservedApprovalReason("  Resolved in Slack by anyone") || ReservedApprovalReason("looks fine") {
+		t.Fatal("wrong")
+	}
+}
