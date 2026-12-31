@@ -1,8 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyAction, ToolPolicyRule } from "@yaaf-ai/react";
-import { Bot, Github, Headphones, Plug, Shield } from "lucide-react";
-import { useCreateAgent, useCreateMCPServer, useGrantMCPServerAccess, useMCPServers, useTestMCPServer, useToolGovernance, useWorkspace } from "../api/hooks";
+import { Bot, Boxes, CalendarClock, Headphones, MessagesSquare, Plug, Shield, Sparkles } from "lucide-react";
+import { useBundleTemplates, useCreateAgent, useCreateMCPServer, useGrantMCPServerAccess, useMCPServers, useTestMCPServer, useToolGovernance, useWorkspace } from "../api/hooks";
 import { friendlyMessage } from "../lib/errors";
 import { useCan } from "../auth";
 import { PolicyActionBadge, ToolPolicyEditor } from "../components/app/ToolPolicyEditor";
@@ -12,24 +12,29 @@ import { HARNESS_DEFAULT_MODEL } from "../lib/format";
 import { ClusterSelect } from "../components/app/ClusterSelect";
 import { ProviderSetupNotice, useHarnessOptions } from "../components/app/ProviderSetup";
 
-type TemplateId = "blank" | "support" | "github";
+type TemplateId = string;
+
+const BLANK = { id: "blank", title: "Blank agent", description: "Instructions, a model and built-in memory. No MCP servers.", icon: <Bot /> };
+
+/** Opens the setup assistant, which sets up agents from a conversation. */
+const ASSISTANT = {
+  id: "assistant",
+  title: "Describe what you need",
+  description: "Talk to the setup assistant. It writes the agents, tool rules and schedules, and asks before it creates them.",
+  icon: <Sparkles />,
+};
+
+/** Icons for the templates that come with yaaf. Another template gets the plain one. */
+const TEMPLATE_ICONS: Record<string, React.ReactNode> = {
+  "support-assistant": <Headphones />,
+  "ops-copilot": <MessagesSquare />,
+  "scheduled-reporter": <CalendarClock />,
+};
 
 /** Long enough for any real name, short enough for the header and the agents table. */
 const MAX_NAME = 80;
 
-const TEMPLATES: { id: TemplateId; title: string; description: string; icon: React.ReactNode }[] = [
-  { id: "blank", title: "Blank agent", description: "Instructions, a model and built-in memory. No MCP servers.", icon: <Bot /> },
-  { id: "support", title: "Support assistant", description: "Answers questions, remembers context, asks before acting.", icon: <Headphones /> },
-  { id: "github", title: "GitHub operations", description: "Starts with approval and block rules for GitHub tools.", icon: <Github /> },
-];
-
-const GITHUB_STARTER_RULES: ToolPolicyRule[] = [
-  { id: "starter_gh_create", pattern: "github:create_issue", action: "approve", reason: "Confirm before creating GitHub issues", scope: "agent", enabled: true },
-  { id: "starter_gh_delete", pattern: "github:delete_*", action: "block", reason: "Prevent destructive GitHub actions", scope: "agent", enabled: true },
-];
-
 function buildSpec(opts: {
-  template: TemplateId;
   name: string;
   description: string;
   harness: HarnessName;
@@ -39,7 +44,7 @@ function buildSpec(opts: {
   toolRules: ToolPolicyRule[];
   defaultAction: ToolPolicyAction;
 }): AgentSpec {
-  const { template, name, description, harness, model, clusterId, selectedServers, toolRules, defaultAction } = opts;
+  const { name, description, harness, model, clusterId, selectedServers, toolRules, defaultAction } = opts;
   const mcpServers: MCPServerSpec[] = selectedServers.map((s) => ({
     id: s.id,
     name: s.name,
@@ -64,12 +69,6 @@ function buildSpec(opts: {
     },
     channels: { web: true },
   };
-  if (template === "support") {
-    base.instructions.system = `You are ${name}. Answer customer questions clearly and concisely. Remember useful facts about the user with the memory tool. Ask before taking any action on their behalf.`;
-  }
-  if (template === "github") {
-    base.instructions.system = `You are ${name}. Help users manage GitHub repositories, issues and pull requests.`;
-  }
   return base;
 }
 
@@ -97,7 +96,7 @@ const STEPS = [
 ];
 
 const DESCRIPTIONS: Record<string, string> = {
-  template: "Templates fill in instructions and starter rules. You can change everything later.",
+  template: "A blank agent goes through these steps. A template sets up its agents, tool servers and schedules from a few answers. You can change everything later.",
   basics: "The harness is the agent runtime; the model is what it calls. Both can change per version. The steps after this one are optional, so you can create the agent from here.",
   tools: "New agents reach no MCP server until you opt them in here or in the agent's settings.",
   policies: "Rules run on every tool call. Workspace rules apply first, then these.",
@@ -184,16 +183,23 @@ export const NewAgentPage: React.FC = () => {
     return out;
   }, [selectedServers]);
 
-  const selectTemplate = (next: TemplateId) => {
-    setTemplate(next);
-    if (next === "github") {
-      if (toolRules.length === 0) setToolRules(structuredClone(GITHUB_STARTER_RULES));
-      const gh = enabledServers.find((s) => s.name.toLowerCase() === "github");
-      if (gh && (gh.accessMode === "all" || isAdmin) && !selectedMcpIds.includes(gh.id)) {
-        setSelectedMcpIds((prev) => [...prev, gh.id]);
-      }
-    }
-  };
+  // The templates that come with the server set up one or more agents with their tool
+  // servers and schedules, on a page of their own.
+  const bundleTemplates = useBundleTemplates();
+  const TEMPLATES = useMemo(
+    () => [
+      BLANK,
+      ...(bundleTemplates.data ?? []).map((b) => ({
+        id: b.name,
+        title: b.title ?? b.name,
+        description: b.description ?? "",
+        icon: TEMPLATE_ICONS[b.name] ?? <Boxes />,
+      })),
+      ASSISTANT,
+    ],
+    [bundleTemplates.data],
+  );
+  const selectTemplate = (next: TemplateId) => setTemplate(next);
 
   // Connect a server that needs no sign-in without leaving the wizard.
   const createMCP = useCreateMCPServer();
@@ -262,6 +268,14 @@ export const NewAgentPage: React.FC = () => {
     // The form to add a server lives on one step. A server that is typed in or being added
     // keeps the wizard there, where the note says why. Otherwise opening another step closes it.
     if (serverTyped || serverBusy) return;
+    if (step === 0 && i > 0 && template === ASSISTANT.id) {
+      void navigate({ to: "/agents/assistant" });
+      return;
+    }
+    if (step === 0 && i > 0 && template !== "blank") {
+      void navigate({ to: "/agents/templates/$name", params: { name: template } });
+      return;
+    }
     setAddingServer(false);
     setStep(i);
     setVisited((v) => (v.includes(i) ? v : [...v, i]));
@@ -274,7 +288,6 @@ export const NewAgentPage: React.FC = () => {
     try {
       const rec = await create.mutateAsync(
         buildSpec({
-          template,
           name: agentName,
           description,
           harness,

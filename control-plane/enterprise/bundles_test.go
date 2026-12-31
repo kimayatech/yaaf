@@ -91,3 +91,87 @@ func TestBundleFill(t *testing.T) {
 		t.Error("a blank with no question was accepted")
 	}
 }
+
+// Every template that comes with yaaf is a valid bundle, fills in with its questions'
+// defaults, and its agents are valid once a harness and model are chosen.
+func TestBundleTemplates(t *testing.T) {
+	templates := BundleTemplates()
+	if len(templates) != 3 || templates[0].Name != "support-assistant" || templates[1].Name != "ops-copilot" || templates[2].Name != "scheduled-reporter" {
+		t.Fatalf("templates: %d", len(templates))
+	}
+	for _, b := range templates {
+		if b.Title == "" || b.Description == "" {
+			t.Errorf("%s: no title or description", b.Name)
+		}
+		if err := b.Validate(); err != nil {
+			t.Errorf("%s: %v", b.Name, err)
+			continue
+		}
+		answers := map[string]string{}
+		for _, q := range b.Questions {
+			if q.Required {
+				answers[q.Key] = "Acme"
+			}
+		}
+		filled, err := b.Fill(answers)
+		if err != nil {
+			t.Errorf("%s: %v", b.Name, err)
+			continue
+		}
+		for _, a := range filled.Agents {
+			if a.Spec.Runtime.Harness != "" || a.Spec.Runtime.Model != "" {
+				t.Errorf("%s/%s names a harness or model; the person applying it chooses", b.Name, a.Name)
+			}
+			sp := a.Spec
+			sp.Runtime.Harness, sp.Runtime.Model = spec.HarnessClaudeAgentSDK, "claude-sonnet-4-6"
+			if err := sp.Validate(); err != nil {
+				t.Errorf("%s/%s: %v", b.Name, a.Name, err)
+			}
+			if strings.Contains(sp.Instructions.System, "{{") || !strings.Contains(sp.Metadata.Name, "Acme") {
+				t.Errorf("%s/%s was not filled in: %q", b.Name, a.Name, sp.Metadata.Name)
+			}
+		}
+	}
+}
+
+// The copilot template reads without asking: the reading tools of GitHub's and Linear's
+// servers and its own memory are allowed, changes wait for a person, and tools named for
+// deleting are blocked.
+func TestOpsCopilotTemplateRules(t *testing.T) {
+	var copilot spec.AgentSpec
+	for _, b := range BundleTemplates() {
+		if b.Name == "ops-copilot" {
+			copilot = b.Agents[0].Spec
+		}
+	}
+	for tool, want := range map[string]string{
+		"github__get_file_contents":           "allow",
+		"github__list_pull_requests":          "allow",
+		"github__search_code":                 "allow",
+		"github__issue_read":                  "allow",
+		"github__pull_request_read":           "allow",
+		"github__actions_get":                 "allow",
+		"github__actions_list":                "allow",
+		"linear__list_issues":                 "allow",
+		"memory_search":                       "allow",
+		"memory_store":                        "allow",
+		"github__issue_write":                 "approve",
+		"github__mark_all_notifications_read": "approve",
+		"github__label_write":                 "approve",
+		"github__create_pull_request":         "approve",
+		"linear__create_issue":                "approve",
+		"github__delete_file":                 "block",
+		"linear__delete_comment":              "block",
+	} {
+		if got := spec.EvaluateToolCall([]string{tool}, nil, copilot, copilot.Policies.DefaultAction).Action; got != want {
+			t.Errorf("%s is %s, want %s", tool, got, want)
+		}
+	}
+
+	// The reporter has no tools its rules block.
+	for _, b := range BundleTemplates() {
+		if b.Name == "scheduled-reporter" && b.Agents[0].Spec.Tools.BuiltIn.Workspace.Enabled {
+			t.Error("the reporter has a workspace that its rules block")
+		}
+	}
+}

@@ -100,7 +100,7 @@ An agent embedded in your product can call functions in the page, for example to
 }
 ```
 
-Your page passes the matching functions to the [JavaScript SDK](../../clients/js/README.md#in-app-actions). The agent sees `app__open_record`, and [tool rules](tool-rules.mdx) call it `app:open_record`. Conversations that don't come from your page, such as Slack or a schedule, don't get these tools.
+Your page passes the matching functions to the [JavaScript SDK](../../clients/js/README.md#in-app-actions), or to `<YaafChat actions={...}>` in the React kit. The agent sees `app__open_record`, and [tool rules](tool-rules.mdx) call it `app:open_record`. Conversations that don't come from your page, such as Slack or a schedule, don't get these tools.
 
 ## Built-in tools
 
