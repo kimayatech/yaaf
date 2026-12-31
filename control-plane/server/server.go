@@ -263,6 +263,11 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	s.LookupTXT = net.DefaultResolver.LookupTXT
 	s.Channels = channels.NewGateway(st, br, s)
 	s.Channels.OnChannelApproval = s.onChannelApproval
+	s.Channels.OnAskFailed = func(runID string, n channels.ApprovalNotice) {
+		if rec, ok := s.getRun(runID); ok {
+			s.postApproval(rec, n)
+		}
+	}
 	s.Jobs = jobs.NewQueue(s.executeBackgroundJob, 500*time.Millisecond)
 	s.Scheduler = jobs.NewScheduler(func(sc jobs.Schedule) (string, error) {
 		job := jobs.Job{
@@ -1440,6 +1445,12 @@ func (s *Server) RunTenant(runID string) string {
 		return defaultTenant
 	}
 	return rec.TenantID
+}
+
+// RunOver implements channels.RunStarter.
+func (s *Server) RunOver(runID string) bool {
+	rec, ok := s.getRun(runID)
+	return !ok || rec.Status != "running"
 }
 
 // StartThreadRun implements channels.RunStarter so Slack/Teams launch runs cleanly.
