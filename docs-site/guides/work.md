@@ -34,7 +34,7 @@ If the server restarts during a run, the agent is started again in the same thre
 
 ## Work in repositories
 
-Agents work in the [repositories](git-repositories.md) of their own spec. `repositories` in the request replaces those for all agents of the work.
+Agents work in the [repositories](git-repositories.md) of their own spec. `repositories` in the request replaces those for all agents of the work. An agent that one of them asks for help with `delegate_to_agent` gets the same repositories and branch, if its own spec has repositories.
 
 Each task gets its own branch in each repository, and its agent can push no other one. The name comes from the first pattern with a `*` in the branches that the agent may push: from `yaaf/*`, a task gets a branch such as `yaaf/3f9c2ab1-7d10e4b5`. If no pattern has a `*`, tasks share the branches that you named. The lead agent can push all branches that its repositories allow.
 

@@ -78,7 +78,10 @@ type Record struct {
 	PullRequests []PullRequest `json:"pullRequests"`
 
 	// Trouble is why the lead agent isn't started again by itself.
-	Trouble   string    `json:"trouble,omitempty"`
+	Trouble string `json:"trouble,omitempty"`
+	// HeldStep is the lead agent's step whose checks failed when the cost limit was reached. It
+	// goes on once the limit is higher.
+	HeldStep  string    `json:"heldStep,omitempty"`
 	Closed    string    `json:"closed,omitempty"` // done or cancelled
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -158,7 +161,9 @@ type Step struct {
 	GoesOn   bool `json:"goesOn,omitempty"` // in a thread that has the prompt already
 	// Round counts the runs before it whose checks failed. Expects is how many checks the
 	// run's agent has, and Checks what became of them.
-	Round     int        `json:"round,omitempty"`
+	Round int `json:"round,omitempty"`
+	// Feedback is what the agent is told if checks failed.
+	Feedback  string     `json:"feedback,omitempty"`
 	Expects   int        `json:"expects,omitempty"`
 	Checks    []Check    `json:"checks,omitempty"`
 	Status    string     `json:"status"` // running, completed, failed or cancelled
@@ -261,7 +266,7 @@ func (r *Record) Say(text, by string, now time.Time) error {
 	if waiting >= maxInbox || len(r.Messages) >= maxKept {
 		return refuse("the lead agent has too many messages already")
 	}
-	r.Closed, r.Trouble = "", ""
+	r.Closed, r.Trouble, r.HeldStep = "", "", ""
 	r.Messages = append(r.Messages, Message{ID: fmt.Sprintf("msg-%d", len(r.Messages)+1), Text: text, By: by, At: now})
 	r.next(now)
 	return nil
@@ -302,6 +307,10 @@ func (r *Record) SetLimits(l Limits, now time.Time) error {
 		return err
 	}
 	r.Limits = l
+	if st := r.Step(r.HeldStep); st != nil && r.Closed == "" && !r.atCost() {
+		r.Trouble, r.HeldStep = "", ""
+		r.fix(*st, now)
+	}
 	r.next(now)
 	return nil
 }
@@ -384,14 +393,12 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 	if ended.TaskID != "" {
 		t := r.Task(ended.TaskID)
 		if o.CutOff && ended.Restarts < maxRestart && r.Closed == "" {
-			next := r.addStep(ended.TaskID, now)
-			next.Restarts, next.GoesOn, next.Round = ended.Restarts+1, !o.NotBegun, ended.Round
+			r.restart(ended, o, now)
 			return
 		}
 		again, why := r.verdict(ended)
 		if again {
-			next := r.addStep(ended.TaskID, now)
-			next.GoesOn, next.Round = true, ended.Round+1
+			r.fix(ended, now)
 			return
 		}
 		if why != "" {
@@ -414,9 +421,8 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 		}
 	}
 	if o.CutOff && ended.Restarts < maxRestart && r.Closed == "" {
-		if !o.NotBegun {
-			next := r.addStep("", now)
-			next.Restarts, next.GoesOn, next.Round = ended.Restarts+1, true, ended.Round
+		if !o.NotBegun || ended.GoesOn {
+			r.restart(ended, o, now)
 		} else if st := r.startLead(now); st != nil {
 			st.Restarts = ended.Restarts + 1
 		}
@@ -431,20 +437,21 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 	case StatusCancelled:
 		r.Trouble = "Someone stopped the lead agent."
 	default:
+		// What it was told and did in the steps that this one goes on from counts too.
+		since := r.goesOnFrom(ended.ID)
 		failed, more := 0, false
 		for _, t := range r.Tasks {
-			if t.ToldIn == ended.ID && t.Status == Failed {
+			if since[t.ToldIn] && t.Status == Failed {
 				failed++
 			}
-			more = more || t.StartedBy == ended.ID || !t.ended()
+			more = more || since[t.StartedBy] || !t.ended()
 		}
 		if more {
 			return // what its checks say doesn't matter yet
 		}
 		again, why := r.verdict(ended)
 		if again {
-			next := r.addStep("", now)
-			next.GoesOn, next.Round = true, ended.Round+1
+			r.fix(ended, now)
 			return
 		}
 		if why != "" {
@@ -453,6 +460,37 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 			r.Trouble = fmt.Sprintf("%d %s failed, and the lead agent started no other.", failed, plural(failed, "task", "tasks"))
 		}
 	}
+}
+
+// restart starts another step in place of one that the server cut off.
+func (r *Record) restart(cut Step, o Outcome, now time.Time) {
+	next := r.addStep(cut.TaskID, now)
+	next.Restarts, next.GoesOn, next.Round = cut.Restarts+1, !o.NotBegun || cut.GoesOn, cut.Round
+	if o.NotBegun {
+		next.Feedback = cut.Feedback // nobody told the agent
+	}
+}
+
+// fix starts another step for an agent whose checks failed.
+func (r *Record) fix(failed Step, now time.Time) {
+	next := r.addStep(failed.TaskID, now)
+	next.GoesOn, next.Round, next.Feedback = true, failed.Round+1, fixPrompt(failed.Checks)
+}
+
+// goesOnFrom returns a step of the lead agent with those that it goes on from.
+func (r *Record) goesOnFrom(step string) map[string]bool {
+	out, wanted := map[string]bool{}, false
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		st := r.Steps[i]
+		if st.TaskID != "" || (st.ID != step && !wanted) {
+			continue
+		}
+		out[st.ID] = true
+		if wanted = st.GoesOn; !wanted {
+			break
+		}
+	}
+	return out
 }
 
 // verdict says what the checks of a completed step mean: that the agent goes on, or why the
@@ -474,10 +512,13 @@ func (r *Record) verdict(st Step) (again bool, why string) {
 		return false, ""
 	case r.Closed != "":
 		return false, "Checks failed: " + strings.Join(failed, ", ")
-	case r.atCost():
-		return false, "Checks failed, and the cost limit is reached: " + strings.Join(failed, ", ")
 	case st.Round >= r.Limits.MaxRounds:
 		return false, fmt.Sprintf("Checks still fail after %d more %s: %s", st.Round, plural(st.Round, "turn", "turns"), strings.Join(failed, ", "))
+	case r.atCost():
+		if st.TaskID == "" {
+			r.HeldStep = st.ID
+		}
+		return false, "Checks failed, and the cost limit is reached: " + strings.Join(failed, ", ")
 	}
 	return true, ""
 }
@@ -622,8 +663,8 @@ func (r *Record) Prompt(step string) string {
 	if st == nil {
 		return ""
 	}
-	if before := r.before(st); st.GoesOn && before != nil && before.Status == Completed {
-		return fixPrompt(before.Checks)
+	if st.Feedback != "" {
+		return st.Feedback
 	}
 	if st.GoesOn {
 		return "The server restarted while you were working, which cut your last turn off. See what is done already, then go on."
@@ -671,19 +712,6 @@ func (r *Record) Prompt(step string) string {
 		parts = append(parts, b.String())
 	}
 	return strings.Join(parts, "\n\n")
-}
-
-// before is the step that st goes on with.
-func (r *Record) before(st *Step) (before *Step) {
-	for i := range r.Steps {
-		if r.Steps[i].ID == st.ID {
-			return before
-		}
-		if r.Steps[i].TaskID == st.TaskID {
-			before = &r.Steps[i]
-		}
-	}
-	return nil
 }
 
 func fixPrompt(checks []Check) string {

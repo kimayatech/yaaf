@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/control-plane/work"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
@@ -246,6 +247,69 @@ func TestWorkGoesOnAfterItsInstanceDied(t *testing.T) {
 	}
 }
 
+func TestAJobThatEndedWithoutARun(t *testing.T) {
+	e, d := heldEnv(t)
+	p := enterprise.NewMemoryPersistence()
+	e.persistIn(p)
+	js := jobs.NewPersistenceJobStore(p)
+	e.srv.Jobs.AttachStore(js)
+	lead := e.tenantAgent("agt_lead", defaultTenant)
+	close(d.finish)
+	for why, c := range map[string]struct {
+		status jobs.Status
+		since  time.Duration
+		steps  int
+	}{
+		"an instance that knows no work ran it": {jobs.StatusCompleted, 0, 2},
+		"its instance died":                     {jobs.StatusRunning, time.Hour, 2},
+		"it is running":                         {jobs.StatusRunning, 0, 1},
+	} {
+		now := time.Now().UTC()
+		r, err := work.New(work.Record{TenantID: defaultTenant, AgentID: lead.Metadata.ID}, "Fix it", now)
+		if err == nil {
+			err = e.srv.Governance.NewWork(r)
+		}
+		if err == nil {
+			err = js.SaveJob(jobs.Job{ID: workJobID(r.ID, "lead-1"), TenantID: defaultTenant, AgentID: r.AgentID, WorkID: r.ID, WorkStep: "lead-1", Status: c.status, CreatedAt: now, UpdatedAt: now.Add(-c.since)})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.srv.sweepWork()
+		if c.steps == 2 {
+			e.waitWork(t, r.ID, work.StatusReady)
+		}
+		if v := e.getWork(t, r.ID); len(v.Steps) != c.steps {
+			t.Errorf("%s: %+v", why, v.Steps)
+		}
+	}
+}
+
+func TestOlderInstancesLeaveWorkJobsAlone(t *testing.T) {
+	db := testDatabase(t)
+	js := jobs.NewPostgresJobStore(db)
+	now := time.Now().UTC()
+	job := jobs.Job{ID: "work_1:lead-1", TenantID: defaultTenant, AgentID: "agt_1", WorkID: "work_1", WorkStep: "lead-1", Status: jobs.StatusQueued, RunAfter: now, CreatedAt: now, UpdatedAt: now}
+	if _, err := js.InsertJobIfAbsent(job); err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{"new", "stale"} {
+		var claimable int
+		if err := db.QueryRow(`SELECT count(*) FROM background_jobs WHERE status = 'queued'`).Scan(&claimable); err != nil || claimable != 0 {
+			t.Errorf("%s: an older instance finds %d, %v", what, claimable, err)
+		}
+		if got, _, err := js.GetJob(job.ID); err != nil || got.Status != jobs.StatusQueued {
+			t.Errorf("%s: %+v %v", what, got, err)
+		}
+		if got, err := js.ClaimNextJob(t.Context(), time.Now().Add(time.Minute)); err != nil || got == nil || got.ID != job.ID {
+			t.Fatalf("%s: %+v %v", what, got, err)
+		}
+		if n, err := js.RequeueStaleRunning(t.Context(), time.Now().Add(time.Hour)); err != nil || n != 1 {
+			t.Fatalf("%s: %d %v", what, n, err)
+		}
+	}
+}
+
 func TestWorkThatCantStart(t *testing.T) {
 	e, d := heldEnv(t)
 	e.persistIn(enterprise.NewMemoryPersistence())
@@ -322,6 +386,40 @@ func TestEachTaskHasABranch(t *testing.T) {
 	if len(rec.Repositories[0].Push) != 0 {
 		t.Error("the record changed")
 	}
+
+	// An agent that is asked for help gets the same, if it works in repositories.
+	r, err := work.New(work.Record{TenantID: defaultTenant, AgentID: "agt_lead", Repositories: rec.Repositories[:1]}, "Fix it", time.Now().UTC())
+	if err == nil {
+		err = e.srv.Governance.NewWork(r)
+	}
+	var task work.Task
+	if err == nil {
+		_, err = e.srv.Governance.ChangeWork(r.ID, func(r *work.Record) (err error) {
+			task, err = r.StartTask("lead-1", "wrk_1", "agt_1", "", "Do it", time.Now().UTC())
+			return err
+		})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	works := spec.AgentSpec{Runtime: spec.RuntimeSpec{Repositories: []spec.Repository{{URL: "https://github.com/acme/other"}}}}
+	want, _, _ := e.srv.taskRepositories(*r, task.ID, works)
+	e.srv.putRun(&RunRecord{ID: "run_lead", WorkID: r.ID, WorkStep: "lead-1"})
+	e.srv.putRun(&RunRecord{ID: "run_task", WorkID: r.ID, WorkStep: task.ID + "-1"})
+	e.srv.putRun(&RunRecord{ID: "run_other"})
+	for _, c := range []struct {
+		run  string
+		sp   spec.AgentSpec
+		want []spec.Repository
+	}{{"run_lead", works, r.Repositories}, {"run_task", works, want}, {"run_task", spec.AgentSpec{}, nil}, {"run_other", works, nil}} {
+		if got, err := e.srv.helperRepositories(c.run, c.sp); err != nil || toJSON(got) != toJSON(c.want) {
+			t.Errorf("%s: %s %v", c.run, toJSON(got), err)
+		}
+	}
+	if len(want) != 1 || len(want[0].Push) != 1 || !strings.HasPrefix(want[0].Push[0], "yaaf/") {
+		t.Errorf("%+v", want)
+	}
+
 	rec.Repositories = []spec.Repository{{URL: "https://github.com/acme/shop", Push: []string{"main"}}}
 	if _, _, err := e.srv.taskRepositories(rec, "task_1", spec.AgentSpec{}); err == nil {
 		t.Error("a branch that the workspace doesn't allow")

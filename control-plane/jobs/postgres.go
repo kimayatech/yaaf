@@ -17,6 +17,17 @@ func NewPostgresJobStore(db *sql.DB) *PostgresJobStore {
 	return &PostgresJobStore{db: db}
 }
 
+// queuedWork is what a queued job of a piece of work has as its status in the table. An
+// instance from before work records, which would run it as an ordinary job, doesn't claim it.
+const queuedWork = "queued_work"
+
+func storedStatus(job Job) string {
+	if job.WorkID != "" && job.Status == StatusQueued {
+		return queuedWork
+	}
+	return string(job.Status)
+}
+
 func (p *PostgresJobStore) SaveJob(job Job) error {
 	tenant := job.TenantID
 	if tenant == "" {
@@ -39,7 +50,7 @@ func (p *PostgresJobStore) SaveJob(job Job) error {
 			last_error = EXCLUDED.last_error,
 			updated_at = EXCLUDED.updated_at
 	`, job.ID, tenant, job.AgentID, job.ThreadID, job.EndUserID, job.Prompt, job.Environment, job.WebhookURL,
-		string(job.Status), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep)
+		storedStatus(job), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep)
 	return err
 }
 
@@ -60,7 +71,7 @@ func (p *PostgresJobStore) InsertJobIfAbsent(job Job) (bool, error) {
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, $18, $19, $20)
 		ON CONFLICT (id) DO NOTHING
 	`, job.ID, tenant, job.AgentID, job.ThreadID, job.EndUserID, job.Prompt, job.Environment, job.WebhookURL,
-		string(job.Status), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep)
+		storedStatus(job), job.Attempts, job.MaxAttempts, runAfter, job.LastError, job.CreatedAt, job.UpdatedAt, job.AccountID, job.TriggerID, job.Repository, job.WorkID, job.WorkStep)
 	if err != nil {
 		return false, err
 	}
@@ -119,7 +130,7 @@ func (p *PostgresJobStore) ClaimNextJob(ctx context.Context, now time.Time) (*Jo
 		SET status = 'running', attempts = attempts + 1, updated_at = $1
 		WHERE id = (
 			SELECT id FROM background_jobs
-			WHERE status = 'queued' AND run_after <= $1
+			WHERE status IN ('queued', 'queued_work') AND run_after <= $1
 			ORDER BY run_after ASC, created_at ASC
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
@@ -139,7 +150,7 @@ func (p *PostgresJobStore) ClaimNextJob(ctx context.Context, now time.Time) (*Jo
 func (p *PostgresJobStore) RequeueStaleRunning(ctx context.Context, olderThan time.Time) (int, error) {
 	res, err := p.db.ExecContext(ctx, `
 		UPDATE background_jobs
-		SET status = 'queued', run_after = NOW(), updated_at = NOW()
+		SET status = CASE WHEN work_id = '' THEN 'queued' ELSE 'queued_work' END, run_after = NOW(), updated_at = NOW()
 		WHERE status = 'running' AND updated_at < $1
 	`, olderThan)
 	if err != nil {
@@ -163,7 +174,9 @@ func scanJob(r rowScanner) (*Job, error) {
 	); err != nil {
 		return nil, err
 	}
-	j.Status = Status(status)
+	if j.Status = Status(status); status == queuedWork {
+		j.Status = StatusQueued
+	}
 	return &j, nil
 }
 

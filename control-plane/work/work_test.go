@@ -163,8 +163,8 @@ func TestARestartGoesOn(t *testing.T) {
 		t.Fatalf("%v %q", got, r.Prompt("lead-2"))
 	}
 	r.End(a.ID+"-2", cut, now)
-	if got := run(t, r); len(got) != 1 || r.Prompt(got[0]) != "Do a" {
-		t.Fatalf("%v", got)
+	if got := run(t, r); len(got) != 1 || !strings.Contains(r.Prompt(got[0]), "restarted") { // it had the prompt before
+		t.Fatalf("%v %q", got, r.Prompt(a.ID+"-3"))
 	}
 	r.End(a.ID+"-3", cut, now)
 	if len(run(t, r)) != 0 || r.Task(a.ID).Status != Failed {
@@ -265,7 +265,13 @@ func TestFailedChecksSendTheAgentBack(t *testing.T) {
 	r.End("lead-2", bad, now)
 	begin(r, "lead-3")
 	r.End("lead-3", good, now)
-	if r.Status != StatusReady || r.Summary != "Fixed" {
+	if r.Status != StatusNeedsYou || !strings.HasPrefix(r.Reason, "1 task failed") || r.Summary != "Fixed" {
+		t.Errorf("the task that failed is forgotten: %s %q", r.Status, r.Reason)
+	}
+	_ = r.Say("Leave that out", "me", now)
+	begin(r, "lead-4")
+	r.End("lead-4", good, now)
+	if r.Status != StatusReady {
 		t.Errorf("%s %q", r.Status, r.Reason)
 	}
 
@@ -274,5 +280,77 @@ func TestFailedChecksSendTheAgentBack(t *testing.T) {
 	r.End("lead-1", Outcome{Status: Completed, Checks: good.Checks[:1]}, now)
 	if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "didn't run") {
 		t.Errorf("without a check's result: %s %q", r.Status, r.Reason)
+	}
+}
+
+// A server can stop after a run was to go on with something, and before its agent heard of it.
+func TestARunThatIsLostBeforeItBegins(t *testing.T) {
+	lost := Outcome{Status: Failed, Error: "restarted", CutOff: true, NotBegun: true}
+	cut := Outcome{Status: Failed, Error: "restarted", CutOff: true}
+	bad := Outcome{Status: Completed, Checks: []Check{{Name: "Tests", Output: "1 test failed"}}}
+	failed := Outcome{Status: Failed, Error: "no tests"}
+	begin := func(r *Record, step string) {
+		t.Helper()
+		if !r.Begin(step, "run_"+step, "thr", 1, now) {
+			t.Fatalf("%s can't begin: %+v", step, r.Steps)
+		}
+	}
+
+	r := newRecord(t, Limits{})
+	begin(r, "lead-1")
+	a := start(t, r, "lead-1", "a")
+	r.End("lead-1", done(""), now)
+	for _, agent := range []string{a.ID, "lead"} {
+		first := map[string]string{a.ID: "-1", "lead": "-2"}[agent]
+		next := map[string][]string{a.ID: {"-2", "-3"}, "lead": {"-3", "-4"}}[agent]
+		begin(r, agent+first)
+		r.End(agent+first, bad, now)
+		begin(r, agent+next[0])
+		r.End(agent+next[0], lost, now)
+		if p := r.Prompt(agent + next[1]); !strings.Contains(p, "1 test failed") || r.Status != StatusWorking || r.Step(agent+next[1]).Round != 1 {
+			t.Errorf("%s: %s %q", agent, r.Status, p)
+		}
+		begin(r, agent+next[1])
+		r.End(agent+next[1], Outcome{Status: Completed, Checks: []Check{{Name: "Tests", Passed: true}}}, now)
+	}
+	if r.Status != StatusReady {
+		t.Errorf("%s %q", r.Status, r.Reason)
+	}
+
+	// The lead agent hears of a failed task, and then two restarts come.
+	r = newRecord(t, Limits{})
+	run(t, r)
+	a = start(t, r, "lead-1", "a")
+	run(t, r)
+	r.End("lead-1", done(""), now)
+	r.End(a.ID+"-1", failed, now)
+	run(t, r)
+	r.End("lead-2", cut, now)
+	run(t, r)
+	r.End("lead-3", lost, now)
+	if got := run(t, r); len(got) != 1 || !strings.Contains(r.Prompt(got[0]), "restarted") {
+		t.Fatalf("%v %s", got, r.Status)
+	}
+	r.End("lead-4", done("ok"), now)
+	if r.Status != StatusNeedsYou || !strings.HasPrefix(r.Reason, "1 task failed") {
+		t.Errorf("%s %q", r.Status, r.Reason)
+	}
+}
+
+func TestAHigherCostLimitGoesOnWithFailedChecks(t *testing.T) {
+	r := newRecord(t, Limits{MaxCostUSD: 1})
+	r.Begin("lead-1", "run_1", "thr", 1, now)
+	r.AddCost("lead-1", 2)
+	r.End("lead-1", Outcome{Status: Completed, Checks: []Check{{Name: "Tests", Output: "1 test failed"}}}, now)
+	if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "cost limit") {
+		t.Fatalf("%s %q", r.Status, r.Reason)
+	}
+	_ = r.SetLimits(Limits{MaxCostUSD: 1.5}, now)
+	if r.Status != StatusNeedsYou || len(r.Steps) != 1 {
+		t.Fatalf("still at the limit: %s", r.Status)
+	}
+	_ = r.SetLimits(Limits{MaxCostUSD: 5}, now)
+	if r.Status != StatusWorking || !strings.Contains(r.Prompt("lead-2"), "1 test failed") || r.Step("lead-2").Round != 1 {
+		t.Errorf("%s %q", r.Status, r.Prompt("lead-2"))
 	}
 }

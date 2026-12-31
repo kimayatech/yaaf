@@ -540,6 +540,26 @@ func (s *Server) taskRepositories(rec work.Record, task string, sp spec.AgentSpe
 	return repos, branch, nil
 }
 
+// helperRepositories are what an agent works in that an agent of a piece of work asks for help,
+// in place of its own: the work's repositories, and in a task the task's branch. An agent
+// without repositories gets none.
+func (s *Server) helperRepositories(parentRun string, sp spec.AgentSpec) ([]spec.Repository, error) {
+	run, ok := s.getRun(parentRun)
+	if !ok || run.WorkID == "" || len(sp.Runtime.Repositories) == 0 {
+		return nil, nil
+	}
+	rec, err := s.Governance.WorkByID(run.WorkID)
+	if err != nil {
+		return nil, err
+	}
+	st := rec.Step(run.WorkStep)
+	if st == nil || st.TaskID == "" {
+		return rec.Repositories, nil
+	}
+	repos, _, err := s.taskRepositories(rec, st.TaskID, sp)
+	return repos, err
+}
+
 // taskAgents are the agents that a lead agent can give tasks to: itself, and those that it
 // may ask for help.
 func (s *Server) taskAgents(tenant, env, lead string, sp spec.AgentSpec) (out []spec.TaskAgent) {
@@ -614,6 +634,9 @@ func (s *Server) resultsOf(run RunRecord) (checks []work.Check, prs []work.PullR
 	return checks, prs
 }
 
+// workJobTime is how long a job may take to start its run, which goes on without it.
+const workJobTime = 3 * time.Minute
+
 // workSweep is how often watchWork looks.
 const workSweep = 15 * time.Second
 
@@ -664,8 +687,14 @@ func (s *Server) checkStep(rec work.Record, st work.Step) {
 		}
 	}
 	if st.RunID == "" {
-		if job, ok := s.Jobs.Get(workJobID(rec.ID, st.ID)); ok && job.Status == jobs.StatusDeadLetter {
+		job, ok := s.Jobs.Get(workJobID(rec.ID, st.ID))
+		switch {
+		case !ok:
+		case job.Status == jobs.StatusDeadLetter:
 			lost(work.Outcome{Status: work.Failed, Error: job.LastError, NotBegun: true})
+		case job.Status == jobs.StatusCompleted, job.Status == jobs.StatusRunning && time.Since(job.UpdatedAt) > workJobTime:
+			// Its instance died. If it is only slow, it finds that the step is over.
+			lost(work.Outcome{Status: work.Failed, Error: errTurnInterrupted.Error(), CutOff: true, NotBegun: true})
 		}
 		return
 	}

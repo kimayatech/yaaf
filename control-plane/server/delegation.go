@@ -126,7 +126,11 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 		return mcpproxy.DelegationResult{}, err
 	}
 
-	childThread, err := s.Store.CreateUserThread(targetRec.ID, store.EndUser{AccountID: req.AccountID, ID: req.EndUserID}, true)
+	repos, err := s.helperRepositories(req.ParentRunID, childSpec)
+	if err != nil {
+		return mcpproxy.DelegationResult{}, err
+	}
+	childThread, err := s.Store.CreateUserThread(targetRec.ID, store.EndUser{AccountID: req.AccountID, ID: req.EndUserID}, true, repos...)
 	if err != nil {
 		return mcpproxy.DelegationResult{}, fmt.Errorf("create delegated thread: %w", err)
 	}
