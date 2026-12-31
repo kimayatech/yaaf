@@ -46,6 +46,7 @@ func (s *Server) workOpenedPull(ev protocol.CanonicalEvent) {
 
 type gitHubResult struct {
 	Action     string `json:"action"`
+	Before     string `json:"before"` // the commit until a synchronize
 	Repository struct {
 		FullName string `json:"full_name"`
 		HTMLURL  string `json:"html_url"`
@@ -90,7 +91,7 @@ func (s *Server) workHearsGitHub(ctx context.Context, a enterprise.GitAccess, na
 		change = func(r *work.Record, url string, now time.Time) bool {
 			switch {
 			case ev.Action == "synchronize":
-				return r.PullChanged(url, ev.PullRequest.Head.SHA, now)
+				return r.PullChanged(url, ev.Before, ev.PullRequest.Head.SHA, now)
 			case ev.Action == "reopened":
 				return r.PullIs(url, work.PullOpen, now)
 			case ev.PullRequest.Merged:
@@ -110,7 +111,11 @@ func (s *Server) workHearsGitHub(ctx context.Context, a enterprise.GitAccess, na
 	if len(urls) == 0 {
 		return "", nil
 	}
-	waiting, err := s.Governance.WorkAwaitingPulls(a.TenantID)
+	find := s.Governance.WorkAwaitingPulls
+	if ev.Action == "reopened" {
+		find = s.Governance.Work // it may have been done
+	}
+	waiting, err := find(a.TenantID)
 	if err != nil {
 		return "", err
 	}
@@ -121,12 +126,12 @@ func (s *Server) workHearsGitHub(ctx context.Context, a enterprise.GitAccess, na
 				continue
 			}
 			if failed {
-				if p.FailedAt == ev.CheckSuite.HeadSHA {
+				if p.Heard(ev.CheckSuite.HeadSHA, ev.CheckSuite.ID) {
 					return rec.ID, nil // its agent knows
 				}
 				report := s.failedChecks(ctx, a, repository, ev.CheckSuite.ID)
 				change = func(r *work.Record, url string, now time.Time) bool {
-					return r.PullFailed(url, ev.CheckSuite.HeadSHA, report, now)
+					return r.PullFailed(url, ev.CheckSuite.HeadSHA, ev.CheckSuite.ID, report, now)
 				}
 			}
 			_, err := s.changeWork(rec.ID, func(r *work.Record) error {
@@ -145,9 +150,10 @@ func (s *Server) workHearsGitHub(ctx context.Context, a enterprise.GitAccess, na
 }
 
 const (
-	maxFailedRuns = 20 // whose names the agent gets
-	maxFailedLogs = 4  // and whose logs
-	maxLog        = 20 << 20
+	maxFailedRuns = 20      // whose names the agent gets
+	maxFailedLogs = 4       // and whose logs
+	logTail       = 1 << 20 // of a log is searched for its last error
+	maxNotes      = 10
 	logPart       = 4 << 10
 )
 
@@ -160,8 +166,9 @@ type checkRun struct {
 		Slug string `json:"slug"`
 	} `json:"app"`
 	Output struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
+		Title       string `json:"title"`
+		Summary     string `json:"summary"`
+		Annotations int    `json:"annotations_count"`
 	} `json:"output"`
 }
 
@@ -170,7 +177,7 @@ type checkRun struct {
 func (s *Server) failedChecks(ctx context.Context, a enterprise.GitAccess, repository string, suite int64) string {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	runs, logOf, err := s.failedRuns(ctx, a, repository, suite)
+	runs, logOf, notesOf, err := s.failedRuns(ctx, a, repository, suite)
 	if err != nil {
 		log.Printf("git access %s: reading failed checks: %v", a.ID, err)
 	}
@@ -187,20 +194,24 @@ func (s *Server) failedChecks(ctx context.Context, a enterprise.GitAccess, repos
 		if text := strings.TrimSpace(run.Output.Title + "\n" + run.Output.Summary); text != "" {
 			b.WriteString(truncate(text, 2000) + "\n")
 		}
+		text := ""
 		if i < maxFailedLogs && run.App.Slug == "github-actions" {
-			if text := logOf(run.ID); text != "" {
+			if text = logOf(run.ID); text != "" {
 				b.WriteString("The end of its log:\n" + text + "\n")
 			}
+		}
+		if i < maxFailedLogs && text == "" && run.Output.Annotations > 0 {
+			b.WriteString(notesOf(run.ID)) // such as why GitHub didn't start it
 		}
 		b.WriteString("\n")
 	}
 	return noNUL(strings.TrimSpace(b.String()))
 }
 
-func (s *Server) failedRuns(ctx context.Context, a enterprise.GitAccess, repository string, suite int64) (failed []checkRun, logOf func(id int64) string, err error) {
+func (s *Server) failedRuns(ctx context.Context, a enterprise.GitAccess, repository string, suite int64) (failed []checkRun, logOf, notesOf func(id int64) string, err error) {
 	key, ok, err := s.Vault.GetWorkspaceSecretStrict(ctx, gitAccessSecretName(a.TenantID, a.ID))
 	if err != nil || !ok {
-		return nil, nil, fmt.Errorf("its credential: found %v, %v", ok, err)
+		return nil, nil, nil, fmt.Errorf("its credential: found %v, %v", ok, err)
 	}
 	logs := false
 	token, err := s.installationToken(ctx, a, key, repository, func(granted map[string]string) (map[string]string, string) {
@@ -211,11 +222,11 @@ func (s *Server) failedRuns(ctx context.Context, a enterprise.GitAccess, reposit
 		return ask, "Checks (read)"
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	host, name, err := spec.ParseRepositoryURL(repository)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	api := s.GitHubAPI(host) + "/repos/" + name
 	var out struct {
@@ -226,7 +237,7 @@ func (s *Server) failedRuns(ctx context.Context, a enterprise.GitAccess, reposit
 		err = fmt.Errorf("GitHub answered %d: %s", status, msg)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, r := range out.Runs {
 		if slices.Contains([]string{"failure", "timed_out", "startup_failure"}, r.Conclusion) {
@@ -234,15 +245,31 @@ func (s *Server) failedRuns(ctx context.Context, a enterprise.GitAccess, reposit
 		}
 	}
 	return failed, func(id int64) string {
-		if !logs {
-			return ""
-		}
-		text, err := s.gitHubLog(ctx, fmt.Sprintf("%s/actions/jobs/%d/logs", api, id), token.Token)
-		if err != nil {
-			log.Printf("git access %s: reading a log: %v", a.ID, err)
-		}
-		return text
-	}, nil
+			if !logs {
+				return ""
+			}
+			text, err := s.gitHubLog(ctx, fmt.Sprintf("%s/actions/jobs/%d/logs", api, id), token.Token)
+			if err != nil {
+				log.Printf("git access %s: reading a log: %v", a.ID, err)
+			}
+			return text
+		}, func(id int64) string {
+			var notes []struct {
+				Path    string `json:"path"`
+				Line    int    `json:"start_line"`
+				Message string `json:"message"`
+			}
+			status, msg, err := s.callGitHub(ctx, http.MethodGet, fmt.Sprintf("%s/check-runs/%d/annotations?per_page=%d", api, id, maxNotes), token.Token, nil, &notes)
+			if err != nil || status != http.StatusOK {
+				log.Printf("git access %s: reading a check's annotations: %d %s %v", a.ID, status, msg, err)
+				return ""
+			}
+			var b strings.Builder
+			for _, n := range notes {
+				fmt.Fprintf(&b, "%s:%d: %s\n", truncate(n.Path, 300), n.Line, truncate(n.Message, 500))
+			}
+			return b.String()
+		}, nil
 }
 
 var logTime = regexp.MustCompile(`(?m)^\x{feff}?\d{4}-\d\d-\d\dT[\d:.]+Z `)
@@ -282,11 +309,28 @@ func (s *Server) gitHubLog(ctx context.Context, address, token string) (string, 
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("GitHub answered %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxLog))
+	raw, err := readTail(resp.Body, logTail)
 	if err != nil {
 		return "", err
 	}
 	return lastError(string(raw)), nil
+}
+
+// readTail reads r to its end and returns the last n bytes.
+func readTail(r io.Reader, n int) ([]byte, error) {
+	var tail []byte
+	part := make([]byte, 64<<10)
+	for {
+		got, err := r.Read(part)
+		if tail = append(tail, part[:got]...); len(tail) > 2*n {
+			tail = append(tail[:0], tail[len(tail)-n:]...)
+		}
+		if errors.Is(err, io.EOF) {
+			return tail[max(0, len(tail)-n):], nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
 }
 
 func lastError(text string) string {

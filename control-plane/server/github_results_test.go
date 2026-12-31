@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
@@ -27,7 +28,12 @@ func (h *gitHub) asApp(w http.ResponseWriter, r *http.Request) bool {
 		_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{
 			{"id": 1, "name": "Lint", "conclusion": "success", "app": actions},
 			{"id": 2, "name": "Tests", "conclusion": "failure", "details_url": "https://github.com/acme/shop/actions/runs/5/job/2", "app": actions, "output": map[string]any{"title": "2 failed"}},
+			{"id": 3, "name": "Docs", "conclusion": "failure", "app": actions, "output": map[string]any{"annotations_count": 1}},
 		}})
+	case "/repos/acme/shop/actions/jobs/3/logs":
+		w.WriteHeader(404) // GitHub didn't start it
+	case "/repos/acme/shop/check-runs/3/annotations":
+		_ = json.NewEncoder(w).Encode([]map[string]any{{"path": ".github", "start_line": 1, "message": "The job was not started."}})
 	case "/repos/acme/shop/actions/jobs/2/logs":
 		if r.Header.Get("Authorization") != token {
 			w.WriteHeader(403)
@@ -90,7 +96,7 @@ func TestGitHubResultsReachTheWork(t *testing.T) {
 	send("check_suite", suite(7, "c1", "c1"), id)
 	select {
 	case p := <-prompts:
-		for _, want := range []string{pull, "## Tests", "2 failed", "\ntotal is 3, want 4\n##[error]Process completed"} {
+		for _, want := range []string{pull, "## Tests", "2 failed", "\ntotal is 3, want 4\n##[error]Process completed", "## Docs\nfailure: \n.github:1: The job was not started."} {
 			if !strings.Contains(p, want) {
 				t.Errorf("%q isn't in the prompt: %s", want, p)
 			}
@@ -109,7 +115,10 @@ func TestGitHubResultsReachTheWork(t *testing.T) {
 	if v := e.waitWork(t, id, work.StatusDone); v.PullRequests[0].State != work.PullMerged {
 		t.Errorf("%+v", v.PullRequests)
 	}
-	send("pull_request", pr("reopened", false), "")
+	send("pull_request", pr("reopened", false), id)
+	if v := e.waitWork(t, id, work.StatusReady); v.PullRequests[0].State != work.PullOpen {
+		t.Errorf("opened again: %+v", v.PullRequests)
+	}
 }
 
 func TestGitHubResultsWithoutPermissions(t *testing.T) {
@@ -120,6 +129,9 @@ func TestGitHubResultsWithoutPermissions(t *testing.T) {
 	a := enterprise.GitAccess{ID: id, TenantID: defaultTenant, Kind: enterprise.GitAccessGitHubApp, AppID: "42"}
 	if got := e.srv.failedChecks(context.Background(), a, "https://github.com/acme/none", 31); !strings.Contains(got, "couldn't read") {
 		t.Error(got)
+	}
+	if got, err := readTail(iotest.HalfReader(strings.NewReader(strings.Repeat("a", 300<<10)+"the end")), 10); err != nil || string(got) != "aaathe end" {
+		t.Errorf("%q %v", got, err)
 	}
 	if got := lastError("\ufeff2026-12-31T12:00:00.1Z " + strings.Repeat("x", 9000) + "\nend"); len(got) > logPart || !strings.HasSuffix(got, "x\nend") {
 		t.Errorf("%d", len(got))

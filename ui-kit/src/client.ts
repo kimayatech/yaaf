@@ -2062,10 +2062,11 @@ export class YaafClient {
     return this.json(`/v1/triggers/${encodeURIComponent(id)}/test`, "POST", event);
   }
 
-  async listWork(filter: { agentId?: string; status?: WorkStatus; limit?: number } = {}): Promise<Work[]> {
+  async listWork(filter: { agentId?: string; status?: WorkStatus; closed?: boolean; limit?: number } = {}): Promise<Work[]> {
     const q = new URLSearchParams();
     if (filter.agentId) q.set("agentId", filter.agentId);
     if (filter.status) q.set("status", filter.status);
+    if (filter.closed !== undefined) q.set("closed", String(filter.closed));
     if (filter.limit) q.set("limit", String(filter.limit));
     const data = await this.json<{ work: Work[] }>(`/v1/work${q.size ? `?${q}` : ""}`);
     return data.work ?? [];

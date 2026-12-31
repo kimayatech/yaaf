@@ -40,6 +40,8 @@ test("someone starts a piece of work, follows its tasks and closes it", async ({
     await page.getByTestId("work-done").click();
     await expect(page.getByTestId("work-status")).toHaveText("Done");
     await expect(page.getByTestId("work-done")).toBeHidden();
+    await page.getByTestId("nav-work").click();
+    await expect(page.getByRole("region", { name: "Closed" }).filter({ has: card })).toBeVisible();
   } finally {
     await deleteAgent(request, agent.id);
   }

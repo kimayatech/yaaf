@@ -28,7 +28,7 @@ In such a run, the lead agent has two more tools:
 - `start_task` gives a task to an agent and returns at once. The agent sees only the prompt of the task, so the lead agent has to put everything into it that the other one needs to know.
 - `list_tasks` shows the tasks with their status and results.
 
-It can give tasks to itself and to the agents in its [`tools.builtIn.delegateAgents`](../../docs/agent-spec.md). If its `policies.allowedTools` isn't empty, the two tools have to be in that list. Agents that work on a task can't start others. In `prod`, all of them run their `prod` version, and an agent without one is left out.
+It can give tasks to itself and to the agents in its [`tools.builtIn.delegateAgents`](../../docs/agent-spec.md). If its `policies.allowedTools` isn't empty, the two tools have to be in that list. In a repository, each task gets its own branch, so it opens at most one pull request. Agents that work on a task can't start others. In `prod`, all of them run their `prod` version, and an agent without one is left out.
 
 The lead agent doesn't wait for the tasks. It ends its turn, and when all tasks have ended, it gets another one with their results. Then it starts more tasks, or says what the result is.
 
@@ -75,7 +75,7 @@ When checks of the newest commit fail, the agent that opened the pull request ge
 
 Logs can contain text from anyone who can change the code or its dependencies, and the agent reads them. So protect the main branch, and give the agent only the tools that it needs.
 
-Once all pull requests of the work are merged or closed and no agent is running, the work is `done`.
+Once all pull requests of the work are merged or closed and no agent is running, the work is `done`. If someone reopens one of them, the work is open again too.
 
 ## Follow it
 

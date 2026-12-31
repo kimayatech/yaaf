@@ -959,8 +959,19 @@ export function useDeleteTrigger() {
 export const useTestTrigger = () =>
   useMutation({ mutationFn: ({ id, event }: { id: string; event: unknown }) => client.testTrigger(id, event) });
 
+/** How many pieces of work the board shows at most, the newest first. */
+export const WORK_SHOWN = { open: 500, closed: 50 };
 /** The workspace's pieces of work, without their messages and runs. */
-export const useWorkList = () => useQuery({ queryKey: qk.work(), queryFn: () => client.listWork(), refetchInterval: 5_000 });
+export const useWorkList = () =>
+  useQuery({
+    queryKey: qk.work(),
+    queryFn: async () => {
+      const [open, closed] = await Promise.all([client.listWork({ closed: false, limit: WORK_SHOWN.open }), client.listWork({ closed: true, limit: WORK_SHOWN.closed })]);
+      // One that was closed between the two answers is in both.
+      return [...open.filter((w) => !closed.some((c) => c.id === w.id)), ...closed];
+    },
+    refetchInterval: 5_000,
+  });
 export const useWork = (id: string) =>
   useQuery({
     queryKey: qk.work(id),

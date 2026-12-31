@@ -112,7 +112,9 @@ func (s *Server) viewWork(brief bool, all ...work.Record) []workView {
 		v.AwaitsPulls = ""
 		v.PullRequests = slices.Clone(r.PullRequests)
 		for i := range v.PullRequests {
-			v.PullRequests[i].Failed = "" // its agent gets it
+			// Its agent gets the failure, and the rest is only for the record.
+			p := &v.PullRequests[i]
+			p.Failed, p.Suites, p.RoundAt, p.Replaced = "", nil, "", ""
 		}
 		v.Steps = slices.Clone(r.Steps)
 		for i := range v.Steps {
@@ -145,6 +147,10 @@ func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	if c := q.Get("closed"); c != "" && c != "true" && c != "false" {
+		writeErr(w, http.StatusBadRequest, "closed must be true or false")
+		return
+	}
 	all, err := s.Governance.Work(tenant)
 	if err != nil {
 		s.workError(w, err)
@@ -152,7 +158,8 @@ func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 	}
 	views := s.viewWork(true, all...)
 	views = slices.DeleteFunc(views, func(v workView) bool {
-		return (q.Get("agentId") != "" && v.AgentID != q.Get("agentId")) || (q.Get("status") != "" && v.Status != q.Get("status"))
+		closed := v.Closed != ""
+		return (q.Get("closed") != "" && q.Get("closed") != strconv.FormatBool(closed)) || (q.Get("agentId") != "" && v.AgentID != q.Get("agentId")) || (q.Get("status") != "" && v.Status != q.Get("status"))
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"work": views[:min(limit, len(views))]})
 }
@@ -681,7 +688,7 @@ func workEventPrompt(t enterprise.Trigger, event any) string {
 }
 
 // executeWorkEvent passes a trigger's event to the piece of work that it is about, or starts
-// one. Work that someone cancelled stays so: another one takes its place.
+// one. Another one takes the place of work that was cancelled or can have no more messages.
 func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
 	t, err := s.Governance.TriggerByID(job.TriggerID)
 	if errors.Is(err, enterprise.ErrNotFound) || err == nil && t.Work == nil {
@@ -712,7 +719,7 @@ func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
 		}
 		return r.Hear(job.ID, job.Prompt, time.Now().UTC())
 	}
-	const most = 100 // cancelled ones about the same thing
+	const most = 100 // about the same thing
 	for n := range most {
 		id := job.WorkID
 		if n > 0 {
@@ -746,9 +753,15 @@ func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
 			continue
 		}
 		_, err = s.changeWork(id, hear)
+		if errors.Is(err, work.ErrLong) {
+			continue // the next one goes on
+		}
+		if errors.Is(err, work.ErrFull) && time.Since(job.CreatedAt) < 24*time.Hour {
+			return jobs.ErrLater
+		}
 		return err
 	}
-	return fmt.Errorf("work about %s was cancelled %d times", job.WorkAbout, most)
+	return fmt.Errorf("there are %d pieces of work about %s already", most, job.WorkAbout)
 }
 
 // titleFor shortens what an event says to a title.

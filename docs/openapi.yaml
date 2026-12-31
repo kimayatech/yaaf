@@ -1468,6 +1468,7 @@ paths:
       parameters:
         - { name: agentId, in: query, description: The lead agent, schema: { type: string } }
         - { name: status, in: query, schema: { $ref: "#/components/schemas/WorkStatus" } }
+        - { name: closed, in: query, description: "true lists only work that is done or cancelled, false only the rest", schema: { type: boolean } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
       responses:
         "200": { description: Work, content: { application/json: { schema: { type: object, properties: { work: { type: array, items: { $ref: "#/components/schemas/Work" } } } } } } }

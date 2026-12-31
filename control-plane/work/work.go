@@ -88,8 +88,10 @@ type Record struct {
 	Trouble string `json:"trouble,omitempty"`
 	// HeldStep is the lead agent's step whose checks failed when the cost limit was reached. It
 	// goes on once the limit is higher.
-	HeldStep  string    `json:"heldStep,omitempty"`
-	Closed    string    `json:"closed,omitempty"` // done or cancelled
+	HeldStep string `json:"heldStep,omitempty"`
+	Closed   string `json:"closed,omitempty"` // done or cancelled
+	// ByPulls is set if the work is done because its pull requests were merged or closed.
+	ByPulls   bool      `json:"byPulls,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -200,11 +202,16 @@ type PullRequest struct {
 	Title      string `json:"title,omitempty"`
 	TaskID     string `json:"taskId,omitempty"` // "" if the lead agent opened it
 	State      string `json:"state"`            // open, merged or closed
-	// Rounds counts the runs that its failed checks started, and FailedAt is the last commit
-	// that failed. Failed is what its agent still has to hear about that.
-	Rounds   int    `json:"rounds,omitempty"`
-	FailedAt string `json:"failedAt,omitempty"`
-	Failed   string `json:"failed,omitempty"`
+	// Rounds counts the commits whose failed checks started runs, RoundAt is the last of them.
+	Rounds  int    `json:"rounds,omitempty"`
+	RoundAt string `json:"roundAt,omitempty"`
+	// FailedAt is the last commit that failed, and Suites are its check suites that did. Failed
+	// is what its agent still has to hear about them.
+	FailedAt string  `json:"failedAt,omitempty"`
+	Suites   []int64 `json:"suites,omitempty"`
+	Failed   string  `json:"failed,omitempty"`
+	// Replaced is the commit that the newest one took the place of.
+	Replaced string `json:"replaced,omitempty"`
 	// GaveUp is why its agent isn't sent back any more.
 	GaveUp string `json:"gaveUp,omitempty"`
 }
@@ -268,8 +275,14 @@ func titleOf(prompt string) string {
 	return strings.TrimSpace(line)
 }
 
-// ErrRefused is wrapped by what the record doesn't allow now.
-var ErrRefused = errors.New("not allowed")
+var (
+	// ErrRefused is wrapped by what the record doesn't allow now.
+	ErrRefused = errors.New("not allowed")
+	// ErrFull is why a message can't be sent before the lead agent has read others, and ErrLong
+	// why none can be sent any more.
+	ErrFull = fmt.Errorf("%w", ErrRefused)
+	ErrLong = fmt.Errorf("%w", ErrRefused)
+)
 
 func refuse(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrRefused, fmt.Sprintf(format, args...))
@@ -289,13 +302,16 @@ func (r *Record) Say(text, by string, now time.Time) error {
 			waiting++
 		}
 	}
-	if waiting >= maxInbox || len(r.Messages) >= maxKept {
-		return refuse("the lead agent has too many messages already")
+	if len(r.Messages) >= maxKept {
+		return fmt.Errorf("%w: it already has %d messages, the most it can have; start another piece of work", ErrLong, len(r.Messages))
+	}
+	if waiting >= maxInbox {
+		return fmt.Errorf("%w: %d messages wait for the lead agent already; try again when it has read them", ErrFull, waiting)
 	}
 	if strings.HasSuffix(r.Trouble, startedNoOther) {
 		r.settle()
 	}
-	r.Closed, r.Trouble, r.HeldStep = "", "", ""
+	r.Closed, r.ByPulls, r.Trouble, r.HeldStep = "", false, "", ""
 	r.Messages = append(r.Messages, Message{ID: fmt.Sprintf("msg-%d", len(r.Messages)+1), Text: text, By: by, At: now})
 	r.next(now)
 	return nil
@@ -590,6 +606,9 @@ func (r *Record) PullIs(url, state string, now time.Time) bool {
 		return false
 	}
 	p.State, p.Failed = state, ""
+	if state == PullOpen && r.ByPulls {
+		r.Closed, r.ByPulls = "", false
+	}
 	if gave := p.GaveUp; gave != "" && state != PullOpen {
 		// Someone decided about it, so its checks don't need a person any more.
 		p.GaveUp = ""
@@ -605,30 +624,51 @@ func (r *Record) PullIs(url, state string, now time.Time) bool {
 	return true
 }
 
-// PullChanged forgets a failure that the agent hasn't heard of if there is a newer commit.
-func (r *Record) PullChanged(url, commit string, now time.Time) bool {
+// PullChanged notes that a pull request has a newer commit than before. What failed until then
+// doesn't matter any more.
+func (r *Record) PullChanged(url, before, commit string, now time.Time) bool {
 	p := r.Pull(url)
-	if p == nil || p.Failed == "" || p.FailedAt == commit {
+	if p == nil || (before != "" && p.Replaced == before) {
 		return false
 	}
-	p.Failed = ""
+	p.Replaced = before
+	if p.FailedAt != commit {
+		p.Failed = ""
+	}
 	r.next(now)
 	return true
 }
 
-// PullFailed sends the agent that opened a pull request back to it, because checks of a
-// commit failed there. It hears of each commit once.
-func (r *Record) PullFailed(url, commit, report string, now time.Time) bool {
+// Heard reports whether a failed check suite of a commit is known, or doesn't matter.
+func (p *PullRequest) Heard(commit string, suite int64) bool {
+	return p.State != PullOpen || p.Replaced == commit || (p.FailedAt == commit && (p.GaveUp != "" || slices.Contains(p.Suites, suite)))
+}
+
+// PullFailed sends the agent that opened a pull request back to it, because a check suite of a
+// commit failed there. It hears of each suite once.
+func (r *Record) PullFailed(url, commit string, suite int64, report string, now time.Time) bool {
 	p := r.Pull(url)
-	if p == nil || p.State != PullOpen || p.FailedAt == commit || r.Closed != "" {
+	if p == nil || r.Closed != "" || p.Heard(commit, suite) {
 		return false
 	}
-	if t := r.Task(p.TaskID); t != nil && t.Status == StatusCancelled {
-		return false
+	if p.FailedAt != commit {
+		p.FailedAt, p.Suites, p.Failed = commit, nil, ""
 	}
-	p.FailedAt, p.Failed = commit, middle(report, maxResult)
+	p.Suites = append(p.Suites, suite)
+	p.Failed = middle(strings.TrimSpace(p.Failed+"\n\n"+report), maxResult)
 	r.next(now)
 	return true
+}
+
+// stopped reports whether someone stopped the last run of a task's agent, or of the lead agent
+// for "".
+func (r *Record) stopped(task string) bool {
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		if r.Steps[i].TaskID == task {
+			return r.Steps[i].Status == StatusCancelled
+		}
+	}
+	return false
 }
 
 // sendBack starts the agents that have to hear of a failure and aren't working. It reports
@@ -650,7 +690,12 @@ func (r *Record) sendBack(now time.Time) (held bool) {
 		if p.Failed == "" || busy || r.Closed != "" || (t != nil && (!t.ended() || working >= r.Limits.MaxParallel)) {
 			continue
 		}
-		if p.Rounds >= r.Limits.MaxRounds {
+		if r.stopped(p.TaskID) {
+			p.Failed = ""
+			continue
+		}
+		again := p.RoundAt == p.FailedAt // it heard of another failure of the commit
+		if p.Rounds >= r.Limits.MaxRounds && !again {
 			why := fmt.Sprintf("Checks of %s still fail after %d more %s.", p.URL, p.Rounds, plural(p.Rounds, "turn", "turns"))
 			p.Failed, p.GaveUp = "", why
 			if t == nil {
@@ -666,7 +711,9 @@ func (r *Record) sendBack(now time.Time) (held bool) {
 			held = true
 			continue
 		}
-		p.Rounds++
+		if !again {
+			p.Rounds, p.RoundAt = p.Rounds+1, p.FailedAt
+		}
 		st := r.addStep(p.TaskID, now)
 		st.GoesOn, st.Feedback = true, "Checks of your pull request "+p.URL+" failed. Find out why and fix it. Push the fix to the same branch, and don't open another pull request.\n\n"+p.Failed
 		p.Failed = ""
@@ -802,7 +849,7 @@ func (r *Record) next(now time.Time) {
 	r.Reason, r.Open, r.AwaitsPulls = "", "", ""
 	busy := leading || working > 0
 	if !busy && !held && r.Closed == "" && r.Trouble == "" && r.merged() {
-		r.Closed = StatusDone
+		r.Closed, r.ByPulls = StatusDone, true
 	}
 	if r.Closed == "" && slices.ContainsFunc(r.PullRequests, func(p PullRequest) bool { return p.State == PullOpen }) {
 		r.AwaitsPulls = r.TenantID

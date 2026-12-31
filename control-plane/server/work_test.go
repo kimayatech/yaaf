@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -150,6 +151,11 @@ func TestWorkWithTasks(t *testing.T) {
 	list := e.want(t, http.StatusOK, http.MethodGet, "/v1/work?status=done&agentId="+lead.Metadata.ID, nil)["work"].([]any)
 	if len(list) != 1 || len(list[0].(map[string]any)["tasks"].([]any)) != 3 {
 		t.Errorf("%v", list)
+	}
+	for closed, want := range map[string]int{"true": 1, "false": 0} {
+		if n := len(e.want(t, http.StatusOK, http.MethodGet, "/v1/work?closed="+closed, nil)["work"].([]any)); n != want {
+			t.Errorf("closed %s: %d", closed, n)
+		}
 	}
 	if n := len(e.want(t, http.StatusOK, http.MethodGet, "/v1/work?status=ready", nil)["work"].([]any)); n != 0 {
 		t.Errorf("%d are ready", n)
@@ -529,4 +535,34 @@ func TestEventsAboutOneThingGoToOnePieceOfWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	all(4) // the old event was heard already
+
+	// While the lead agent has too many messages to read, an event waits. Once the record is
+	// full, the event starts another piece of work.
+	about, _ := e.srv.Jobs.Get(triggerJobID(opened, "3"))
+	next := *about
+	next.ID, next.CreatedAt = "job_next", time.Now()
+	for i := range 200 {
+		if _, err := e.srv.Governance.ChangeWork(about.WorkID, func(r *work.Record) error { return r.Say("more", "me", time.Now()) }); errors.Is(err, work.ErrFull) {
+			break
+		} else if err != nil || i > 50 {
+			t.Fatal(i, err)
+		}
+	}
+	if err := e.srv.executeBackgroundJob(context.Background(), &next); !errors.Is(err, jobs.ErrLater) {
+		t.Errorf("a full inbox: %v", err)
+	}
+	if _, err := e.srv.Governance.ChangeWork(about.WorkID, func(r *work.Record) error {
+		for len(r.Messages) < 200 {
+			r.Messages = append(r.Messages, r.Messages[0])
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.executeBackgroundJob(context.Background(), &next); err != nil {
+		t.Errorf("a full record: %v", err)
+	}
+	if r, err := e.srv.Governance.WorkByID(about.WorkID + "-1"); err != nil || len(r.Messages) != 1 {
+		t.Errorf("%+v %v", r, err)
+	}
 }

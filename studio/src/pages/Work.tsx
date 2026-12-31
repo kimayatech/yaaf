@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { GitPullRequest, Kanban, Plus } from "lucide-react";
 import type { Work, WorkStatus } from "@yaaf-ai/react";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
-import { activeSpecOf, useAgents, useStartWork, useWorkList } from "../api/hooks";
+import { WORK_SHOWN, activeSpecOf, useAgents, useStartWork, useWorkList } from "../api/hooks";
 import { Button, Dialog, DialogContent, EmptyState, Field, Input, Select, Skeleton, Textarea, useToast } from "../ui";
 import { relativeTime, usd } from "../lib/format";
 import { friendlyMessage } from "../lib/errors";
@@ -154,6 +154,9 @@ export const WorkPage: React.FC = () => {
         ) : (
           <>
             <RefreshError q={work} what="the work" />
+            {work.data.filter((w) => w.status !== "done" && w.status !== "cancelled").length >= WORK_SHOWN.open && (
+              <p className="pb-3 text-xs text-warning">The board shows the newest {WORK_SHOWN.open} pieces of work that aren't closed. There may be more.</p>
+            )}
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4" data-testid="work-board">
               {COLUMNS.map((c) => {
                 const cards = work.data.filter((w) => c.statuses.includes(w.status));
@@ -165,6 +168,7 @@ export const WorkPage: React.FC = () => {
                     {cards.map((w) => (
                       <WorkCard key={w.id} work={w} names={names} />
                     ))}
+                    {c.title === "Closed" && cards.length >= WORK_SHOWN.closed && <p className="px-1 pb-2 text-xs text-fg-muted">These are the newest {WORK_SHOWN.closed}.</p>}
                     {cards.length === 0 && <p className="px-1 pb-2 text-xs text-fg-muted">{c.hint}</p>}
                   </section>
                 );
