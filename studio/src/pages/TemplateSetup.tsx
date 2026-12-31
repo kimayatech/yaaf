@@ -93,6 +93,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   const bundle = useMemo(() => ({ ...template, name: existing ? existing.name : copyName }), [template, existing, copyName]);
   // Changing a setup starts from what it has: its answers, and its agent's harness and
   // model. The lookup counts only if nothing was chosen or picked while it ran.
+  const failed = useRef("");
   const edits = useRef(0);
   const typed = useRef(false);
   const [lookingUp, setLookingUp] = useState(false);
@@ -118,6 +119,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
     }
   };
   const choose = (name: string) => {
+    failed.current = ""; // a choice made since a failed try stands
     const b = copies.find((c) => c.name === name);
     setTarget(name);
     setAnswers(b?.answers ?? {});
@@ -183,7 +185,6 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
   const upToDate = settled === input;
   const changes = (plan.data?.steps ?? []).filter((s) => s.action !== "unchanged").length;
 
-  const failed = useRef("");
   useEffect(() => {
     if (!failed.current || applied.isError || !copies.some((b) => b.name === failed.current)) return;
     setTarget(failed.current);
@@ -280,6 +281,7 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                   maxLength={200}
                   onChange={(e) => {
                     typed.current = true;
+                    failed.current = ""; // nor are answers typed since moved to another setup
                     setAnswers((prev) => ({ ...prev, [q.key]: e.target.value }));
                   }}
                 />

@@ -985,7 +985,8 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 				fromTeam := cfg.ApprovalsChannel != "" && payload.Container.ChannelID == cfg.ApprovalsChannel
 				err := g.resolveApproval(cfg.workspace, "slack", payload.User.ID, parts[0], parts[1], approved, reason, fromTeam)
 				if errors.Is(err, errStaffOnly) {
-					g.postSlackEphemeral(*cfg, payload.Container.ChannelID, payload.User.ID, "Only the team can answer this one. It waits for them.")
+					// Slack wants its answer within three seconds, so this doesn't wait for the post.
+					go g.postSlackEphemeral(*cfg, payload.Container.ChannelID, payload.User.ID, "Only the team can answer this one. It waits for them.")
 				}
 				if errors.Is(err, broker.ErrNotWaiting) && cfg.ApprovalsChannel != "" && payload.Container.ChannelID == cfg.ApprovalsChannel {
 					// A second press, or one from a client that still showed the buttons.

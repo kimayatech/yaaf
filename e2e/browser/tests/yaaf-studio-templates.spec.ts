@@ -141,6 +141,43 @@ test("a setup whose answer was lost is chosen for the next try", async ({ page }
   await expect(page.getByTestId("template-q-product")).toHaveValue("Later");
 });
 
+// A choice made after a failed try stands: when the list loads again, the page doesn't go
+// back to the setup the failed try was for, with answers meant for a new one.
+test("a failed update doesn't pull a later choice back to the old setup", async ({ page }) => {
+  const earlier = { name: "support-assistant", version: "1.0.0", answers: { product: "Earlier" }, agents: {}, schedules: {}, appliedAt: "", createdAt: "" };
+  let down = false;
+  const sent: string[] = [];
+  await page.route("**/v1/bundles", (route) =>
+    down ? route.fulfill({ status: 500, json: { error: "restarting" } }) : route.fulfill({ json: { bundles: [earlier] } }),
+  );
+  await page.route("**/v1/bundles/apply", async (route) => {
+    const body = route.request().postDataJSON() as { dryRun?: boolean; bundle: { name: string } };
+    if (body.dryRun) return route.continue();
+    sent.push(body.bundle.name);
+    down = true;
+    return route.fulfill({ status: 500, json: { error: "restarting" } });
+  });
+  await page.goto("/agents/templates/support-assistant?api=http://127.0.0.1:18080");
+  await waitForShell(page);
+  const target = page.getByTestId("template-target");
+  await target.selectOption({ label: "Update the one for Earlier" });
+  await page.getByTestId("template-harness").selectOption("demo");
+  await expect(page.getByTestId("template-apply")).toHaveText("Update");
+  await page.getByTestId("template-apply").click();
+  await expect.poll(() => sent).toEqual(["support-assistant"]);
+  await expect(page.getByTestId("template-applied-error")).toBeVisible({ timeout: 20_000 });
+
+  // The person turns to a new setup while the list can't be read, and then it loads.
+  await target.selectOption("");
+  await page.getByTestId("template-q-product").fill("Brand new");
+  down = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByTestId("template-applied-error")).toHaveCount(0);
+  await expect(page.getByTestId("template-plan")).toContainText("Create the agent assistant");
+  await expect(target).toHaveValue("");
+  await expect(page.getByTestId("template-apply")).toHaveText("Set up");
+});
+
 // Without the list of what the workspace has applied, the page can't tell a new setup
 // from one it would overwrite, so it sets up nothing.
 test("a template is not set up while the applied bundles can't be read", async ({ page }) => {

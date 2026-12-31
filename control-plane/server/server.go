@@ -1446,8 +1446,10 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, tr st
 
 // RunStaffApprovals implements channels.RunStarter.
 func (s *Server) RunStaffApprovals(runID string) bool {
+	// A run whose record can't be read is taken to be one: the conversation doesn't
+	// answer what the team may have kept for itself.
 	rec, ok := s.getRun(runID)
-	return ok && rec.StaffApprovals
+	return !ok || rec.StaffApprovals
 }
 
 // RunTenant implements channels.RunStarter.
@@ -1562,7 +1564,8 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	if parent, _ := ctx.Value(parentRunKey{}).(string); parent != "" {
 		// A helper works for the run that asked it: where only the team answers that
 		// run's approvals, only the team answers the helper's.
-		if p, ok := s.getRun(parent); ok && p.StaffApprovals {
+		// A parent that can't be read counts as one that keeps them for the team.
+		if p, ok := s.getRun(parent); !ok || p.StaffApprovals {
 			agentSpec.Policies.Approvals.Approvers = spec.ApproversStaff
 		}
 	}
