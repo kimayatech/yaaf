@@ -9,7 +9,7 @@ yaaf comes with four bundles to start from:
 | Template | What it sets up |
 | --- | --- |
 | `support-assistant` | One agent that answers your users inside your product, keeps what they tell it and asks before it acts for them |
-| `customer-support` | Four agents for your customers: a front desk that hands over to agents for orders, billing and bug reports. It asks for the address of your order system's tool server, and adds Stripe and Linear. Each call to the order server carries the customer's id in `X-Yaaf-End-User-Id` ([`sendIdentity`](customer-accounts.md)), and the server must answer for that customer only. Its lookups run without asking. Everything else waits for [your team](tool-rules.mdx#who-can-approve), not for the customer: a refund, a cancellation, a bug report, and every call to Stripe or Linear, which hold more than one customer's data. The team has 25 minutes to answer. After that the front desk tells the customer that nobody did. |
+| `customer-support` | Four agents for your customers: a front desk that hands over to agents for orders, billing and bug reports. It asks for the address of your order system's tool server, and adds Stripe and Linear. Each call to the order server carries the customer's id in `X-Yaaf-End-User-Id` ([`sendIdentity`](customer-accounts.md)), and the server must answer for that customer only. Its lookups run without asking. Everything else waits for [your team](tool-rules.mdx#who-can-approve), not for the customer: a refund, a cancellation, a bug report, and every call to Stripe or Linear, which hold more than one customer's data. The team has 25 minutes to answer. After that the front desk tells the customer that nobody did, as long as it handed over in the first five minutes of its own 30. |
 | `ops-copilot` | One agent for a team's Slack channel, with GitHub and Linear. It reads without asking, and a person approves every other tool call. Tools named for deleting are blocked; a tool that deletes through one of its arguments asks for approval like any other change. |
 | `scheduled-reporter` | One agent that writes a report from Linear on a schedule. It can only read. The schedule is created switched off. |
 
@@ -102,7 +102,7 @@ A bundle can carry [triggers](triggers.mdx), which start one of its agents on a 
 
 - The fields are those of a trigger, with `agent` in place of `agentId`. That includes `work`, which has each event start a [piece of work](work.md).
 - In `prompt`, `{{key}}` is an answer if the bundle asks that question. Any other `{{…}}` is a field of the event and is filled in when the event arrives.
-- `environment` defaults to `dev`, because a bundle's agents land there. Change the trigger to `prod` after you publish the agent.
+- A new trigger uses the agent's `dev` version, because a bundle's agents land there. Change the trigger to `prod` after you publish the agent. Later applies leave that as it is, unless the bundle names an `environment` itself.
 - A GitHub trigger needs the id of a Git access in the workspace that receives events. Ask for it in a question, as above. The apply is refused before anything is created if the workspace has no such Git access.
 - A webhook trigger gets its address when it is created. The apply doesn't return a signing secret: make one on the agent's Deploy tab, or with `POST /v1/triggers/{id}/secret`.
 

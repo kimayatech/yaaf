@@ -55,7 +55,7 @@ test("the setup assistant plans a bundle and applies it after the person agrees"
       "https://tools.example.com/mcp, sends the workspace secret orders-key",
     );
     await expect(confirm.getByTestId("assistant-confirm-facts-schedule")).toHaveText("0 9 * * 1 (UTC), starts switched off");
-    await expect(confirm.getByTestId("assistant-confirm-facts-trigger")).toHaveText("Starts on a signed webhook, at most 200 runs a day, starts switched off");
+    await expect(confirm.getByTestId("assistant-confirm-facts-trigger")).toHaveText("Starts on a signed webhook, runs the agent's dev version, at most 200 runs a day, starts switched off");
     await expect(confirm.getByTestId("assistant-confirm-facts-agent")).toContainText("wait for approval");
     await page.getByTestId("assistant-confirm-decline").click();
     await expect(confirm).toHaveCount(0);

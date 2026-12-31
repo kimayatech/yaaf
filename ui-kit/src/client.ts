@@ -954,6 +954,10 @@ export interface BundleStepFacts {
   runsPerDay?: number;
   /** An event starts a piece of work instead of a single run. */
   work?: boolean;
+  /** The agent's environment a trigger's runs use. Left out when an existing trigger keeps its own. */
+  environment?: string;
+  /** Events that other apps caused count too. */
+  bots?: boolean;
   /** An agent's action for a tool call that no rule matches. */
   defaultAction?: string;
   /** The patterns of the agent's rules that let tools run without approval. */

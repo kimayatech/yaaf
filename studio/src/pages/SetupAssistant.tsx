@@ -82,9 +82,9 @@ function stepFacts(s: BundleStep): string[] {
   if (s.kind === "trigger") {
     const from =
       f.source === "github"
-        ? `Starts on GitHub events ${(f.events ?? []).join(", ")}${f.repositories?.length ? ` in ${f.repositories.join(", ")}` : ""}${f.checkout ? ", and the agent works in the event's repository" : ""}`
+        ? `Starts on GitHub events ${(f.events ?? []).join(", ")}${f.repositories?.length ? ` in ${f.repositories.join(", ")}` : ""}${f.bots ? ", also when another app caused them" : ""}${f.checkout ? ", and the agent works in the event's repository" : ""}`
         : "Starts on a signed webhook";
-    return [`${from}${f.work ? ", each event as a piece of work" : ""}, at most ${f.runsPerDay ?? 0} runs a day${f.enabled === undefined ? "" : `, starts switched ${f.enabled ? "on" : "off"}`}`];
+    return [`${from}${f.work ? ", each event as a piece of work" : ""}${f.environment ? `, runs the agent's ${f.environment} version` : ""}, at most ${f.runsPerDay ?? 0} runs a day${f.enabled === undefined ? "" : `, starts switched ${f.enabled ? "on" : "off"}`}`];
   }
   if (s.kind === "agent") {
     return [

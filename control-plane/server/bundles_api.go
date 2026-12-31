@@ -72,6 +72,10 @@ type BundleStepFacts struct {
 	RunsPerDay   int      `json:"runsPerDay,omitempty"`
 	// Work says an event starts a piece of work, which several agents can share.
 	Work bool `json:"work,omitempty"`
+	// Environment is the agent's environment a trigger's runs use. Bots says events
+	// that other apps caused count too.
+	Environment string `json:"environment,omitempty"`
+	Bots        bool   `json:"bots,omitempty"`
 }
 
 func toolServerFacts(name, url string, auth spec.MCPAuthSpec) BundleStepFacts {
@@ -112,8 +116,13 @@ func (a *bundleApply) facts(kind, name, action string) *BundleStepFacts {
 			if bt.Name == name {
 				t, _ := bt.Trigger(a.tenant, "")
 				f := BundleStepFacts{Source: t.Source, RunsPerDay: t.RunsPerDay, Work: t.Work != nil}
+				// For a new trigger, or when the bundle names one. An existing trigger
+				// otherwise keeps the environment it has.
+				if action == "create" || bt.Environment != "" {
+					f.Environment = t.Environment
+				}
 				if t.GitHub != nil {
-					f.Events, f.Repositories, f.Checkout = t.GitHub.Events, t.GitHub.Repositories, t.GitHub.Checkout
+					f.Events, f.Repositories, f.Checkout, f.Bots = t.GitHub.Events, t.GitHub.Repositories, t.GitHub.Checkout, t.GitHub.Bots
 				}
 				if action == "create" {
 					on := t.Enabled
@@ -1174,6 +1183,13 @@ func (a *bundleApply) applyTriggers() error {
 		if err != nil {
 			return fmt.Errorf("trigger %s: %w", bt.Name, err)
 		}
+		old, ok := current[a.prev.Triggers[bt.Name]]
+		// Which environment an existing trigger's runs use is the workspace's choice,
+		// unless the bundle names one: people move a trigger to prod once the agent is
+		// published.
+		if ok && bt.Environment == "" {
+			want.Environment = old.Environment
+		}
 		body := map[string]any{
 			"agentId": want.AgentID, "name": want.Name, "source": want.Source, "prompt": want.Prompt, "conditions": want.Conditions,
 			"environment": want.Environment, "runsPerDay": want.RunsPerDay, "enabled": want.Enabled,
@@ -1184,7 +1200,6 @@ func (a *bundleApply) applyTriggers() error {
 		if want.Work != nil {
 			body["work"] = want.Work
 		}
-		old, ok := current[a.prev.Triggers[bt.Name]]
 		if !ok {
 			if a.dry {
 				a.step("trigger", bt.Name, "create", "", "")

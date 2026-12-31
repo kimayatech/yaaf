@@ -1094,7 +1094,7 @@ func TestApplyBundleTriggers(t *testing.T) {
 	for _, raw := range out["steps"].([]any) {
 		if s := raw.(map[string]any); s["kind"] == "trigger" {
 			f, _ := s["facts"].(map[string]any)
-			if f["source"] != "webhook" || f["enabled"] != false || f["runsPerDay"] != 200.0 {
+			if f["source"] != "webhook" || f["enabled"] != false || f["runsPerDay"] != 200.0 || f["environment"] != "dev" {
 				t.Errorf("the plan's facts: %v", s)
 			}
 		}
@@ -1126,11 +1126,16 @@ func TestApplyBundleTriggers(t *testing.T) {
 
 	// The workspace switches it on. A new version changes its prompt in place and leaves
 	// that choice alone.
+	// It also moves it to another environment, which a bundle that names none leaves alone:
+	// the same bundle again changes nothing, and a new version keeps it.
 	made["enabled"] = true
 	if resp, _ := e.do(http.MethodPut, "/v1/triggers/"+id, "acme-admin", map[string]any{
-		"agentId": made["agentId"], "name": made["name"], "prompt": made["prompt"], "conditions": made["conditions"], "work": made["work"], "environment": "dev", "enabled": true,
+		"agentId": made["agentId"], "name": made["name"], "prompt": made["prompt"], "conditions": made["conditions"], "work": made["work"], "environment": "prod", "enabled": true,
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("switching it on: %d", resp.StatusCode)
+	}
+	if _, out = apply(bundle(first, false), false); stepsOf(t, out)["trigger/new-ticket"] != "unchanged" {
+		t.Fatalf("the same bundle after the workspace moved the trigger: %v", out)
 	}
 	next := bundle("Urgent for {{company}}: {{ticket.title}}", false)
 	next["version"] = "1.1.0"
@@ -1149,7 +1154,7 @@ func TestApplyBundleTriggers(t *testing.T) {
 	if w, _ := got["work"].(map[string]any); w["about"] != "ticket.url" {
 		t.Fatalf("the update dropped the trigger's work: %v", got)
 	}
-	if got["prompt"] != "Urgent for Acme: {{ticket.title}}" || got["enabled"] != true {
+	if got["prompt"] != "Urgent for Acme: {{ticket.title}}" || got["enabled"] != true || got["environment"] != "prod" {
 		t.Fatalf("the trigger after the update: %v", got)
 	}
 
