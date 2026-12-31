@@ -57,6 +57,9 @@ func (s *Server) prodWarnings(sp spec.AgentSpec) []string {
 	if err := s.checkSandboxEnvironment(sp); errors.Is(err, errEnvironmentRefused) {
 		out = append(out, err.Error()+". Every run in prod fails until it exists, or the agent uses another one.")
 	}
+	if err := s.checkRepositories(runTenant(sp), sp.Runtime.Repositories); errors.Is(err, errRepositoriesRefused) {
+		out = append(out, err.Error()+". Every run in prod fails until the workspace's Git access allows it.")
+	}
 	seen := map[string]bool{}
 	for _, id := range sp.Tools.BuiltIn.DelegateAgents {
 		id = strings.TrimSpace(id)

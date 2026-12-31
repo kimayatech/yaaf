@@ -133,6 +133,7 @@ type Governance struct {
 	tenantModelProviders map[string]map[string]*ModelProviderConfig
 	webhooks             map[string]Webhook            // memory-only fallback; Persistence is read through
 	sandboxEnvs          map[string]SandboxEnvironment // the same
+	gitAccess            map[string]GitAccess          // the same
 	evals                map[string]Eval               // memory copy; Persistence is read through
 
 	deletedWorkspaces map[string]DeletedWorkspace

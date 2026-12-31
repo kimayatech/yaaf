@@ -1,7 +1,11 @@
 /** Bump WHATS_NEW_ID when the list changes so the unread dot shows again. */
-export const WHATS_NEW_ID = "2026-12b";
+export const WHATS_NEW_ID = "2026-12d";
 
 export const WHATS_NEW: { title: string; body: string }[] = [
+  {
+    title: "Agents that work in Git repositories",
+    body: "Add Git access under Integrations, then name repositories in an agent's settings. The agent clones them, runs your tests and pushes branches that you allow. It never gets the credential.",
+  },
   {
     title: "Approvals in one place",
     body: "The Approvals page lists every tool call that waits for a person, also from schedules and background runs. The sidebar shows how many wait.",

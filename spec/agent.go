@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -76,9 +77,11 @@ type RuntimeSpec struct {
 	LongRunning     bool   `json:"longRunning,omitempty"`
 	// SandboxEnvironment is the id or the name of the workspace's sandbox environment that
 	// the agent works in.
-	SandboxEnvironment string                    `json:"sandboxEnvironment,omitempty"`
-	Fallback           *HarnessBinding           `json:"fallback,omitempty"`
-	HarnessOverrides   map[string]map[string]any `json:"harnessOverrides,omitempty"`
+	SandboxEnvironment string `json:"sandboxEnvironment,omitempty"`
+	// Repositories are the Git repositories that the agent works in.
+	Repositories     []Repository              `json:"repositories,omitempty"`
+	Fallback         *HarnessBinding           `json:"fallback,omitempty"`
+	HarnessOverrides map[string]map[string]any `json:"harnessOverrides,omitempty"`
 }
 
 type ToolsSpec struct {
@@ -297,6 +300,15 @@ func (a *AgentSpec) Validate() error {
 	a.Runtime.SandboxEnvironment = strings.TrimSpace(a.Runtime.SandboxEnvironment)
 	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness != HarnessClaudeAgentSDK {
 		return fmt.Errorf("runtime.sandboxEnvironment needs the %s harness", HarnessClaudeAgentSDK)
+	}
+	if len(a.Runtime.Repositories) > 0 {
+		if a.Runtime.Harness != HarnessClaudeAgentSDK {
+			return fmt.Errorf("runtime.repositories needs the %s harness", HarnessClaudeAgentSDK)
+		}
+		// On a copy, because it fills in the folders.
+		if err := ValidateRepositories(slices.Clone(a.Runtime.Repositories)); err != nil {
+			return fmt.Errorf("runtime.repositories: %w", err)
+		}
 	}
 	if a.Runtime.Fallback != nil {
 		if !SupportedHarnesses[a.Runtime.Fallback.Harness] {

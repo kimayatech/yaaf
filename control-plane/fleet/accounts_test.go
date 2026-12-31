@@ -109,3 +109,26 @@ func TestOldAgentPlaneGetsNoSandboxEnvironment(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// An agent plane from before Git repositories would run the agent without its repositories.
+func TestOldAgentPlaneGetsNoRepositories(t *testing.T) {
+	f := newFleets(t, 2)
+	a, b := f[0], f[1]
+	id, token := a.join(t, "prod")
+	old := a.connectWith(t, id, token, "&accounts=1&long=1&environments=1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := testCommand("run_" + randHex(6))
+	cmd.Repositories = []spec.Repository{{URL: "https://github.com/acme/shop"}}
+	for name, in := range map[string]*fleetInstance{"its own instance": a, "another instance": b} {
+		if err := in.DispatchRun(ctx, id, cmd, nil); err == nil || !strings.Contains(err.Error(), "before Git repositories") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	noRun(t, old, "it doesn't know repositories")
+	upgraded := a.connectWith(t, id, token, "&environments=1&repositories=1")
+	go func() { _ = b.DispatchRun(ctx, id, cmd, func(protocol.CanonicalEvent) {}) }()
+	if got := nextRun(t, upgraded); len(got.Repositories) != 1 || got.Repositories[0].URL != "https://github.com/acme/shop" {
+		t.Errorf("%+v", got)
+	}
+}

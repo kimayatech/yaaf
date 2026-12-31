@@ -15,6 +15,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 // Several control-plane instances share one fleet. An agent plane's stream ends at one of
@@ -68,6 +69,7 @@ type streamInfo struct {
 	Long     bool `json:"long,omitempty"` // the agent plane knows long-running runs
 	// Environments: the agent plane knows sandbox environments.
 	Environments bool `json:"environments,omitempty"`
+	Repositories bool `json:"repositories,omitempty"` // and runs with Git repositories
 	// Plane is the agent plane's process.
 	Plane string `json:"plane,omitempty"`
 }
@@ -81,6 +83,8 @@ type runInfo struct {
 	AccountID string `json:"accountId,omitempty"`
 	ThreadID  string `json:"threadId"`
 	AgentID   string `json:"agentId"`
+	// Repositories are what the run's agent plane may ask credentials for.
+	Repositories []spec.Repository `json:"repositories,omitempty"`
 }
 
 // PendingRun says who a run is for.
@@ -357,6 +361,7 @@ type clusterStream struct {
 	accounts     bool // see streamInfo
 	long         bool
 	environments bool
+	repositories bool
 	plane        string
 	cmds         chan streamCommand
 	gone         chan struct{} // closed when the connection ends
@@ -538,6 +543,9 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 }
 
 func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
+	if len(cmd.Repositories) > 0 {
+		return fmt.Errorf("cluster %q runs a yaaf version from before Git repositories; upgrade it", clusterID)
+	}
 	if cmd.SandboxEnvironment != nil {
 		return fmt.Errorf("cluster %q runs a yaaf version from before sandbox environments; upgrade it", clusterID)
 	}
@@ -549,7 +557,8 @@ func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
 
 // canRun reports whether an agent plane is new enough for a command.
 func canRun(s streamInfo, cmd DispatchRunCommand) bool {
-	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long) && (cmd.SandboxEnvironment == nil || s.Environments)
+	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long) && (cmd.SandboxEnvironment == nil || s.Environments) &&
+		(len(cmd.Repositories) == 0 || s.Repositories)
 }
 
 var (
@@ -646,7 +655,7 @@ func (m *Manager) connections(ctx context.Context, clusterID string) []announced
 }
 
 func (s *clusterStream) announced(clusterID string) announcedStream {
-	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Plane: s.plane}, clusterID, s.id}
+	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Plane: s.plane}, clusterID, s.id}
 }
 
 // SendMessage passes a user's message to a long-running run on a cluster. The run's

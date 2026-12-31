@@ -83,7 +83,7 @@ jobs:
           YAAF_TEST_REDIS_ADDR: 127.0.0.1:6379
         run: go test -race -count=1 ./...
       - name: Threads, long-running runs and environments with the docker driver
-        run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run 'TestE2E_(DockerDriverKeeps|LongRunOnDocker|LongHaulOnDocker|RepositoriesOnDocker|SandboxEnvironmentOn(Docker|AConnectedCluster))' ./e2e
+        run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run 'TestE2E_(DockerDriverKeeps|LongRunOnDocker|LongHaulOnDocker|RepositoriesOn(Docker|AConnectedCluster)|SandboxEnvironmentOn(Docker|AConnectedCluster))' ./e2e
 
   browser:
     name: Browser end-to-end (Playwright)

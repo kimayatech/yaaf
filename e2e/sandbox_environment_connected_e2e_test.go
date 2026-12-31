@@ -47,6 +47,12 @@ func (in *instance) agentIn(environment, model string, long bool) string {
 func (in *instance) turn(agent, prompt string) (map[string]any, []protocol.CanonicalEvent) {
 	in.t.Helper()
 	_, run := in.startLong(agent, prompt)
+	return in.ended(run)
+}
+
+// ended waits for a run to end.
+func (in *instance) ended(run string) (map[string]any, []protocol.CanonicalEvent) {
+	in.t.Helper()
 	for deadline := time.Now().Add(12 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
 		rec := in.record(run)
 		if rec["status"] != "running" {
