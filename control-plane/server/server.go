@@ -152,7 +152,10 @@ type Server struct {
 	// MaxSchedulesPerWorkspace and MinScheduleInterval limit customer workspaces'
 	// schedules; 0 is unlimited (YAAF_MAX_SCHEDULES_PER_WORKSPACE, YAAF_MIN_SCHEDULE_INTERVAL).
 	MaxSchedulesPerWorkspace int
-	MinScheduleInterval      time.Duration
+	// HelperTimeout is the least an agent waits for one it handed work to. 0 means two
+	// minutes. A helper with a longer time limit of its own gets that.
+	HelperTimeout       time.Duration
+	MinScheduleInterval time.Duration
 
 	background  atomic.Int32 // see inBackground
 	turns       *turnSlots

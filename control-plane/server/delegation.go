@@ -142,7 +142,7 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 	evCh, unsub := s.Broker.Subscribe(childThread.ID)
 	defer unsub()
 
-	childCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	childCtx, cancel := context.WithTimeout(ctx, s.helperTimeout(childSpec))
 	defer cancel()
 
 	childRun := s.launchRunCtx(withEnvironment(withParentRun(childCtx, req.ParentRunID), childEnv), childThread.ID, childSpec, req.Prompt, "", false)
@@ -182,4 +182,15 @@ func (s *Server) DelegateToAgent(ctx context.Context, req mcpproxy.DelegationReq
 			}
 		}
 	}
+}
+
+// helperTimeout is how long an agent waits for one it handed work to: two minutes, or the
+// helper's own time limit if that is longer, so that a helper whose tool calls wait for a
+// person's approval can be given the time. The agent that waits is still bound by its own.
+func (s *Server) helperTimeout(helper spec.AgentSpec) time.Duration {
+	wait := s.HelperTimeout
+	if wait <= 0 {
+		wait = 2 * time.Minute
+	}
+	return min(max(wait, time.Duration(helper.Policies.Budgets.SandboxTimeoutSec)*time.Second), maxCustomerTurn)
 }

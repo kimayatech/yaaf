@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyAction, ToolPolicyRule } from "@yaaf-ai/react";
-import { Bot, Boxes, CalendarClock, Headphones, MessagesSquare, Plug, Shield, Sparkles } from "lucide-react";
+import { Bot, Boxes, CalendarClock, Headphones, LifeBuoy, MessagesSquare, Plug, Shield, Sparkles } from "lucide-react";
 import { useBundleTemplates, useCreateAgent, useCreateMCPServer, useGrantMCPServerAccess, useMCPServers, useTestMCPServer, useToolGovernance, useWorkspace } from "../api/hooks";
 import { friendlyMessage } from "../lib/errors";
 import { useCan } from "../auth";
@@ -27,6 +27,7 @@ const ASSISTANT = {
 /** Icons for the templates that come with yaaf. Another template gets the plain one. */
 const TEMPLATE_ICONS: Record<string, React.ReactNode> = {
   "support-assistant": <Headphones />,
+  "customer-support": <LifeBuoy />,
   "ops-copilot": <MessagesSquare />,
   "scheduled-reporter": <CalendarClock />,
 };

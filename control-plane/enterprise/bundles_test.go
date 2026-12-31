@@ -2,6 +2,7 @@ package enterprise
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,8 +97,12 @@ func TestBundleFill(t *testing.T) {
 // defaults, and its agents are valid once a harness and model are chosen.
 func TestBundleTemplates(t *testing.T) {
 	templates := BundleTemplates()
-	if len(templates) != 3 || templates[0].Name != "support-assistant" || templates[1].Name != "ops-copilot" || templates[2].Name != "scheduled-reporter" {
-		t.Fatalf("templates: %d", len(templates))
+	names := []string{}
+	for _, b := range templates {
+		names = append(names, b.Name)
+	}
+	if want := []string{"support-assistant", "customer-support", "ops-copilot", "scheduled-reporter"}; !slices.Equal(names, want) {
+		t.Fatalf("templates: %v, want %v", names, want)
 	}
 	for _, b := range templates {
 		if b.Title == "" || b.Description == "" {
@@ -111,6 +116,9 @@ func TestBundleTemplates(t *testing.T) {
 		for _, q := range b.Questions {
 			if q.Required {
 				answers[q.Key] = "Acme"
+			}
+			if strings.HasSuffix(q.Key, "_url") {
+				answers[q.Key] = "https://tools.acme.example/mcp"
 			}
 		}
 		filled, err := b.Fill(answers)
@@ -172,6 +180,62 @@ func TestOpsCopilotTemplateRules(t *testing.T) {
 	for _, b := range BundleTemplates() {
 		if b.Name == "scheduled-reporter" && b.Agents[0].Spec.Tools.BuiltIn.Workspace.Enabled {
 			t.Error("the reporter has a workspace that its rules block")
+		}
+	}
+}
+
+// The support desk template: reads run, changes and refunds wait for the team and not for
+// the customer, and nothing exports customer data.
+func TestCustomerSupportTemplate(t *testing.T) {
+	var desk Bundle
+	for _, b := range BundleTemplates() {
+		if b.Name == "customer-support" {
+			desk = b
+		}
+	}
+	filled, err := desk.Fill(map[string]string{"company": "Acme", "orders_url": "https://tools.acme.example/mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := filled.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if s := filled.ToolServers[0]; s.URL != "https://tools.acme.example/mcp" || s.Auth == nil || s.Auth.SecretRef != "orders-api-key" || !s.Auth.SendIdentity {
+		t.Errorf("the order system's tool server: %+v", s)
+	}
+	agents := map[string]spec.AgentSpec{}
+	for _, a := range filled.Agents {
+		agents[a.Name] = a.Spec
+		if !a.Spec.StaffApprovals() {
+			t.Errorf("%s lets its own user answer approvals", a.Name)
+		}
+		// The team needs longer than the default two minutes to answer.
+		if a.Spec.Policies.Budgets.SandboxTimeoutSec != 1800 {
+			t.Errorf("%s gives the team %d seconds", a.Name, a.Spec.Policies.Budgets.SandboxTimeoutSec)
+		}
+	}
+	if d := filled.Agents[0].Delegates; filled.Agents[0].Name != "front-desk" || len(d) != 3 {
+		t.Errorf("the front desk hands over to %v", d)
+	}
+	for _, c := range []struct{ agent, tool, want string }{
+		{"orders", "orders__get_order", "allow"},
+		{"orders", "orders__cancel_order", "approve"},
+		{"orders", "orders__export_orders", "block"},
+		{"billing", "orders__search_orders", "allow"},
+		// Stripe and Linear hold more than this customer's data: nothing there runs
+		// without the team, whatever the tools are called.
+		{"billing", "stripe__list_charges", "approve"},
+		{"billing", "stripe__stripe_api_read", "approve"},
+		{"billing", "stripe__stripe_api_write", "approve"},
+		{"billing", "stripe__export_customers", "block"},
+		{"bug-desk", "linear__list_issues", "approve"},
+		{"bug-desk", "linear__save_issue", "approve"},
+		{"bug-desk", "linear__create_issue", "approve"},
+		{"bug-desk", "linear__delete_issue", "block"},
+	} {
+		a := agents[c.agent]
+		if got := spec.EvaluateToolCall([]string{c.tool}, nil, a, a.Policies.DefaultAction).Action; got != c.want {
+			t.Errorf("%s: %s is %s, want %s", c.agent, c.tool, got, c.want)
 		}
 	}
 }
