@@ -411,14 +411,13 @@ const sessionlessFor = 10 * time.Minute
 
 // remote returns this run's conversation with a tool server, starting one if needed.
 func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredential bool) (*Remote, string) {
-	key := sessionTenant(sc) + "\x00" + srv.URL
-	// Two of an agent's servers can have one address and different credentials. Each has
-	// its own session.
 	// Requests with a credential don't go into a session that was started without one: a
 	// server can tie a session to whoever started it, and tools are listed before an end
 	// user has connected their account. The token itself is not part of the key, so a
-	// refreshed token keeps its session.
+	// refreshed token keeps its session. Two of an agent's servers can have one address and
+	// different credentials, so the name is part of it too.
 	own := srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
+	key := sessionTenant(sc) + "\x00" + own
 	sc.remoteMu.Lock()
 	defer sc.remoteMu.Unlock()
 	if r := sc.remotes[own]; r != nil {
