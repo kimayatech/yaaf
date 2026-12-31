@@ -156,6 +156,7 @@ func New(cfg Config) (*Client, error) {
 // Close waits until the turns that Run started have ended, or ctx has. Cancel Run's context
 // first: that stops them, and their sandboxes save the threads' files here.
 func (c *Client) Close(ctx context.Context) error {
+	c.dp.StopSetups()
 	ended := make(chan struct{})
 	go func() {
 		c.turns.Wait()

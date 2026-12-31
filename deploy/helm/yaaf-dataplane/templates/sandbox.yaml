@@ -21,6 +21,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/attach", "pods/exec", "pods/log"]
     verbs: ["create", "get", "list", "watch", "delete"]
+  {{- if .Values.sandbox.threadVolumes.size }}
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "delete", "patch"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

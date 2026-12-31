@@ -119,6 +119,10 @@ type SandboxSetup struct {
 // EnvironmentDir is where a sandbox has the result of its environment's setup.
 const EnvironmentDir = "/env"
 
+// ThreadVolumeVar is the variable that tells a sandbox that the thread's files are on a
+// volume, which lasts. It names a folder there for yaaf's own use.
+const ThreadVolumeVar = "YAAF_THREAD_VOLUME"
+
 // AgentInstallDir is where pip and npm put what an agent installs during a turn in a sandbox
 // with an environment. It is gone after the turn.
 const AgentInstallDir = "/tmp/.local"

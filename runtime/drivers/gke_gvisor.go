@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
@@ -43,6 +44,11 @@ type GKEgVisorConfig struct {
 	// DefaultSandboxLLMProxyPort and DefaultSandboxMCPProxyPort (plus the
 	// port of MCPProxyURL, when set).
 	ProxyPorts []int
+	// ThreadVolumeSize gives each thread a volume of this size for its workspace, such as
+	// "20Gi". Empty means none: the files are copied to each pod and back.
+	ThreadVolumeSize  string
+	ThreadVolumeClass string // storage class; empty means the cluster's default
+	ThreadVolumeDays  int    // delete the volume of a thread without turns after this; default 30
 }
 
 // Fixed ports the agent plane's proxies bind under the gke-gvisor driver, so
@@ -57,6 +63,9 @@ const (
 type GKEgVisorDriver struct {
 	Cfg      GKEgVisorConfig
 	WarmPool *WarmPodPool
+
+	pruning sync.Mutex
+	pruned  time.Time // when volumes of idle threads were last looked for
 }
 
 func NewGKEgVisorDriver(cfg GKEgVisorConfig) *GKEgVisorDriver {
@@ -77,6 +86,12 @@ func NewGKEgVisorDriver(cfg GKEgVisorConfig) *GKEgVisorDriver {
 	}
 	if cfg.MemoryLimit == "" {
 		cfg.MemoryLimit = "2Gi"
+	}
+	if cfg.ThreadVolumeDays <= 0 {
+		cfg.ThreadVolumeDays = 30
+	}
+	if cfg.ThreadVolumeSize != "" {
+		cfg.WarmPoolSize = 0 // a pod gets its volumes when it is made
 	}
 	if cfg.KubectlBin == "" {
 		cfg.KubectlBin = "kubectl"
@@ -238,6 +253,9 @@ func (d *GKEgVisorDriver) BuildSandboxPodSpec(cmd protocol.StartRunCommand) (map
 	if cmd.Environment != nil {
 		labels[closedLabel] = closedValue
 		d.addEnvironment(cmd, podSpecObj, container, custom)
+	}
+	if d.hasVolume(cmd) {
+		addVolume(cmd, podSpecObj, container)
 	}
 	return map[string]any{
 		"apiVersion": "v1",
@@ -540,6 +558,11 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 		}
 	}
 
+	if d.hasVolume(cmd) {
+		if err := d.ensureVolume(ctx, cmd); err != nil {
+			return fmt.Errorf("the thread's volume: %w", err)
+		}
+	}
 	podSpec, err := d.BuildSandboxPodSpec(cmd)
 	if err != nil {
 		return err
@@ -566,7 +589,10 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 		var watched func()
 		sctx, watched = d.watchImage(ctx, podName)
 		defer watched()
-		args = append(args, "--pod-running-timeout="+maxStart.String()) // its image may be large
+	}
+	if cmd.Environment != nil || d.hasVolume(cmd) {
+		// Its image may be large, and a new volume takes a while.
+		args = append(args, "--pod-running-timeout="+maxStart.String())
 	}
 	proc := exec.CommandContext(sctx, d.Cfg.KubectlBin, args...)
 	deletePod := func(args ...string) error {
@@ -603,7 +629,11 @@ func (d *GKEgVisorDriver) ExecuteTurn(ctx context.Context, cmd protocol.StartRun
 		_ = deletePod("--ignore-not-found=true", "--grace-period=0", "--force")
 	}
 	if err != nil {
-		return fmt.Errorf("gke-gvisor pod %s failed: %w", podName, err)
+		why := ""
+		if d.hasVolume(cmd) {
+			why = d.volumeProblem(cmd.ThreadID)
+		}
+		return fmt.Errorf("gke-gvisor pod %s failed: %w%s", podName, err, why)
 	}
 	return nil
 }

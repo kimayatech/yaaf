@@ -423,6 +423,28 @@ func TestE2E_SandboxEnvironmentOnKubernetes(t *testing.T) {
 	egress[0] = map[string]any{"to": []map[string]any{{"ipBlock": map[string]any{"cidr": cfg.GKEConfig.AdvertiseHost + "/32"}}}, "ports": egress[0]["ports"]}
 	apply(t, policy)
 	l.checks("python:3.12-slim")
+	t.Run("thread volume", func(t *testing.T) {
+		_ = l.dp.Close(context.Background()) // which has the ports
+		cfg := cfg
+		cfg.GKEConfig.ThreadVolumeSize = "1Gi"
+		l := newEnvironmentLab(t, cfg)
+		volumes := func(args ...string) string {
+			out, err := k8sCmd(context.Background(), kubeCtx, append([]string{"get", "pvc", "-n", ns, "-l", "app.kubernetes.io/component=thread-volume"}, args...)...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			return string(out)
+		}
+		env := spec.SandboxEnvironment{Name: "large", Image: "python:3.12-slim", SetupScript: "echo set up > file", Resources: spec.SandboxResources{DiskGB: 2}}
+		l.want("volume", env, "python3 -m venv --without-pip .venv && cat /env/file && echo made", "set up", "made")
+		if got := volumes("-o", "jsonpath={.items[*].spec.resources.requests.storage}"); got != "2Gi" {
+			t.Errorf("the volumes are %q, want one of the environment's size", got)
+		}
+		l.want("volume", env, `.venv/bin/python -c 'print("still", "there")'`, "still there")
+		if err := l.dp.DeleteFiles(context.Background(), "thr_env_volume"); err != nil {
+			t.Error(err)
+		}
+	})
 	if out, err := k8sCmd(context.Background(), kubeCtx, "get", "pods", "-n", ns, "-l", "yaaf.dev/network=proxy-only", "-o", "name").Output(); err != nil || len(out) > 0 {
 		t.Errorf("pods left: %s %v", out, err)
 	}

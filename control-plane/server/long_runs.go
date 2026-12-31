@@ -61,6 +61,8 @@ type longRunRecord struct {
 	Handoff     *protocol.HandoffContext `json:"handoff,omitempty"`
 	Plane       string                   `json:"plane,omitempty"` // the connected agent plane that has it
 	Takeovers   int                      `json:"takeovers,omitempty"`
+	// SandboxEnvironment is the one it began with, which can be changed or deleted meanwhile.
+	SandboxEnvironment *spec.SandboxEnvironment `json:"sandboxEnvironment,omitempty"`
 }
 
 // longRun is one that this instance has.
