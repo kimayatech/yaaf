@@ -79,7 +79,7 @@ func newWay(private bool) way {
 		if err != nil {
 			return err
 		}
-		if ip := net.ParseIP(host); !reachable(ip, private) || ownAddress(ip) {
+		if ip := net.ParseIP(host); !reachable(ip, private) || netguard.IsOwnAddress(ip) {
 			return errPrivate
 		}
 		return nil
@@ -106,18 +106,6 @@ func reachable(ip net.IP, private bool) bool {
 		}
 	}
 	return netguard.IsPublicIP(ip) || (private && ip.IsPrivate())
-}
-
-// ownAddress reports whether an address is one of this machine, which would get past a
-// firewall in front of it.
-func ownAddress(ip net.IP) bool {
-	addrs, err := net.InterfaceAddrs()
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
-			return true
-		}
-	}
-	return err != nil
 }
 
 // Register lets a sandbox out with the token it returns, until end is called. That also
