@@ -452,14 +452,8 @@ func testOAuthConnectAndApproval(t *testing.T, env *testEnv, runtime spec.Runtim
 			}
 			// Simulate user clicking Connect GitHub -> real HTTP redirects through OAuth2 authorize -> Control Plane /v1/oauth/callback!
 			go func() {
-				resp, err := http.Get(connectURL)
-				if err != nil {
+				if err := connectAccount(connectURL); err != nil {
 					t.Errorf("oauth connect flow failed: %v", err)
-					return
-				}
-				defer resp.Body.Close()
-				if resp.StatusCode != http.StatusOK {
-					t.Errorf("oauth callback returned status %d", resp.StatusCode)
 				}
 			}()
 		}

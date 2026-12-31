@@ -73,14 +73,9 @@ func TestE2E_WorkspaceConnection(t *testing.T) {
 
 	// The admin connects the workspace's account.
 	started := env.postJSON("/v1/connections/github/connect", nil, http.StatusOK)
-	resp, err := http.Get(started["connectUrl"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), "The workspace's agents can use this account now") {
-		t.Fatalf("after signing in: %d %s", resp.StatusCode, page)
+	_, page, err := connectAccountAt(started["connectUrl"].(string))
+	if err != nil || !strings.Contains(page, "The workspace's agents can use this account now") {
+		t.Fatalf("after signing in: %v %s", err, page)
 	}
 	if _, body := do(http.MethodGet, "/v1/connections"); !strings.Contains(body, `"connected":true`) {
 		t.Fatalf("connections after: %s", body)

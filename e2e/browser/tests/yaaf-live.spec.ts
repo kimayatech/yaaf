@@ -32,9 +32,11 @@ test("a conversation in Studio with Claude, then OpenAI, then Gemini", async ({ 
   await ask(page, 1, "Our secret code is TITAN-909. Reply only with OK; don't use any tools.");
 
   const repos = await ask(page, 2, "Please check github: which repositories do I have? List their full names.", async () => {
-    const popup = page.waitForEvent("popup");
+    const opened = page.waitForEvent("popup");
     await page.getByTestId("connect-oauth-btn").click();
-    await (await popup).locator("#oauth-grant-btn").click();
+    const popup = await opened;
+    await popup.getByRole("button", { name: "Continue to github" }).click();
+    await popup.locator("#oauth-grant-btn").click();
     await expect(page.getByTestId("oauth-connected-badge")).toBeVisible();
   });
   await expect(repos).toContainText("acme/billing-service");

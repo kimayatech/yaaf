@@ -33,7 +33,7 @@ const (
 var (
 	providerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-	errPrivateProvider = errors.New("OAuth provider address is not public")
+	errPrivateProvider = errors.New("OAuth provider address is not public, or belongs to the machine yaaf runs on")
 	// errGrantEnded is a refresh token the provider no longer accepts.
 	errGrantEnded = errors.New("the connection has expired or was revoked")
 )

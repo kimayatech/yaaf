@@ -85,7 +85,9 @@ func TestOAuthCallbackPages(t *testing.T) {
 	if declined.StatusCode != 400 || !strings.Contains(string(said), "<code>access_denied&lt;b&gt;</code>") {
 		t.Errorf("declined: %d %s", declined.StatusCode, said)
 	}
-	resp, err := http.Get(e.ts.URL + "/v1/oauth/callback?code=c&" + u.RawQuery)
+	c, state := browser(t), u.Query().Get("state")
+	agreeToConnect(t, c, e.ts.URL, state)
+	resp, err := c.Get(e.ts.URL + "/v1/oauth/callback?code=c&" + u.RawQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,9 +187,22 @@ func TestOAuthStartNamesAnUnknownDestination(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	page, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"Alice &lt;b&gt;&amp; co", "Sign in at crm.example.com?", `href="https://crm.example.com/login?`} {
+	for _, want := range []string{"<strong>Alice &lt;b&gt;&amp; co</strong>", "<strong>crm.example.com</strong>", "Continue to crm.example.com<"} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("no %q in %s", want, page)
 		}
+	}
+	c := browser(t)
+	if to := agreeToConnect(t, c, e.ts.URL, u.Query().Get("state")); !strings.HasPrefix(to, "https://crm.example.com/login?") {
+		t.Errorf("agreeing led to %s", to)
+	}
+	// Its app has its own callback, also in the right browser.
+	resp, err = c.Get(e.ts.URL + "/v1/oauth/callback?code=c&" + u.RawQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("another app's callback: %d", resp.StatusCode)
 	}
 }
