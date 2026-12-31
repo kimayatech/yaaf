@@ -93,6 +93,14 @@ class LongRunTest(unittest.TestCase):
         self.assertIn("Go on exactly where it stopped", seen[0][1][-1])
         self.assertEqual(final, "one, two")
 
+    def test_an_earlier_answer_is_kept(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_long([("answer", "FIRST", 1), ("gone", "", 1)], {2: "and red"})
+        _, final = self.run_long([("answer", "SECOND", 1)], restarted=True)
+        self.assertEqual(final, "FIRST\n\nSECOND")
+        _, final = self.run_long([("answer", "ok", 1)], runId="run_2")
+        self.assertEqual(final, "ok")
+
     def test_too_long(self):
         for text in ("HTTP 429: You have exceeded token rate limit", "Rate limit exceeded: tokens per minute"):
             self.assertFalse(longrun.too_long(RuntimeError(text)))

@@ -219,7 +219,9 @@ def run_long(
     begun = (interrupted and state.get("begun")) or ""  # the start of an answer that was cut off
     if begun:
         first += "\n\n" + GO_ON_ANSWER
-    save(history=state["history"] + [_user(first)], running=[], begun=begun)
+    # What the run answered so far. The user can go on while it works.
+    answers: List[str] = (interrupted and state.get("answers")) or []
+    save(history=state["history"] + [_user(first)], running=[], begun=begun, answers=answers)
 
     def patiently(call: Callable[[], Any], started: List[str]) -> Any:
         empty = 0
@@ -252,7 +254,6 @@ def run_long(
 
     budgets = ((cmd.get("agent") or {}).get("policies") or {}).get("budgets") or {}
     limit = int(budgets.get("maxTurnsPerRun") or 1000)
-    answers: List[str] = []
     turns = 0
     while True:
         if turns >= limit:
@@ -299,7 +300,7 @@ def run_long(
         asked.extend(m["text"] for m in news)
         if news:
             history = history + [_user(sent_meanwhile(news) if answer is None else joined(news))]
-        save(history=history, inputTokens=tokens, running=[], begun=begun)
+        save(history=history, inputTokens=tokens, running=[], begun=begun, answers=answers)
         if answer is not None and not news:
             break
     final_text = "\n\n".join(answers)

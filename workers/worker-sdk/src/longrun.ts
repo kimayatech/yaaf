@@ -114,6 +114,8 @@ interface LongState<T> {
   seen?: number;
   inputTokens: number;
   extra?: unknown;
+  /** What the run answered so far. The user can go on while it works. */
+  answers?: string[];
   /** The start of an answer that was cut off. */
   begun?: string;
 }
@@ -216,10 +218,10 @@ async function work<T>(cmd: StartRunCommand, emitter: WorkerEmitter, harness: Lo
   let begun = (interrupted && state.begun) || "";
   if (begun) first += `\n\n${GO_ON_ANSWER}`;
   state.history = [...state.history, harness.user(first)];
-  save({ running: [], begun });
+  const answers = (interrupted && state.answers) || [];
+  save({ running: [], begun, answers });
 
   const limit = cmd.agent.policies?.budgets?.maxTurnsPerRun ?? 1000;
-  const answers: string[] = [];
   const patiently = async <R>(ask: () => Promise<R>, started = () => false): Promise<R> => {
     for (let i = 0, empty = 0; ; i++) {
       try {
@@ -280,7 +282,7 @@ async function work<T>(cmd: StartRunCommand, emitter: WorkerEmitter, harness: Lo
     if (result.answer) answers.push(result.answer);
     state.asked.push(...news.map((m) => m.text));
     const next = news.length === 0 ? [] : [harness.user(result.answer === undefined ? sentMeanwhile(news) : joined(news))];
-    save({ history: [...result.history, ...next], inputTokens: result.inputTokens, running: [], begun });
+    save({ history: [...result.history, ...next], inputTokens: result.inputTokens, running: [], begun, answers });
     if (result.answer !== undefined && news.length === 0) break;
   }
   const finalText = answers.join("\n\n");

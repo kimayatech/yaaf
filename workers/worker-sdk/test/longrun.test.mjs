@@ -120,6 +120,16 @@ test("a lost sandbox doesn't cost the start of an answer that was cut off", asyn
   assert.deepEqual(log.at(-1), { completed: "one, two" });
 });
 
+test("a lost sandbox doesn't cost an earlier answer of the run", async (t) => {
+  const { run, sent } = await lab(t);
+  sent.push({ at: 2, text: "and red" });
+  await run({}, [{ answer: "FIRST" }, { lost: true }]);
+  const log = await run({ restarted: true }, [{ answer: "SECOND" }]);
+  assert.deepEqual(log.at(-1), { completed: "FIRST\n\nSECOND" });
+  sent.length = 0;
+  assert.deepEqual((await run({ runId: "run_2" }, [{ answer: "ok" }])).at(-1), { completed: "ok" });
+});
+
 test("a long history becomes a summary, with the user's own words", async (t) => {
   const { run, sent } = await lab(t);
   sent.push({ at: 2, text: "use blue" });
