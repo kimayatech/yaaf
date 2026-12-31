@@ -1,8 +1,14 @@
 package spec
 
 import (
+	"context"
+	"math/rand"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestShellCommands(t *testing.T) {
@@ -15,7 +21,7 @@ func TestShellCommands(t *testing.T) {
 		"(git push) || { git pull; }":                       "git push; git pull",
 		"if git push; then ls; fi":                          "git push; ls",
 		"for f in $(git ls-files); do rm $f; done":          "git ls-files; rm $f",
-		"git \\\n push":                                     "git push",
+		"git \\\n push":                                     "git push; git push",
 		`gi"t" 'pu'sh`:                                      "git push",
 		"sh -c 'git push'; bash -lc \"ls\"":                 "git push; sh -c git push; ls; bash -lc ls",
 		"eval git push":                                     "git push; eval git push",
@@ -65,7 +71,8 @@ func TestCommandRules(t *testing.T) {
 
 	check("some are blocked", with(shell("block", "git push"), shell("approve", "npm publish*"), shell("block", "rm -rf *")), "allow", map[string]string{
 		"sudo --user root git push": "block", "timeout --signal KILL 5 git push": "block", "time -p git push": "block", "time { git push; }": "block",
-		"function f { git push; }; f": "block", "env -S 'git push'": "block", "((1<<2))\ngit push": "block", `x $'\'' ; git push #'`: "block", "x $((git push); (true))": "block",
+		"function f { git push; }; f": "block", "bash -ce 'git push'": "block", "bash -c -- 'git push'": "block", "bash -o pipefail -c 'git push'": "block", "trap 'git push' EXIT": "block", "coproc X { git push; }": "block",
+		"echo \"$\\\n(git push)\"": "block", "x \r#; git push": "block", "echo \\\\\ngit push": "block", "# x\\\ngit push": "block", "env -S 'git push'": "block", "((1<<2))\ngit push": "block", `x $'\'' ; git push #'`: "block", "x $((git push); (true))": "block",
 		"git push": "block", "git push --force": "block", "git pull": "allow", "git pushy": "allow", "ls": "allow",
 		"cd x && /usr/bin/git push": "block", "git -C dir --no-pager push": "block", "sudo -u root git push": "block",
 		"FOO=1 git push": "block", "timeout 5 git push": "block", "env A=b nice -n 5 git push": "block", "ls | xargs -n 1 git push": "block",
@@ -79,10 +86,10 @@ func TestCommandRules(t *testing.T) {
 	// Lines that a shell reads in another way than they look.
 	for _, line := range []string{
 		`git status $'\'' ; touch x #'`, "git status $\\\n'\\'' ; touch x #'", "git status $((touch x); (true))", "git status; ((1<<2))\ntouch x",
-		"(git status) > x", "{ git status; } > x", "for i in 1 2; do git status; done > x", "git status; > x", "git status >&2x", "git status >&2<(ls)", "git status >\\",
+		"(git status) > x", "{ git status; } > x", "for i in 1 2; do git status; done > x", "git status; > x", "git status >&2x", "git status >&2<(ls)", "git status >\\", "git status >\\2>&1",
 		"git status ${ touch x; }", "git status ${| touch x; }", `git status "${y:-"'"}" ; touch x ; ls '"'`, "function git { touch x; }; git status",
 		"git() { touch x; }; git status", "git status $(ls # it's\n) ; touch x #'", "git status `ls`", "git status <<E\nE\ntouch x", "git status $(ls",
-		"git status \\\n; touch x", "git status & touch x", "ls | touch x", "ls <(touch x)", `ls "$(touch x)"`, "case a in a) touch x;; esac",
+		"git status \\\n; touch x", "git status \r#; touch x", "git status \"$\\\n(touch x)\"", "git status & touch x", "ls | touch x", "ls <(touch x)", `ls "$(touch x)"`, "case a in a) touch x;; esac",
 	} {
 		d := EvaluateToolCall([]string{"workspace_bash"}, map[string]any{"command": line}, with(shell("approve", ""), shell("allow", "git status"), shell("allow", "ls")), "allow")
 		if d.Action != "approve" {
@@ -120,4 +127,51 @@ func TestCommandRules(t *testing.T) {
 	if err := ValidateToolRules([]ToolPolicyRule{{Pattern: "Bash", Command: "ls", Action: "block"}, {Pattern: "workspace:*", Command: "ls", Action: "block"}}); err != nil {
 		t.Error(err)
 	}
+}
+
+// Whatever bash makes of a line that a rule allows, it runs nothing else and writes no file.
+// YAAF_LONG_FUZZ has it look for a minute.
+func TestAllowedLinesInBash(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("needs bash")
+	}
+	parts := []string{
+		"ls", "ls", "touch made", "touch made", ";", ";", "\n", "\n", "&&", "|", "&", "(", ")", "((", "))", "{ ", " }", "$(", "$((", ")", "`", "'", "'", `"`, `"`, `"$`,
+		`\`, "\\\n", "\\\n", "$", "$'", `\'`, "#", " #", "\r", "\r#", " ", " ", " ", "\t", "<<E", "\nE\n", "<<<", "<", ">", ">&2", "2>&1", "1", "${x:-", "${x}", "}", "${ ", "if ",
+		"then ", "fi", "case a in a)", ";; esac", "for i in 1; do ", " done", "function f", "f()", "f", "a", "=", "[[ a ]]", "!", "time ", "eval ", "sh -c ", "<(", ">(", "$[", "]",
+		"coproc ", "/dev/null", "${x@P}", "x=", "\v", "\f", "~", "{a,b}", "*",
+	}
+	agent := AgentSpec{Policies: PoliciesSpec{ToolRules: []ToolPolicyRule{{Pattern: "workspace:bash", Action: "approve"}, {Pattern: "workspace:bash", Command: "ls", Action: "allow"}}}}
+	seed, limit := int64(1), 1000
+	if os.Getenv("YAAF_LONG_FUZZ") != "" {
+		seed, limit = time.Now().UnixNano(), 40_000
+	}
+	var all sync.WaitGroup
+	for worker := range 8 {
+		dir := t.TempDir()
+		all.Go(func() {
+			r := rand.New(rand.NewSource(seed + int64(worker)))
+			for ran := 0; ran < limit/8; {
+				line := "ls "
+				for range 2 + r.Intn(12) {
+					line += parts[r.Intn(len(parts))]
+				}
+				if !strings.Contains(line, "touch") && !strings.Contains(line, ">") ||
+					EvaluateToolCall([]string{"workspace_bash"}, map[string]any{"command": line}, agent, "allow").Action != "allow" {
+					continue
+				}
+				ran++
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				cmd := exec.CommandContext(ctx, "bash", "-c", line)
+				cmd.Dir = dir
+				_ = cmd.Run()
+				cancel()
+				if made, _ := os.ReadDir(dir); len(made) > 0 {
+					t.Errorf("%q made %q", line, made[0].Name())
+					return
+				}
+			}
+		})
+	}
+	all.Wait()
 }

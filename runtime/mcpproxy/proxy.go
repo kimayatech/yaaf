@@ -793,8 +793,11 @@ func (p *Proxy) authorize(ctx context.Context, sc *SessionContext, names []strin
 		matchedPattern = decision.MatchedRule.Pattern
 	}
 
-	switch decision.Action {
-	case spec.PolicyActionBlock:
+	blocked := func(d spec.ToolPolicyDecision, args map[string]any) string {
+		pattern := ""
+		if d.MatchedRule != nil {
+			pattern = d.MatchedRule.Pattern
+		}
 		if sc.Emit != nil {
 			sc.Emit(protocol.CanonicalEvent{
 				RunID:     sc.RunID,
@@ -807,14 +810,19 @@ func (p *Proxy) authorize(ctx context.Context, sc *SessionContext, names []strin
 				Payload: map[string]any{
 					"toolName": policyName,
 					"action":   spec.PolicyActionBlock,
-					"pattern":  matchedPattern,
-					"source":   decision.Source,
-					"reason":   decision.Reason,
+					"pattern":  pattern,
+					"source":   d.Source,
+					"reason":   d.Reason,
 					"args":     args,
 				},
 			})
 		}
-		return nil, fmt.Sprintf("Tool execution blocked by policy: %s", decision.Reason), nil
+		return "Tool execution blocked by policy: " + d.Reason
+	}
+
+	switch decision.Action {
+	case spec.PolicyActionBlock:
+		return nil, blocked(decision, args), nil
 
 	case spec.PolicyActionWarn:
 		if sc.Emit != nil {
@@ -915,6 +923,12 @@ func (p *Proxy) authorize(ctx context.Context, sc *SessionContext, names []strin
 			}
 			if !approved {
 				return nil, fmt.Sprintf("Tool execution rejected by user: %s", reason), nil
+			}
+			if editedArgs != nil {
+				// Whoever approves a call can't turn it into one that a rule blocks.
+				if d := spec.EvaluateToolCall(names, args, sc.Agent, sc.Agent.Policies.DefaultAction); d.Action == spec.PolicyActionBlock {
+					return nil, blocked(d, args), nil
+				}
 			}
 		}
 	}

@@ -47,6 +47,14 @@ const maxNesting = 8
 func shellCommands(line string) []shellCommand {
 	p := &shellParser{}
 	p.read(line, 0)
+	if joined := continued.ReplaceAllString(line, "$1"); joined != line {
+		// Once more without the line breaks that a shell takes out before it reads on.
+		p.unsure = true
+		p.read(joined, 0)
+	}
+	if strings.ContainsFunc(line, func(r rune) bool { return r < ' ' && r != '\n' && r != '\t' || r == 0x7f }) {
+		p.unsure = true
+	}
 	if p.unsure {
 		for i := range p.found {
 			p.found[i].plain = false
@@ -54,6 +62,9 @@ func shellCommands(line string) []shellCommand {
 	}
 	return p.found
 }
+
+// continued is a line break after a backslash that isn't itself escaped.
+var continued = regexp.MustCompile(`((?:^|[^\\])(?:\\\\)*)\\\n`)
 
 type shellParser struct {
 	found []shellCommand
@@ -194,7 +205,7 @@ func (p *shellParser) read(text string, depth int) {
 				i = len(text)
 			}
 		case c == '<':
-			if isNumber(word.String()) {
+			if target == "" && !wordQuoted && isNumber(word.String()) {
 				word.Reset()
 				inWord = false
 			}
@@ -216,7 +227,7 @@ func (p *shellParser) read(text string, depth int) {
 				target = "input"
 			}
 		case c == '>' || strings.HasPrefix(rest, "&>"):
-			if isNumber(word.String()) {
+			if target == "" && !wordQuoted && isNumber(word.String()) {
 				word.Reset()
 				inWord = false
 			}
@@ -234,7 +245,7 @@ func (p *shellParser) read(text string, depth int) {
 					target = ""
 				}
 			}
-		case c == ' ' || c == '\t' || c == '\r':
+		case c == ' ' || c == '\t':
 			endWord()
 		case c == '\n':
 			endCommand()
@@ -419,6 +430,8 @@ func isAssignment(word string) bool {
 func withoutKeywords(words []string) []string {
 	for len(words) > 0 {
 		switch {
+		case words[0] == "coproc" && len(words) > 2 && words[2] == "{":
+			words = words[3:]
 		case keywords[words[0]]:
 			words = words[1:]
 		case words[0] == "function": // and its name
@@ -480,11 +493,17 @@ func (p *shellParser) add(words []string, plain bool, depth int) bool {
 		case name == "eval":
 			p.read(strings.Join(inner[1:], " "), depth+1)
 		case isShell(name):
-			for i, w := range inner[1:] {
-				if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.HasSuffix(w, "c") && i+2 < len(inner) {
-					p.read(inner[i+2], depth+1)
+			for i, w := range inner {
+				if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c") {
+					if script := afterOptions(inner[i+1:], "-o +o -O +O"); len(script) > 0 {
+						p.read(script[0], depth+1)
+					}
 					break
 				}
+			}
+		case name == "trap":
+			if script := afterOptions(inner[1:], ""); len(script) > 0 {
+				p.read(script[0], depth+1)
 			}
 		case name == "find":
 			for i, w := range inner {

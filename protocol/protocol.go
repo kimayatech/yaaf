@@ -165,6 +165,13 @@ const EnvironmentDir = "/env"
 // volume, which lasts. It names a folder there for yaaf's own use.
 const ThreadVolumeVar = "YAAF_THREAD_VOLUME"
 
+// EnvironmentVars are the variables that a sandbox with an environment has for the agent's
+// programs: the way out, and where to install. On Kubernetes they come with the worker's own.
+var EnvironmentVars = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY",
+	"PYTHONUSERBASE", "npm_config_prefix", "PIP_BREAK_SYSTEM_PACKAGES", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+}
+
 // AgentInstallDir is where pip and npm put what an agent installs during a turn in a sandbox
 // with an environment. It is gone after the turn.
 const AgentInstallDir = "/tmp/.local"

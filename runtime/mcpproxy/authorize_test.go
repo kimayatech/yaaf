@@ -29,7 +29,7 @@ func (a editingApprover) RequestApprovalWithEdits(context.Context, string, strin
 // A sandbox asks before it runs one of its own tools.
 func TestAuthorize(t *testing.T) {
 	var a spec.AgentSpec
-	a.Policies.ToolRules = []spec.ToolPolicyRule{{Pattern: "workspace:bash", Action: "approve"}, {Pattern: "Write", Action: "block", Reason: "read only"}}
+	a.Policies.ToolRules = []spec.ToolPolicyRule{{Pattern: "workspace:bash", Action: "approve"}, {Pattern: "Write", Action: "block", Reason: "read only"}, {Pattern: "workspace:bash", Command: "git push", Action: "block"}}
 	var events []string
 	post := func(broker ApprovalBroker, token, body string) (int, protocol.Verdict) {
 		p := &Proxy{sessions: map[string]*SessionContext{}, approvalBroker: broker}
@@ -67,6 +67,9 @@ func TestAuthorize(t *testing.T) {
 	}
 	if _, v := post(editingApprover{approved: true, edited: map[string]any{"command": "make -n"}}, "", bash); !v.Allowed || v.Args["command"] != "make -n" {
 		t.Errorf("%+v", v)
+	}
+	if _, v := post(editingApprover{approved: true, edited: map[string]any{"command": "git push --force"}}, "", bash); v.Allowed || !strings.Contains(v.Message, `"git push"`) || len(events) != 3 {
+		t.Errorf("edited into a blocked command: %+v %v", v, events)
 	}
 	if _, v := post(editingApprover{}, "", bash); v.Allowed || !strings.Contains(v.Message, "their words") {
 		t.Errorf("%+v", v)

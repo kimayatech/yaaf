@@ -69,6 +69,12 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		go out.keepAlive(alive)
 	}
 	if env := s.cmd.Environment; env != nil {
+		// On Kubernetes they aren't in the pod, whose spec others can read.
+		for _, name := range protocol.EnvironmentVars {
+			if value, ok := s.cmd.ProviderEnv[name]; ok {
+				_ = os.Setenv(name, value)
+			}
+		}
 		if err := checkClosed(ctx, s.cmd); err != nil {
 			if ctx.Err() == nil {
 				s.emit(protocol.EventRunFailed, map[string]any{"error": err.Error()})
@@ -190,7 +196,13 @@ func (s *session) serveTools(cmd *protocol.WorkerCommand) (close func(), _ error
 	if err != nil {
 		return nil, err
 	}
-	box := sandboxtools.New(s.cmd.WorkspaceDir, sandboxtools.Env(os.Environ(), s.cmd.ProviderEnv, s.cmd.SessionToken), func(name string, size int) {
+	workers := maps.Clone(s.cmd.ProviderEnv)
+	if s.cmd.Environment != nil {
+		for _, name := range protocol.EnvironmentVars {
+			delete(workers, name)
+		}
+	}
+	box := sandboxtools.New(s.cmd.WorkspaceDir, sandboxtools.Env(os.Environ(), workers, s.cmd.SessionToken), func(name string, size int) {
 		s.emit(protocol.EventArtifactCreated, map[string]any{"name": name, "sizeBytes": size})
 	})
 	srv := &http.Server{Handler: sandboxtools.Relay(box, s.cmd.MCPProxyURL, s.cmd.SessionToken), ReadHeaderTimeout: 10 * time.Second}
