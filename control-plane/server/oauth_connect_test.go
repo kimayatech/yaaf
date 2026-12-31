@@ -41,6 +41,9 @@ func agreeToConnect(t *testing.T, c *http.Client, base, state string) string {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("agreeing: %d", resp.StatusCode)
 	}
+	if len(resp.Cookies()) != 1 || resp.Cookies()[0].MaxAge != connectCookieAge {
+		t.Errorf("agreeing didn't renew the cookie: %v", resp.Cookies())
+	}
 	return resp.Header.Get("Location")
 }
 

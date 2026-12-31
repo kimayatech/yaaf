@@ -158,7 +158,7 @@ type MCPServerSpec struct {
 }
 
 type MCPAuthSpec struct {
-	Type      string   `json:"type"` // none | end-user-oauth | workspace-secret
+	Type      string   `json:"type"` // none | end-user-oauth | workspace-oauth | workspace-secret
 	Provider  string   `json:"provider,omitempty"`
 	Scopes    []string `json:"scopes,omitempty"`
 	SecretRef string   `json:"secretRef,omitempty"`
@@ -330,9 +330,9 @@ func (a *AgentSpec) Validate() error {
 		}
 		switch srv.Auth.Type {
 		case "none", "workspace-secret":
-		case "end-user-oauth":
+		case "end-user-oauth", "workspace-oauth":
 			if strings.TrimSpace(srv.Auth.Provider) == "" {
-				return fmt.Errorf("mcpServers[%s].auth.provider is required for end-user-oauth", srv.Name)
+				return fmt.Errorf("mcpServers[%s].auth.provider is required for %s", srv.Name, srv.Auth.Type)
 			}
 		default:
 			return fmt.Errorf("mcpServers[%s].auth.type %q is invalid", srv.Name, srv.Auth.Type)

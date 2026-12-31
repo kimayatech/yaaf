@@ -17,7 +17,7 @@ import (
 
 // A connect link works for whoever opens it, and end users have no session with yaaf that
 // could tell who that is. So the link opens a page that says whose agent gets the account,
-// and only the browser in which a person agreed can finish the sign-in.
+// (or that it is for a whole workspace), and only the browser in which a person agreed can finish the sign-in.
 
 const connectCookieAge = 60 * 60 // seconds
 
@@ -65,28 +65,28 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 			secret = rand.Text()
 		}
 		s.setConnectCookie(w, r, state, secret, connectCookieAge)
-		_, _, endUserID, _ := mcpproxy.SplitScopedEndUser(in.EndUserID)
+		tenant, _, endUserID, _ := mcpproxy.SplitScopedEndUser(in.EndUserID)
 		chat, member := chatUser(endUserID)
-		by := in.Workspace
-		if ws, ok := s.Governance.WorkspaceByID(in.Workspace); ok && ws.Name != "" {
-			by = ws.Name
+		page := map[string]string{
+			"Provider": in.Provider, "Chat": chat, "User": member, "State": state, "Secret": secret,
+			"Host": in.Host, "ChosenBy": s.workspaceName(in.Workspace),
+		}
+		if mcpproxy.IsWorkspaceConnection(in.EndUserID) {
+			page["Everyone"] = s.workspaceName(tenant)
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// No form-action: browsers would apply it to the redirect to the provider too.
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
-		_ = connectPage.Execute(w, map[string]string{
-			"Provider": in.Provider, "Chat": chat, "User": member, "State": state, "Secret": secret,
-			"Host": in.Host, "Workspace": by,
-		})
+		_ = connectPage.Execute(w, page)
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 		state := r.PostFormValue("state")
 		secret := s.connectSecret(r, state)
 		// Another site can post here, but can't read the page to learn the secret.
 		if secret == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(r.PostFormValue("secret"))) != 1 {
-			authorizeError(w, http.StatusForbidden, "yaaf couldn't confirm that you agreed on its own page. Allow cookies for this site, then go back to your chat and connect from there.")
+			authorizeError(w, http.StatusForbidden, "yaaf couldn't confirm that you agreed on its own page. The page may have been open for over an hour, or your browser may block cookies for this site. Go back to where you started and connect again.")
 			return
 		}
 		to, err := s.Vault.ConfirmSignIn(r.Context(), state, secret)
@@ -94,11 +94,20 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 			connectLinkError(w, err)
 			return
 		}
+		s.setConnectCookie(w, r, state, secret, connectCookieAge) // the time at the provider starts now
 		http.Redirect(w, r, to, http.StatusSeeOther)
 	default:
 		w.Header().Set("Allow", "GET, HEAD, POST")
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// workspaceName is a workspace's name, or its id if it has none.
+func (s *Server) workspaceName(id string) string {
+	if ws, ok := s.Governance.WorkspaceByID(id); ok && ws.Name != "" {
+		return ws.Name
+	}
+	return id
 }
 
 // chatUser splits the id that a channel gives its users into the chat app's name and the
@@ -115,7 +124,7 @@ func chatUser(endUserID string) (chat, id string) {
 
 func connectLinkError(w http.ResponseWriter, err error) {
 	if errors.Is(err, vault.ErrUnknownState) {
-		authorizeError(w, http.StatusBadRequest, "This link has expired or was already used. Go back to your chat and connect from there.")
+		authorizeError(w, http.StatusBadRequest, "This link has expired or was already used. Go back to where you started and connect again.")
 		return
 	}
 	log.Printf("connecting an account: %v", err)
@@ -126,7 +135,7 @@ var connectPage = template.Must(template.New("").Parse(`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex">
-<title>Connect your {{.Provider}} account</title>
+<title>Connect {{if .Everyone}}a{{else}}your{{end}} {{.Provider}} account</title>
 <style>
   body { font: 16px/1.5 system-ui, sans-serif; color: #17153b; max-width: 26rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
   h1 { font-size: 1.4rem; line-height: 1.25; margin: 0 0 1rem; }
@@ -137,13 +146,15 @@ var connectPage = template.Must(template.New("").Parse(`<!doctype html>
 </style>
 </head>
 <body>
-<h1>Connect your {{.Provider}} account?</h1>
-{{if .Chat}}<p>It will be linked to the {{.Chat}} user with the ID <code>{{.User}}</code>. The agent will be able to use your {{.Provider}} account when that person asks it something in {{.Chat}}.{{if eq .Chat "Slack"}} To check your ID, open your Slack profile and choose Copy member ID.{{end}}</p>
+<h1>Connect {{if .Everyone}}a{{else}}your{{end}} {{.Provider}} account{{if .Everyone}} for the workspace{{end}}?</h1>
+{{if .Everyone}}<p>It will be linked to the workspace <strong>{{.Everyone}}</strong>. Its agents will be able to use this {{.Provider}} account for everyone who talks to them.</p>
+<p class="warn"><strong>Continue only if you just chose to connect it in {{.Everyone}}.</strong> If someone sent you this link, close this page.</p>
+{{else if .Chat}}<p>It will be linked to the {{.Chat}} user with the ID <code>{{.User}}</code>. The agent will be able to use your {{.Provider}} account when that person asks it something in {{.Chat}}.{{if eq .Chat "Slack"}} To check your ID, open your Slack profile and choose Copy member ID.{{end}}</p>
 <p class="warn"><strong>Continue only if you just asked the agent for this in {{.Chat}}.</strong> If someone else asked, or sent you this link, close this page.</p>
 {{else}}<p>It will be linked to the chat user <code>{{.User}}</code>. The agent in that user's chats will be able to use your {{.Provider}} account.</p>
 <p class="warn"><strong>Continue only if you just asked for this in your own chat.</strong> If someone sent you this link, close this page.</p>
-{{end}}{{if .Host}}<p class="warn">You'll sign in at <strong>{{.Host}}</strong>, an address chosen by <strong>{{.Workspace}}</strong>. Continue only if you know them and recognize the address.</p>
-{{end}}<form method="post" action="/v1/oauth/start">
+{{end}}{{if .Host}}<p class="warn">You'll sign in at <strong>{{.Host}}</strong>, an address chosen by <strong>{{.ChosenBy}}</strong>. Continue only if you know them and recognize the address.</p>
+{{end}}<form method="post" action="start">
 <input type="hidden" name="state" value="{{.State}}">
 <input type="hidden" name="secret" value="{{.Secret}}">
 <button type="submit">Continue to {{if .Host}}{{.Host}}{{else}}{{.Provider}}{{end}}</button>

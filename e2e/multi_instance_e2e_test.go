@@ -378,7 +378,7 @@ func TestE2E_SeveralInstancesOnVertex(t *testing.T) {
 	frank := call("/v1/threads", map[string]any{"agentId": theirs, "endUserId": "frank"}, http.StatusCreated)["id"].(string)
 	frankEvents := b.openSSE(ctx, frank, 0)
 	run = send(a, frank, "check github")
-	ended, err := connectAccountAt(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
+	ended, _, err := connectAccountAt(waitFor(frankEvents, run, protocol.EventAuthRequired).Payload["connectUrl"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}

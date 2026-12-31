@@ -633,7 +633,7 @@ const McpServers: React.FC<{
                   <span className="truncate font-mono text-xs text-fg-muted">{s.url}</span>
                 </div>
                 <Badge tone={s.auth?.type === "end-user-oauth" ? "accent" : "outline"}>
-                  {s.auth?.type === "end-user-oauth" ? `OAuth · ${s.auth?.provider ?? "?"}` : s.auth?.type === "workspace-secret" ? "Workspace secret" : "No auth"}
+                  {s.auth?.type === "end-user-oauth" ? `OAuth · ${s.auth?.provider ?? "?"}` : s.auth?.type === "workspace-oauth" ? `Workspace account · ${s.auth?.provider ?? "?"}` : s.auth?.type === "workspace-secret" ? "Workspace secret" : "No auth"}
                 </Badge>
                 {!readOnly && (
                   <>
@@ -705,6 +705,8 @@ const McpServerDialog: React.FC<{
             >
               <option value="none">None</option>
               <option value="end-user-oauth">End-user OAuth (each user connects their own account)</option>
+              {/* Only a catalog server can have it. Shown so that such a server doesn't read as "None". */}
+              {v.auth.type === "workspace-oauth" && <option value="workspace-oauth">Workspace account (set in the catalog)</option>}
               <option value="workspace-secret">Workspace secret</option>
             </Select>
           </Field>

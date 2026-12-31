@@ -12,15 +12,15 @@ import (
 // connectAccount opens a connect link as a browser does, agrees on yaaf's page and follows
 // the provider's redirects back to yaaf.
 func connectAccount(link string) error {
-	_, err := connectAccountAt(link)
+	_, _, err := connectAccountAt(link)
 	return err
 }
 
-// connectAccountAt also returns the path that the sign-in ended at.
-func connectAccountAt(link string) (ended string, err error) {
+// connectAccountAt also returns the path that the sign-in ended at, and the page there.
+func connectAccountAt(link string) (ended, page string, err error) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	c := &http.Client{Jar: jar}
 	read := func(resp *http.Response, err error) (string, error) {
@@ -35,18 +35,18 @@ func connectAccountAt(link string) (ended string, err error) {
 		}
 		return string(b), err
 	}
-	page, err := read(c.Get(link))
+	page, err = read(c.Get(link))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	u, err := url.Parse(link)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	_, rest, _ := strings.Cut(page, `name="secret" value="`)
 	secret, _, _ := strings.Cut(rest, `"`)
 	form := url.Values{"state": {u.Query().Get("state")}, "secret": {secret}}
 	u.RawQuery = ""
-	_, err = read(c.PostForm(u.String(), form))
-	return ended, err
+	page, err = read(c.PostForm(u.String(), form))
+	return ended, page, err
 }
