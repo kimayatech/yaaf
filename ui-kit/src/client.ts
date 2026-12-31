@@ -860,6 +860,51 @@ export interface OAuthProviderTemplate {
 }
 
 /** A tool server yaaf knows the address and sign-in of. */
+/** A whole setup in one document: agents, the tool servers they use, schedules and evals. */
+export interface Bundle {
+  name: string;
+  version: string;
+  title?: string;
+  description?: string;
+  questions?: { key: string; prompt: string; default?: string; required?: boolean }[];
+  toolServers?: { name: string; gallery?: string; url?: string; auth?: Record<string, unknown>; description?: string }[];
+  agents: { name: string; spec: Record<string, unknown>; toolServers?: string[]; delegates?: string[] }[];
+  schedules?: { name: string; agent: string; cron: string; prompt: string; enabled?: boolean }[];
+  evals?: { name: string; agent: string; cases: Record<string, unknown>[] }[];
+}
+
+export interface BundleStep {
+  kind: "toolServer" | "agent" | "schedule";
+  name: string;
+  action: "create" | "update" | "unchanged";
+  id?: string;
+  detail?: string;
+}
+
+export interface BundleApplyResult {
+  name: string;
+  version: string;
+  /** False for a dry run. */
+  applied: boolean;
+  /** The version the workspace had applied before. */
+  previous?: string;
+  steps: BundleStep[];
+  /** What the workspace still has to set up before the agents can use a tool server. */
+  needs?: { kind: "oauthApp" | "account" | "secret"; name: string; toolServer: string }[];
+}
+
+export interface AppliedBundle {
+  name: string;
+  version: string;
+  title?: string;
+  answers?: Record<string, string>;
+  agents: Record<string, { id: string; version: number }>;
+  schedules: Record<string, string>;
+  appliedBy?: string;
+  appliedAt: string;
+  createdAt: string;
+}
+
 export interface MCPGalleryEntry {
   key: string;
   /** The name the server gets in the catalog. */
@@ -1664,6 +1709,17 @@ export class YaafClient {
   async listMCPGallery(): Promise<MCPGalleryEntry[]> {
     const data = await this.json<{ servers: MCPGalleryEntry[] }>("/v1/mcp-gallery");
     return data.servers ?? [];
+  }
+
+  /** Create or update everything a bundle describes. With dryRun, nothing changes. */
+  async applyBundle(bundle: Bundle, opts: { answers?: Record<string, string>; dryRun?: boolean } = {}): Promise<BundleApplyResult> {
+    return this.json<BundleApplyResult>("/v1/bundles/apply", "POST", { bundle, answers: opts.answers, dryRun: opts.dryRun });
+  }
+
+  /** The bundles the workspace has applied. */
+  async listBundles(): Promise<AppliedBundle[]> {
+    const data = await this.json<{ bundles: AppliedBundle[] }>("/v1/bundles");
+    return data.bundles ?? [];
   }
 
   async listOAuthTemplates(): Promise<OAuthProviderTemplate[]> {

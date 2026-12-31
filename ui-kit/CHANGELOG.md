@@ -1,5 +1,12 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `YaafClient.applyBundle(bundle, { answers, dryRun })` creates or updates the agents,
+  tool servers and schedules a bundle describes, and `listBundles()` lists what the
+  workspace has applied. New types `Bundle`, `BundleStep`, `BundleApplyResult` and
+  `AppliedBundle`.
+
 ## 0.2.0-alpha.5
 
 - `YaafClient.setSlackApprovalsChannel(channelId)` chooses the Slack channel that hears

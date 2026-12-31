@@ -134,6 +134,7 @@ type Governance struct {
 	webhooks             map[string]Webhook            // memory-only fallback; Persistence is read through
 	sandboxEnvs          map[string]SandboxEnvironment // the same
 	gitAccess            map[string]GitAccess          // the same
+	bundles              map[string]AppliedBundle      // the same, by tenant and name
 	evals                map[string]Eval               // memory copy; Persistence is read through
 
 	deletedWorkspaces map[string]DeletedWorkspace
