@@ -407,6 +407,8 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 		t.Status, t.Result, t.Error, t.EndedAt = o.Status, clip(o.Text, maxResult), clip(o.Error, 2000), &now
 		return
 	}
+	// What someone said during this turn. Messages that this step was to pass on don't count.
+	said := r.waiting()
 	if o.NotBegun {
 		// Nobody told the agent, so whoever comes next has to.
 		for i := range r.Messages {
@@ -460,6 +462,14 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 			r.Trouble = fmt.Sprintf("%d %s failed, and the lead agent started no other.", failed, plural(failed, "task", "tasks"))
 		}
 	}
+	if said && o.Status != StatusCancelled {
+		r.Trouble, r.HeldStep = "", "" // that may be the answer
+	}
+}
+
+// waiting reports whether the lead agent still has to be told a message.
+func (r *Record) waiting() bool {
+	return slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Step == "" })
 }
 
 // restart starts another step in place of one that the server cut off.
@@ -600,9 +610,8 @@ func (r *Record) next(now time.Time) {
 		queued++
 		held = held || atCost
 	}
-	waiting := slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Step == "" })
 	untold := slices.ContainsFunc(r.Tasks, func(t Task) bool { return t.ended() && t.ToldIn == "" })
-	if !leading && r.Closed == "" && r.Trouble == "" && (waiting || (untold && working == 0 && queued == 0)) {
+	if !leading && r.Closed == "" && r.Trouble == "" && (r.waiting() || (untold && working == 0 && queued == 0)) {
 		if atCost {
 			held = true
 		} else {

@@ -2314,6 +2314,7 @@ components:
                 items: { type: object, properties: { name: { type: string }, passed: { type: boolean }, output: { type: string }, durationMs: { type: integer } } }
               restarts: { type: integer, description: Runs before it that a restart of the server cut off }
               goesOn: { type: boolean }
+              feedback: { type: string, description: What its agent was told if checks failed }
               error: { type: string }
               costUsd: { type: number }
               createdAt: { type: string, format: date-time }
@@ -2328,6 +2329,7 @@ components:
           description: Tool calls that wait for a person
           items: { type: object }
         trouble: { type: string }
+        heldStep: { type: string, description: The lead agent's step that goes on once the cost limit is higher }
         closed: { type: string, enum: [done, cancelled] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }

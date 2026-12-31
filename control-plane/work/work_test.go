@@ -354,3 +354,48 @@ func TestAHigherCostLimitGoesOnWithFailedChecks(t *testing.T) {
 		t.Errorf("%s %q", r.Status, r.Prompt("lead-2"))
 	}
 }
+
+// The message may be the answer to what went wrong.
+func TestAMessageDuringATurnThatEndsInTrouble(t *testing.T) {
+	bad := Outcome{Status: Completed, Checks: []Check{{Name: "Tests", Output: "1 test failed"}}}
+	first := func(r *Record, checks int) string {
+		r.Begin("lead-1", "run_1", "thr", checks, now)
+		return "lead-1"
+	}
+	for name, c := range map[string]struct {
+		working func(r *Record) string // the step of the lead agent that is running
+		end     Outcome
+	}{
+		"checks still fail": {func(r *Record) string {
+			r.End(first(r, 1), bad, now)
+			r.Begin("lead-2", "run_2", "thr", 1, now)
+			return "lead-2"
+		}, bad},
+		"a task failed": {func(r *Record) string {
+			a := start(t, r, first(r, 0), "a")
+			run(t, r)
+			r.End("lead-1", done(""), now)
+			r.End(a.ID+"-1", Outcome{Status: Failed, Error: "no tests"}, now)
+			run(t, r)
+			return "lead-2"
+		}, done("")},
+		"the run failed": {func(r *Record) string { return first(r, 0) }, Outcome{Status: Failed, Error: "no model"}},
+		"it can't start": {func(r *Record) string { return "lead-1" }, Outcome{Status: Failed, Error: "archived", NotBegun: true}},
+	} {
+		r := newRecord(t, Limits{MaxRounds: 1})
+		step := c.working(r)
+		_ = r.Say("Leave that out", "me", now)
+		if !r.End(step, c.end, now) {
+			t.Fatalf("%s: %+v", name, r.Steps)
+		}
+		next := r.Steps[len(r.Steps)-1]
+		if p := r.Prompt(next.ID); r.Status != StatusWorking || next.ID == step || !strings.HasSuffix(p, "Leave that out") {
+			t.Errorf("%s: %s %q %q", name, r.Status, r.Reason, p)
+		}
+		// A turn that can't start hands its messages back, which doesn't start it over and over.
+		r.End(next.ID, Outcome{Status: Failed, Error: "archived", NotBegun: true}, now)
+		if r.Status != StatusNeedsYou || len(run(t, r)) != 0 {
+			t.Errorf("%s: %s", name, r.Status)
+		}
+	}
+}
