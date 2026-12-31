@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/spec"
 )
 
@@ -34,15 +35,15 @@ type agentRef struct {
 	Name string `json:"name"`
 }
 
-// agentsWith lists the workspace's agents that use an environment in their latest version,
+// agentsWith lists those of all agents in the environment's workspace that use an environment in their latest version,
 // or in one that is deployed.
-func (s *Server) agentsWith(e enterprise.SandboxEnvironment) []agentRef {
+func agentsWith(all []store.AgentRecord, e enterprise.SandboxEnvironment) []agentRef {
 	out := []agentRef{}
 	uses := func(sp spec.AgentSpec) bool {
 		ref := sp.Runtime.SandboxEnvironment
 		return ref != "" && (ref == e.ID || strings.EqualFold(ref, e.Name))
 	}
-	for _, rec := range s.Store.ListAgents() {
+	for _, rec := range all {
 		if rec.Archived || agentTenant(rec) != e.TenantID {
 			continue
 		}
@@ -69,8 +70,12 @@ func (s *Server) handleSandboxEnvironments(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	out := make([]sandboxEnvironmentView, len(all))
+	var agents []store.AgentRecord
+	if len(all) > 0 {
+		agents = s.Store.ListAgents() // once: it can be a lot to read
+	}
 	for i, e := range all {
-		out[i] = sandboxEnvironmentView{e, s.agentsWith(e)}
+		out[i] = sandboxEnvironmentView{e, agentsWith(agents, e)}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sandboxEnvironments": out, "packageRegistryHosts": spec.RegistryHosts})
 }
@@ -103,7 +108,7 @@ func (s *Server) sandboxEnvironmentError(w http.ResponseWriter, err error) {
 
 func (s *Server) handleSandboxEnvironment(w http.ResponseWriter, r *http.Request) {
 	if e, _, ok := s.sandboxEnvironmentFor(w, r, enterprise.RoleViewer); ok {
-		writeJSON(w, http.StatusOK, sandboxEnvironmentView{e, s.agentsWith(e)})
+		writeJSON(w, http.StatusOK, sandboxEnvironmentView{e, agentsWith(s.Store.ListAgents(), e)})
 	}
 }
 
@@ -156,14 +161,14 @@ func (s *Server) handleSandboxEnvironmentSave(w http.ResponseWriter, r *http.Req
 	if old.ID == "" {
 		code = http.StatusCreated
 	}
-	writeJSON(w, code, sandboxEnvironmentView{e, s.agentsWith(e)})
+	writeJSON(w, code, sandboxEnvironmentView{e, agentsWith(s.Store.ListAgents(), e)})
 }
 
 // agentsByName are the agents that would lose the environment if it had another name.
 func (s *Server) agentsByName(e enterprise.SandboxEnvironment) []string {
 	e.ID = ""
 	var out []string
-	for _, a := range s.agentsWith(e) {
+	for _, a := range agentsWith(s.Store.ListAgents(), e) {
 		out = append(out, a.Name)
 	}
 	return out
@@ -174,7 +179,7 @@ func (s *Server) handleSandboxEnvironmentDelete(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	if agents := s.agentsWith(e); len(agents) > 0 {
+	if agents := agentsWith(s.Store.ListAgents(), e); len(agents) > 0 {
 		names := make([]string, len(agents))
 		for i, a := range agents {
 			names[i] = a.Name
@@ -204,7 +209,7 @@ func (s *Server) handleSandboxEnvironmentRebuild(w http.ResponseWriter, r *http.
 		return
 	}
 	s.Governance.RecordAudit(p, "sandbox_environment.rebuilt", e.ID, map[string]any{"name": e.Name})
-	writeJSON(w, http.StatusOK, sandboxEnvironmentView{e, s.agentsWith(e)})
+	writeJSON(w, http.StatusOK, sandboxEnvironmentView{e, agentsWith(s.Store.ListAgents(), e)})
 }
 
 // environmentRefused is why a run can't have its environment. Asking again won't change it.

@@ -80,8 +80,8 @@ type Repository interface {
 	// start, such as one agent asking another. ListUserThreads leaves it out.
 	CreateInternalThread(agentID, endUserID string) (ThreadRecord, error)
 	// CreateUserThread is CreateThread, or CreateInternalThread, for a user who may belong
-	// to a customer account.
-	CreateUserThread(agentID string, u EndUser, internal bool) (ThreadRecord, error)
+	// to a customer account. repos take the place of the agent's repositories.
+	CreateUserThread(agentID string, u EndUser, internal bool, repos ...spec.Repository) (ThreadRecord, error)
 	// UserThreads returns all threads of a user on any agent, internal ones included, and
 	// without an ID those of everyone in the account. Accounts and users of different
 	// workspaces can have the same ids: check the agent's.
@@ -106,6 +106,7 @@ type Repository interface {
 	// failed read.
 	ReadEvents(threadID string, afterSeq int64) ([]protocol.CanonicalEvent, error)
 	ListRunEvents(threadID, runID string) []protocol.CanonicalEvent
+	ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent
 	// FirstPrompt returns the first message of a thread, or "" if it has none.
 	FirstPrompt(threadID string) string
 	AnnotateVersion(id string, version int, meta VersionMeta) (AgentRecord, error)
@@ -454,6 +455,40 @@ func (p *PostgresStore) ListRunEvents(threadID, runID string) []protocol.Canonic
 	return out
 }
 
+// ListRunEventsOfTypes reads only the matching rows, so a long thread costs no more than
+// what is asked for.
+func (p *PostgresStore) ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent {
+	out := make([]protocol.CanonicalEvent, 0)
+	if len(types) == 0 {
+		return out
+	}
+	args := []any{threadID, runID}
+	marks := make([]string, len(types))
+	for i, t := range types {
+		args = append(args, t)
+		marks[i] = fmt.Sprintf("$%d", len(args))
+	}
+	rows, err := p.db.Query(
+		`SELECT seq, id, run_id, thread_id, agent_id, harness, model, event_type, payload_json, created_at
+		 FROM canonical_events WHERE thread_id=$1 AND run_id=$2 AND event_type IN (`+strings.Join(marks, ",")+`) ORDER BY seq ASC`,
+		args...,
+	)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ev protocol.CanonicalEvent
+		var pl []byte
+		if err := rows.Scan(&ev.Seq, &ev.ID, &ev.RunID, &ev.ThreadID, &ev.AgentID, &ev.Harness, &ev.Model, &ev.Type, &pl, &ev.Timestamp); err != nil {
+			return out
+		}
+		_ = json.Unmarshal(pl, &ev.Payload)
+		out = append(out, ev)
+	}
+	return out
+}
+
 func (p *PostgresStore) ListAgents() []AgentRecord {
 	rows, err := p.db.Query(`SELECT id FROM agents ORDER BY created_at ASC`)
 	if err != nil {
@@ -480,7 +515,7 @@ func (p *PostgresStore) CreateInternalThread(agentID, endUserID string) (ThreadR
 	return p.CreateUserThread(agentID, EndUser{ID: endUserID}, true)
 }
 
-func (p *PostgresStore) CreateUserThread(agentID string, u EndUser, internal bool) (ThreadRecord, error) {
+func (p *PostgresStore) CreateUserThread(agentID string, u EndUser, internal bool, repos ...spec.Repository) (ThreadRecord, error) {
 	if u.ID == "" {
 		u.ID = "user_default"
 	}
@@ -493,18 +528,45 @@ func (p *PostgresStore) CreateUserThread(agentID string, u EndUser, internal boo
 		Messages:  []protocol.CanonicalMessage{},
 		CreatedAt: time.Now().UTC(),
 		UpdatedAt: time.Now().UTC(),
+
+		Repositories: repos,
+	}
+	var reposJSON any // NULL without any
+	if len(repos) > 0 {
+		b, err := json.Marshal(repos)
+		if err != nil {
+			return ThreadRecord{}, err
+		}
+		reposJSON = string(b)
 	}
 	_, err := p.db.Exec(
-		`INSERT INTO threads (id, agent_id, end_user_id, created_at, updated_at, internal, account_id) VALUES ($1, $2, $3, $4, $4, $5, $6)`,
-		tr.ID, tr.AgentID, tr.EndUserID, tr.CreatedAt, internal, tr.AccountID,
+		`INSERT INTO threads (id, agent_id, end_user_id, created_at, updated_at, internal, account_id, repositories) VALUES ($1, $2, $3, $4, $4, $5, $6, $7::jsonb)`,
+		tr.ID, tr.AgentID, tr.EndUserID, tr.CreatedAt, internal, tr.AccountID, reposJSON,
 	)
 	return tr, err
 }
 
-const threadColumns = `id, agent_id, end_user_id, account_id, last_harness, last_model, created_at, updated_at`
+const threadColumns = `id, agent_id, end_user_id, account_id, last_harness, last_model, created_at, updated_at, repositories`
 
 func threadFields(t *ThreadRecord) []any {
-	return []any{&t.ID, &t.AgentID, &t.EndUserID, &t.AccountID, &t.LastHarness, &t.LastModel, &t.CreatedAt, &t.UpdatedAt}
+	return []any{&t.ID, &t.AgentID, &t.EndUserID, &t.AccountID, &t.LastHarness, &t.LastModel, &t.CreatedAt, &t.UpdatedAt, (*repositoriesColumn)(&t.Repositories)}
+}
+
+// repositoriesColumn reads a thread's repositories, which are NULL for most.
+type repositoriesColumn []spec.Repository
+
+func (c *repositoriesColumn) Scan(v any) error {
+	switch b := v.(type) {
+	case nil:
+		*c = nil
+		return nil
+	case []byte:
+		return json.Unmarshal(b, c)
+	case string:
+		return json.Unmarshal([]byte(b), c)
+	default:
+		return fmt.Errorf("a thread's repositories are a %T", v)
+	}
 }
 
 func scanThreads(rows *sql.Rows, err error) ([]ThreadRecord, error) {

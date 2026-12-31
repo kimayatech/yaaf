@@ -143,6 +143,8 @@ export interface AgentSpec {
     longRunning?: boolean;
     /** The id or the name of the workspace's sandbox environment that the agent works in. */
     sandboxEnvironment?: string;
+    /** Git repositories that are checked out in the agent's workspace. */
+    repositories?: GitRepository[];
     fallback?: HarnessBinding;
     harnessOverrides?: Record<string, Record<string, unknown>>;
   };
@@ -406,6 +408,49 @@ export interface SandboxEnvironment extends SandboxEnvironmentInput {
   agents: { id: string; name: string }[];
 }
 
+/** A Git repository that an agent works in. */
+export interface GitRepository {
+  /** Such as https://github.com/acme/shop. */
+  url: string;
+  branch?: string;
+  /** How many commits of history to fetch. 0 means all. */
+  depth?: number;
+  /** The folder in the workspace. The repository's name if unset. */
+  path?: string;
+  /** Branches that the agent may push, within what the workspace's Git access allows. All of those if unset, none if empty. */
+  push?: string[];
+  readOnly?: boolean;
+}
+
+/** A credential for repositories at a Git host. It can't be read back. */
+export interface GitAccessInput {
+  kind: "github_app" | "token";
+  /** Such as github.com/acme/shop, or github.com/acme/* for all that begin so. */
+  repositories: string[];
+  /** Branches that agents may push. yaaf/* if unset, none if empty. */
+  push?: string[];
+  /** A GitHub App's ID or client ID. */
+  appId?: string;
+  /** The app's .pem file. Leave it out to keep the saved one. */
+  privateKey?: string;
+  username?: string;
+  /** Leave it out to keep the saved one. */
+  token?: string;
+}
+
+export interface GitAccess {
+  id: string;
+  kind: "github_app" | "token";
+  repositories: string[];
+  push: string[];
+  appId?: string;
+  username?: string;
+  tenantId: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** Where a workspace sends its runs' traces. Header values can't be read back. */
 export interface TraceExport {
   /** The full URL traces are posted to, ending in /v1/traces. */
@@ -606,6 +651,22 @@ export interface ChannelRoute {
   agentId: string;
   /** Optional display name, e.g. "#support". */
   label?: string;
+}
+
+/** A tool call that waits for a person's approval. */
+export interface WaitingApproval {
+  runId: string;
+  callId: string;
+  threadId: string;
+  agentId: string;
+  agentName?: string;
+  endUserId?: string;
+  accountId?: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+  /** The tool rule's reason for asking. */
+  reason?: string;
+  requestedAt: string;
 }
 
 export interface Page<T> {
@@ -1444,6 +1505,24 @@ export class YaafClient {
     return this.json<SandboxEnvironment>(`/v1/sandbox-environments/${encodeURIComponent(id)}/rebuild`, "POST");
   }
 
+  async listGitAccess(): Promise<GitAccess[]> {
+    return (await this.json<{ gitAccess: GitAccess[] }>("/v1/git-access")).gitAccess;
+  }
+
+  /** Adds Git access, or replaces the entry with this id. Needs the admin role. */
+  async saveGitAccess(input: GitAccessInput, id?: string): Promise<GitAccess> {
+    return id ? this.json<GitAccess>(`/v1/git-access/${encodeURIComponent(id)}`, "PUT", input) : this.json<GitAccess>("/v1/git-access", "POST", input);
+  }
+
+  async deleteGitAccess(id: string): Promise<void> {
+    await this.json(`/v1/git-access/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Tries the credential on one repository, without changing it. */
+  async testGitAccess(id: string, repository: string): Promise<{ ok: boolean; error?: string }> {
+    return this.json(`/v1/git-access/${encodeURIComponent(id)}/test`, "POST", { repository });
+  }
+
   /** Where this workspace sends its runs' traces, or null. */
   async getTraceExport(): Promise<TraceExport | null> {
     return (await this.json<{ traceExport: TraceExport | null }>("/v1/trace-export")).traceExport;
@@ -1483,6 +1562,12 @@ export class YaafClient {
    */
   async sendRunMessage(runId: string, content: string, messageId?: string): Promise<{ runId: string; messageId: string }> {
     return this.json(`/v1/runs/${encodeURIComponent(runId)}/messages`, "POST", { content, ...(messageId ? { messageId } : {}) });
+  }
+
+  /** The tool calls of the workspace's running runs that wait for an approval, oldest first. */
+  async listApprovals(): Promise<WaitingApproval[]> {
+    const data = await this.json<{ approvals: WaitingApproval[] }>("/v1/approvals");
+    return data.approvals ?? [];
   }
 
   async resolveApproval(

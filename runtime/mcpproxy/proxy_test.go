@@ -26,11 +26,16 @@ func fakeMCPServer(t *testing.T) (*httptest.Server, func() []string) {
 	var mu sync.Mutex
 	var auths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req jsonRPCReq
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !strings.HasPrefix(req.Method, "tools/") { // starting a session is not counted
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`)
+			return
+		}
 		mu.Lock()
 		auths = append(auths, r.Header.Get("Authorization"))
 		mu.Unlock()
-		var req jsonRPCReq
-		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
 		case "tools/list":
@@ -193,7 +198,11 @@ func TestMCPClientsDoNotFollowRedirects(t *testing.T) {
 func TestIdentityHeaders(t *testing.T) {
 	var got []http.Header
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.Header.Clone())
+		var req jsonRPCReq
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.HasPrefix(req.Method, "tools/") { // not the requests that start a session
+			got = append(got, r.Header.Clone())
+		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}],"content":[{"type":"text","text":"ok"}]}}`)
 	}))

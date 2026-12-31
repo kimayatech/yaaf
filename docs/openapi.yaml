@@ -34,6 +34,7 @@ tags:
   - name: End users
   - name: Webhooks
   - name: Sandbox environments
+  - name: Git access
   - name: Trace export
   - name: Connected apps
   - name: Evals
@@ -208,6 +209,7 @@ paths:
                 endUserId: { type: string, description: Ignored with an end-user JWT (the token's subject is used) }
                 accountId: { type: string, description: "Your id for the customer the end user belongs to. Needs endUserId. Ignored with an end-user JWT." }
                 environment: { $ref: "#/components/schemas/Environment" }
+                repositories: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/GitRepository" }, description: "Git repositories for the new thread, in place of the agent's. Needs a developer key, and can't be sent with threadId." }
                 webhookUrl: { type: string, format: uri, description: "Deprecated: one-off unsigned callback. Prefer /v1/webhooks." }
       responses:
         "202": { description: Run started, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
@@ -290,6 +292,43 @@ paths:
         "409": { description: "The run takes no messages. Send it to the thread instead. Code `run_ended`: the run is over or about to end. Code `not_long_running`: its agent isn't long-running", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { description: "All messages to this run would be longer than 1 MB together. Send this one to the thread once the run has ended", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: "The run can't be reached right now, for example because the server restarts. Send the message again with the same `messageId`, which the answer repeats", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Error" }, { type: object, properties: { messageId: { type: string } } }] } } } }
+  /v1/approvals:
+    get:
+      operationId: listApprovals
+      tags: [Runs]
+      summary: List the tool calls that wait for approval
+      description: |
+        The tool calls of the workspace's running runs that wait for a person,
+        oldest first. The list is of the workspace the request selects, also
+        for the operator, and can be up to 3 seconds old. Needs the developer role, which may also answer them with
+        `POST /v1/runs/{runId}/approvals/{callId}`. Runs of evals are left out,
+        because evals don't wait for approvals.
+      responses:
+        "200":
+          description: What waits
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  approvals:
+                    type: array
+                    items:
+                      type: object
+                      required: [runId, callId, threadId, agentId, toolName, requestedAt]
+                      properties:
+                        runId: { type: string }
+                        callId: { type: string }
+                        threadId: { type: string }
+                        agentId: { type: string }
+                        agentName: { type: string }
+                        endUserId: { type: string }
+                        accountId: { type: string }
+                        toolName: { type: string, description: "The tool as tool rules name it, such as `github:create_issue`" }
+                        args: { type: object }
+                        reason: { type: string, description: The tool rule's reason for asking }
+                        requestedAt: { type: string, format: date-time }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/runs/{runId}/approvals/{callId}:
     parameters:
       - { $ref: "#/components/parameters/runId" }
@@ -371,6 +410,7 @@ paths:
                 agentId: { type: string }
                 endUserId: { type: string, description: Ignored with an end-user JWT }
                 accountId: { type: string, description: "Your id for the customer the end user belongs to. Needs endUserId. Ignored with an end-user JWT." }
+                repositories: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/GitRepository" }, description: "Git repositories that take the place of the agent's. Needs a developer key." }
       responses:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Thread" } } } }
   /v1/threads/{threadId}:
@@ -739,6 +779,63 @@ paths:
         script from scratch, for example to get newer versions.
       responses:
         "200": { description: Environment, content: { application/json: { schema: { $ref: "#/components/schemas/SandboxEnvironment" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/git-access:
+    get:
+      operationId: listGitAccess
+      tags: [Git access]
+      summary: List the workspace's Git access
+      responses:
+        "200":
+          description: Entries, oldest first
+          content:
+            application/json:
+              schema: { type: object, properties: { gitAccess: { type: array, items: { $ref: "#/components/schemas/GitAccess" } } } }
+    post:
+      operationId: createGitAccess
+      tags: [Git access]
+      summary: Add a credential for repositories at a Git host
+      description: |
+        Needs an admin key. Agents with these repositories can then clone them and
+        push the branches you name. The credential can't be read back.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccessInput" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccess" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { description: Another entry names the same repositories or the workspace has 100 entries, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/git-access/{gitAccessId}:
+    parameters: [{ name: gitAccessId, in: path, required: true, schema: { type: string } }]
+    put:
+      operationId: updateGitAccess
+      tags: [Git access]
+      summary: Replace an entry
+      description: |
+        Needs an admin key. Leave the credential out to keep the saved one. It is
+        required again when the kind, the app or the host changes.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccessInput" } } } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/GitAccess" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteGitAccess
+      tags: [Git access]
+      summary: Delete an entry and its credential
+      description: Needs an admin key. This doesn't revoke the credential at the Git host.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/git-access/{gitAccessId}/test:
+    parameters: [{ name: gitAccessId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: testGitAccess
+      tags: [Git access]
+      summary: Try an entry's credential on one repository
+      description: Needs an admin key. Checks that it can push, or read if agents may not push. Nothing is changed.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [repository], properties: { repository: { type: string, description: Such as github.com/acme/shop } } } } } }
+      responses:
+        "200": { description: Result, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, error: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /v1/trace-export:
     get:
@@ -1484,6 +1581,40 @@ components:
             createdBy: { type: string }
             createdAt: { type: string, format: date-time }
             updatedAt: { type: string, format: date-time }
+    GitRepository:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, description: Such as https://github.com/acme/shop }
+        branch: { type: string, description: The repository's default branch if unset }
+        depth: { type: integer, description: How many commits of history to fetch. 0 means all. }
+        path: { type: string, description: The folder in the workspace. The repository's name if unset. }
+        push: { type: array, items: { type: string }, description: "Branches that the agent may push, such as yaaf/*, within what the workspace's Git access allows. All of those if unset, none if the list is empty." }
+        readOnly: { type: boolean }
+    GitAccessInput:
+      type: object
+      required: [kind, repositories]
+      properties:
+        kind: { type: string, enum: [github_app, token] }
+        repositories: { type: array, maxItems: 100, items: { type: string }, description: "All at one host. Such as github.com/acme/shop, or github.com/acme/* for all that begin so." }
+        push: { type: array, items: { type: string }, default: ["yaaf/*"], description: Branches that agents may push. An empty list lets them only read. }
+        appId: { type: string, description: A GitHub App's ID or client ID }
+        privateKey: { type: string, writeOnly: true, description: The app's .pem file }
+        token: { type: string, writeOnly: true }
+        username: { type: string, description: "Goes with a token, for a host that wants a certain one" }
+    GitAccess:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [github_app, token] }
+        repositories: { type: array, items: { type: string } }
+        push: { type: array, items: { type: string } }
+        appId: { type: string }
+        username: { type: string }
+        tenantId: { type: string }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     AgentRecord:
       type: object
       properties:

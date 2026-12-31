@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -163,5 +165,48 @@ func TestMCPProbeLimitsTheAnswer(t *testing.T) {
 	e.srv.AllowPrivateProbes = true
 	if _, _, err := e.srv.probeMCPServer(context.Background(), big.URL, specAuthNone()); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("an answer over the limit: %v", err)
+	}
+}
+
+// A server that keeps sessions answers tools/list only inside one, so the check starts one
+// and ends it afterwards.
+func TestMCPProbeUsesASession(t *testing.T) {
+	var mu sync.Mutex
+	var ended []string
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodDelete {
+			ended = append(ended, r.Header.Get("Mcp-Session-Id"))
+			return
+		}
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method == "initialize":
+			w.Header().Set("Mcp-Session-Id", "probe-1")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`))
+		case r.Header.Get("Mcp-Session-Id") != "probe-1":
+			http.Error(w, "a session id is required", http.StatusBadRequest)
+		case req.Method == "tools/list":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"open_page","description":"Open a page"}]}}`))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer remote.Close()
+	e := newTestEnv(t)
+	e.srv.AllowPrivateProbes = true
+	tools, _, err := e.srv.probeMCPServer(context.Background(), remote.URL, specAuthNone())
+	if err != nil || len(tools) != 1 || tools[0].Name != "open_page" {
+		t.Fatalf("tools = %v, err = %v", tools, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ended) != 1 || ended[0] != "probe-1" {
+		t.Errorf("sessions ended: %v, want probe-1", ended)
 	}
 }

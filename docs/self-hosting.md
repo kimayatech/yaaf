@@ -204,7 +204,7 @@ A thread keeps its files and its Claude session from one turn to the next on `pr
 On Kubernetes, each pod copies them from the agent plane when it starts, through the MCP proxy's port, and sends back what changed when the turn ends. What to know:
 
 - A thread can keep 2 GiB, or 100 MB compressed if the control plane stores the files in Postgres. The run shows a warning when files couldn't be saved. The copying counts towards `sandboxTimeoutSec`. A turn that is stopped has 30 seconds to save.
-- The Claude session is in `/tmp`, which holds 512 MiB. Everything else in `/tmp`, and programs installed outside `/workspace`, are gone after the turn. Symbolic links aren't copied.
+- The Claude session is in `/tmp`, which holds 512 MiB. Everything else in `/tmp`, and programs installed outside `/workspace`, are gone after the turn. Symbolic links aren't copied, except those in the folders of [Git repositories](#git-repositories).
 - During a turn, yaaf's own file tools (`workspace_read_file` and the like) work on the agent plane's copy, and the agent's shell and built-in file tools on the pod's. If both change a file, the newer version keeps the name and the other is saved next to it, as `notes.older.txt`.
 - The sandbox images must have the agent plane's version. With older ones turns run, but nothing is kept and the agent plane logs a warning. If you build your own, start from `deploy/Dockerfile.worker` and keep its entrypoint, `/yaaf/bin/yaaf-sandbox`.
 
@@ -247,6 +247,39 @@ Settings on the agent plane:
 
 - `YAAF_SANDBOX_MAX_CPU` (default `8`), `YAAF_SANDBOX_MAX_MEMORY_MB` (default `16384`) and `YAAF_SANDBOX_MAX_DISK_GB` (default `50`): the most that an environment can ask for. A run that asks for more fails.
 - `YAAF_ALLOW_PRIVATE_EGRESS=1`: lets environments name hosts with private addresses, for example a server in your own network. An environment with an open network still has to name them. Set it only where you trust the workspace's admins with that network. Cloud metadata and the agent plane's own machine stay refused.
+
+### Thread volumes on Kubernetes
+
+On Kubernetes, each turn runs in a new pod. By default the thread's files are copied to the pod before the turn and back to the agent plane after it, which limits them to what can be copied each time. With thread volumes, `/workspace` is on a `PersistentVolumeClaim` of the thread's own. A large repository, a dataset or a `node_modules` folder is then still there in the next turn.
+
+Turn them on in either Helm chart:
+
+```yaml
+sandbox:
+  threadVolumes:
+    size: 20Gi
+    storageClassName: "" # the cluster's default
+    keepDays: 30
+```
+
+Without the charts, set `YAAF_THREAD_VOLUME_SIZE`, `YAAF_THREAD_VOLUME_CLASS` and `YAAF_THREAD_VOLUME_DAYS` on the agent plane. Its service account needs to create, get, list, patch and delete `persistentvolumeclaims` in the sandbox namespace.
+
+- The agent plane still gets a copy of the files, for yaaf's file tools and in case the volume is lost. Only changes are copied. `node_modules`, `.venv`, `venv` and `__pycache__` folders, and files over 256 MB, stay on the volume. When a file grows past that size, its older copy is removed.
+- A sandbox environment's `diskGb` sets the size of a new volume. Volumes that exist keep their size.
+- A volume is deleted with its thread, or when the thread had no turn for `keepDays` days, which must be 8 or more. The copy stays, and a later turn gets a new volume with it. A cluster you connected with `yaaf cluster` doesn't hear about deleted threads, so its volumes go after `keepDays` days.
+- If a volume is full, the thread's turns still run, so the agent can delete something. The turn shows a warning, and new uploads reach the volume once there is room.
+- Turning thread volumes off leaves the existing volumes in the cluster. Delete them with `kubectl delete pvc -n <sandbox namespace> -l app.kubernetes.io/component=thread-volume`. What was only on a volume is then gone.
+- yaaf looks for idle volumes at most once an hour, when it creates a new one.
+- The warm pool is off, because a pod gets its volume when it starts.
+- You pay your cloud provider for the full size of each volume, so choose `size` and `keepDays` with the number of threads in mind.
+
+### Git repositories
+
+Admins of a workspace can give agents [Git repositories](../docs-site/guides/git-repositories.md) with `docker`, `gke-gvisor` and `kubernetes`. The other drivers refuse those agents. On an install where customers sign up themselves, their agents can only use repositories on clusters they connected.
+
+- The agent plane has to reach the Git host over HTTPS. For a host with a private address, or one without TLS, set `YAAF_ALLOW_PRIVATE_EGRESS=1` on the agent plane.
+- The control plane reaches GitHub's API to make tokens for a GitHub App, and the Git host when an admin tests an entry. For a host with a private address it needs `YAAF_ALLOW_PRIVATE_PROBES=1`, which lifts the same check for its other connection tests.
+- With `docker`, runs with repositories use the `node:22` image, which has Git, unless their sandbox environment names another.
 
 ### Google harnesses
 

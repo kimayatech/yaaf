@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { client, selectWorkspace } from "../api/client";
-import { useCreateWorkspace, useHealth, useMe, useWorkspaces } from "../api/hooks";
+import { useApprovals, useCreateWorkspace, useHealth, useMe, useWorkspaces } from "../api/hooks";
 import { accountStatusText, openAccountPage } from "../lib/account";
 import { friendlyMessage } from "../lib/errors";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../lib/format";
@@ -67,6 +67,7 @@ function isActive(pathname: string, to: string): boolean {
 export const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggleCollapsed, onOpenPalette, onOpenShortcuts }) => {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const can = useCan();
+  const waiting = useApprovals(can("developer")).data?.length ?? 0;
 
   return (
     <aside
@@ -127,13 +128,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggleCollapsed, 
                       aria-current={active ? "page" : undefined}
                       aria-label={collapsed ? item.label : undefined}
                       className={cn(
-                        "flex h-8 items-center gap-2.5 rounded-sm text-[13px] font-medium transition-colors",
+                        "relative flex h-8 items-center gap-2.5 rounded-sm text-[13px] font-medium transition-colors",
                         collapsed ? "justify-center" : "px-2",
                         active ? "bg-accent-subtle text-accent-text" : "text-fg-secondary hover:bg-subtle hover:text-fg",
                       )}
                     >
                       <Icon className="size-4 shrink-0" />
                       {!collapsed && <span className="truncate">{item.label}</span>}
+                      {item.count === "approvals" && waiting > 0 && (
+                        <span
+                          className={cn(
+                            "rounded-full bg-accent px-1.5 text-[11px] font-semibold leading-4 text-on-accent",
+                            collapsed ? "absolute right-1 top-0.5" : "ml-auto",
+                          )}
+                          data-testid="nav-approvals-count"
+                          aria-label={`${waiting} waiting`}
+                        >
+                          {waiting}
+                        </span>
+                      )}
                     </Link>
                   );
                   return (

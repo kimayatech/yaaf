@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -190,5 +191,59 @@ func TestRunWithoutItsSandboxEnvironmentFails(t *testing.T) {
 	run := e.waitStatus(e.launch(sp).ID, "failed")
 	if !strings.Contains(run.Error, `sandbox environment "gone" not found`) {
 		t.Error(run.Error)
+	}
+}
+
+func (d *heldDriver) SetupEnvironment(context.Context, protocol.StartRunCommand, func(string)) error {
+	return nil
+}
+
+// Its environment was changed and deleted while it worked, after its agent got another one.
+func TestALongRunKeepsItsSandboxEnvironment(t *testing.T) {
+	e, d, sp := longEnv(t)
+	p := e.srv.Governance.Persistence()
+	id := e.want(t, 201, "POST", environmentsPath, map[string]any{"name": "tools", "image": "node:20"})["id"].(string)
+	sp.Runtime.SandboxEnvironment = "tools"
+	d.say = "One. "
+	run := e.launch(sp)
+	d.nextStart(t)
+	if code, out := e.say(run.ID, "m1", "also this"); code != 202 { // it is under way
+		t.Fatalf("%d %v", code, out)
+	}
+	e.want(t, 204, "DELETE", environmentsPath+"/"+id, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	e.srv.Drain(ctx)
+
+	next, nd := e.restarted(t, p)
+	image := make(chan string, 1)
+	nd.during = func(_ context.Context, cmd protocol.StartRunCommand) {
+		if cmd.Environment != nil {
+			image <- cmd.Environment.Image
+		}
+	}
+	next.srv.RecoverRuns(ctx, false)
+	nd.nextStart(t)
+	close(nd.finish)
+	next.waitStatus(run.ID, "completed")
+	if len(image) != 1 || <-image != "node:20" {
+		t.Error("it didn't go on in the environment it began with")
+	}
+}
+
+func TestPromotingWithoutTheSandboxEnvironmentWarns(t *testing.T) {
+	e := newTestEnv(t)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	id := e.want(t, 201, "POST", environmentsPath, map[string]any{"name": "tools"})["id"].(string)
+	agent := e.want(t, 201, "POST", "/v1/agents", agentIn("a", "tools"))["id"].(string)
+	e.want(t, 200, "PUT", "/v1/agents/"+agent, agentIn("a", ""))
+	rec, _ := e.srv.Store.GetAgent(agent)
+	for env := range rec.Environments {
+		e.want(t, 200, "POST", "/v1/agents/"+agent+"/promote", map[string]any{"environment": env, "version": 2})
+	}
+	e.want(t, 204, "DELETE", environmentsPath+"/"+id, nil)
+	out := e.want(t, 200, "POST", "/v1/agents/"+agent+"/promote", map[string]any{"environment": "prod", "version": 1})
+	if w := toJSON(out["warnings"]); !strings.Contains(w, `\"tools\" not found`) {
+		t.Errorf("warnings: %s", w)
 	}
 }

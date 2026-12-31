@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -125,6 +126,8 @@ type ThreadRecord struct {
 	UpdatedAt   time.Time                   `json:"updatedAt"`
 	// Internal marks a thread that the end user didn't start: see CreateInternalThread.
 	Internal bool `json:"internal,omitempty"`
+	// Repositories take the place of the agent's, if there are any.
+	Repositories []spec.Repository `json:"repositories,omitempty"`
 }
 
 // User is the person the thread belongs to.
@@ -414,7 +417,7 @@ func (s *Store) CreateInternalThread(agentID, endUserID string) (ThreadRecord, e
 	return s.CreateUserThread(agentID, EndUser{ID: endUserID}, true)
 }
 
-func (s *Store) CreateUserThread(agentID string, u EndUser, internal bool) (ThreadRecord, error) {
+func (s *Store) CreateUserThread(agentID string, u EndUser, internal bool, repos ...spec.Repository) (ThreadRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Agents[agentID]; !ok {
@@ -433,6 +436,8 @@ func (s *Store) CreateUserThread(agentID string, u EndUser, internal bool) (Thre
 		Messages:  []protocol.CanonicalMessage{},
 		CreatedAt: now,
 		UpdatedAt: now,
+
+		Repositories: repos,
 	}
 	s.state.Threads[tr.ID] = tr
 	s.saveLocked()
@@ -612,6 +617,19 @@ func (s *Store) ListRunEvents(threadID, runID string) []protocol.CanonicalEvent 
 	out := make([]protocol.CanonicalEvent, 0)
 	for _, ev := range s.state.Events[threadID] {
 		if ev.RunID == runID {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// ListRunEventsOfTypes returns the events of one run that have one of the given types.
+func (s *Store) ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]protocol.CanonicalEvent, 0)
+	for _, ev := range s.state.Events[threadID] {
+		if ev.RunID == runID && slices.Contains(types, ev.Type) {
 			out = append(out, ev)
 		}
 	}

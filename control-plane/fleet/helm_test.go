@@ -190,6 +190,28 @@ func TestFleetDeployInstallsAgentPlane(t *testing.T) {
 	}
 }
 
+// Both charts turn thread volumes on with one value: the setting, and the right to make them.
+func TestThreadVolumesInTheCharts(t *testing.T) {
+	helm := helmBin(t)
+	for chart, args := range map[string][]string{
+		"yaaf":           {"--set", "controlPlane.driver=gke-gvisor"},
+		"yaaf-dataplane": {"--set", "cluster.id=c,controlPlane.url=https://cp.example.com,controlPlane.clusterToken=t"},
+	} {
+		for size, want := range map[string]bool{"": false, "20Gi": true} {
+			args := append([]string{"template", "r", "../../deploy/helm/" + chart, "--set", "sandbox.threadVolumes.size=" + size, "--set", "sandbox.threadVolumes.storageClassName=fast"}, args...)
+			out, err := exec.Command(helm, args...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", chart, err, out)
+			}
+			for _, part := range []string{"persistentvolumeclaims", "name: YAAF_THREAD_VOLUME_SIZE\n              value: \"20Gi\"", "value: \"fast\"", "name: YAAF_THREAD_VOLUME_DAYS\n              value: \"30\""} {
+				if got := strings.Contains(string(out), part); got != want {
+					t.Errorf("%s with size %q has %q: %v", chart, size, part, got)
+				}
+			}
+		}
+	}
+}
+
 func TestInstallCommandsMatchTarget(t *testing.T) {
 	for target, want := range map[string]string{TargetKubernetes: "helm", TargetGKEgVisor: "helm", TargetDocker: "docker"} {
 		cmds := buildInstallCommands(DeployClusterRequest{Target: target, Namespace: "yaaf"}, "c", driverForTarget(target), "")

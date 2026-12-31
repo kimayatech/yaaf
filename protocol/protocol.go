@@ -43,8 +43,11 @@ const (
 	EventRunCompleted = "run.completed"
 	// The packages and setup script of the agent's sandbox environment are being installed.
 	EventEnvironmentSetup = "environment.setup"
-	EventRunFailed        = "run.failed"
-	EventRunCancelled     = "run.cancelled"
+	// EventRepositoryCheckedOut and EventRepositoryPushed name a repository and a commit.
+	EventRepositoryCheckedOut = "repository.checked_out"
+	EventRepositoryPushed     = "repository.pushed"
+	EventRunFailed            = "run.failed"
+	EventRunCancelled         = "run.cancelled"
 )
 
 // WorkerCommand is sent from the Go Data Plane to a polyglot harness worker shim.
@@ -95,6 +98,20 @@ type StartRunCommand struct {
 	MessagesURL string `json:"messagesUrl,omitempty"`
 	// Environment is set for a sandbox with an environment.
 	Environment *SandboxSetup `json:"environment,omitempty"`
+	// Git is set for a run with repositories.
+	Git *GitSetup `json:"git,omitempty"`
+}
+
+// GitSetup is what the worker has to know to check out a run's repositories.
+type GitSetup struct {
+	// URL is where the sandbox reaches the agent plane's Git proxy, with a slash at the end.
+	// Token only opens that, for the run's repositories.
+	URL          string            `json:"url"`
+	Token        string            `json:"token"`
+	Repositories []spec.Repository `json:"repositories"`
+	// Name and Email are the author of the agent's commits.
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
 }
 
 // SandboxSetup is what the driver and yaaf-sandbox have to know about the sandbox's
@@ -118,6 +135,10 @@ type SandboxSetup struct {
 
 // EnvironmentDir is where a sandbox has the result of its environment's setup.
 const EnvironmentDir = "/env"
+
+// ThreadVolumeVar is the variable that tells a sandbox that the thread's files are on a
+// volume, which lasts. It names a folder there for yaaf's own use.
+const ThreadVolumeVar = "YAAF_THREAD_VOLUME"
 
 // AgentInstallDir is where pip and npm put what an agent installs during a turn in a sandbox
 // with an environment. It is gone after the turn.

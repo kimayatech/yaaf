@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Cpu,
+  FolderGit2,
   KeyRound,
   Link2Off,
   Lock,
@@ -30,6 +31,7 @@ import {
 import {
   activeSpecOf,
   useAgents,
+  useGitAccess,
   useConnections,
   useCreateMCPServer,
   useDeleteMCPServer,
@@ -87,8 +89,9 @@ import { RoleGate, SectionTitle } from "../components/app/common";
 import { ErrorState, InlineError } from "../components/app/ErrorState";
 import { PolicyActionBadge, ToolPolicyEditor } from "../components/app/ToolPolicyEditor";
 import { friendlyMessage } from "../lib/errors";
+import { GitAccessTab } from "./GitAccess";
 
-const INTEGRATION_TABS = ["mcp", "models", "governance", "oauth", "secrets"];
+const INTEGRATION_TABS = ["mcp", "models", "governance", "oauth", "git", "secrets"];
 
 export const IntegrationsPage: React.FC = () => {
   const can = useCan();
@@ -103,6 +106,7 @@ export const IntegrationsPage: React.FC = () => {
   const connections = useConnections(isDev);
   const secrets = useSecrets(isDev);
   const agents = useAgents();
+  const gitAccess = useGitAccess();
 
   // ?tab=models deep-links from setup prompts elsewhere in Studio, also
   // when this page is already open.
@@ -148,7 +152,7 @@ export const IntegrationsPage: React.FC = () => {
     <Page>
       <PageHeader
         title="Integrations"
-        description="Model providers, MCP tools and their policies, OAuth apps and vault secrets your agents use."
+        description="Model providers, MCP tools and their policies, OAuth apps, Git access and vault secrets your agents use."
         actions={
           <RoleGate min="admin">
             <Button variant="primary" onClick={() => void navigate({ to: "/integrations/mcp/new" })} data-testid="connect-mcp-btn">
@@ -179,6 +183,11 @@ export const IntegrationsPage: React.FC = () => {
               <KeyRound className="size-3.5" />
               OAuth providers
               <TabCount>{providers.data?.providers.length ?? 0}</TabCount>
+            </TabsTrigger>
+            <TabsTrigger value="git" data-testid="integrations-tab-git">
+              <FolderGit2 className="size-3.5" />
+              Git access
+              <TabCount>{gitAccess.data?.length ?? 0}</TabCount>
             </TabsTrigger>
             {isDev && (
               <TabsTrigger value="secrets" data-testid="integrations-tab-secrets">
@@ -244,6 +253,10 @@ export const IntegrationsPage: React.FC = () => {
               isAdmin={isAdmin}
               onAdd={() => setOAuthDialogOpen(true)}
             />
+          </TabsContent>
+
+          <TabsContent value="git">
+            <GitAccessTab isAdmin={isAdmin} />
           </TabsContent>
 
           <TabsContent value="secrets">

@@ -6,10 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
@@ -22,9 +21,15 @@ var idleLimit = time.Minute
 type Plane struct {
 	Tree    Tree
 	Scratch string // a folder on the same disk as the tree
+	// Agreed is the file that remembers what a sandbox with a volume has. See resume.go.
+	Agreed string
 
 	mu   sync.Mutex // held during a transfer
 	seen State      // what the sandbox's copy is based on
+	// remembers is set if the sandbox has a volume.
+	remembers bool
+	// before is what the sandbox had when it last asked for files.
+	before Agreed
 
 	state   sync.Mutex // guards the fields below
 	current *transfer
@@ -102,7 +107,15 @@ func (p *Plane) Fetched() bool {
 	return p.fetched
 }
 
-// ServeHTTP answers GET with everything, and POST by applying what changed in the sandbox.
+// agree gives the state that both sides have now a new ID, which the sandbox gets too.
+func (p *Plane) agree(id string) {
+	if err := SaveAgreed(p.Agreed, Agreed{ID: id, State: p.seen}); err != nil {
+		log.Printf("files: remembering what a sandbox has: %v", err)
+		_ = ForgetAgreed(p.Agreed)
+	}
+}
+
+// ServeHTTP answers GET with everything, or what the sandbox doesn't have, and POST by applying what changed in the sandbox.
 func (p *Plane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -130,12 +143,42 @@ func (p *Plane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "application/gzip")
-		seen, err := p.Tree.Pack(extending{t: t, w: w}, nil)
+		var since State
+		id := ""
+		if have := r.Header.Values(HeaderHave); len(have) > 0 && p.Agreed != "" {
+			p.remembers = true
+			// If not, the sandbox may have been unable to use the last answer, and ask again.
+			if last := LoadAgreed(p.Agreed); last.ID == have[0] {
+				p.before = last
+			}
+			if p.before.ID != "" && p.before.ID == have[0] {
+				since = p.before.State
+				w.Header().Set(HeaderSince, p.before.ID)
+			}
+			if r.Header.Get(HeaderNoRoom) == "" {
+				id = newID()
+				w.Header().Set(HeaderID, id)
+			}
+		}
+		tree := p.Tree
+		if r.Header.Get(HeaderNoRoom) != "" {
+			tree = maps.Clone(tree)
+			delete(tree, "files")
+		}
+		seen, err := tree.Pack(extending{t: t, w: w}, sinceIn(tree, since))
 		if err != nil {
 			log.Printf("files: sending a thread's files to its sandbox: %v", err)
 			panic(http.ErrAbortHandler) // so that the sandbox doesn't take a part for the whole
 		}
 		p.seen = seen
+		if id != "" {
+			p.agree(id)
+		} else if p.remembers {
+			maps.Copy(p.seen, since)
+			if err := SaveAgreed(p.Agreed, p.before); err != nil {
+				log.Printf("files: remembering what a sandbox has: %v", err)
+			}
+		}
 		p.state.Lock()
 		p.fetched = true
 		p.state.Unlock()
@@ -155,38 +198,44 @@ func (p *Plane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
+	if p.remembers {
+		id := newID()
+		p.agree(id)
+		w.Header().Set(HeaderID, id)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// sinceIn is the part of a state that is in a tree.
+func sinceIn(t Tree, since State) State {
+	in := maps.Clone(since)
+	maps.DeleteFunc(in, func(name string, _ Stamp) bool {
+		_, _, err := t.split(name)
+		return err != nil
+	})
+	return in
+}
+
+// apply puts an archive in place. Where something had changed on both sides, seen doesn't
+// name what is kept beside the sandbox's version, so the thread's next turn gets it.
 func (p *Plane) apply(r io.Reader) error {
 	if err := os.MkdirAll(p.Scratch, 0o700); err != nil {
 		return err
 	}
 	// A file that changed here after the sandbox got its copy, such as an upload, isn't the
 	// one that the agent changed or deleted. Looked up when the archive has arrived.
-	changed := func(name string) bool { return p.stamp(name) != p.seen[name] }
-	written, err := p.Tree.Unpack(r, p.Scratch, changed)
+	changed := func(name string) bool {
+		return p.Tree.Stamp(name) != p.seen[name]
+	}
+	written, _, err := p.Tree.Unpack(r, p.Scratch, changed)
 	if p.seen == nil {
 		p.seen = State{}
 	}
 	for _, name := range written {
-		p.seen[name] = p.stamp(name)
+		p.seen[name] = p.Tree.Stamp(name)
 	}
 	if err != nil {
 		return fmt.Errorf("apply the archive: %w", err)
 	}
 	return nil
-}
-
-// stamp is the state of one name now. It is empty for what isn't there.
-func (p *Plane) stamp(name string) Stamp {
-	top, rel, err := p.Tree.split(name)
-	if err != nil {
-		return Stamp{}
-	}
-	fi, err := os.Lstat(filepath.Join(p.Tree[top], filepath.FromSlash(rel)))
-	if err != nil || fi.IsDir() != strings.HasSuffix(name, "/") {
-		return Stamp{}
-	}
-	return stampOf(fi)
 }

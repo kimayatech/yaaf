@@ -75,19 +75,21 @@ func (r RunRecord) user() store.EndUser {
 }
 
 type Server struct {
-	Store      store.Repository
-	Vault      *vault.Vault
-	Broker     *broker.Broker
-	DataPlane  *dataplane.AgentPlane
-	Channels   *channels.Gateway
-	Fleet      *fleet.Manager
-	Governance *enterprise.Governance
-	announced  announced
-	Jobs       *jobs.Queue
-	Scheduler  *jobs.Scheduler
-	JWTSecret  []byte
-	OIDC       *enterprise.OIDCClient
-	SAML       *enterprise.SAMLProvider
+	// approvalReadings caches GET /v1/approvals by workspace, see waitingApprovals.
+	approvalReadings sync.Map
+	Store            store.Repository
+	Vault            *vault.Vault
+	Broker           *broker.Broker
+	DataPlane        *dataplane.AgentPlane
+	Channels         *channels.Gateway
+	Fleet            *fleet.Manager
+	Governance       *enterprise.Governance
+	announced        announced
+	Jobs             *jobs.Queue
+	Scheduler        *jobs.Scheduler
+	JWTSecret        []byte
+	OIDC             *enterprise.OIDCClient
+	SAML             *enterprise.SAMLProvider
 	// OrgOIDC and OrgSAML sign people in through the identity providers that
 	// organizations set up themselves. They reach only public https addresses.
 	OrgOIDC *enterprise.OIDCClient
@@ -189,6 +191,9 @@ type Server struct {
 	channelsMu      sync.Mutex        // one RestoreChannels at a time
 	channelsApplied map[string]string // stored channel configs now in use, by state id
 	sending         keyedLocks        // messages being accepted, by run id
+	gitRuns         sync.Map          // run id -> gitRun, on the built-in agent plane
+	// GitHubAPI returns the address of the API of a GitHub host.
+	GitHubAPI func(host string) string
 }
 
 func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.AgentPlane, jwtSecret string) *Server {
@@ -227,6 +232,11 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 		MaxSchedulesPerWorkspace: 10,
 		MinScheduleInterval:      15 * time.Minute,
 	}
+	s.GitHubAPI = gitHubAPI
+	if dp != nil {
+		dp.SetRepositoryBroker(s)
+	}
+	fl.RepositoryCredential = s.credentialForRun
 	fl.RunPending = s.runPending
 	fl.PendingRuns = s.pendingRuns
 	if br != nil {
@@ -455,6 +465,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/webhooks", s.handleWebhooks)
 	s.mux.HandleFunc("/v1/webhooks/", s.handleWebhookByID)
 	s.sandboxEnvironmentRoutes()
+	s.gitAccessRoutes()
 	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
 	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
@@ -492,6 +503,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/metering/summary", s.handleMeteringSummary)
 	s.mux.HandleFunc("/v1/audit", s.handleAudit)
 	s.mux.HandleFunc("/v1/runs", s.handleRuns)
+	s.mux.HandleFunc("/v1/approvals", s.handleApprovals)
 	s.mux.HandleFunc("/v1/metering/timeseries", s.handleMeteringTimeseries)
 	s.mux.HandleFunc("/v1/channels", s.handleChannelsStatus)
 	s.mux.HandleFunc("/v1/me", s.handleMe)
@@ -720,6 +732,10 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if err := s.checkRepositories(runTenant(a), a.Runtime.Repositories); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if a.Metadata.ID != "" {
 			release, err := s.freeAgentID(r.Context(), a.Metadata.ID)
 			if errors.Is(err, errStillDeleting) {
@@ -859,6 +875,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			Prompt      string `json:"prompt"`
 			Environment string `json:"environment,omitempty"` // dev | prod
 			WebhookURL  string `json:"webhookUrl,omitempty"`
+			// Repositories are for the new thread, in place of the agent's.
+			Repositories []spec.Repository `json:"repositories,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -921,6 +939,10 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		}
 		isEndUser := endUserToken(r, false) != ""
 		threadID := body.ThreadID
+		if threadID != "" && len(body.Repositories) > 0 {
+			writeErr(w, http.StatusBadRequest, "repositories are set when a thread starts, so they can't be sent with threadId")
+			return
+		}
 		if threadID != "" {
 			tr, ok := s.Store.GetThread(threadID)
 			if !ok || tr.AgentID != id || (body.EndUserID != "" && tr.EndUserID != body.EndUserID) ||
@@ -941,7 +963,10 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			if !s.allowUserRun(w, agentTenant(agentRec), user, isEndUser) {
 				return
 			}
-			tr, err := s.Store.CreateUserThread(id, user, false)
+			if !s.allowRepositories(w, agentTenant(agentRec), agentSpec, body.Repositories, isEndUser) {
+				return
+			}
+			tr, err := s.Store.CreateUserThread(id, user, false, body.Repositories...)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
@@ -1033,6 +1058,10 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if err := s.checkRepositories(runTenant(a), a.Runtime.Repositories); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		// Without basedOn, the new version goes on top of whatever is there.
 		basedOn := queryInt(r, "basedOn", 0, 0)
 		rec, err := s.Store.UpdateAgent(id, a, basedOn)
@@ -1082,6 +1111,8 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 			AgentID   string `json:"agentId"`
 			EndUserID string `json:"endUserId"`
 			AccountID string `json:"accountId"`
+			// Repositories take the place of the agent's.
+			Repositories []spec.Repository `json:"repositories"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -1102,12 +1133,17 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusNotFound, "agent not found")
 				return
 			}
+			if !s.allowRepositories(w, "", spec.AgentSpec{}, body.Repositories, true) {
+				return
+			}
 		} else if rec, _, ok := s.agentFor(w, r, body.AgentID, enterprise.RoleDeveloper); !ok {
 			return
 		} else if _, ok := s.namedUser(w, agentTenant(rec), body.AccountID, body.EndUserID); !ok {
 			return
+		} else if !s.allowRepositories(w, agentTenant(rec), rec.ActiveSpec(), body.Repositories, false) {
+			return
 		}
-		tr, err := s.Store.CreateUserThread(body.AgentID, store.EndUser{AccountID: body.AccountID, ID: body.EndUserID}, false)
+		tr, err := s.Store.CreateUserThread(body.AgentID, store.EndUser{AccountID: body.AccountID, ID: body.EndUserID}, false, body.Repositories...)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -1832,11 +1868,44 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		err = s.longRunError(effectiveSpec, targetCluster == "" || targetCluster == "local")
 	}
 	var sandboxEnv *spec.SandboxEnvironment
-	if err == nil {
+	if lr != nil && underway {
+		lr.mu.Lock()
+		sandboxEnv = lr.rec.SandboxEnvironment
+		lr.mu.Unlock()
+	}
+	if err == nil && sandboxEnv == nil {
 		err = ask(func() (err error) {
 			sandboxEnv, err = s.sandboxEnvironmentForRun(effectiveSpec, targetCluster == "" || targetCluster == "local")
 			return err
 		}, errEnvironmentRefused)
+		if lr != nil && sandboxEnv != nil {
+			lr.mu.Lock()
+			lr.rec.SandboxEnvironment = sandboxEnv
+			lr.mu.Unlock()
+			if serr := s.saveLongRun(lr); serr != nil {
+				log.Printf("run %s: saving its sandbox environment, which is tried again: %v", runID, serr)
+			}
+		}
+	}
+	var repos []spec.Repository
+	if lr != nil && underway {
+		lr.mu.Lock()
+		repos = lr.rec.Repositories
+		lr.mu.Unlock()
+	}
+	if err == nil && len(repos) == 0 {
+		err = ask(func() (err error) {
+			repos, err = s.repositoriesForRun(effectiveSpec, tr.Repositories, targetCluster == "" || targetCluster == "local")
+			return err
+		}, errRepositoriesRefused)
+		if lr != nil && len(repos) > 0 {
+			lr.mu.Lock()
+			lr.rec.Repositories = repos
+			lr.mu.Unlock()
+			if serr := s.saveLongRun(lr); serr != nil {
+				log.Printf("run %s: saving its repositories, which is tried again: %v", runID, serr)
+			}
+		}
 	}
 	if err == nil {
 		// Checked here too for schedules, delegated runs and evals.
@@ -1916,6 +1985,13 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		if sandboxEnv != nil {
 			ctx = dataplane.WithSandboxEnvironment(ctx, sandboxEnv)
 		}
+		if len(repos) > 0 {
+			ctx = dataplane.WithRepositories(ctx, repos)
+			if onBuiltIn {
+				s.gitRuns.Store(runID, gitRun{runTenantID, repos})
+				defer s.gitRuns.Delete(runID)
+			}
+		}
 		engine, workerProxyURL, onVertex, vertexErr := s.Fleet.VertexDriver(targetCluster)
 		if onVertex && vertexErr != nil {
 			err = vertexErr
@@ -1929,6 +2005,7 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 				AccountID:          tr.AccountID,
 				Agent:              effectiveSpec,
 				SandboxEnvironment: sandboxEnv,
+				Repositories:       repos,
 				Prompt:             prompt,
 				Handoff:            handoff,
 				Resume:             len(before) > 0,
@@ -2210,6 +2287,7 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, err.Error())
 			return
 		}
+		s.approvalReadings.Delete(tenantOfRun(rec))
 		actor := enterprise.Principal{TenantID: rec.TenantID, Subject: "end-user:" + rec.EndUserID}
 		if p, ok := s.Governance.Authenticate(r); ok && endUserToken(r, false) == "" {
 			actor = p

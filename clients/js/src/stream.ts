@@ -66,6 +66,8 @@ export class EventStream {
     const ctrl = new AbortController();
     this.ctrl = ctrl;
     let watchdog = setTimeout(() => ctrl.abort(), SILENCE_MS);
+    // A custom fetch may ignore the signal: a closed stream leaves no timer behind.
+    ctrl.signal.addEventListener("abort", () => clearTimeout(watchdog), { once: true });
     const over = () => this.stopped || this.ctrl !== ctrl;
     let failure: YaafError | undefined;
     try {

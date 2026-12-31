@@ -1,6 +1,7 @@
 package dataplane
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/drivers"
 	"github.com/kimayatech/yaaf/runtime/filesync"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/llmproxy"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/runtime/workspace"
@@ -80,6 +82,7 @@ type Config struct {
 	SecretBroker          mcpproxy.SecretBroker
 	ApprovalBroker        mcpproxy.ApprovalBroker
 	DelegationBroker      mcpproxy.DelegationBroker
+	RepositoryBroker      gitproxy.Broker // finds the credentials for Git hosts
 	ModelProviderResolver ModelProviderResolver
 	// ProxyListenHost is the interface the MCP and LLM proxies bind. It defaults to
 	// YAAF_PROXY_LISTEN_HOST, else 127.0.0.1 for the process driver and 0.0.0.0 for
@@ -122,6 +125,8 @@ type AgentPlane struct {
 	tenantDriver bool
 	shared       *sharing
 	envs         *environments
+	git          *gitproxy.Proxy
+	gitBroker    gitproxy.Broker
 
 	reachMu    sync.Mutex
 	reachCache map[string]reachEntry
@@ -157,7 +162,8 @@ func New(cfg Config) (*AgentPlane, error) {
 	if err != nil {
 		return nil, err
 	}
-	proxy.Egress, proxy.Archive = envs.egress, envs
+	git := gitproxy.New(envTrue("YAAF_ALLOW_PRIVATE_EGRESS"))
+	proxy.Egress, proxy.Archive, proxy.Git = envs.egress, envs, git
 	llmPort, mcpPort, err := proxyPorts(cfg)
 	if err != nil {
 		return nil, err
@@ -208,6 +214,18 @@ func New(cfg Config) (*AgentPlane, error) {
 				}
 			}
 		}
+		gke.ThreadVolumeSize = cmp.Or(gke.ThreadVolumeSize, strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_SIZE")))
+		gke.ThreadVolumeClass = cmp.Or(gke.ThreadVolumeClass, strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_CLASS")))
+		if gke.ThreadVolumeSize != "" && !drivers.ValidVolumeSize(gke.ThreadVolumeSize) {
+			return nil, fmt.Errorf("YAAF_THREAD_VOLUME_SIZE is %q. Give a size such as 20Gi", gke.ThreadVolumeSize)
+		}
+		if raw := strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_DAYS")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < drivers.MinThreadVolumeDays {
+				return nil, fmt.Errorf("YAAF_THREAD_VOLUME_DAYS is %q. Give a number of days, %d or more", raw, drivers.MinThreadVolumeDays)
+			}
+			gke.ThreadVolumeDays = n
+		}
 		envImages := map[string]string{
 			spec.HarnessClaudeAgentSDK: os.Getenv("YAAF_SANDBOX_IMAGE_CLAUDE"),
 			spec.HarnessOpenAIAgents:   os.Getenv("YAAF_SANDBOX_IMAGE_OPENAI"),
@@ -250,6 +268,8 @@ func New(cfg Config) (*AgentPlane, error) {
 		modelResolver: cfg.ModelProviderResolver,
 		shared:        &sharing{tokens: map[string]string{}},
 		envs:          envs,
+		git:           git,
+		gitBroker:     cfg.RepositoryBroker,
 
 		workerProxyURL:        cfg.HyperscalerCfg.WorkerProxyURL,
 		allowPrivateOverrides: cfg.AllowPrivateProviderOverrides || envTrue("YAAF_ALLOW_PRIVATE_PROVIDER_URLS"),
@@ -376,6 +396,7 @@ func (ap *AgentPlane) WarmPoolStats(harness string) (idle int, claimed int64, re
 }
 
 func (ap *AgentPlane) Close(ctx context.Context) error {
+	ap.StopSetups()
 	ap.envs.close(ctx)
 	if gke, ok := ap.driver.(*drivers.GKEgVisorDriver); ok && gke.WarmPool != nil {
 		gke.WarmPool.Drain(ctx)
@@ -444,7 +465,15 @@ func (ap *AgentPlane) DeleteFiles(ctx context.Context, threadID string) error {
 	if ap.wsMgr == nil {
 		return nil
 	}
-	return ap.wsMgr.Delete(ctx, threadID)
+	if err := ap.wsMgr.Delete(ctx, threadID); err != nil {
+		return err
+	}
+	if v, ok := ap.driver.(interface {
+		DeleteVolume(ctx context.Context, threadID string) error
+	}); ok {
+		return v.DeleteVolume(ctx, threadID)
+	}
+	return nil
 }
 
 // FileCopies lists the threads whose files are on this machine.
@@ -485,6 +514,10 @@ func (ap *AgentPlane) RunTurn(
 	if err := ap.preflight(ctx, agent); err != nil {
 		return err
 	}
+	repos := repositoriesOf(ctx)
+	if err := ap.checkRepositories(agent, repos); err != nil {
+		return err
+	}
 	env, envResult := environmentOf(ctx), ""
 	if env != nil {
 		own := *env // the check changes it
@@ -504,7 +537,7 @@ func (ap *AgentPlane) RunTurn(
 		return err
 	}
 
-	t := turn{runID: runID, threadID: threadID, endUserID: endUserID, agent: agent, prompt: prompt, handoff: handoff, onEvent: onEvent, wsDir: wsDir, nativeStatePath: nativeStatePath, env: env, envResult: envResult}
+	t := turn{runID: runID, threadID: threadID, endUserID: endUserID, agent: agent, prompt: prompt, handoff: handoff, onEvent: onEvent, wsDir: wsDir, nativeStatePath: nativeStatePath, env: env, envResult: envResult, repos: repos}
 	if agent.Runtime.LongRunning {
 		return ap.runLong(ctx, t)
 	}
@@ -533,6 +566,7 @@ type turn struct {
 	long                       *longRun                 // nil for a normal turn
 	env                        *spec.SandboxEnvironment // nil for the driver's own sandbox
 	envResult                  string                   // see setUpEnvironment
+	repos                      []spec.Repository
 }
 
 // ended says how the worker of a sandbox ended.
@@ -552,7 +586,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 	filesURL := ""
 	if ap.remoteFiles() {
 		tree, scratch := ap.wsMgr.SyncTree(threadID, agent.Runtime.Harness)
-		files = &filesync.Plane{Tree: tree, Scratch: scratch}
+		files = &filesync.Plane{Tree: tree, Scratch: scratch, Agreed: ap.wsMgr.AgreedPath(threadID)}
 		filesHandler = files
 		filesURL = strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.FilesPath
 	}
@@ -687,6 +721,9 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		return endedEarly, err
 	}
 	defer endSetup()
+	git, endGit := ap.gitSetup(t)
+	defer endGit()
+	sandboxAgent.Instructions.System = aboutRepositories(sandboxAgent.Instructions.System, t.repos)
 	startCmd := protocol.StartRunCommand{
 		RunID:             runID,
 		ThreadID:          threadID,
@@ -703,6 +740,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		FilesURL:          filesURL,
 		MessagesURL:       messagesURL,
 		Environment:       setup,
+		Git:               git,
 	}
 	if t.long != nil {
 		startCmd.CheckpointSec = int(checkpointEvery() / time.Second)
@@ -726,6 +764,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		onEvent(ev)
 	})
 	ap.mcpProxy.UnregisterSession(sessionToken) // the worker is gone
+	endGit()
 	if files != nil {
 		files.Close()
 		if completedEvent != nil && !files.Fetched() {

@@ -49,7 +49,7 @@ func sandboxCopy(t *testing.T, url string) (Tree, State) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if _, err := box.Unpack(resp.Body, "", nil); err != nil {
+	if _, _, err := box.Unpack(resp.Body, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	st, err := box.State()
@@ -477,5 +477,53 @@ func TestARepeatedUploadKeepsOneOlderVersion(t *testing.T) {
 	send(t, url, box, st)
 	if read(files, "a") != "uploaded" || read(files, "a.older") != "from the agent" || exists(files, "a.older-2") {
 		t.Fatal("wrong versions")
+	}
+}
+
+// A file that is there already isn't unpacked again: there may be no room for it twice.
+func TestUnpackReusesWhatIsThere(t *testing.T) {
+	long := strings.Repeat("0123456789abcdef", 10_000)
+	from, to := t.TempDir(), t.TempDir()
+	want := map[string]string{"same": long, "empty": "", "end": long + "x", "size": long + "more", "sub/linked": long}
+	for name, text := range want {
+		p := filepath.Join(from, name)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	elsewhere := t.TempDir()
+	for p, text := range map[string]string{
+		filepath.Join(to, "same"): long, filepath.Join(to, "empty"): "", filepath.Join(to, "end"): long + "y",
+		filepath.Join(to, "size"): long, filepath.Join(elsewhere, "linked"): long,
+	} {
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(to, "sub")); err != nil {
+		t.Skip(err)
+	}
+	before, _ := os.Stat(filepath.Join(to, "same"))
+	var b bytes.Buffer
+	if _, err := (Tree{"files": from}).Pack(&b, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (Tree{"files": to}).Unpack(&b, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range want {
+		got, err := os.ReadFile(filepath.Join(to, name))
+		a, _ := os.Stat(filepath.Join(from, name))
+		fi, _ := os.Stat(filepath.Join(to, name))
+		if err != nil || string(got) != text || fi.Mode() != a.Mode() || !fi.ModTime().Equal(a.ModTime()) {
+			t.Errorf("%s: %d bytes, %v, %v", name, len(got), fi, err)
+		}
+	}
+	if after, _ := os.Stat(filepath.Join(to, "same")); !os.SameFile(before, after) {
+		t.Error("the file that was the same was written again")
+	}
+	if fi, err := os.Lstat(filepath.Join(to, "sub")); err != nil || !fi.IsDir() {
+		t.Errorf("the link: %v, %v", fi, err)
 	}
 }

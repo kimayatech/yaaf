@@ -39,7 +39,7 @@ const now = await yaaf.getRun(run.id); // status, and finalText once it has fini
 await yaaf.cancelRun(run.id);
 ```
 
-`createRun` returns at once. It also takes `threadId`, `endUserId` and `accountId`. See [background runs](https://github.com/kimayatech/yaaf/blob/main/docs-site/guides/background-runs.mdx).
+`createRun` returns at once. It also takes `threadId`, `endUserId`, `accountId` and `repositories`. See [background runs](https://github.com/kimayatech/yaaf/blob/main/docs-site/guides/background-runs.mdx).
 
 ## 2. Your page: open a conversation
 

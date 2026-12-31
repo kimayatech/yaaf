@@ -32,6 +32,8 @@ type environmentLab struct {
 	agent spec.AgentSpec
 	// site is a web server on this machine, at its private address.
 	site string
+	// repos are the Git repositories of its runs.
+	repos []spec.Repository
 }
 
 func newEnvironmentLab(t *testing.T, cfg dataplane.Config) *environmentLab {
@@ -127,7 +129,10 @@ func (l *environmentLab) run(thread string, env spec.SandboxEnvironment, command
 	var failure error
 	var events []protocol.CanonicalEvent
 	start := time.Now()
-	err := l.dp.RunTurn(dataplane.WithSandboxEnvironment(ctx, &env), "run_env_"+thread, "thr_env_"+thread, "usr_env", l.agent, "run command: "+command, nil, func(ev protocol.CanonicalEvent) {
+	if env.Name != "" { // else the sandbox is the driver's own
+		ctx = dataplane.WithSandboxEnvironment(ctx, &env)
+	}
+	err := l.dp.RunTurn(dataplane.WithRepositories(ctx, l.repos), "run_env_"+thread, "thr_env_"+thread, "usr_env", l.agent, "run command: "+command, nil, func(ev protocol.CanonicalEvent) {
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, ev)
@@ -423,6 +428,28 @@ func TestE2E_SandboxEnvironmentOnKubernetes(t *testing.T) {
 	egress[0] = map[string]any{"to": []map[string]any{{"ipBlock": map[string]any{"cidr": cfg.GKEConfig.AdvertiseHost + "/32"}}}, "ports": egress[0]["ports"]}
 	apply(t, policy)
 	l.checks("python:3.12-slim")
+	t.Run("thread volume", func(t *testing.T) {
+		_ = l.dp.Close(context.Background()) // which has the ports
+		cfg := cfg
+		cfg.GKEConfig.ThreadVolumeSize = "1Gi"
+		l := newEnvironmentLab(t, cfg)
+		volumes := func(args ...string) string {
+			out, err := k8sCmd(context.Background(), kubeCtx, append([]string{"get", "pvc", "-n", ns, "-l", "app.kubernetes.io/component=thread-volume"}, args...)...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			return string(out)
+		}
+		env := spec.SandboxEnvironment{Name: "large", Image: "python:3.12-slim", SetupScript: "echo set up > file", Resources: spec.SandboxResources{DiskGB: 2}}
+		l.want("volume", env, "python3 -m venv --without-pip .venv && cat /env/file && echo made", "set up", "made")
+		if got := volumes("-o", "jsonpath={.items[*].spec.resources.requests.storage}"); got != "2Gi" {
+			t.Errorf("the volumes are %q, want one of the environment's size", got)
+		}
+		l.want("volume", env, `.venv/bin/python -c 'print("still", "there")'`, "still there")
+		if err := l.dp.DeleteFiles(context.Background(), "thr_env_volume"); err != nil {
+			t.Error(err)
+		}
+	})
 	if out, err := k8sCmd(context.Background(), kubeCtx, "get", "pods", "-n", ns, "-l", "yaaf.dev/network=proxy-only", "-o", "name").Output(); err != nil || len(out) > 0 {
 		t.Errorf("pods left: %s %v", out, err)
 	}
