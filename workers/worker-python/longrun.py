@@ -97,16 +97,20 @@ def interrupted_prompt(prompt: str, messages: List[Message]) -> str:
     )
 
 
+_REQUEST_TOO_LONG = re.compile(r"(prompt|input|request).{0,40}too (long|large)", re.IGNORECASE)
 _TOO_LONG = re.compile(
-    r"context.{0,20}(length|window|size|limit)|(prompt|input|request).{0,40}too (long|large)"
-    r"|maximum.{0,30}tokens|exceeds?.{0,40}(token|context)",
-    re.IGNORECASE,
+    r"context.{0,20}(length|window|size|limit)|maximum.{0,30}tokens|exceeds?.{0,40}(token|context)", re.IGNORECASE
 )
+_RATE_LIMIT = re.compile(r"^HTTP 429\b|rate.?limit", re.IGNORECASE)
 
 
 def too_long(err: Exception) -> bool:
     """Errors of models that were sent more than they can read."""
-    return bool(_TOO_LONG.search(str(err)))
+    text = str(err)
+    # A rate limit speaks of tokens too, but passes. Unless one request is more than it allows.
+    if _REQUEST_TOO_LONG.search(text) or _RATE_LIMIT.search(text):
+        return bool(_REQUEST_TOO_LONG.search(text))
+    return bool(_TOO_LONG.search(text))
 
 
 class ModelUnavailable(RuntimeError):
@@ -114,7 +118,7 @@ class ModelUnavailable(RuntimeError):
 
     def __init__(self, text: str, wait: float = 0) -> None:
         super().__init__(text)
-        said = re.search(r"(?:retry|try again) in ([\d.]+) ?s", text, re.IGNORECASE)
+        said = re.search(r"(?:retry|try again) (?:in|after) ([\d.]+) ?s", text, re.IGNORECASE)
         # How many seconds the model says to wait.
         self.wait = min(wait or (float(said.group(1).rstrip(".")) if said else 0), 600)
 
@@ -142,11 +146,12 @@ GO_ON_ANSWER = (
 )
 
 
-def go_on_prompt(asked: List[str], summary: str) -> str:
+def go_on_prompt(asked: List[str], summary: str, begun: str) -> str:
+    answer = f"\n\n{GO_ON_ANSWER} It ended with:\n\n{begun[-2000:]}" if begun else ""
     return (
         "You are in the middle of this work. The conversation got long, so a summary has taken its place.\n\n"
         "What the user asked for, in their own words:\n\n" + "\n\n".join(asked) + "\n\n"
-        f"The summary of what you did so far:\n\n{summary}\n\nGo on from there."
+        f"The summary of what you did so far:\n\n{summary}\n\nGo on from there.{answer}"
     )
 
 
@@ -211,17 +216,23 @@ def run_long(
         first = "\n\n".join(asked)
     if interrupted and state.get("running"):
         first += "\n\nThese tool calls had begun. Nobody knows how far they got:\n" + "\n".join(state["running"])
-    save(history=state["history"] + [_user(first)], running=[])
+    begun = (interrupted and state.get("begun")) or ""  # the start of an answer that was cut off
+    if begun:
+        first += "\n\n" + GO_ON_ANSWER
+    save(history=state["history"] + [_user(first)], running=[], begun=begun)
 
     def patiently(call: Callable[[], Any], started: List[str]) -> Any:
-        for i, wait in enumerate(MODEL_RETRY_SEC):
+        empty = 0
+        for wait in MODEL_RETRY_SEC:
             try:
                 return call()
             except ModelUnavailable as exc:
                 if started or too_long(exc):  # a tool must not run twice
                     raise
-                if isinstance(exc, EmptyResponse) and i >= EMPTY_RETRIES:
-                    raise
+                if isinstance(exc, EmptyResponse):
+                    empty += 1
+                    if empty > EMPTY_RETRIES:
+                        raise
                 wait = max(wait, exc.wait)
                 print(f"asking the model again in {wait:g} s:", exc, file=sys.stderr, flush=True)
             time.sleep(wait)
@@ -237,12 +248,11 @@ def run_long(
             return text
 
         text = patiently(summary, [])
-        save(inputTokens=0, history=[_user(go_on_prompt(asked, text))])
+        save(inputTokens=0, history=[_user(go_on_prompt(asked, text, begun))])
 
     budgets = ((cmd.get("agent") or {}).get("policies") or {}).get("budgets") or {}
     limit = int(budgets.get("maxTurnsPerRun") or 1000)
     answers: List[str] = []
-    begun = ""  # an answer that was cut off
     turns = 0
     while True:
         if turns >= limit:
@@ -279,7 +289,7 @@ def run_long(
             history, answer, tokens, cut = ask_model()
         if answer is not None and cut:
             begun += answer
-            save(history=history + [_user(GO_ON_ANSWER)], inputTokens=tokens, running=[])
+            save(history=history + [_user(GO_ON_ANSWER)], inputTokens=tokens, running=[], begun=begun)
             continue
         if answer is not None:
             answer, begun = begun + answer, ""
@@ -289,7 +299,7 @@ def run_long(
         asked.extend(m["text"] for m in news)
         if news:
             history = history + [_user(sent_meanwhile(news) if answer is None else joined(news))]
-        save(history=history, inputTokens=tokens, running=[])
+        save(history=history, inputTokens=tokens, running=[], begun=begun)
         if answer is not None and not news:
             break
     final_text = "\n\n".join(answers)

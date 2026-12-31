@@ -20,13 +20,14 @@ await runLong(cmd, { completed: (text) => log({ completed: text }) }, {
   step: async (system, history, running) => {
     log({ system, history, kept });
     const next = script[n++];
+    if (next.lost) process.kill(process.pid, "SIGKILL");
     if (next.error) throw new Error(next.error);
     if (next.tool) {
       running(next.tool, { n });
       if (next.kill) process.kill(process.pid, "SIGKILL");
       kept = next.tool;
     }
-    return { history: [...history, { role: "assistant", text: next.answer ?? next.tool }], answer: next.answer, inputTokens: next.read ?? 10 };
+    return { history: [...history, { role: "assistant", text: next.answer ?? next.tool }], answer: next.answer, cut: next.cut, inputTokens: next.read ?? 10 };
   },
   ask: async (prompt) => (log({ ask: prompt }), "SUMMARY"),
   extra: { get: () => kept, set: (v) => { kept = v; } },
@@ -111,6 +112,14 @@ test("another sandbox goes on after the last step, and knows which call was cut 
   assert.deepEqual(await run({ restarted: true }, []), [{ completed: "done" }]);
 });
 
+test("a lost sandbox doesn't cost the start of an answer that was cut off", async (t) => {
+  const { run } = await lab(t);
+  await run({}, [{ answer: "one, ", cut: true }, { lost: true }]);
+  const log = await run({ restarted: true }, [{ answer: "two" }]);
+  assert.match(texts(log[0]).at(-1), /Go on exactly where it stopped/);
+  assert.deepEqual(log.at(-1), { completed: "one, two" });
+});
+
 test("a long history becomes a summary, with the user's own words", async (t) => {
   const { run, sent } = await lab(t);
   sent.push({ at: 2, text: "use blue" });
@@ -139,5 +148,6 @@ test("errors about the length are told from others", () => {
     "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
     "Your input exceeds the context window of this model.",
   ]) assert.ok(tooLong(new Error(s)), s);
-  for (const s of ["429 rate limit reached for tokens per min", "500 internal error", "the budget of the workspace is used up"]) assert.ok(!tooLong(new Error(s)), s);
+  assert.ok(tooLong(new Error("429 Request too large for gpt-5 on tokens per min (TPM): Limit 30000, Requested 40000")));
+  for (const s of ["429 You have exceeded token rate limit", "Rate limit exceeded: tokens per minute", "429 rate limit reached for tokens per min", "500 internal error", "the budget of the workspace is used up"]) assert.ok(!tooLong(new Error(s)), s);
 });

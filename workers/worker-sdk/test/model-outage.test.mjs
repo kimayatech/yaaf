@@ -101,7 +101,7 @@ async function run(t, harness, moves) {
   const [exe, file] = harnesses[harness];
   const child = spawn(exe, [file], {
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, YAAF_MODEL_RETRY_SEC: "0.01,0.01,0.01,0.01", OPENAI_API_KEY: "k", PI_API_KEY: "k", GEMINI_API_KEY: "k", NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
+    env: { ...process.env, YAAF_MODEL_RETRY_SEC: "0.01,0.01,0.01,0.01,0.01", OPENAI_API_KEY: "k", PI_API_KEY: "k", GEMINI_API_KEY: "k", NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
   });
   child.stdin.on("error", () => {});
   child.stdin.write(JSON.stringify({
@@ -144,6 +144,10 @@ for (const harness of Object.keys(harnesses)) {
     assert.deepEqual(r.calls, []);
   });
   test(`${harness}: a limit per minute is waited for`, async (t) => {
+    const gateway = "Requests have exceeded token rate limit of your current pricing tier. Please retry after 0.1 seconds.";
+    const twice = await run(t, harness, [note, { status: 429, error: gateway }, { status: 429, error: gateway }, { say: "done" }]);
+    assert.equal(twice.text, "done", twice.all);
+    assert.equal(twice.asked, 4, "it asked for a summary");
     const error = "You exceeded your current quota, please check your plan and billing details. Please retry in 0.5s.";
     const start = Date.now();
     const r = await run(t, harness, [note, { status: 429, error }, { say: "done" }]);
@@ -159,6 +163,8 @@ for (const harness of Object.keys(harnesses)) {
     const r = await run(t, harness, [note, { empty: true }, { long: "one, " }, { say: "two" }]);
     assert.equal(r.text, "one, two", r.all);
     assert.equal(r.written, "one, two");
+    const outage = await run(t, harness, [note, ...Array(3).fill({ status: 503 }), { empty: true }, { say: "done" }]);
+    assert.equal(outage.text, "done", outage.all);
     const nothing = await run(t, harness, [note, ...Array(9).fill({ empty: true })]);
     assert.equal(nothing.text, "", nothing.all);
     assert.equal(nothing.asked, 5);
@@ -170,7 +176,7 @@ for (const harness of Object.keys(harnesses)) {
     const quota = await run(t, harness, [{ status: 429, error: "You exceeded your current quota", code: "insufficient_quota" }]);
     assert.equal(quota.asked, 1, quota.all);
     const outage = await run(t, harness, Array(9).fill({ status: 503 }));
-    assert.equal(outage.asked, 5, outage.all);
+    assert.equal(outage.asked, 6, outage.all);
     assert.match(outage.error, /503/);
   });
 }

@@ -44,13 +44,15 @@ class LongRunTest(unittest.TestCase):
         def step(system, history, running):
             seen.append((system, [m["content"] for m in history]))
             kind, value, tokens = script.pop(0)
+            if kind == "gone":
+                raise KeyboardInterrupt
             if kind == "error":
                 raise RuntimeError(value)
             if kind in ("tool", "lost"):
                 running(value, {"n": 1})
             if kind == "lost":
                 raise KeyboardInterrupt
-            return history + [{"role": "assistant", "content": value}], value if kind == "answer" else None, tokens, False
+            return history + [{"role": "assistant", "content": value}], value if kind in ("answer", "cut") else None, tokens, kind == "cut"
 
         def ask(prompt):
             self.asked.append(prompt)
@@ -83,6 +85,19 @@ class LongRunTest(unittest.TestCase):
         self.assertRegex(seen[0][1][2], r'(?s)interrupted.*build it.*had begun.*second \{"n": 1\}')
         # The answer was saved but maybe not sent.
         self.assertEqual(self.run_long([], restarted=True), ([], "done"))
+
+    def test_the_start_of_a_long_answer_is_kept(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_long([("cut", "one, ", 1), ("gone", "", 1)])
+        seen, final = self.run_long([("answer", "two", 1)], restarted=True)
+        self.assertIn("Go on exactly where it stopped", seen[0][1][-1])
+        self.assertEqual(final, "one, two")
+
+    def test_too_long(self):
+        for text in ("HTTP 429: You have exceeded token rate limit", "Rate limit exceeded: tokens per minute"):
+            self.assertFalse(longrun.too_long(RuntimeError(text)))
+        for text in ("HTTP 429: Request too large on tokens per min", "HTTP 400: exceeds the maximum number of tokens"):
+            self.assertTrue(longrun.too_long(RuntimeError(text)))
 
     def test_summary(self):
         seen, final = self.run_long([("tool", "a", 2000), ("tool", "b", 1), ("error", "HTTP 400: prompt is too long", 0), ("answer", "ok", 1)], {2: "use blue"})
