@@ -1,0 +1,108 @@
+package webfetch
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func TestHTMLText(t *testing.T) {
+	base, _ := url.Parse("https://example.com/docs/start")
+	title, text, err := htmlText(`<!doctype html><html><head><title> Get
+ started </title><style>p{color:red}</style></head><body>
+<nav><a href="/">Home</a></nav>
+<main><h1>Get <em>started</em></h1><script>alert(1)</script>
+<p>Install   it with <code>npm i</code>, or read <a href="../faq#top">the FAQ</a>.
+See <a href="#here">below</a>.<br>Done<b>!</b></p>
+<ul><li>One</li><li><p>Two</p><ol><li>a</li><li>b</li></ol></li></ul>
+<pre><code>if x:
+    <span>run</span>()
+</code></pre>
+<table><tr><th>Name</th><th>Size</th></tr><tr><td>A
+ B</td><td>1</td></tr></table>
+<p hidden>secret</p><img src="x.png" alt="A chart"><noscript>no</noscript></main><footer>Imprint</footer></body></html>`, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# Get started\n\nInstall it with `npm i`, or read [the FAQ](https://example.com/faq#top). See below.\nDone!\n\n" +
+		"- One\n- Two\n\n  1. a\n  2. b\n\n```\nif x:\n    run()\n```\n\n| Name | Size |\n| A B | 1 |\n\n[Image: A chart]"
+	if title != "Get started" || text != want {
+		t.Errorf("%q\n got %q\nwant %q", title, text, want)
+	}
+	if _, text, _ := htmlText("<p>a<p>b <i>c</i>d", base); text != "a\n\nb cd" {
+		t.Errorf("without main: %q", text)
+	}
+	if _, text, _ := htmlText("<nav>menu</nav><div role=main>text</div>", base); text != "text" {
+		t.Errorf("a main part by its role: %q", text)
+	}
+	if _, _, err := htmlText(strings.Repeat("<div>", 100_000), base); err == nil {
+		t.Log("deeply nested HTML is read") // it must only not take the process down
+	}
+}
+
+func TestFetch(t *testing.T) {
+	mux := http.NewServeMux()
+	page := func(path, contentType, body string) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header()["Content-Type"] = []string{contentType}
+			fmt.Fprint(w, body)
+		})
+	}
+	page("/json", "application/json", `{"a": 1}`)
+	page("/latin", "text/html; charset=iso-8859-1", "<p>caf\xe9")
+	page("/meta", "text/html", `<meta charset="iso-8859-1"><p>caf`+"\xe9")
+	page("/pdf", "application/pdf", "%PDF")
+	page("/long", "text/plain", strings.Repeat("ä", MaxText)+"the end")
+	page("/huge", "text/plain", strings.Repeat("a", maxBody+10))
+	page("/empty", "text/html", "<script>x()</script>")
+	mux.HandleFunc("/gone", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "moved to /new", http.StatusNotFound) })
+	mux.HandleFunc("/to", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Query().Get("u"), http.StatusFound)
+	})
+	mux.HandleFunc("/headers", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "referer %q, agent %q", r.Referer(), r.UserAgent())
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, c := range []struct {
+		url    string
+		offset float64
+		failed bool
+		want   string
+	}{
+		{"/json", 0, false, "Address: " + srv.URL + "/json\n\n{\"a\": 1}"},
+		{"/latin", 0, false, "café"},
+		{"/meta", 0, false, "café"},
+		{"/pdf", 0, true, "it is a file of the type application/pdf"},
+		{"/long", 0, false, fmt.Sprintf("with offset %d.)", MaxText)},
+		{"/long", MaxText, false, "\n\nthe end"},
+		{"/long", 1e300, true, "only 40007 characters"},
+		{"/long", -5, false, "ää"},
+		{"/huge", maxBody - 5, false, "aaaaa\n\n(The page goes on"},
+		{"/empty", 0, false, "The page has no text"},
+		{"/gone", 0, true, "404 Not Found\n\nmoved to /new"},
+		{"/to?u=/headers", 0, false, "Address: " + srv.URL + `/headers` + "\n\n" + `referer "", agent "yaaf-web-fetch/1"`},
+		{"/to?u=file:///etc/passwd", 0, true, "has to start with https://"},
+		{"/to?u=http://a:b@example.com/", 0, true, "can't have a user name"},
+		{"/to?u=/to?u=%2Fjson", 0, false, `{"a": 1}`},
+		{"/loop", 0, true, "404"},
+		{"file:///etc/passwd", 0, true, "has to start with https://"},
+		{"example.com", 0, true, "has to start with https://"},
+		{"https://me:pw@example.com", 0, true, "can't have a user name"},
+	} {
+		address := c.url
+		if strings.HasPrefix(address, "/") {
+			address = srv.URL + address
+		}
+		text, failed := Fetch(t.Context(), http.DefaultTransport, map[string]any{"url": address, "offset": c.offset})
+		if failed != c.failed || !strings.Contains(text, c.want) {
+			t.Errorf("%s: %v %.300q, want %q", c.url, failed, text, c.want)
+		}
+	}
+	if text, failed := Fetch(t.Context(), http.DefaultTransport, map[string]any{"url": 3}); !failed {
+		t.Error(text)
+	}
+}

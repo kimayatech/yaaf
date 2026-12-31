@@ -71,7 +71,7 @@ jobs:
       openai_model: ${{ inputs.openai_model }}
       gemini_model: ${{ inputs.gemini_model }}
       keys: ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY
-      tests: TestE2E_LiveAllProviders TestE2E_LiveRefusedKeys TestE2E_LiveShell
+      tests: TestE2E_LiveAllProviders TestE2E_LiveRefusedKeys TestE2E_LiveShell TestE2E_LiveWebFetch
       antigravity: true
       browser: true
     secrets:

@@ -361,7 +361,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 					} else if contentArr, ok := bm["content"].([]any); ok {
 						for _, sub := range contentArr {
 							if sm, ok := sub.(map[string]any); ok {
-								if t, ok := sm["text"].(string); ok {
+								if t, ok := sm["text"].(string); ok && !strings.HasPrefix(strings.TrimSpace(t), "<system-reminder>") {
 									toolResults = append(toolResults, t)
 								}
 							}

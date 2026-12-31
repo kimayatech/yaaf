@@ -164,7 +164,7 @@ func New(cfg Config) (*AgentPlane, error) {
 		return nil, err
 	}
 	git := gitproxy.New(envTrue("YAAF_ALLOW_PRIVATE_EGRESS"))
-	proxy.Egress, proxy.Archive, proxy.Git = envs.egress, envs, git
+	proxy.Egress, proxy.Archive, proxy.Git, proxy.Web = envs.egress, envs, git, envs.egress
 	llmPort, mcpPort, err := proxyPorts(cfg)
 	if err != nil {
 		return nil, err
@@ -601,6 +601,9 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		Emit:         onEvent,
 		Files:        filesHandler,
 		GitHub:       ap.gitHubRepositories(t),
+	}
+	if t.env != nil {
+		session.Network = &t.env.Network
 	}
 	messagesURL := ""
 	if t.long != nil {
