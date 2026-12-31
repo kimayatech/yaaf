@@ -257,6 +257,7 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => shellRoute, path: "/usage", component: page(() => import("./pages/Usage"), "UsagePage") }),
     createRoute({ getParentRoute: () => shellRoute, path: "/accounts", component: page(() => import("./pages/CustomerAccounts"), "CustomerAccountsPage") }),
     createRoute({ getParentRoute: () => shellRoute, path: "/accounts/$accountId", component: page(() => import("./pages/CustomerAccounts"), "CustomerAccountPage") }),
+    createRoute({ getParentRoute: () => shellRoute, path: "/sandboxes", component: page(() => import("./pages/Sandboxes"), "SandboxesPage") }),
     auditRoute,
     integrationsRoute,
     developersRoute,

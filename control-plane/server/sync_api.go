@@ -439,6 +439,13 @@ func (s *Server) workspaceInUse(id string) (string, error) {
 	if n := len(s.Governance.ListWebhooks(id)); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d webhook(s)", n))
 	}
+	envs, err := s.Governance.SandboxEnvironments(id)
+	if err != nil {
+		return "", err
+	}
+	if len(envs) > 0 {
+		parts = append(parts, fmt.Sprintf("%d sandbox environment(s)", len(envs)))
+	}
 	// A cluster's join token would keep working for a workspace that is gone.
 	clusters, err := s.Fleet.CountClustersOwnedBy(id)
 	if err != nil {

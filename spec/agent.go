@@ -69,13 +69,16 @@ type HarnessBinding struct {
 }
 
 type RuntimeSpec struct {
-	Harness          string                    `json:"harness"`
-	Model            string                    `json:"model"`
-	ProviderBaseURL  string                    `json:"providerBaseUrl,omitempty"`
-	ClusterID        string                    `json:"clusterId,omitempty"` // optional BYOC Data Plane cluster target
-	LongRunning      bool                      `json:"longRunning,omitempty"`
-	Fallback         *HarnessBinding           `json:"fallback,omitempty"`
-	HarnessOverrides map[string]map[string]any `json:"harnessOverrides,omitempty"`
+	Harness         string `json:"harness"`
+	Model           string `json:"model"`
+	ProviderBaseURL string `json:"providerBaseUrl,omitempty"`
+	ClusterID       string `json:"clusterId,omitempty"` // optional BYOC Data Plane cluster target
+	LongRunning     bool   `json:"longRunning,omitempty"`
+	// SandboxEnvironment is the id or the name of the workspace's sandbox environment that
+	// the agent works in.
+	SandboxEnvironment string                    `json:"sandboxEnvironment,omitempty"`
+	Fallback           *HarnessBinding           `json:"fallback,omitempty"`
+	HarnessOverrides   map[string]map[string]any `json:"harnessOverrides,omitempty"`
 }
 
 type ToolsSpec struct {
@@ -290,6 +293,10 @@ func (a *AgentSpec) Validate() error {
 	}
 	if a.Runtime.LongRunning && a.Runtime.Harness != HarnessClaudeAgentSDK {
 		return fmt.Errorf("runtime.longRunning needs the %s harness", HarnessClaudeAgentSDK)
+	}
+	a.Runtime.SandboxEnvironment = strings.TrimSpace(a.Runtime.SandboxEnvironment)
+	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness != HarnessClaudeAgentSDK {
+		return fmt.Errorf("runtime.sandboxEnvironment needs the %s harness", HarnessClaudeAgentSDK)
 	}
 	if a.Runtime.Fallback != nil {
 		if !SupportedHarnesses[a.Runtime.Fallback.Harness] {

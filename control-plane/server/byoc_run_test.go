@@ -18,11 +18,11 @@ import (
 
 // connectCluster opens a BYOC stream for clusterID and returns the dispatched
 // run commands.
-func connectCluster(t *testing.T, e *testEnv, clusterID string) <-chan fleet.DispatchRunCommand {
+func connectCluster(t *testing.T, e *testEnv, clusterID string, query ...string) <-chan fleet.DispatchRunCommand {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.ts.URL+"/v1/fleet/clusters/"+clusterID+"/stream", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.ts.URL+"/v1/fleet/clusters/"+clusterID+"/stream?"+strings.Join(query, "&"), nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

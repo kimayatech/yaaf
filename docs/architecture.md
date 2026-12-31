@@ -119,6 +119,8 @@ type RuntimeDriver interface {
 
 [Self-hosting](self-hosting.md#runtime-drivers) covers how to choose and configure one.
 
+An agent can name a sandbox environment (`runtime.sandboxEnvironment`), which sets the image, the packages and the size of its container or pod. That sandbox has no route out except yaaf's proxies, and the agent plane lets it reach the hosts that the environment allows.
+
 ## Storage
 
 | Store | Holds | Without it |

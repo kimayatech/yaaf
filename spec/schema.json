@@ -283,6 +283,10 @@
         "providerBaseUrl": {
           "description": "Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key.",
           "type": "string"
+        },
+        "sandboxEnvironment": {
+          "description": "Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "type": "string"
         }
       },
       "required": [

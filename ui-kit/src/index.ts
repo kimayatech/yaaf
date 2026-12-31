@@ -64,6 +64,8 @@ export type {
   WorkspaceSecretSummary,
   WorkspaceToolGovernance,
   TraceExport,
+  SandboxEnvironment,
+  SandboxEnvironmentInput,
   Webhook,
   WebhookEventType,
   EvalCase,

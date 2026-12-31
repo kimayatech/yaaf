@@ -90,6 +90,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `runtime.providerBaseUrl` | string |  | Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key. |
 | `runtime.clusterId` | string |  | Run on a connected BYOC cluster instead of the control plane's embedded agent plane. |
 | `runtime.longRunning` | boolean |  | For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. `claude-agent-sdk` only, on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers. Default `false`. |
+| `runtime.sandboxEnvironment` | string |  | Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers. |
 | `runtime.fallback` | object |  | A second harness and model to use when the first fails. *Reserved.* |
 | `runtime.fallback.harness` | string | yes | Fallback harness. One of `claude-agent-sdk`, `openai-agents-sdk`, `pi`, `antigravity-sdk`, `google-adk`, `demo`. |
 | `runtime.fallback.model` | string | yes | Fallback model. |

@@ -1,6 +1,7 @@
 package drivers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,8 @@ import (
 const (
 	closedLabel = "yaaf.dev/network"
 	closedValue = "proxy-only"
+	// defaultDiskGB is also the most that an ordinary pod can have on GKE Autopilot.
+	defaultDiskGB = 10
 )
 
 // sandboxImage returns the image of a sandbox, and whether yaaf has to be added to it.
@@ -37,13 +40,12 @@ func (d *GKEgVisorDriver) addEnvironment(cmd protocol.StartRunCommand, pod, cont
 	env := cmd.Environment
 	mounts := container["volumeMounts"].([]map[string]any)
 	volumes := pod["volumes"].([]map[string]any)
-	if env.Resources.DiskGB > 0 {
-		volumes[0]["emptyDir"] = map[string]any{"sizeLimit": strconv.Itoa(env.Resources.DiskGB) + "Gi"}
-	}
-	// pip and npm download to /tmp, and put there what the agent installs itself.
-	volumes[1]["emptyDir"] = map[string]any{"sizeLimit": "10Gi"}
+	// /workspace, /env and /tmp, where pip and npm download to, share the disk.
+	size := strconv.Itoa(cmp.Or(env.Resources.DiskGB, defaultDiskGB)) + "Gi"
+	disk := map[string]any{"sizeLimit": size}
+	volumes[0]["emptyDir"], volumes[1]["emptyDir"] = disk, disk
 	mounts = append(mounts, map[string]any{"name": "environment", "mountPath": protocol.EnvironmentDir})
-	volumes = append(volumes, map[string]any{"name": "environment", "emptyDir": map[string]any{"sizeLimit": "10Gi"}})
+	volumes = append(volumes, map[string]any{"name": "environment", "emptyDir": disk})
 	if custom {
 		own := d.Cfg.HarnessImages[cmd.Agent.Runtime.Harness]
 		command := slices.Clone(d.Cfg.HarnessEntrypoints[cmd.Agent.Runtime.Harness])
@@ -83,6 +85,9 @@ func (d *GKEgVisorDriver) addEnvironment(cmd protocol.StartRunCommand, pod, cont
 		v := strconv.Itoa(m) + "Mi"
 		requests["memory"], limits["memory"] = v, v
 	}
+	// Without a request the pod can land on a node that doesn't have the disk, and GKE
+	// Autopilot allows it 1 GB.
+	requests["ephemeral-storage"], limits["ephemeral-storage"] = size, size
 	container["resources"] = map[string]any{"requests": requests, "limits": limits}
 	container["volumeMounts"], pod["volumes"] = mounts, volumes
 	// The proxies are given by address. A name could carry data out through DNS.

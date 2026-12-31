@@ -141,6 +141,8 @@ export interface AgentSpec {
     clusterId?: string;
     /** A run can take hours, and takes messages while it works (claude-agent-sdk only). */
     longRunning?: boolean;
+    /** The id or the name of the workspace's sandbox environment that the agent works in. */
+    sandboxEnvironment?: string;
     fallback?: HarnessBinding;
     harnessOverrides?: Record<string, Record<string, unknown>>;
   };
@@ -371,6 +373,37 @@ export interface Webhook {
   enabled: boolean;
   createdBy?: string;
   createdAt: string;
+}
+
+/** What an admin sets for the machine that agents work in. */
+export interface SandboxEnvironmentInput {
+  name: string;
+  description?: string;
+  /** A container image based on glibc. Empty means yaaf's own. */
+  image?: string;
+  packages?: { npm?: string[]; pip?: string[] };
+  /** Runs once, after the packages. Runs get what it puts in /env. */
+  setupScript?: string;
+  resources?: { cpu?: number; memoryMb?: number; diskGb?: number };
+  network?: {
+    access?: "limited" | "open";
+    /** Such as api.example.com, *.example.com or db.example.com:5432. */
+    allowedHosts?: string[];
+    packageRegistries?: boolean;
+  };
+}
+
+export interface SandboxEnvironment extends SandboxEnvironmentInput {
+  id: string;
+  tenantId: string;
+  network: NonNullable<SandboxEnvironmentInput["network"]>;
+  /** How often its setup was asked to run again. */
+  revision?: number;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  /** The agents that use it. */
+  agents: { id: string; name: string }[];
 }
 
 /** Where a workspace sends its runs' traces. Header values can't be read back. */
@@ -1405,6 +1438,26 @@ export class YaafClient {
 
   async testWebhook(id: string): Promise<{ delivered: boolean; status: number; error?: string }> {
     return this.json(`/v1/webhooks/${encodeURIComponent(id)}/test`, "POST");
+  }
+
+  async listSandboxEnvironments(): Promise<{ sandboxEnvironments: SandboxEnvironment[]; packageRegistryHosts: string[] }> {
+    return this.json("/v1/sandbox-environments");
+  }
+
+  /** Creates an environment, or replaces the one with this id. Needs the admin role. */
+  async saveSandboxEnvironment(input: SandboxEnvironmentInput, id?: string): Promise<SandboxEnvironment> {
+    return id
+      ? this.json<SandboxEnvironment>(`/v1/sandbox-environments/${encodeURIComponent(id)}`, "PUT", input)
+      : this.json<SandboxEnvironment>("/v1/sandbox-environments", "POST", input);
+  }
+
+  async deleteSandboxEnvironment(id: string): Promise<void> {
+    await this.json(`/v1/sandbox-environments/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Makes the next run install the packages and run the setup script again. */
+  async rebuildSandboxEnvironment(id: string): Promise<SandboxEnvironment> {
+    return this.json<SandboxEnvironment>(`/v1/sandbox-environments/${encodeURIComponent(id)}/rebuild`, "POST");
   }
 
   /** Where this workspace sends its runs' traces, or null. */

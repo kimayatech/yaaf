@@ -32,7 +32,7 @@ jobs:
       openai_model: ${{ inputs.openai_model }}
       gemini_model: ${{ inputs.gemini_model }}
       keys: ANTHROPIC_API_KEY
-      tests: TestE2E_LiveAnthropicRealAPI TestE2E_LiveFlowClaude TestE2E_LivePublicToolServer
+      tests: TestE2E_LiveAnthropicRealAPI TestE2E_LiveFlowClaude TestE2E_LivePublicToolServer TestE2E_LiveSandboxEnvironment
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
   openai:
