@@ -1,5 +1,4 @@
-// Package sandbox is what runs beside a harness worker in a sandbox that doesn't share a
-// disk with the agent plane. See cmd/yaaf-sandbox.
+// Package sandbox is what runs beside a harness worker in a sandbox. See cmd/yaaf-sandbox.
 package sandbox
 
 import (
@@ -11,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +23,7 @@ import (
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/filesync"
+	"github.com/kimayatech/yaaf/runtime/sandboxtools"
 )
 
 var (
@@ -51,6 +52,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	out := &events{to: stdout, hold: cmd.StartRun.FilesURL != ""}
 	s := &session{cmd: *cmd.StartRun, out: out, volume: os.Getenv(protocol.ThreadVolumeVar)}
 
+	endTools := func() {}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	long := s.cmd.Agent.Runtime.LongRunning
@@ -67,6 +69,12 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		go out.keepAlive(alive)
 	}
 	if env := s.cmd.Environment; env != nil {
+		// On Kubernetes they aren't in the pod, whose spec others can read.
+		for _, name := range protocol.EnvironmentVars {
+			if value, ok := s.cmd.ProviderEnv[name]; ok {
+				_ = os.Setenv(name, value)
+			}
+		}
 		if err := checkClosed(ctx, s.cmd); err != nil {
 			if ctx.Err() == nil {
 				s.emit(protocol.EventRunFailed, map[string]any{"error": err.Error()})
@@ -104,6 +112,20 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if s.cmd.SandboxTools {
+		closeTools, err := s.serveTools(&cmd)
+		if err == nil {
+			line, err = json.Marshal(cmd)
+			line = append(line, '\n')
+		}
+		if err != nil {
+			s.emit(protocol.EventRunFailed, map[string]any{"error": "could not start the sandbox's tools: " + err.Error()})
+			return 1
+		}
+		defer closeTools()
+		endTools = closeTools
+	}
+
 	proc := exec.CommandContext(ctx, worker[0], worker[1:]...)
 	proc.Cancel = func() error { return proc.Process.Signal(syscall.SIGTERM) }
 	proc.WaitDelay = 5 * time.Second
@@ -136,6 +158,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	// A program that the agent left running can hold on to the output. WaitDelay ends that.
 	werr := proc.Wait()
+	endTools() // before the files are saved
 	endBackground()
 	running.Wait()
 	if errors.Is(werr, exec.ErrWaitDelay) {
@@ -164,6 +187,31 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "yaaf-sandbox: worker: %v\n", werr)
 	return 1
+}
+
+// serveTools starts the tools that run in this sandbox and has cmd point the worker to them.
+// close ends them and what they started.
+func (s *session) serveTools(cmd *protocol.WorkerCommand) (close func(), _ error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	workers := maps.Clone(s.cmd.ProviderEnv)
+	if s.cmd.Environment != nil {
+		for _, name := range protocol.EnvironmentVars {
+			delete(workers, name)
+		}
+	}
+	box := sandboxtools.New(s.cmd.WorkspaceDir, sandboxtools.Env(os.Environ(), workers, s.cmd.SessionToken), func(name string, size int) {
+		s.emit(protocol.EventArtifactCreated, map[string]any{"name": name, "sizeBytes": size})
+	})
+	srv := &http.Server{Handler: sandboxtools.Relay(box, s.cmd.MCPProxyURL, s.cmd.SessionToken), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	cmd.StartRun.MCPProxyURL = "http://" + ln.Addr().String() + "/mcp"
+	return func() {
+		_ = srv.Close() // which ends the calls in progress
+		box.Close()
+	}, nil
 }
 
 // events passes the worker's lines on. It holds back the one that ends the run, until the

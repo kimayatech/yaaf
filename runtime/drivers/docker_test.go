@@ -87,3 +87,46 @@ func TestDockerDriverPicksInterpreter(t *testing.T) {
 		}
 	}
 }
+
+// A harness without a shell starts through yaaf-sandbox: the one in the checkout, or else the
+// one of the release's images.
+func TestDockerDriverFindsYaafSandbox(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake")
+	}
+	dir, repo := t.TempDir(), t.TempDir()
+	argsFile, fake := filepath.Join(dir, "args"), filepath.Join(dir, "docker")
+	run := func(pull string) (string, error) {
+		_ = os.Remove(argsFile)
+		script := "#!/bin/sh\ncase \"$*\" in version*) echo riscv64; exit ;; *' tools') echo \"$@\" >> " + argsFile + "; " + pull + " ;; esac\necho \"$@\" >> " + argsFile + "\ncat > /dev/null\n"
+		if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		d := &DockerDriver{DockerBin: fake, RepoRoot: repo, Entrypoints: WorkerEntrypoints(repo)}
+		var a spec.AgentSpec
+		a.Runtime.Harness = spec.HarnessPi
+		err := d.ExecuteTurn(context.Background(), protocol.StartRunCommand{RunID: "r", Agent: a, WorkspaceDir: dir, SandboxTools: true}, func(protocol.CanonicalEvent) {})
+		args, _ := os.ReadFile(argsFile)
+		return strings.TrimSpace(string(args)), err
+	}
+	worker := " node /yaaf/workers/worker-pi/dist/index.js"
+
+	if _, err := run("echo no such image >&2; exit 125"); err == nil || !strings.Contains(err.Error(), "make build") || !strings.Contains(err.Error(), "no such image") {
+		t.Errorf("without either: %v", err)
+	}
+	got, err := run("exit 0")
+	if err != nil || !strings.Contains(got, "yaaf-sandbox-"+version.Version+":/yaaf-bin:ro") || !strings.HasSuffix(got, " /yaaf-bin/yaaf-sandbox"+worker) {
+		t.Errorf("from the image: %v\n%s", err, got)
+	}
+	bin := filepath.Join(repo, "bin", "yaaf-sandbox-linux-riscv64")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = run("exit 1")
+	if err != nil || strings.Contains(got, "yaaf-bin") || !strings.HasSuffix(got, " /yaaf/bin/yaaf-sandbox-linux-riscv64"+worker) {
+		t.Errorf("from the checkout: %v\n%s", err, got)
+	}
+}

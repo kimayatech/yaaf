@@ -123,7 +123,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `tools.builtIn.workspace` | object |  | A file workspace for the run, confined to the thread's workspace directory (`claude-agent-sdk` uses its own file tools; other harnesses get yaaf's workspace tools). |
 | `tools.builtIn.workspace.enabled` | boolean |  | Give the agent file tools (read, write, edit, search), confined to the workspace directory. |
 | `tools.builtIn.workspace.persistence` | string |  | How long files live. Today the workspace is always kept per thread. One of `none`, `thread`, `user`. *Reserved.* |
-| `tools.builtIn.workspace.bash` | boolean |  | Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. `claude-agent-sdk` and `antigravity-sdk` only; `antigravity-sdk` leaves it off when the agent has tool rules. |
+| `tools.builtIn.workspace.bash` | boolean |  | Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. Rules call the tool `workspace:bash`, on `claude-agent-sdk` also `Bash`. |
 | `tools.builtIn.delegateAgents` | string[] |  | Ids of the agents in the same workspace that this agent may call with the built-in `delegate_to_agent` MCP tool. It can't call any others. |
 | `tools.appActions` | object[] |  | Functions of the app the agent is embedded in, such as opening a record. The agent calls them as `app__name` tools, and the app runs them through [`@yaaf-ai/client`](../clients/js/README.md). They're offered only in turns sent by an app that handles them, so never in Slack, Teams, schedules or evals. Tool rules apply to them as `app:name`. |
 | `tools.appActions.name` | string | yes | Action name. Letters, digits, `-` and `_`, starting with a letter; at most 48 characters, without `__`. |
@@ -139,6 +139,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `policies.toolRules` | object[] |  | Rules for tool calls. Order does not matter: the most severe matching rule wins. Workspace rules and the workspace default act as a floor the agent cannot lift. |
 | `policies.toolRules.id` | string |  | Rule id. |
 | `policies.toolRules.pattern` | string | yes | Tool name pattern with `*` and `?`, e.g. `github__delete_*` or `github:*`. |
+| `policies.toolRules.command` | string |  | Limits a rule for `workspace:bash` to the commands that match, e.g. `git push`. `*` and `?` work here too, and `git push` also matches with arguments. |
 | `policies.toolRules.action` | string | yes | What happens when the rule matches. One of `allow`, `warn`, `approve`, `block`. |
 | `policies.toolRules.reason` | string |  | Shown to the user and in the trace. |
 | `policies.toolRules.scope` | string |  | Set by the control plane (`workspace` or `agent`). Values in a stored spec are ignored. |

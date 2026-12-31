@@ -562,9 +562,9 @@ func (b *Bundle) handleOpenAIResponses(w http.ResponseWriter, r *http.Request, h
 		argJSON, _ := json.Marshal(plan.ToolArgs)
 		outputItems = []map[string]any{
 			{
-				"id":        "fc_sim_01",
+				"id":        fmt.Sprintf("fc_sim_%02d", len(toolResults)+1),
 				"type":      "function_call",
-				"call_id":   "call_oai_01",
+				"call_id":   fmt.Sprintf("call_oai_%02d", len(toolResults)+1),
 				"name":      plan.ToolName,
 				"arguments": string(argJSON),
 				"status":    "completed",

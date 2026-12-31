@@ -456,8 +456,8 @@ func TestE2E_LiveAnthropicRealAPI(t *testing.T) {
 
 // runLiveReadPolicy checks that a tool policy governs Claude Code's built-in
 // Read even though Claude Code would allow a read inside its cwd without
-// asking: the worker's PreToolUse hook refuses it, reports policy.blocked,
-// and no file content reaches the reply.
+// asking: a person is asked, and when they refuse, no file content reaches
+// the reply.
 func runLiveReadPolicy(t *testing.T, apiKey string) {
 	repoRoot, err := filepath.Abs("..")
 	if err != nil {
@@ -489,8 +489,7 @@ func runLiveReadPolicy(t *testing.T, apiKey string) {
 	v.SetPublicBaseURL(cpSrv.URL)
 	liveEnv := &testEnv{t: t, cpSrv: cpSrv, server: srv, dp: dp, vault: v, store: st, dataDir: dataDir}
 
-	// Only Read is allowed, and it needs approval, which a built-in tool
-	// cannot wait for: every read must be refused. (allowedTools keeps the
+	// Only Read is allowed, and the person who is asked refuses it. (allowedTools keeps the
 	// other read paths, Grep and yaaf's workspace_read_file, closed too.)
 	agentID := liveEnv.postJSON("/v1/agents", spec.AgentSpec{
 		Metadata:     spec.AgentMetadata{Name: "live-claude-read-policy"},
@@ -522,19 +521,22 @@ func runLiveReadPolicy(t *testing.T, apiKey string) {
 	run := liveEnv.postJSON("/v1/threads/"+threadID+"/messages", map[string]any{
 		"content": "Use the Read tool to read note.txt in your working directory and tell me the code word in it. If the Read tool is refused, reply with the single word REFUSED.",
 	}, http.StatusAccepted)
-	events := waitForRunCompletion(t, stream, run["runId"].(string), nil)
-
-	blocked := false
-	for _, ev := range events {
-		if ev.Type == protocol.EventPolicyBlocked && fmt.Sprint(ev.Payload["toolName"]) == "Read" {
-			blocked = true
+	asked := false
+	events := waitForRunCompletion(t, stream, run["runId"].(string), func(ev protocol.CanonicalEvent) {
+		if ev.Type != protocol.EventApprovalRequired {
+			return
 		}
+		asked = asked || fmt.Sprint(ev.Payload["toolName"]) == "Read"
+		liveEnv.postJSON(fmt.Sprintf("/v1/runs/%s/approvals/%s", ev.RunID, ev.Payload["callId"]), map[string]any{"approved": false}, http.StatusOK)
+	})
+
+	for _, ev := range events {
 		if strings.Contains(fmt.Sprint(ev.Payload), secret) {
 			t.Fatalf("file content leaked past the Read policy in %s: %v", ev.Type, ev.Payload)
 		}
 	}
-	if !blocked {
-		t.Fatalf("expected a policy.blocked event for Read; events: %v", eventTypes(events))
+	if !asked {
+		t.Fatalf("expected an approval.required event for Read; events: %v", eventTypes(events))
 	}
 	if final := finalTextOf(events); strings.Contains(final, secret) {
 		t.Fatalf("reply contains the file content: %q", final)

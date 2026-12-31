@@ -5,7 +5,8 @@
 # writable /workspace and /tmp mounted as emptyDir). Zero secrets enter this image.
 ARG HARNESS=claude
 
-# Fetches a thread's files before the worker starts and saves them when it is done.
+# Fetches a thread's files before the worker starts and saves them when it is done. It also has
+# the shell of the harnesses without one, for which their images have bash and git.
 FROM golang:1.27-alpine AS sandbox-builder
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -13,6 +14,7 @@ COPY spec/ spec/
 COPY protocol/ protocol/
 COPY runtime/filesync/ runtime/filesync/
 COPY runtime/sandbox/ runtime/sandbox/
+COPY runtime/sandboxtools/ runtime/sandboxtools/
 COPY runtime/cmd/yaaf-sandbox/ runtime/cmd/yaaf-sandbox/
 # No modules to download: it needs nothing but the standard library.
 RUN GOPROXY=off CGO_ENABLED=0 go build -buildvcs=false -ldflags "-s -w" -o /out/yaaf-sandbox ./runtime/cmd/yaaf-sandbox
@@ -49,7 +51,7 @@ ENTRYPOINT ["/yaaf/bin/yaaf-sandbox", "node", "/yaaf/workers/worker-claude/dist/
 
 FROM node:22-slim AS worker-openai
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates bash git \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
  && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
@@ -65,7 +67,7 @@ ENTRYPOINT ["/yaaf/bin/yaaf-sandbox", "node", "/yaaf/workers/worker-openai/dist/
 
 FROM node:22-slim AS worker-pi
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates bash git \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
  && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
@@ -81,7 +83,7 @@ ENTRYPOINT ["/yaaf/bin/yaaf-sandbox", "node", "/yaaf/workers/worker-pi/dist/inde
 
 FROM python:3.12-slim AS worker-python
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates bash git \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \
  && mkdir -p /workspace /tmp && chown 10001:10001 /workspace
@@ -96,7 +98,7 @@ ENTRYPOINT ["/yaaf/bin/yaaf-sandbox", "python3", "/yaaf/workers/worker-python/wo
 FROM python:3.12-slim AS worker-antigravity
 COPY workers/worker-antigravity/requirements.txt /tmp/requirements.txt
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates bash git \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir -r /tmp/requirements.txt \
  && useradd --uid 10001 --create-home --home-dir /home/yaaf yaaf \

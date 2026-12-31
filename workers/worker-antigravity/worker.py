@@ -257,7 +257,6 @@ async def run_with_antigravity_sdk(
     """Executes the turn through the official google-antigravity Python SDK."""
     from google.antigravity import (  # type: ignore[import-not-found]
         Agent,
-        BuiltinTools,
         CapabilitiesConfig,
         GeminiAPIEndpoint,
         LocalAgentConfig,
@@ -303,10 +302,7 @@ async def run_with_antigravity_sdk(
 
     # The SDK turns its own file, web, shell and subagent tools on by default. Those calls never
     # reach yaaf's proxy, so tool rules, approvals and path confinement wouldn't apply: leave them
-    # off. Files go through yaaf's workspace tools instead.
-    native_tools = []
-    if _native_shell_allowed(agent_cfg):
-        native_tools.append(BuiltinTools.RUN_COMMAND)
+    # off. Files and commands go through yaaf's workspace tools instead.
 
     # The hooks report each call and its result under the same id; the response stream doesn't
     # include results.
@@ -336,7 +332,7 @@ async def run_with_antigravity_sdk(
             "system_instructions": build_system_prompt(cmd),
             "mcp_servers": mcp_servers,
             "capabilities": CapabilitiesConfig(
-                enabled_tools=native_tools,
+                enabled_tools=[],
                 enable_subagents=False,
                 mcp_max_output_bytes=MAX_TOOL_OUTPUT_BYTES,
             ),
@@ -387,21 +383,6 @@ MAX_TOOL_OUTPUT_BYTES = 1024 * 1024
 
 def _max_turns(agent_cfg: Dict[str, Any]) -> int:
     return int(((agent_cfg.get("policies") or {}).get("budgets") or {}).get("maxTurnsPerRun") or 15)
-
-
-def _native_shell_allowed(agent_cfg: Dict[str, Any]) -> bool:
-    """Shell commands need the opt-in and no tool rules, which can't be applied to them here."""
-    workspace = ((agent_cfg.get("tools") or {}).get("builtIn") or {}).get("workspace") or {}
-    if not (workspace.get("enabled") and workspace.get("bash")):
-        return False
-    policies = agent_cfg.get("policies") or {}
-    return not (
-        policies.get("toolRules")
-        or policies.get("allowedTools")
-        or policies.get("blockedTools")
-        or (policies.get("approvals") or {}).get("requireApprovalFor")
-        or str(policies.get("defaultAction") or "allow") != "allow"
-    )
 
 
 def _model_config(

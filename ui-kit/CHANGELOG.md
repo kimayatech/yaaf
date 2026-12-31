@@ -1,5 +1,9 @@
 # Changelog: @yaaf-ai/react
 
+## Unreleased
+
+- `ToolPolicyRule` has a `command`, which limits a rule for the shell to some commands. `simulateToolPolicy` takes a `command` to try.
+
 ## 0.2.0-alpha.5
 
 - `YaafClient.setSlackApprovalsChannel(channelId)` chooses the Slack channel that hears

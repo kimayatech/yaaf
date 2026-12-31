@@ -68,3 +68,25 @@ func TestReservedSecretRef(t *testing.T) {
 		t.Fatal("IsReservedSecretRef misclassified a ref")
 	}
 }
+
+func TestEvaluateToolPolicyAny(t *testing.T) {
+	rule := func(pattern, action string) ToolPolicyRule { return ToolPolicyRule{Pattern: pattern, Action: action} }
+	for _, tc := range []struct {
+		name string
+		pol  PoliciesSpec
+		def  string
+		want string
+	}{
+		{"no rule", PoliciesSpec{}, "warn", "warn"},
+		{"a rule for either name", PoliciesSpec{ToolRules: []ToolPolicyRule{rule("workspace:bash", "approve")}}, "allow", "approve"},
+		{"the strictest rule", PoliciesSpec{ToolRules: []ToolPolicyRule{rule("Bash", "block"), rule("workspace:bash", "approve")}}, "allow", "block"},
+		{"a rule over the default", PoliciesSpec{ToolRules: []ToolPolicyRule{rule("Bash", "allow")}}, "block", "allow"},
+		{"allowed by one name", PoliciesSpec{AllowedTools: []string{"workspace_bash"}}, "allow", "allow"},
+		{"not allowed", PoliciesSpec{AllowedTools: []string{"Read"}}, "allow", "block"},
+		{"denied by one name", PoliciesSpec{BlockedTools: []string{"workspace:*"}}, "allow", "block"},
+	} {
+		if d := EvaluateToolPolicyAny([]string{"Bash", "workspace_bash"}, AgentSpec{Policies: tc.pol}, tc.def); d.Action != tc.want {
+			t.Errorf("%s: %s (%s), want %s", tc.name, d.Action, d.Reason, tc.want)
+		}
+	}
+}

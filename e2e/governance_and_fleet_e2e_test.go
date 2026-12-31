@@ -212,6 +212,16 @@ func TestE2E_MCPCatalogDiscoverySecretsAndToolGovernance(t *testing.T) {
 	if dec["action"] != "block" || dec["source"] != "workspace" {
 		t.Fatalf("workspace block must override agent allow; got %v", dec)
 	}
+	// Claude Code's shell has two names, and a run looks at both.
+	for command, want := range map[string]string{"git push": "block", "git pull": "allow"} {
+		_, sim := doJSONReq(t, http.MethodPost, httpSrv.URL+"/v1/governance/tool-policies/simulate", map[string]any{
+			"toolName": "Bash", "command": command,
+			"agentRules": []map[string]any{{"pattern": "workspace:bash", "command": "git push", "action": "block"}},
+		})
+		if got := sim["decision"].(map[string]any)["action"]; got != want {
+			t.Errorf("Bash with %q: %v, want %s", command, got, want)
+		}
+	}
 
 	// 5. Exercise real Go MCP Proxy enforcement (block, warn, approve + workspace-secret injection).
 	proxy := mcpproxy.New(st, v, br)
