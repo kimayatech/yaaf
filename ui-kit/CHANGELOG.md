@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `YaafClient.applyBundle(bundle, { answers, dryRun })` creates or updates the agents,
+- `YaafClient.applyBundle(bundle, { answers, runtime, dryRun })` creates or updates the agents,
   tool servers and schedules a bundle describes, and `listBundles()` lists what the
   workspace has applied. New types `Bundle`, `BundleStep`, `BundleApplyResult` and
   `AppliedBundle`.

@@ -1439,6 +1439,7 @@ paths:
               properties:
                 bundle: { $ref: "#/components/schemas/Bundle" }
                 answers: { type: object, additionalProperties: { type: string }, description: Answers to the bundle's questions, by key. }
+                runtime: { type: object, description: "The harness and model for agents whose spec names neither.", properties: { harness: { type: string }, model: { type: string } } }
                 dryRun: { type: boolean }
       responses:
         "200": { description: What was done, or would be, content: { application/json: { schema: { $ref: "#/components/schemas/BundleApplyResult" } } } }

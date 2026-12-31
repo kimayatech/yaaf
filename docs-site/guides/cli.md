@@ -103,6 +103,7 @@ Creates or updates everything a [bundle](bundles.md) describes: its agents, tool
 | --- | --- |
 | `-answer key=value` | An answer to one of the bundle's questions. Repeat it for more. |
 | `-answers file.json` | A JSON file of answers, by question key |
+| `-harness`, `-model` | The harness and model for agents whose spec names neither. Give both. |
 | `-dry-run` | Show what would change and stop |
 | `-yes` | Apply without asking. Needed when the command doesn't run in a terminal. |
 

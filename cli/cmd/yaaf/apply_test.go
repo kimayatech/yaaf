@@ -149,7 +149,7 @@ func TestApplyAsksBeforeItChanges(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &apiClient{base: srv.URL, http: srv.Client()}
-	b := map[string]any{"name": "desk", "questions": []any{map[string]any{"key": "company", "prompt": "Company?"}}}
+	b := map[string]any{"bundle": map[string]any{"name": "desk", "questions": []any{map[string]any{"key": "company", "prompt": "Company?"}}}}
 
 	var out bytes.Buffer
 	if err := applyBundle(c, b, nil, true, false, strings.NewReader(""), &out, false); err != nil || applied != 0 {

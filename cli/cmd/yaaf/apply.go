@@ -256,6 +256,8 @@ func runApply(args []string) error {
 	given := answerFlags{}
 	fs.Var(given, "answer", "an answer to one of the bundle's questions, as key=value (repeatable)")
 	answersFile := fs.String("answers", "", "a JSON file of answers, by question key")
+	harness := fs.String("harness", "", "harness for agents whose spec names none (with -model)")
+	model := fs.String("model", "", "model for agents whose spec names none (with -harness)")
 	dryRun := fs.Bool("dry-run", false, "show what would change and stop")
 	yes := fs.Bool("yes", false, "apply without asking")
 	path, err := parseWithLeadingArg(fs, args)
@@ -280,12 +282,29 @@ func runApply(args []string) error {
 			}
 		}
 	}
+	if (*harness == "") != (*model == "") {
+		return errors.New("give -harness and -model together")
+	}
+	if *harness != "" {
+		b = map[string]any{"bundle": b, "runtime": map[string]string{"harness": *harness, "model": *model}}
+	} else {
+		b = map[string]any{"bundle": b}
+	}
 	c := newAPIClient()
 	return applyBundle(c, b, given, *dryRun, *yes, os.Stdin, os.Stdout, isTerminal(os.Stdin))
 }
 
-func applyBundle(c *apiClient, b map[string]any, given map[string]string, dryRun, yes bool, in io.Reader, out io.Writer, interactive bool) error {
+// applyBundle sends req, which holds the bundle and what goes beside it, first as a dry run.
+func applyBundle(c *apiClient, req map[string]any, given map[string]string, dryRun, yes bool, in io.Reader, out io.Writer, interactive bool) error {
+	b, _ := req["bundle"].(map[string]any)
 	name, _ := b["name"].(string)
+	body := func(answers map[string]string, dry bool) map[string]any {
+		out := map[string]any{"answers": answers, "dryRun": dry}
+		for k, v := range req {
+			out[k] = v
+		}
+		return out
+	}
 	// The answers of the last apply stand for an upgrade, unless others are given.
 	var applied struct {
 		Bundles []struct {
@@ -306,7 +325,7 @@ func applyBundle(c *apiClient, b map[string]any, given map[string]string, dryRun
 	answers := bundleAnswers(b, given, before, reader, out, interactive)
 
 	var plan bundleResult
-	if err := c.do("POST", "/v1/bundles/apply", map[string]any{"bundle": b, "answers": answers, "dryRun": true}, &plan); err != nil {
+	if err := c.do("POST", "/v1/bundles/apply", body(answers, true), &plan); err != nil {
 		return bundleError(err, b)
 	}
 	switch {
@@ -338,7 +357,7 @@ func applyBundle(c *apiClient, b map[string]any, given map[string]string, dryRun
 		}
 	}
 	var res bundleResult
-	if err := c.do("POST", "/v1/bundles/apply", map[string]any{"bundle": b, "answers": answers}, &res); err != nil {
+	if err := c.do("POST", "/v1/bundles/apply", body(answers, false), &res); err != nil {
 		return bundleError(err, b)
 	}
 	fmt.Fprintln(out, "Applied to dev:")

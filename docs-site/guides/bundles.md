@@ -51,6 +51,7 @@ A bundle describes a whole setup in one JSON document: agents that hand work to 
 - `questions` are asked before the bundle is applied. An answer replaces `{{key}}` everywhere in the bundle. A question with no answer uses its `default`; a `required` question with neither stops the apply.
 - `toolServers` are added to the workspace's catalog. `gallery` names one of the [known servers](tools.md) by its key; otherwise give `url` and `auth`. A server the catalog already has under that name is used as it is.
 - Each agent's `spec` is an ordinary [agent spec](../../docs/agent-spec.md). `toolServers` and `delegates` refer to the bundle's own tool servers and agents by name, so a spec in a bundle never contains ids.
+- An agent's spec can leave out `runtime.harness` and `runtime.model`. Then whoever applies the bundle chooses them: `"runtime": { "harness": "…", "model": "…" }` beside `bundle` in the API call, or `-harness` and `-model` with `yaaf apply`. This lets one bundle work in workspaces with different model keys.
 - `schedules` name their agent the same way. Set `"enabled": false` to create one switched off.
 - `evals` are saved with the bundle so the cases travel with it. Applying a bundle doesn't run them.
 
@@ -115,7 +116,7 @@ The answer lists each part and what happened to it:
 
 Everything is created in dev. Publishing an agent to prod stays a separate step.
 
-Applying needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role, so the first apply of a bundle with tool servers has to come from an admin. The request is refused before anything is created if the caller's role doesn't cover it.
+Applying needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role, so the first apply of a bundle with tool servers has to come from an admin. The request is refused before anything is created if the caller's role doesn't cover it, or if one of its agents or schedules isn't valid.
 
 ## See what an apply would change
 

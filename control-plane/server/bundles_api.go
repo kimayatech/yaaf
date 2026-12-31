@@ -43,8 +43,15 @@ type BundleNeed struct {
 type bundleApplyRequest struct {
 	Bundle  enterprise.Bundle `json:"bundle"`
 	Answers map[string]string `json:"answers,omitempty"`
+	// Runtime is the harness and model for agents whose spec names neither.
+	Runtime *bundleRuntime `json:"runtime,omitempty"`
 	// DryRun answers with the steps and changes nothing.
 	DryRun bool `json:"dryRun,omitempty"`
+}
+
+type bundleRuntime struct {
+	Harness string `json:"harness"`
+	Model   string `json:"model"`
 }
 
 type bundleApplyResult struct {
@@ -219,6 +226,13 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 	if had {
 		res.Previous = prev.Version
 	}
+	if rt := req.Runtime; rt != nil {
+		for i := range b.Agents {
+			if sp := &b.Agents[i].Spec; sp.Runtime.Harness == "" && sp.Runtime.Model == "" {
+				sp.Runtime.Harness, sp.Runtime.Model = rt.Harness, rt.Model
+			}
+		}
+	}
 	a := &bundleApply{s: s, r: r, p: p, tenant: tenant, b: b, prev: prev, dry: req.DryRun, res: &res}
 	if err := a.run(); err != nil {
 		var step *bundleStepError
@@ -273,6 +287,9 @@ func (a *bundleApply) run() error {
 	a.servers = map[string]enterprise.MCPServerRecord{}
 	a.agents = map[string]enterprise.AppliedAgent{}
 	a.schedules = map[string]string{}
+	if err := a.check(); err != nil {
+		return err
+	}
 	if err := a.toolServers(); err != nil {
 		return err
 	}
@@ -280,6 +297,53 @@ func (a *bundleApply) run() error {
 		return err
 	}
 	return a.applySchedules()
+}
+
+// check refuses a bundle whose agents or schedules the single calls would refuse, before
+// anything is made. A dry run that passes should mean the apply goes through.
+func (a *bundleApply) check() error {
+	s := a.s
+	for _, ba := range a.b.Agents {
+		sp := ba.Spec
+		if sp.Metadata.Name == "" {
+			sp.Metadata.Name = ba.Name
+		}
+		if strings.TrimSpace(sp.Metadata.ID) != "" {
+			return fmt.Errorf("agent %s: leave metadata.id out; a bundle's agents get their ids when they are made", ba.Name)
+		}
+		if sp.Runtime.Harness == "" && sp.Runtime.Model == "" {
+			return fmt.Errorf("agent %s: its spec names no harness and model; give them in the spec, or as runtime beside the bundle", ba.Name)
+		}
+		if err := sp.Validate(); err != nil {
+			return fmt.Errorf("agent %s: %w", ba.Name, err)
+		}
+		if err := s.checkSandboxEnvironment(sp); err != nil {
+			return fmt.Errorf("agent %s: %w", ba.Name, err)
+		}
+		if err := s.checkRepositories(a.tenant, sp.Runtime.Repositories); err != nil {
+			return fmt.Errorf("agent %s: %w", ba.Name, err)
+		}
+	}
+	added := 0
+	for _, bs := range a.b.Schedules {
+		if _, err := jobs.ParseCron(bs.Cron); err != nil {
+			return fmt.Errorf("schedule %s: %w", bs.Name, err)
+		}
+		if _, ok := a.prev.Schedules[bs.Name]; !ok {
+			added++
+		}
+	}
+	if added > 0 {
+		for _, bs := range a.b.Schedules {
+			if err := s.checkScheduleLimits(a.tenant, bs.Cron); err != nil {
+				return fmt.Errorf("schedule %s: %w", bs.Name, err)
+			}
+		}
+		if most := s.MaxSchedulesPerWorkspace; most > 0 && a.tenant != defaultTenant && len(s.Scheduler.List(a.tenant, ""))+added > most {
+			return fmt.Errorf("the bundle adds %d schedules, and the workspace can have %d in all; delete some first", added, most)
+		}
+	}
+	return nil
 }
 
 // toolServers puts the bundle's tool servers into the workspace's catalog. One that is

@@ -215,6 +215,31 @@ func TestApplyBundleRefusals(t *testing.T) {
 		t.Errorf("unknown blank: %d %v", resp.StatusCode, out)
 	}
 
+	// An agent the single call would refuse stops the whole bundle, in a dry run too.
+	bad = bundleBody("1.0.0", "x")
+	bad["agents"].([]map[string]any)[1]["spec"].(map[string]any)["runtime"] = map[string]any{"harness": "no-such-harness", "model": "m"}
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bad, "answers": map[string]string{"company": "Acme"}, "dryRun": true}); resp.StatusCode != http.StatusBadRequest || !strings.Contains(out["error"].(string), "agent billing") {
+		t.Errorf("a bad agent in a dry run: %d %v", resp.StatusCode, out)
+	}
+	bad = bundleBody("1.0.0", "x")
+	bad["schedules"].([]map[string]any)[0]["cron"] = "every day"
+	if resp, out := apply("acme-admin", bad); resp.StatusCode != http.StatusBadRequest || !strings.Contains(out["error"].(string), "schedule daily") {
+		t.Errorf("a bad schedule: %d %v", resp.StatusCode, out)
+	}
+	// An agent without a harness and model takes the ones given beside the bundle.
+	bare := bundleBody("1.0.0", "x")
+	delete(bare["agents"].([]map[string]any)[0]["spec"].(map[string]any), "runtime")
+	if resp, out := apply("acme-admin", bare); resp.StatusCode != http.StatusBadRequest || !strings.Contains(out["error"].(string), "harness and model") {
+		t.Errorf("no runtime: %d %v", resp.StatusCode, out)
+	}
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bare, "answers": map[string]string{"company": "Acme"}, "dryRun": true,
+		"runtime": map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}}); resp.StatusCode != http.StatusOK {
+		t.Errorf("runtime beside the bundle: %d %v", resp.StatusCode, out)
+	}
+	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != 0 {
+		t.Errorf("a refused apply made agents: %v", list)
+	}
+
 	// A tool server of that name at another address stops the apply before it makes anything.
 	if resp, out := e.do(http.MethodPost, "/v1/mcp-servers", "acme-admin", map[string]any{"name": "stripe", "url": "https://tools.example.com/mcp", "auth": map[string]any{"type": "none"}}); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("adding a server: %d %v", resp.StatusCode, out)

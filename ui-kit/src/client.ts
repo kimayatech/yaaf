@@ -1714,8 +1714,11 @@ export class YaafClient {
   }
 
   /** Create or update everything a bundle describes. With dryRun, nothing changes. */
-  async applyBundle(bundle: Bundle, opts: { answers?: Record<string, string>; dryRun?: boolean } = {}): Promise<BundleApplyResult> {
-    return this.json<BundleApplyResult>("/v1/bundles/apply", "POST", { bundle, answers: opts.answers, dryRun: opts.dryRun });
+  async applyBundle(
+    bundle: Bundle,
+    opts: { answers?: Record<string, string>; runtime?: { harness: string; model: string }; dryRun?: boolean } = {},
+  ): Promise<BundleApplyResult> {
+    return this.json<BundleApplyResult>("/v1/bundles/apply", "POST", { bundle, answers: opts.answers, runtime: opts.runtime, dryRun: opts.dryRun });
   }
 
   /** The bundles the workspace has applied. */
