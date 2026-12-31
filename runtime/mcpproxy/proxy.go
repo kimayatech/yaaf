@@ -119,7 +119,7 @@ type SessionContext struct {
 	Waiting func() (over func())
 
 	remoteMu sync.Mutex
-	remotes  map[string]*Remote // by tool server name and address: this run's session with each
+	remotes  map[string]*Remote // by tool server name, address and whether a credential is sent: this run's sessions
 
 	ended context.Context // since RegisterSession: done once the session is unregistered
 	end   context.CancelFunc
@@ -410,11 +410,15 @@ func (p *Proxy) UnregisterSession(token string) {
 const sessionlessFor = 10 * time.Minute
 
 // remote returns this run's conversation with a tool server, starting one if needed.
-func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec) (*Remote, string) {
+func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredential bool) (*Remote, string) {
 	key := sessionTenant(sc) + "\x00" + srv.URL
 	// Two of an agent's servers can have one address and different credentials. Each has
 	// its own session.
-	own := srv.Name + "\x00" + srv.URL
+	// Requests with a credential don't go into a session that was started without one: a
+	// server can tie a session to whoever started it, and tools are listed before an end
+	// user has connected their account. The token itself is not part of the key, so a
+	// refreshed token keeps its session.
+	own := srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
 	sc.remoteMu.Lock()
 	defer sc.remoteMu.Unlock()
 	if r := sc.remotes[own]; r != nil {
@@ -433,7 +437,7 @@ func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec) (*Remote, str
 
 // remoteRPC sends one request to a tool server within this run's session with it.
 func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken, method string, params any, limit int64) ([]byte, error) {
-	r, key := p.remote(sc, srv)
+	r, key := p.remote(sc, srv, bearerToken != "")
 	raw, _, err := r.Call(ctx, method, params, limit, func(req *http.Request) {
 		if bearerToken != "" {
 			// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.

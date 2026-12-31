@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -254,36 +255,119 @@ func TestServerWithoutInitializeStillWorks(t *testing.T) {
 }
 
 // Calls of one run can go out together. When the server forgets the session under them,
-// each gets an answer, and nothing reads the session while another call replaces it.
+// every call still gets its answer, and nothing reads the session while another call
+// replaces it.
 func TestParallelCallsWhileTheSessionIsReplaced(t *testing.T) {
 	remote := newStatefulServer(t)
 	p := New(nil, nil, nil)
 	sc := sessionWithServer(remote.URL, "")
 	sc.Agent.Tools.MCPServers[0].Auth.Type = ""
-	stop := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				remote.forget()
-				time.Sleep(time.Millisecond)
-			}
-		}
-	}()
 	var wg sync.WaitGroup
+	var failed atomic.Int64
 	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for range 20 {
-				_, _ = p.callTool(context.Background(), sc, "ext__count", nil)
+				time.Sleep(time.Millisecond)
+				res, err := p.callTool(context.Background(), sc, "ext__count", nil)
+				content, _ := res["content"].([]any)
+				if err != nil || res["isError"] == true || len(content) == 0 {
+					failed.Add(1)
+					t.Logf("call: %v, %v", res, err)
+				}
 			}
 		}()
 	}
+	time.Sleep(8 * time.Millisecond)
+	remote.forget() // once, while calls are on their way
 	wg.Wait()
-	close(stop)
+	if remote.inits < 2 {
+		t.Errorf("the session was not replaced: %d initialize requests", remote.inits)
+	}
+	if n := failed.Load(); n != 0 {
+		t.Errorf("%d of 160 calls failed", n)
+	}
+}
+
+// A server can tie a session to the credential that started it. Tools are listed without
+// the end user's token and called with it, so the two don't share a session.
+func TestSessionIsNotSharedAcrossCredentials(t *testing.T) {
+	var mu sync.Mutex
+	owner := map[string]string{} // session id -> the Authorization that started it
+	strict := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		var msg struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		auth, id := r.Header.Get("Authorization"), r.Header.Get(sessionHeader)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodDelete:
+		case msg.Method == "initialize":
+			id = fmt.Sprintf("s%d", len(owner)+1)
+			owner[id] = auth
+			w.Header().Set(sessionHeader, id)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`, msg.ID)
+		case owner[id] != auth:
+			http.Error(w, "this session belongs to someone else", http.StatusForbidden)
+		case msg.Method == "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"whoami","inputSchema":{"type":"object"}}]}}`, msg.ID)
+		case msg.Method == "tools/call":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"content":[{"type":"text","text":"%s in %s"}]}}`, msg.ID, auth, id)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer strict.Close()
+	p := New(nil, nil, nil)
+	sc := sessionWithServer(strict.URL, "")
+	srv := sc.Agent.Tools.MCPServers[0]
+	ctx := context.Background()
+	if tools, err := p.fetchRemoteTools(ctx, sc, srv, ""); err != nil || len(tools) != 1 {
+		t.Fatalf("tools/list without a credential: %v, %v", tools, err)
+	}
+	for _, token := range []string{"user-token", "user-token-refreshed"} {
+		// A refreshed token stays in the session of the first one, so the server refuses it
+		// here. What matters is that the first call is not in the anonymous session.
+		res, err := p.callRemoteTool(ctx, sc, srv, "whoami", nil, token)
+		if token == "user-token" {
+			if got := resultText(t, res, err); got != "Bearer user-token in s2" {
+				t.Fatalf("the call with the user's token: %q", got)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(owner) != 2 {
+		t.Errorf("%d sessions, want one without a credential and one with", len(owner))
+	}
+}
+
+// A lost notifications/initialized is sent again, or a strict server refuses the whole run.
+func TestInitializedNotificationIsSentAgain(t *testing.T) {
+	remote := newStatefulServer(t)
+	var dropped atomic.Bool
+	inner := remote.Config.Handler
+	remote.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "notifications/initialized") && dropped.CompareAndSwap(false, true) {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(raw)))
+		inner.ServeHTTP(w, r)
+	})
+	p := New(nil, nil, nil)
+	sc := sessionWithServer(remote.URL, "")
+	sc.Agent.Tools.MCPServers[0].Auth.Type = ""
+	res, err := p.callTool(context.Background(), sc, "ext__count", nil)
+	if got := resultText(t, res, err); got != "sess-1 call 1" {
+		t.Fatalf("after a lost notification: %q", got)
+	}
 }
 
 // Two servers of one agent with the same address and different credentials don't share a session.

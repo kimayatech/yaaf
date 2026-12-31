@@ -42,7 +42,10 @@ type Remote struct {
 	confirmed bool   // the server answered initialize
 	session   string // from the server's answer, "" for none
 	protocol  string // the version the server chose
-	lastSet   func(*http.Request)
+	// unnotified is true while the server has answered initialize and has not yet taken
+	// notifications/initialized.
+	unnotified bool
+	lastSet    func(*http.Request)
 }
 
 // Call sends one request and returns the JSON-RPC answer and the HTTP status. set adds the
@@ -59,6 +62,7 @@ func (r *Remote) Call(ctx context.Context, method string, params any, limit int6
 		}
 		r.tried = true
 	}
+	r.notify(ctx, set)
 	session, confirmed := r.current(), r.confirmed
 	r.lastSet = set
 	r.mu.Unlock()
@@ -77,7 +81,7 @@ func (r *Remote) Call(ctx context.Context, method string, params any, limit int6
 	}
 	r.mu.Lock()
 	if r.session == session.id { // nobody else started a new one meanwhile
-		r.session, r.confirmed = "", false
+		r.session, r.confirmed, r.unnotified = "", false, false
 		_ = r.initialize(ctx, set) // without a new session, the first answer stands
 	}
 	again := r.current()
@@ -154,13 +158,28 @@ func (r *Remote) initialize(ctx context.Context, set func(*http.Request)) error 
 	r.confirmed = true
 	r.protocol = headerValue(answer.Result.ProtocolVersion)
 	r.session = headerValue(resp.Header.Get(sessionHeader))
-	// The server may refuse other requests until it has this.
-	if req, err := r.request(ctx, "notifications/initialized", nil, false, set, r.current()); err == nil {
-		if resp, err := r.Client.Do(req); err == nil {
-			resp.Body.Close()
-		}
-	}
+	r.unnotified = true
+	r.notify(ctx, set)
 	return nil
+}
+
+// notify tells the server that the session is ready for use. r.mu is held. A strict server
+// refuses everything else until it has this, so one that got lost is sent again before the
+// next request.
+func (r *Remote) notify(ctx context.Context, set func(*http.Request)) {
+	if !r.unnotified {
+		return
+	}
+	req, err := r.request(ctx, "notifications/initialized", nil, false, set, r.current())
+	if err != nil {
+		return
+	}
+	resp, err := r.Client.Do(req)
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
+	r.unnotified = resp.StatusCode < 200 || resp.StatusCode >= 300
 }
 
 func (r *Remote) post(ctx context.Context, method string, params any, limit int64, set func(*http.Request), session remoteSession) ([]byte, int, error) {
