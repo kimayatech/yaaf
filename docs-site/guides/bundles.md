@@ -2,6 +2,26 @@
 
 A bundle describes a whole setup in one JSON document: agents that hand work to each other, the tool servers they use, and their schedules and evals. Applying it to a workspace creates all of it in one call. Applying a newer version changes only what differs.
 
+## Start from a template
+
+yaaf comes with three bundles to start from:
+
+| Template | What it sets up |
+| --- | --- |
+| `support-assistant` | One agent that answers your users inside your product, keeps what they tell it and asks before it acts for them |
+| `ops-copilot` | One agent for a team's Slack channel, with GitHub and Linear. It reads freely, a person approves every other tool call, and it never deletes. |
+| `scheduled-reporter` | One agent that writes a report from Linear on a schedule. It can only read. The schedule is created switched off. |
+
+In Studio, open **Agents → New agent**, pick a template and answer its questions. Studio shows what it will create and which connections the workspace still needs, then sets it up. `GET /v1/bundle-templates` returns the same bundles as JSON, to apply with the API or to save and change.
+
+The templates' agents name no harness or model. You choose them when you apply one.
+
+## Describe what you need
+
+Studio's setup assistant writes a bundle for you. Open **Agents → New agent → Describe what you need**, choose the model it should use, and say what the agents are for. It asks what it needs to know, shows what it would create, and applies the bundle after you confirm.
+
+The assistant is an agent in your workspace, called Setup assistant. Its only tools are [in-app actions](tools.md#in-app-actions) that Studio runs in your browser, so it can do nothing your own role doesn't allow, and it can't run from Slack, a schedule or the API. It never takes keys or passwords; those go in under Integrations. It needs a real model, so add a model key first.
+
 ## Write a bundle
 
 ```json

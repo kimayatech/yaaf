@@ -34,7 +34,7 @@ test("a new engineer gets from Home to a first reply without a model key", async
     await expect(page.getByTestId("setup-checklist").locator("li")).toHaveCount(8);
     await page.getByTestId("setup-new-agent").click();
     await page.unroute(noAgents);
-    await page.getByTestId("new-agent-template-support").click();
+    await page.getByTestId("new-agent-template-blank").click();
     await page.getByRole("button", { name: "Continue" }).click();
 
     // A display name as people write one, with a capital and a space.
@@ -55,7 +55,7 @@ test("a new engineer gets from Home to a first reply without a model key", async
     const spec = rec.versions[String(rec.latestVersion)];
     expect(spec.metadata.name).toBe("Billing helper");
     expect(spec.runtime.harness).toBe("demo");
-    expect(spec.instructions.system).toContain("You are Billing helper.");
+    expect(spec.instructions.system).toContain("You are Billing helper,");
 
     await page.goto(`/agents/${agentId}/test`);
     await page.getByTestId("chat-input").fill("Hello there");

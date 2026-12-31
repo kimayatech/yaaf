@@ -459,6 +459,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/mcp-gallery", s.handleMCPGallery)
 	s.mux.HandleFunc("/v1/bundles", s.handleBundles)
 	s.mux.HandleFunc("/v1/bundles/apply", s.handleBundleApply)
+	s.mux.HandleFunc("/v1/bundle-templates", s.handleBundleTemplates)
+	s.mux.HandleFunc("/v1/setup-assistant", s.handleSetupAssistant)
 	s.mux.HandleFunc("/v1/connections", s.handleConnections)
 	s.mux.HandleFunc("/v1/connections/", s.handleConnection)
 	s.mux.HandleFunc("/v1/oauth/start", s.handleOAuthStart)

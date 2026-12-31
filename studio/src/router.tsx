@@ -236,6 +236,16 @@ const routeTree = rootRoute.addChildren([
     agentsRoute,
     // Full-page wizards (rendered over the shell, with their own URL).
     createRoute({ getParentRoute: () => shellRoute, path: "/agents/new", component: NewAgentPage }),
+    createRoute({
+      getParentRoute: () => shellRoute,
+      path: "/agents/assistant",
+      component: page(() => import("./pages/SetupAssistant"), "SetupAssistantPage"),
+    }),
+    createRoute({
+      getParentRoute: () => shellRoute,
+      path: "/agents/templates/$name",
+      component: page(() => import("./pages/TemplateSetup"), "TemplateSetupPage"),
+    }),
     agentRoute.addChildren([
       agentIndexRoute,
       createRoute({ getParentRoute: () => agentRoute, path: "build", component: page(() => import("./pages/agent/Build"), "BuildTab") }),

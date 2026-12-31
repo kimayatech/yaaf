@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { createYaaf, type Chat, type ChatSnapshot, type Yaaf, type YaafSession } from "@yaaf-ai/client";
+import { createYaaf, type ActionHandler, type Chat, type ChatSnapshot, type Yaaf, type YaafSession } from "@yaaf-ai/client";
 import { YaafClient, type ArtifactInfo, type CanonicalEvent, type ConnectionState } from "./client.js";
 
 export type {
+  ActionHandler,
   Approval as PendingApprovalState,
   AuthRequest as PendingAuthState,
   PolicyNotice as PolicyNoticeState,
@@ -49,6 +50,11 @@ export function useYaafChat(
   turnOverrides?: { harness?: string; model?: string },
   /** End-user token from POST /v1/auth/end-user-token, minted by your server. */
   token?: string,
+  /**
+   * In-app actions this page can run, by the name in the agent's spec (tools.appActions).
+   * The names are read when the thread opens; the functions can change between renders.
+   */
+  actions?: Record<string, ActionHandler>,
 ) {
   const client = useMemo(() => new YaafClient(baseUrl, token), [baseUrl, token]);
   const [live, setLive] = useState<{ yaaf: Yaaf; chat: Chat } | null>(null);
@@ -59,6 +65,8 @@ export function useYaafChat(
   const tokenRef = useRef(token);
   const usedToken = useRef(token);
   tokenRef.current = token;
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
 
   useEffect(() => {
     setEvents([]);
@@ -76,7 +84,21 @@ export function useYaafChat(
         return fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string>), "X-Yaaf-API-Key": key } });
       },
     });
-    const chat = yaaf.chat({ threadId, onEvent: (ev) => setEvents((prev) => [...prev, ev]) });
+    // Each name calls the function that the newest render passed.
+    const names = Object.keys(actionsRef.current ?? {});
+    const handlers: Record<string, ActionHandler> = {};
+    for (const name of names) {
+      handlers[name] = (args, ctx) => {
+        const run = actionsRef.current?.[name];
+        if (!run) throw new Error(`this page no longer runs ${name}`);
+        return run(args, ctx);
+      };
+    }
+    const chat = yaaf.chat({
+      threadId,
+      onEvent: (ev) => setEvents((prev) => [...prev, ev]),
+      ...(names.length ? { actions: handlers } : {}),
+    });
     setLive({ yaaf, chat });
     liveRef.current = { baseUrl, threadId, chat };
     return () => {

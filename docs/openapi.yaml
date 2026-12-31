@@ -1423,6 +1423,30 @@ paths:
       responses:
         "200": { description: Applied bundles, content: { application/json: { schema: { type: object, properties: { bundles: { type: array, items: { $ref: "#/components/schemas/AppliedBundle" } } } } } } }
         "401": { $ref: "#/components/responses/Error" }
+  /v1/bundle-templates:
+    get:
+      operationId: listBundleTemplates
+      tags: [Workspace]
+      summary: List the bundles that come with yaaf
+      description: The list is the same for every workspace. Apply one with POST /v1/bundles/apply. Their agents name no harness or model, so send runtime with it.
+      responses:
+        "200": { description: Templates, content: { application/json: { schema: { type: object, properties: { templates: { type: array, items: { $ref: "#/components/schemas/Bundle" } } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/setup-assistant:
+    post:
+      operationId: ensureSetupAssistant
+      tags: [Workspace]
+      summary: Make sure the workspace has the agent behind Studio's setup assistant
+      description: Creates the agent on first use, and moves it to the given harness and model. Its only tools are in-app actions, which Studio runs in the browser. Needs the developer role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [harness, model], properties: { harness: { type: string }, model: { type: string } } }
+      responses:
+        "200": { description: The agent, content: { application/json: { schema: { type: object, properties: { agentId: { type: string }, version: { type: integer } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
   /v1/bundles/apply:
     post:
       operationId: applyBundle

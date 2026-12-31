@@ -1,0 +1,32 @@
+{
+  "name": "support-assistant",
+  "version": "1.0.0",
+  "title": "In-app support assistant",
+  "description": "One agent that answers your users' questions inside your product, remembers what they tell it and asks before it acts for them.",
+  "questions": [
+    { "key": "product", "prompt": "What is your product called?", "required": true },
+    { "key": "tone", "prompt": "How should it sound?", "default": "friendly and brief" }
+  ],
+  "agents": [
+    {
+      "name": "assistant",
+      "spec": {
+        "metadata": { "name": "{{product}} assistant", "description": "Answers users' questions inside {{product}}." },
+        "instructions": {
+          "system": "You are the support assistant inside {{product}}. Answer the user's questions about {{product}} clearly. Be {{tone}}.\n\nUse the memory tool to keep facts the user tells you that will help next time.\n\nIf you don't know an answer, say so and say how to reach the support team. Don't guess.\n\nAsk the user before you change anything on their behalf."
+        },
+        "tools": { "builtIn": { "memory": true, "workspace": { "enabled": true, "persistence": "thread" } } },
+        "channels": { "web": true }
+      }
+    }
+  ],
+  "evals": [
+    {
+      "name": "basics",
+      "agent": "assistant",
+      "cases": [
+        { "name": "says what it is", "input": "What can you help me with?", "expect": { "contains": ["{{product}}"] } }
+      ]
+    }
+  ]
+}

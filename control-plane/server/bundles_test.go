@@ -258,6 +258,88 @@ func TestApplyBundleRefusals(t *testing.T) {
 	}
 }
 
+// Each template that comes with yaaf applies to a workspace as it is.
+func TestApplyBundleTemplates(t *testing.T) {
+	e := tenantEnv(t)
+	resp, out := e.do(http.MethodGet, "/v1/bundle-templates", "acme-dev", nil)
+	templates, _ := out["templates"].([]any)
+	if resp.StatusCode != http.StatusOK || len(templates) != 3 {
+		t.Fatalf("templates: %d %v", resp.StatusCode, out)
+	}
+	runtime := map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}
+	agents := 0
+	for _, raw := range templates {
+		b := raw.(map[string]any)
+		answers := map[string]string{}
+		for _, q := range b["questions"].([]any) {
+			if q := q.(map[string]any); q["required"] == true {
+				answers[q["key"].(string)] = "Acme"
+			}
+		}
+		resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": answers, "runtime": runtime})
+		if resp.StatusCode != http.StatusOK || out["applied"] != true {
+			t.Fatalf("%s: %d %v", b["name"], resp.StatusCode, out)
+		}
+		agents += len(b["agents"].([]any))
+		// The same template again changes nothing.
+		_, again := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": b, "answers": answers, "runtime": runtime})
+		for part, action := range stepsOf(t, again) {
+			if action != "unchanged" {
+				t.Errorf("%s again: %s is %q", b["name"], part, action)
+			}
+		}
+	}
+	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != agents {
+		t.Errorf("%d agents, want %d", len(list["agents"].([]any)), agents)
+	}
+	// The reporter's schedule is there and switched off; both templates share one Linear server.
+	_, scheds := e.do(http.MethodGet, "/v1/schedules", "acme-admin", nil)
+	if all := scheds["schedules"].([]any); len(all) != 1 || all[0].(map[string]any)["enabled"] != false || all[0].(map[string]any)["cronExpr"] != "0 9 * * 1" {
+		t.Errorf("schedules: %v", scheds)
+	}
+	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 2 {
+		t.Errorf("catalog: %v", catalog)
+	}
+}
+
+// The setup assistant's agent is made once for a workspace, moves to another model when
+// asked, and has only in-app actions for tools.
+func TestSetupAssistantAgent(t *testing.T) {
+	e := tenantEnv(t)
+	body := map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}
+	if resp, _ := e.do(http.MethodPost, "/v1/setup-assistant", "", body); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no credentials: %d", resp.StatusCode)
+	}
+	resp, out := e.do(http.MethodPost, "/v1/setup-assistant", "acme-dev", body)
+	if resp.StatusCode != http.StatusOK || out["agentId"] == "" || out["version"] != float64(1) {
+		t.Fatalf("first call: %d %v", resp.StatusCode, out)
+	}
+	id := out["agentId"].(string)
+	if _, again := e.do(http.MethodPost, "/v1/setup-assistant", "acme-admin", body); again["agentId"] != id || again["version"] != float64(1) {
+		t.Fatalf("second call: %v", again)
+	}
+	body["model"] = "claude-opus-4-6"
+	if _, moved := e.do(http.MethodPost, "/v1/setup-assistant", "acme-dev", body); moved["agentId"] != id || moved["version"] != float64(2) {
+		t.Fatalf("another model: %v", moved)
+	}
+	_, rec := e.do(http.MethodGet, "/v1/agents/"+id, "acme-dev", nil)
+	sp := latestSpec(rec)
+	tools := sp["tools"].(map[string]any)
+	if actions, _ := tools["appActions"].([]any); len(actions) != 5 || tools["mcpServers"] != nil {
+		t.Errorf("tools: %v", tools)
+	}
+	if sp["runtime"].(map[string]any)["model"] != "claude-opus-4-6" {
+		t.Errorf("runtime: %v", sp["runtime"])
+	}
+	// Another workspace gets its own.
+	if _, other := e.do(http.MethodPost, "/v1/setup-assistant", "globex-dev", body); other["agentId"] == id || other["agentId"] == nil {
+		t.Fatalf("globex: %v", other)
+	}
+	if resp, out := e.do(http.MethodPost, "/v1/setup-assistant", "acme-dev", map[string]any{"harness": "nope", "model": "m"}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a harness that doesn't exist: %d %v", resp.StatusCode, out)
+	}
+}
+
 // What the review of the first version found: each case is an upgrade or a dry run that
 // used to say one thing and do another.
 func TestApplyBundleUpgradeEdges(t *testing.T) {
@@ -834,5 +916,51 @@ func TestApplyBundleRefusedUpgradeKeepsTheRecord(t *testing.T) {
 	rec := list["bundles"].([]any)[0].(map[string]any)
 	if rec["version"] != "1.0.0" || rec["incomplete"] != nil || rec["attempted"] != nil || rec["answers"].(map[string]any)["company"] != "Acme" || rec["appliedBy"] != "admin@acme.io" {
 		t.Errorf("the record after a refused upgrade: %v", rec)
+	}
+}
+
+// A name the catalog has at another address is refused before anything is made, also
+// when another new server stands before it in the bundle.
+func TestApplyBundleNameTakenIsFoundFirst(t *testing.T) {
+	e := tenantEnv(t)
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, out)
+	}
+	v2 := bundleBody("1.1.0", "Be kind.")
+	v2["toolServers"] = []map[string]any{{"name": "crm", "url": "https://crm.example.com/mcp"}, {"name": "stripe", "url": "https://other.example.com/mcp"}}
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": v2, "answers": map[string]string{"company": "Wrong"}})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "another address") {
+		t.Fatalf("a taken name: %d %v", resp.StatusCode, out)
+	}
+	if _, servers := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(servers["servers"].([]any)) != 1 {
+		t.Errorf("the refused apply added a tool server: %v", servers["servers"])
+	}
+	_, list := e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
+	if rec := list["bundles"].([]any)[0].(map[string]any); rec["incomplete"] != nil || rec["answers"].(map[string]any)["company"] != "Acme" {
+		t.Errorf("the record after it: %v", rec)
+	}
+}
+
+// An updated agent is on record at once, so an apply after a failed last save doesn't
+// update it a second time.
+func TestApplyBundleRecordsAnUpdateAtOnce(t *testing.T) {
+	e := tenantEnv(t)
+	p := &refusingDeletes{Persistence: enterprise.NewMemoryPersistence()}
+	e.persistIn(p)
+	apply := func(body map[string]any) (*http.Response, map[string]any) {
+		return e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": body, "answers": map[string]string{"company": "Acme"}})
+	}
+	if resp, out := apply(bundleBody("1.0.0", "Be kind.")); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, out)
+	}
+	v2 := bundleBody("1.1.0", "Be kinder.")
+	p.refuseLastRecord.Store(true)
+	if resp, out := apply(v2); resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("an upgrade whose last save fails: %d %v", resp.StatusCode, out)
+	}
+	p.refuseLastRecord.Store(false)
+	resp, out := apply(v2)
+	if got := stepsOf(t, out); resp.StatusCode != http.StatusOK || got["agent/lead"] != "unchanged" {
+		t.Errorf("the next apply: %d %v", resp.StatusCode, out)
 	}
 }

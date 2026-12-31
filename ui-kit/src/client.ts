@@ -1735,6 +1735,20 @@ export class YaafClient {
     return this.json<BundleApplyResult>("/v1/bundles/apply", "POST", { bundle, answers: opts.answers, runtime: opts.runtime, dryRun: opts.dryRun });
   }
 
+  /** The bundles that come with yaaf, to apply as they are and then change. */
+  async listBundleTemplates(): Promise<Bundle[]> {
+    const data = await this.json<{ templates: Bundle[] }>("/v1/bundle-templates");
+    return data.templates ?? [];
+  }
+
+  /**
+   * Makes sure the workspace has the agent that Studio's setup assistant talks to, on this
+   * harness and model, and returns its id. Its tools are in-app actions only.
+   */
+  async ensureSetupAssistant(runtime: { harness: string; model: string }): Promise<{ agentId: string; version: number }> {
+    return this.json<{ agentId: string; version: number }>("/v1/setup-assistant", "POST", runtime);
+  }
+
   /** The bundles the workspace has applied. */
   async listBundles(): Promise<AppliedBundle[]> {
     const data = await this.json<{ bundles: AppliedBundle[] }>("/v1/bundles");

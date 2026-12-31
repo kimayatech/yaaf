@@ -83,6 +83,7 @@ export type {
 } from "./client.js";
 export { useYaafChat } from "./useYaafChat.js";
 export type {
+  ActionHandler,
   ArtifactState,
   ChatTurn,
   PendingApprovalState,

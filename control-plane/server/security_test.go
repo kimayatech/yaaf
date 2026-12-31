@@ -33,7 +33,7 @@ func TestUnauthenticatedReadsAre401(t *testing.T) {
 		"/v1/threads", "/v1/threads/thr_x", "/v1/threads/thr_x/events", "/v1/threads/thr_x/stream",
 		"/v1/runs", "/v1/runs/run_x", "/v1/runs/run_x/events", "/v1/approvals",
 		"/v1/audit", "/v1/metering/summary", "/v1/metering/timeseries",
-		"/v1/fleet/clusters", "/v1/oauth/providers", "/v1/connections", "/v1/mcp-gallery", "/v1/bundles", "/v1/members", "/v1/api-keys", "/v1/channels",
+		"/v1/fleet/clusters", "/v1/oauth/providers", "/v1/connections", "/v1/mcp-gallery", "/v1/bundles", "/v1/bundle-templates", "/v1/members", "/v1/api-keys", "/v1/channels",
 	} {
 		resp, _ := e.do(http.MethodGet, path, "", nil)
 		if resp.StatusCode != http.StatusUnauthorized {

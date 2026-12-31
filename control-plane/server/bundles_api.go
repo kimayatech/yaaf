@@ -121,6 +121,14 @@ func specHash(a spec.AgentSpec) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// sameSpec says whether a stored spec is the one that saving want would store.
+func sameSpec(stored, want spec.AgentSpec) bool {
+	want.ApplyDefaults()
+	stored.Metadata.ID, want.Metadata.ID = "", ""
+	stored.Metadata.Version, want.Metadata.Version = 0, 0
+	return specHash(stored) == specHash(want)
+}
+
 // specChanges names the fields that differ between two specs, by their path in the JSON.
 func specChanges(was, now spec.AgentSpec) []string {
 	flat := func(a spec.AgentSpec) map[string]any {
@@ -183,6 +191,85 @@ func (s *Server) handleBundles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bundles": all})
+}
+
+// POST /v1/setup-assistant {"harness","model"} makes sure the workspace has the agent that
+// Studio's setup assistant talks to, on that harness and model, and answers with its id.
+// The agent's only tools are in-app actions, so it acts through the person's own browser.
+func (s *Server) handleSetupAssistant(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorize(w, r, enterprise.RoleDeveloper)
+	if !ok {
+		return
+	}
+	tenant := s.ownTenant(p)
+	var req bundleRuntime
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	want := enterprise.SetupAssistantSpec(req.Harness, strings.TrimSpace(req.Model))
+	if err := want.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	unlock, err := s.Broker.LockThread(r.Context(), "setup-assistant:"+tenant)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "try again in a moment")
+		return
+	}
+	defer unlock()
+	var found *store.AgentRecord
+	for _, rec := range s.Store.ListAgents() {
+		if rec.Archived || agentTenant(rec) != tenant {
+			continue
+		}
+		if rec.Versions[rec.LatestVersion].Metadata.Labels[enterprise.SetupAssistantLabel] == "true" {
+			found = &rec
+			break
+		}
+	}
+	code, body := http.StatusOK, []byte(nil)
+	switch {
+	case found == nil:
+		code, body = s.inner(r, http.MethodPost, "/v1/agents", want)
+		if code == http.StatusCreated {
+			code = http.StatusOK
+		}
+	case !sameSpec(found.Versions[found.LatestVersion], want):
+		// Another harness or model, or instructions from a newer server.
+		want.Metadata.ID = ""
+		code, body = s.inner(r, http.MethodPut, "/v1/agents/"+found.ID, want)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"agentId": found.ID, "version": found.LatestVersion})
+		return
+	}
+	if code != http.StatusOK {
+		err := innerErr("setup assistant", code, body)
+		writeErr(w, code, err.Error())
+		return
+	}
+	var rec store.AgentRecord
+	if err := json.Unmarshal(body, &rec); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agentId": rec.ID, "version": rec.LatestVersion})
+}
+
+// GET /v1/bundle-templates lists the bundles that come with yaaf.
+func (s *Server) handleBundleTemplates(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if _, ok := s.authorize(w, r, enterprise.RoleViewer); !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": enterprise.BundleTemplates()})
 }
 
 func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
@@ -451,10 +538,14 @@ func (a *bundleApply) check() error {
 	// Tool servers the catalog doesn't have yet get the checks that adding one runs.
 	catalog := s.Governance.ListMCPServersForTenant(a.tenant)
 	for _, t := range a.b.ToolServers {
-		if slices.ContainsFunc(catalog, func(c enterprise.MCPServerRecord) bool { return strings.EqualFold(c.Name, t.Name) }) {
+		want := wantedToolServer(t)
+		if i := slices.IndexFunc(catalog, func(c enterprise.MCPServerRecord) bool { return strings.EqualFold(c.Name, t.Name) }); i >= 0 {
+			// Refused here, before anything is made, and not when the servers are added.
+			if strings.TrimRight(catalog[i].URL, "/") != strings.TrimRight(want.URL, "/") {
+				return toolServerNameTaken(t.Name, catalog[i].URL)
+			}
 			continue
 		}
-		want := wantedToolServer(t)
 		if err := validateTenantEndpointURL(want.URL, false, s.isOperator(a.p) || s.AllowPrivateProbes); err != nil {
 			return fmt.Errorf("tool server %s: url: %w", t.Name, err)
 		}
@@ -485,7 +576,7 @@ func (a *bundleApply) toolServers() error {
 		i := slices.IndexFunc(catalog, func(c enterprise.MCPServerRecord) bool { return strings.EqualFold(c.Name, t.Name) })
 		switch {
 		case i >= 0 && strings.TrimRight(catalog[i].URL, "/") != strings.TrimRight(want.URL, "/"):
-			return &bundleStepError{code: http.StatusBadRequest, msg: fmt.Sprintf("tool server %s: the workspace already has a tool server of that name at another address (%s). Rename that one under Integrations, or give the bundle's server another name", t.Name, catalog[i].URL)}
+			return toolServerNameTaken(t.Name, catalog[i].URL)
 		case i >= 0:
 			a.servers[t.Name] = catalog[i]
 			a.step("toolServer", t.Name, "unchanged", catalog[i].ID, "")
@@ -511,6 +602,12 @@ func (a *bundleApply) toolServers() error {
 		a.needs(t.Name, a.servers[t.Name].Auth, providers)
 	}
 	return nil
+}
+
+// toolServerNameTaken refuses a bundle's tool server whose name the catalog has at
+// another address.
+func toolServerNameTaken(name, url string) error {
+	return &bundleStepError{code: http.StatusBadRequest, msg: fmt.Sprintf("tool server %s: the workspace already has a tool server of that name at another address (%s). Rename that one under Integrations, or give the bundle's server another name", name, url)}
 }
 
 // wantedToolServer is the catalog record a bundle's tool server asks for.
@@ -679,6 +776,10 @@ func (a *bundleApply) applyAgents() error {
 				return err
 			}
 			a.agents[ba.Name] = enterprise.AppliedAgent{ID: id, Version: updated.LatestVersion, SpecHash: hash, Spec: &sp}
+			a.changed = true
+			if err := a.recordProgress(); err != nil {
+				return err
+			}
 			if created[ba.Name] == "" {
 				a.step("agent", ba.Name, "update", id, detail, changes...)
 			}

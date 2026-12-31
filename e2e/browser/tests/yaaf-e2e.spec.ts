@@ -197,15 +197,15 @@ test("console navigation: command palette, new agent, members and API keys", asy
   await page.locator("body").press("a");
   await expect(page).toHaveURL(/\/agents$/);
 
-  // Create an agent from a template; it opens in Build with v1.
+  // Create a blank agent; it opens in Build with v1.
   await page.getByTestId("new-agent-btn").click();
   await expect(page).toHaveURL(/\/agents\/new$/);
-  await page.getByTestId("new-agent-template-support").click();
+  await page.getByTestId("new-agent-template-blank").click();
   await page.getByTestId("wizard-next").click();
   await page.getByTestId("new-agent-name").fill("e2e-support-bot");
   // With a name set, the remaining steps are optional: jump to Review.
   await page.getByTestId("wizard-step-review").click();
-  await expect(page.getByTestId("new-agent-review")).toContainText("Support assistant");
+  await expect(page.getByTestId("new-agent-review")).toContainText("Blank agent");
   await page.getByTestId("create-agent-confirm").click();
   await expect(page).toHaveURL(/\/agents\/[^/]+\/build$/);
   await expect(page.getByTestId("agent-version-badge")).toHaveText("v1");

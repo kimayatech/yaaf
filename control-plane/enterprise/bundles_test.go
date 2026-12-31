@@ -91,3 +91,45 @@ func TestBundleFill(t *testing.T) {
 		t.Error("a blank with no question was accepted")
 	}
 }
+
+// Every template that comes with yaaf is a valid bundle, fills in with its questions'
+// defaults, and its agents are valid once a harness and model are chosen.
+func TestBundleTemplates(t *testing.T) {
+	templates := BundleTemplates()
+	if len(templates) != 3 || templates[0].Name != "support-assistant" || templates[1].Name != "ops-copilot" || templates[2].Name != "scheduled-reporter" {
+		t.Fatalf("templates: %d", len(templates))
+	}
+	for _, b := range templates {
+		if b.Title == "" || b.Description == "" {
+			t.Errorf("%s: no title or description", b.Name)
+		}
+		if err := b.Validate(); err != nil {
+			t.Errorf("%s: %v", b.Name, err)
+			continue
+		}
+		answers := map[string]string{}
+		for _, q := range b.Questions {
+			if q.Required {
+				answers[q.Key] = "Acme"
+			}
+		}
+		filled, err := b.Fill(answers)
+		if err != nil {
+			t.Errorf("%s: %v", b.Name, err)
+			continue
+		}
+		for _, a := range filled.Agents {
+			if a.Spec.Runtime.Harness != "" || a.Spec.Runtime.Model != "" {
+				t.Errorf("%s/%s names a harness or model; the person applying it chooses", b.Name, a.Name)
+			}
+			sp := a.Spec
+			sp.Runtime.Harness, sp.Runtime.Model = spec.HarnessClaudeAgentSDK, "claude-sonnet-4-6"
+			if err := sp.Validate(); err != nil {
+				t.Errorf("%s/%s: %v", b.Name, a.Name, err)
+			}
+			if strings.Contains(sp.Instructions.System, "{{") || !strings.Contains(sp.Metadata.Name, "Acme") {
+				t.Errorf("%s/%s was not filled in: %q", b.Name, a.Name, sp.Metadata.Name)
+			}
+		}
+	}
+}

@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+- `<YaafChat actions={...}>` and a fifth argument of `useYaafChat` run in-app actions:
+  functions of your page that the agent calls as tools, by the names in the agent's
+  `tools.appActions`. New type `ActionHandler`.
 - `YaafClient.applyBundle(bundle, { answers, runtime, dryRun })` creates or updates the agents,
   tool servers and schedules a bundle describes, and `listBundles()` lists what the
-  workspace has applied. New types `Bundle`, `BundleStep`, `BundleApplyResult` and
+  workspace has applied. `listBundleTemplates()` lists the bundles that come with yaaf.
+  New types `Bundle`, `BundleStep`, `BundleApplyResult` and
   `AppliedBundle`.
 - `ToolPolicyRule` has a `command`, which limits a rule for the shell to some commands. `simulateToolPolicy` takes a `command` to try.
 - `AgentSpec.tools.builtIn` has `webFetch`, which lets an agent read web pages.
