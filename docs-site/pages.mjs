@@ -20,6 +20,7 @@ export const PAGES = [
   { source: "docs-site/guides/channels.md", slug: "guides/channels", description: "Answer in Slack and Microsoft Teams." },
   { source: "docs-site/guides/ai-apps.md", slug: "guides/ai-apps", description: "Set up yaaf and create, test and publish agents from an AI app over MCP." },
   { source: "docs-site/guides/background-runs.mdx", slug: "guides/background-runs", description: "Start runs from your backend or on a schedule, and get results by webhook." },
+  { source: "docs-site/guides/production.mdx", slug: "guides/production", description: "What to check before real users reach an agent, on yaaf Cloud or your own server." },
   { source: "docs-site/guides/traces.md", slug: "guides/traces", description: "Send a trace of every run to your own OpenTelemetry collector or tracing service." },
 
   { source: "docs/self-hosting.md", slug: "self-hosting", label: "Self-hosting", description: "Authentication, storage, runtime drivers, clusters, Kubernetes and upgrades." },
@@ -27,6 +28,7 @@ export const PAGES = [
   { source: "docs/architecture.md", slug: "architecture", label: "Architecture", description: "How the control plane, agent plane and harness workers fit together." },
 
   { source: "docs/agent-spec.md", slug: "reference/agent-spec", label: "Agent spec", description: "Every field of an agent." },
+  { source: "docs-site/guides/limits.md", slug: "reference/limits", description: "Every limit yaaf enforces, what happens when it is reached and which you can change." },
   { source: "docs/events.md", slug: "reference/events", label: "Events and webhooks", description: "The event stream, its payloads and signed webhooks." },
   { source: "docs-site/guides/cli.md", slug: "reference/cli", description: "Commands and flags of the yaaf command line tool." },
   { source: "clients/js/README.md", slug: "reference/javascript", label: "JavaScript SDK", description: "Sessions, state, streaming and in-app actions for any web app, with your own interface." },
