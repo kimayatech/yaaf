@@ -49,18 +49,37 @@ func signInAsApp(a enterprise.GitAccess, key string) (string, error) {
 // It can only read if the agent may not push. One for pull requests can't push either, so
 // that GitHub's tools are no way around the branches that agents may push.
 func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key string, repo spec.Repository, pulls bool) (gitproxy.Credential, error) {
+	return s.installationToken(ctx, a, key, repo.URL, func(granted map[string]string) (ask map[string]string, needs string) {
+		permissions, needs := map[string]string{"contents": "read"}, "Contents (read)"
+		if pulls {
+			permissions["pull_requests"], needs = "write", "Pull requests (write)"
+			for _, extra := range []string{"checks", "statuses"} { // the results of the tests, if the app may see them
+				if granted[extra] != "" {
+					permissions[extra] = "read"
+				}
+			}
+		} else if len(repo.Push) > 0 {
+			permissions["contents"], needs = "write", "Contents (write)"
+		}
+		return permissions, needs
+	})
+}
+
+// installationToken makes a token for one repository. ask chooses its permissions from those
+// that the app has, and names the one to grant if GitHub refuses.
+func (s *Server) installationToken(ctx context.Context, a enterprise.GitAccess, key, url string, ask func(granted map[string]string) (permissions map[string]string, needs string)) (gitproxy.Credential, error) {
 	none := gitproxy.Credential{}
 	app, err := signInAsApp(a, key)
 	if err != nil {
 		return none, err
 	}
-	host, name, err := spec.ParseRepositoryURL(repo.URL)
+	host, name, err := spec.ParseRepositoryURL(url)
 	if err != nil {
 		return none, err
 	}
 	owner, short, ok := strings.Cut(name, "/")
 	if !ok || strings.Contains(short, "/") {
-		return none, fmt.Errorf("%s is not a repository on GitHub", repo.URL)
+		return none, fmt.Errorf("%s is not a repository on GitHub", url)
 	}
 	api := s.GitHubAPI(host)
 
@@ -81,23 +100,13 @@ func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key st
 		return none, fmt.Errorf("GitHub answered %d: %s", status, msg)
 	}
 
-	permissions, needs := map[string]string{"contents": "read"}, "Contents (read)"
-	if pulls {
-		permissions["pull_requests"], needs = "write", "Pull requests (write)"
-		for _, extra := range []string{"checks", "statuses"} { // the results of the tests, if the app may see them
-			if installation.Permissions[extra] != "" {
-				permissions[extra] = "read"
-			}
-		}
-	} else if len(repo.Push) > 0 {
-		permissions["contents"], needs = "write", "Contents (write)"
-	}
+	permissions, needs := ask(installation.Permissions)
 	var token struct {
 		Token   string    `json:"token"`
 		Expires time.Time `json:"expires_at"`
 	}
-	ask := map[string]any{"repositories": []string{short}, "permissions": permissions}
-	status, msg, err := s.callGitHub(ctx, http.MethodPost, fmt.Sprintf("%s/app/installations/%d/access_tokens", api, installation.ID), app, ask, &token)
+	want := map[string]any{"repositories": []string{short}, "permissions": permissions}
+	status, msg, err := s.callGitHub(ctx, http.MethodPost, fmt.Sprintf("%s/app/installations/%d/access_tokens", api, installation.ID), app, want, &token)
 	switch {
 	case err != nil:
 		return none, err

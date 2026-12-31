@@ -109,6 +109,15 @@ func (s *Server) viewWork(brief bool, all ...work.Record) []workView {
 		if len(v.Approvals) > 0 && r.Status == work.StatusWorking {
 			v.Status, v.Reason = work.StatusNeedsYou, "A tool call waits for approval."
 		}
+		v.AwaitsPulls = ""
+		v.PullRequests = slices.Clone(r.PullRequests)
+		for i := range v.PullRequests {
+			v.PullRequests[i].Failed = "" // its agent gets it
+		}
+		v.Steps = slices.Clone(r.Steps)
+		for i := range v.Steps {
+			v.Steps[i].Feedback = ""
+		}
 		if brief {
 			v.Messages, v.Steps, v.Approvals = []work.Message{}, []work.Step{}, nil
 			v.Tasks = slices.Clone(r.Tasks)
@@ -629,7 +638,7 @@ func (s *Server) resultsOf(run RunRecord) (checks []work.Check, prs []work.PullR
 	for _, ev := range s.Store.ListRunEventsOfTypes(run.ThreadID, run.ID, protocol.EventCheckCompleted, protocol.EventPullRequestOpened) {
 		text := func(name string) string { v, _ := ev.Payload[name].(string); return noNUL(v) }
 		if ev.Type == protocol.EventPullRequestOpened {
-			prs = append(prs, work.PullRequest{URL: text("url"), Repository: text("repository"), Title: text("title")})
+			prs = append(prs, pullOf(ev))
 			continue
 		}
 		c := work.Check{Name: text("name"), Output: text("output")}

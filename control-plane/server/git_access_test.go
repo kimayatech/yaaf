@@ -216,13 +216,16 @@ func newGitHub(t *testing.T, e *testEnv) (*gitHub, string) {
 			w.Header().Set("Content-Type", "application/x-"+r.URL.Query().Get("service")+"-advertisement")
 			return
 		}
+		if h.asApp(w, r) {
+			return
+		}
 		claims := jwt.RegisteredClaims{}
 		_, err := jwt.ParseWithClaims(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), &claims, func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, jwt.WithValidMethods([]string{"RS256"}))
 		switch {
 		case err != nil || claims.Issuer != "42" || time.Until(claims.ExpiresAt.Time) > 10*time.Minute:
 			answer(401, map[string]any{"message": "A JSON web token could not be decoded"})
 		case r.Method == "GET" && r.URL.Path == "/repos/acme/shop/installation":
-			answer(200, map[string]any{"id": 7, "permissions": map[string]string{"contents": "write", "pull_requests": "write", "checks": "write"}})
+			answer(200, map[string]any{"id": 7, "permissions": map[string]string{"contents": "write", "pull_requests": "write", "checks": "write", "actions": "read"}})
 		case r.Method == "GET" && r.URL.Path == "/repos/acme/readable/installation":
 			answer(200, map[string]any{"id": 8})
 		case r.Method == "GET" && r.URL.Path == "/app":

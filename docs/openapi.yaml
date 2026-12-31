@@ -2361,7 +2361,7 @@ components:
         pullRequests:
           type: array
           description: Those that agents of the work opened
-          items: { type: object, properties: { url: { type: string }, repository: { type: string }, title: { type: string }, taskId: { type: string, description: Left out if the lead agent opened it } } }
+          items: { type: object, properties: { url: { type: string }, repository: { type: string }, title: { type: string }, taskId: { type: string, description: Left out if the lead agent opened it }, state: { type: string, enum: [open, merged, closed], description: Stays open unless the GitHub App sends its events }, rounds: { type: integer, description: How often its failed checks sent the agent back }, failedAt: { type: string, description: The last commit whose checks failed }, gaveUp: { type: string, description: Why the agent isn't sent back any more } } }
         approvals:
           type: array
           description: Tool calls that wait for a person

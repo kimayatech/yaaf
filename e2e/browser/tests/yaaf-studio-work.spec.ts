@@ -81,7 +81,7 @@ test("a viewer sees what a check said, and addresses of strangers aren't links",
       json: {
         id: "work_x", agentId: "agt_x", title: "Fix the export", status: "needs_you", reason: "1 task failed, and the lead agent started no other.", costUsd: 1.5, endUserId: "u",
         about: "javascript:alert(1)", limits: { maxTasks: 20, maxParallel: 5, maxRounds: 3 }, createdAt: at, updatedAt: at, messages: [{ id: "msg-1", text: "Fix it", at, event: "job_1" }],
-        pullRequests: [{ url, repository: "https://github.com/acme/shop", title: "Fix it", taskId: "task_1" }],
+        pullRequests: [{ url, repository: "https://github.com/acme/shop", title: "Fix it", taskId: "task_1", state: "merged" }],
         tasks: [{ id: "task_1", agentId: "agt_x", title: "Fix", prompt: "Fix it", branch: "yaaf/1-2", status: "failed", error: "Checks still fail", createdAt: at }],
         steps: [{ id: "task_1-1", taskId: "task_1", runId: "run_1", status: "completed", costUsd: 1, createdAt: at, checks: [{ name: "Tests", passed: false, output: "2 of 40 failed" }] }],
       },
@@ -94,6 +94,7 @@ test("a viewer sees what a check said, and addresses of strangers aren't links",
   await task.getByTestId("work-check").getByText("Tests failed").click();
   await expect(task).toContainText("2 of 40 failed");
   await expect(page.getByTestId("work-pull-requests").getByRole("link")).toHaveAttribute("href", url);
+  await expect(page.getByTestId("work-pull-requests")).toContainText("Merged");
   await expect(page.locator("body")).toContainText("javascript:alert(1)");
   await expect(page.locator('a[href^="javascript"]')).toHaveCount(0);
   await expect(page.getByTestId("work-message")).toContainText("An event");

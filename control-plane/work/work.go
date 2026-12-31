@@ -80,6 +80,10 @@ type Record struct {
 	// PullRequests are those that agents of the work opened.
 	PullRequests []PullRequest `json:"pullRequests"`
 
+	// AwaitsPulls is the workspace's id while a pull request is open, so that events about it
+	// find the work.
+	AwaitsPulls string `json:"awaitsPulls,omitempty"`
+
 	// Trouble is why the lead agent isn't started again by itself.
 	Trouble string `json:"trouble,omitempty"`
 	// HeldStep is the lead agent's step whose checks failed when the cost limit was reached. It
@@ -195,7 +199,21 @@ type PullRequest struct {
 	Repository string `json:"repository"`
 	Title      string `json:"title,omitempty"`
 	TaskID     string `json:"taskId,omitempty"` // "" if the lead agent opened it
+	State      string `json:"state"`            // open, merged or closed
+	// Rounds counts the runs that its failed checks started, and FailedAt is the last commit
+	// that failed. Failed is what its agent still has to hear about that.
+	Rounds   int    `json:"rounds,omitempty"`
+	FailedAt string `json:"failedAt,omitempty"`
+	Failed   string `json:"failed,omitempty"`
+	// GaveUp is why its agent isn't sent back any more.
+	GaveUp string `json:"gaveUp,omitempty"`
 }
+
+const (
+	PullOpen   = "open"
+	PullMerged = "merged"
+	PullClosed = "closed"
+)
 
 // Outcome is how a step's run ended.
 type Outcome struct {
@@ -419,10 +437,7 @@ func (r *Record) endStep(st *Step, o Outcome, now time.Time) {
 		st.Checks = append(st.Checks, c)
 	}
 	for _, pr := range o.PullRequests {
-		if !slices.ContainsFunc(r.PullRequests, func(p PullRequest) bool { return p.URL == pr.URL }) {
-			pr.TaskID = st.TaskID
-			r.PullRequests = append(r.PullRequests, pr)
-		}
+		r.addPull(st.TaskID, pr)
 	}
 	ended := *st // r.Steps may move below
 	if ended.TaskID != "" {
@@ -537,6 +552,138 @@ func (r *Record) goesOnFrom(step string) map[string]bool {
 	return out
 }
 
+/* ---- Pull requests ---- */
+
+func (r *Record) addPull(task string, pr PullRequest) bool {
+	if pr.URL == "" || r.Pull(pr.URL) != nil {
+		return false
+	}
+	pr.TaskID, pr.State = task, PullOpen
+	r.PullRequests = append(r.PullRequests, pr)
+	return true
+}
+
+// Opened notes a pull request while the run that opened it goes on, since the first news
+// about it can come before the run ends.
+func (r *Record) Opened(step string, pr PullRequest, now time.Time) bool {
+	st := r.Step(step)
+	if st == nil || !r.addPull(st.TaskID, pr) {
+		return false
+	}
+	r.next(now)
+	return true
+}
+
+// Pull returns nil if no agent of the work opened the pull request.
+func (r *Record) Pull(url string) *PullRequest {
+	if i := slices.IndexFunc(r.PullRequests, func(p PullRequest) bool { return strings.EqualFold(p.URL, url) }); i >= 0 {
+		return &r.PullRequests[i]
+	}
+	return nil
+}
+
+// PullIs notes that a pull request is open again, merged or closed. The work is done when
+// none is open any more.
+func (r *Record) PullIs(url, state string, now time.Time) bool {
+	p := r.Pull(url)
+	if p == nil || p.State == state {
+		return false
+	}
+	p.State, p.Failed = state, ""
+	if gave := p.GaveUp; gave != "" && state != PullOpen {
+		// Someone decided about it, so its checks don't need a person any more.
+		p.GaveUp = ""
+		if t := r.Task(p.TaskID); t != nil && t.Status == Failed && t.Error == gave {
+			t.Status, t.Error = Completed, ""
+		}
+		tasksFailed := slices.ContainsFunc(r.Tasks, func(t Task) bool { return t.Status == Failed && !t.Settled })
+		if r.Trouble == gave || (!tasksFailed && strings.HasSuffix(r.Trouble, startedNoOther)) {
+			r.Trouble = ""
+		}
+	}
+	r.next(now)
+	return true
+}
+
+// PullChanged forgets a failure that the agent hasn't heard of if there is a newer commit.
+func (r *Record) PullChanged(url, commit string, now time.Time) bool {
+	p := r.Pull(url)
+	if p == nil || p.Failed == "" || p.FailedAt == commit {
+		return false
+	}
+	p.Failed = ""
+	r.next(now)
+	return true
+}
+
+// PullFailed sends the agent that opened a pull request back to it, because checks of a
+// commit failed there. It hears of each commit once.
+func (r *Record) PullFailed(url, commit, report string, now time.Time) bool {
+	p := r.Pull(url)
+	if p == nil || p.State != PullOpen || p.FailedAt == commit || r.Closed != "" {
+		return false
+	}
+	if t := r.Task(p.TaskID); t != nil && t.Status == StatusCancelled {
+		return false
+	}
+	p.FailedAt, p.Failed = commit, middle(report, maxResult)
+	r.next(now)
+	return true
+}
+
+// sendBack starts the agents that have to hear of a failure and aren't working. It reports
+// whether some have to wait for more budget.
+func (r *Record) sendBack(now time.Time) (held bool) {
+	for i := range r.PullRequests {
+		p := &r.PullRequests[i]
+		working := 0
+		busy := false
+		for _, s := range r.Steps {
+			if s.Status == Running {
+				busy = busy || s.TaskID == p.TaskID
+				if s.TaskID != "" {
+					working++
+				}
+			}
+		}
+		t := r.Task(p.TaskID)
+		if p.Failed == "" || busy || r.Closed != "" || (t != nil && (!t.ended() || working >= r.Limits.MaxParallel)) {
+			continue
+		}
+		if p.Rounds >= r.Limits.MaxRounds {
+			why := fmt.Sprintf("Checks of %s still fail after %d more %s.", p.URL, p.Rounds, plural(p.Rounds, "turn", "turns"))
+			p.Failed, p.GaveUp = "", why
+			if t == nil {
+				if !r.waiting() { // or the lead agent goes on with what someone said
+					r.Trouble = why
+				}
+				continue
+			}
+			t.Status, t.Error, t.ToldIn, t.Settled = Failed, why, "", false
+			continue
+		}
+		if r.atCost() {
+			held = true
+			continue
+		}
+		p.Rounds++
+		st := r.addStep(p.TaskID, now)
+		st.GoesOn, st.Feedback = true, "Checks of your pull request "+p.URL+" failed. Find out why and fix it. Push the fix to the same branch, and don't open another pull request.\n\n"+p.Failed
+		p.Failed = ""
+		if t != nil {
+			t.Status, t.Error, t.EndedAt, t.ToldIn, t.Settled = Running, "", nil, "", false // the lead agent hears again how it ends
+		} else {
+			r.Trouble, r.HeldStep = "", "" // how this turn ends decides anew
+		}
+	}
+	return held
+}
+
+// merged reports whether the pull requests are all merged or closed.
+func (r *Record) merged() bool {
+	return len(r.PullRequests) > 0 && !slices.ContainsFunc(r.PullRequests, func(p PullRequest) bool { return p.State == PullOpen })
+}
+
 // verdict says what the checks of a completed step mean: that the agent goes on, or why the
 // step failed after all, or neither.
 func (r *Record) verdict(st Step) (again bool, why string) {
@@ -620,6 +767,7 @@ func (r *Record) startLead(now time.Time) *Step {
 
 // next starts the steps that can start now, and sets Status.
 func (r *Record) next(now time.Time) {
+	held := r.sendBack(now) // by the cost limit
 	leading, working, queued := false, 0, 0
 	for _, s := range r.Steps {
 		if s.Status == Running && s.TaskID == "" {
@@ -629,7 +777,6 @@ func (r *Record) next(now time.Time) {
 		}
 	}
 	atCost := r.atCost()
-	held := false // by the limit
 	for i := range r.Tasks {
 		t := &r.Tasks[i]
 		if t.Status != Queued {
@@ -652,8 +799,14 @@ func (r *Record) next(now time.Time) {
 			leading = r.startLead(now) != nil
 		}
 	}
-	r.Reason, r.Open = "", ""
+	r.Reason, r.Open, r.AwaitsPulls = "", "", ""
 	busy := leading || working > 0
+	if !busy && !held && r.Closed == "" && r.Trouble == "" && r.merged() {
+		r.Closed = StatusDone
+	}
+	if r.Closed == "" && slices.ContainsFunc(r.PullRequests, func(p PullRequest) bool { return p.State == PullOpen }) {
+		r.AwaitsPulls = r.TenantID
+	}
 	if busy {
 		r.Open = "true"
 	}
@@ -762,7 +915,7 @@ func fixPrompt(checks []Check) string {
 	b.WriteString("Your work isn't finished, because these checks failed after your last turn. Find out why and fix it. If you push your work, push the fix to the same branch.\n")
 	for _, c := range checks {
 		if !c.Passed {
-			fmt.Fprintf(&b, "\n## %s\n%s\n", c.Name, c.Output)
+			fmt.Fprintf(&b, "\n## %s\n%s\n", c.Name, middle(c.Output, maxResult/min(len(checks), 4)))
 		}
 	}
 	return b.String()

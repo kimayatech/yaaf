@@ -1128,10 +1128,25 @@ export interface Work {
   /** What all agents of the work have, in place of their own. */
   repositories?: GitRepository[];
   /** Those that agents of the work opened. `taskId` is unset for the lead agent's. */
-  pullRequests: { url: string; repository: string; title?: string; taskId?: string }[];
+  pullRequests: WorkPullRequest[];
   approvals?: WaitingApproval[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkPullRequest {
+  url: string;
+  repository: string;
+  title?: string;
+  taskId?: string;
+  /** Stays open unless the GitHub App sends its events. */
+  state: "open" | "merged" | "closed";
+  /** How often its failed checks sent the agent back. */
+  rounds?: number;
+  /** The last commit whose checks failed. */
+  failedAt?: string;
+  /** Why the agent isn't sent back any more. */
+  gaveUp?: string;
 }
 
 export interface WorkTask {

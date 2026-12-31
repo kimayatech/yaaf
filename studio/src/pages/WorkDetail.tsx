@@ -262,6 +262,11 @@ export const WorkDetailPage: React.FC = () => {
                         <span key={p.url} className="flex min-w-0 items-center gap-2">
                           <GitPullRequest className="size-3.5 shrink-0 text-fg-muted" />
                           <WebLink url={p.url}>{p.title || undefined}</WebLink>
+                          {p.gaveUp ? (
+                            <Badge tone="danger">Checks fail</Badge>
+                          ) : (
+                            p.state !== "open" && <Badge tone={p.state === "merged" ? "success" : "neutral"}>{p.state === "merged" ? "Merged" : "Closed"}</Badge>
+                          )}
                         </span>
                       ))}
                     </CardBody>
