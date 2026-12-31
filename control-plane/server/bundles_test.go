@@ -543,11 +543,17 @@ type refusingDeletes struct {
 	// refuseSaves refuses to save schedules, refuseRecords to save bundle records, and
 	// refuseLastRecord only the record of an apply that finished.
 	refuseSaves, refuseRecords, refuseLastRecord atomic.Bool
+	// With limitRecords, recordsLeft bundle records are saved and the rest refused.
+	limitRecords atomic.Bool
+	recordsLeft  atomic.Int32
 }
 
 func (p *refusingDeletes) SaveState(kind, id string, data []byte) error {
 	if (kind == jobs.StateSchedule && p.refuseSaves.Load()) || (kind == enterprise.StateBundle && p.refuseRecords.Load()) {
 		return errors.New("the store is away")
+	}
+	if kind == enterprise.StateBundle && p.limitRecords.Load() && p.recordsLeft.Add(-1) < 0 {
+		return errors.New("the store went away")
 	}
 	if kind == enterprise.StateBundle && p.refuseLastRecord.Load() && !strings.Contains(string(data), `"incomplete":true`) {
 		return errors.New("the store went away")
@@ -683,13 +689,10 @@ func TestApplyBundleWhenTheLastSaveFails(t *testing.T) {
 	body := map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}
 	p.refuseLastRecord.Store(true)
 	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", body)
-	made, _ := out["made"].(map[string]any)
-	if resp.StatusCode != http.StatusInternalServerError || made == nil || len(made["agents"].(map[string]any)) != 2 || len(out["steps"].([]any)) == 0 {
+	// Everything it made was recorded as it went, so the answer asks for nothing but
+	// another apply, and names nothing to delete.
+	if resp.StatusCode != http.StatusInternalServerError || out["made"] != nil || len(out["steps"].([]any)) == 0 || !strings.Contains(fmt.Sprint(out["error"]), "apply again to finish") {
 		t.Fatalf("an apply whose last save fails: %d %v", resp.StatusCode, out)
-	}
-	leadID := made["agents"].(map[string]any)["lead"].(map[string]any)["id"].(string)
-	if !strings.Contains(fmt.Sprint(out["error"]), leadID) {
-		t.Errorf("the error doesn't name what was made: %v", out["error"])
 	}
 	p.refuseLastRecord.Store(false)
 	resp, out = e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", body)
@@ -784,5 +787,52 @@ func TestApplyBundleDeletesWhatItCouldNot(t *testing.T) {
 		if action != "unchanged" {
 			t.Errorf("after that, %s is %s", what, action)
 		}
+	}
+}
+
+// The store goes away in the middle of an apply: the answer is a server error, and it
+// names only what is not on record.
+func TestApplyBundleWhenTheStoreGoesAwayHalfway(t *testing.T) {
+	e := tenantEnv(t)
+	p := &refusingDeletes{Persistence: enterprise.NewMemoryPersistence()}
+	e.persistIn(p)
+	if err := e.srv.Scheduler.UsePersistence(p); err != nil {
+		t.Fatal(err)
+	}
+	// The record is opened and the first agent recorded. The save after the second fails.
+	p.recordsLeft.Store(2)
+	p.limitRecords.Store(true)
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}})
+	made, _ := out["made"].(map[string]any)
+	if resp.StatusCode != http.StatusInternalServerError || made == nil {
+		t.Fatalf("an apply whose store goes away: %d %v", resp.StatusCode, out)
+	}
+	agents := made["agents"].(map[string]any)
+	if len(agents) != 1 {
+		t.Fatalf("it should name the one agent that is not on record: %v", agents)
+	}
+	for _, raw := range agents {
+		if id := raw.(map[string]any)["id"].(string); !strings.Contains(fmt.Sprint(out["error"]), id) {
+			t.Errorf("the error doesn't name %s: %v", id, out["error"])
+		}
+	}
+}
+
+// An upgrade that is refused before it makes anything leaves the record as it was.
+func TestApplyBundleRefusedUpgradeKeepsTheRecord(t *testing.T) {
+	e := tenantEnv(t)
+	if resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-admin", map[string]any{"bundle": bundleBody("1.0.0", "Be kind."), "answers": map[string]string{"company": "Acme"}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first apply: %d %v", resp.StatusCode, out)
+	}
+	v2 := bundleBody("1.1.0", "Be kind.")
+	v2["toolServers"] = append(v2["toolServers"].([]map[string]any), map[string]any{"name": "crm", "url": "https://crm.example.com/mcp"})
+	resp, out := e.do(http.MethodPost, "/v1/bundles/apply", "acme-dev", map[string]any{"bundle": v2, "answers": map[string]string{"company": "Wrong"}})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("a developer adding a tool server: %d %v", resp.StatusCode, out)
+	}
+	_, list := e.do(http.MethodGet, "/v1/bundles", "acme-admin", nil)
+	rec := list["bundles"].([]any)[0].(map[string]any)
+	if rec["version"] != "1.0.0" || rec["incomplete"] != nil || rec["attempted"] != nil || rec["answers"].(map[string]any)["company"] != "Acme" || rec["appliedBy"] != "admin@acme.io" {
+		t.Errorf("the record after a refused upgrade: %v", rec)
 	}
 }

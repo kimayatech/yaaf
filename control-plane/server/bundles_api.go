@@ -264,6 +264,9 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 		case a.opened && !had:
 			// Nothing was made: the record that was opened for this apply goes again.
 			_ = s.Governance.ForgetAppliedBundle(tenant, b.Name)
+		case a.opened:
+			// Nothing was made: the record is as it was before this apply.
+			_ = s.Governance.SaveAppliedBundle(prev)
 		}
 		writeJSON(w, code, out)
 		return
@@ -305,24 +308,41 @@ type bundleApply struct {
 	answers map[string]string
 	// opened says the record was saved once before anything was made.
 	opened bool
+	// saved is the record as the last save that worked wrote it.
+	saved enterprise.AppliedBundle
 }
 
-// unrecorded fills the answer for an apply whose record could not be saved. Nothing
-// remembers what it made, so the answer names it, in the error text too, for callers
-// that show only that.
+// unrecorded fills the answer for an apply whose record could not be saved. The record
+// is saved as the apply goes, so most of what it made is on record. What the last save
+// that worked doesn't hold is named, in the error text too, for callers that show
+// only that.
 func (a *bundleApply) unrecorded(out map[string]any, what string, saveErr error) {
+	agents, schedules, stale := map[string]enterprise.AppliedAgent{}, map[string]string{}, []string{}
 	var ids []string
 	for _, name := range slices.Sorted(maps.Keys(a.agents)) {
-		ids = append(ids, "agent "+name+" "+a.agents[name].ID)
+		if got := a.agents[name]; a.saved.Agents[name].ID != got.ID {
+			agents[name] = got
+			ids = append(ids, "agent "+name+" "+got.ID)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(a.schedules)) {
-		ids = append(ids, "schedule "+name+" "+a.schedules[name])
+		if id := a.schedules[name]; a.saved.Schedules[name] != id {
+			schedules[name] = id
+			ids = append(ids, "schedule "+name+" "+id)
+		}
 	}
 	for _, id := range a.stale {
-		ids = append(ids, "replaced schedule "+id)
+		if !slices.Contains(a.saved.StaleSchedules, id) {
+			stale = append(stale, id)
+			ids = append(ids, "replaced schedule "+id)
+		}
 	}
-	out["error"] = fmt.Sprintf("%s. What this apply made could not be recorded (%v), so the next apply would make it again. Delete these by hand first, or keep them and remove them from the bundle: %s", what, saveErr, strings.Join(ids, ", "))
-	out["made"] = map[string]any{"agents": a.agents, "schedules": a.schedules, "staleSchedules": a.stale}
+	if len(ids) == 0 {
+		out["error"] = fmt.Sprintf("%s, but its record could not be saved (%v). Everything it made is on record from earlier in the apply: apply again to finish", what, saveErr)
+		return
+	}
+	out["error"] = fmt.Sprintf("%s. Its record could not be saved (%v), and these are not on record, so the next apply would make them again. Delete them by hand first: %s", what, saveErr, strings.Join(ids, ", "))
+	out["made"] = map[string]any{"agents": agents, "schedules": schedules, "staleSchedules": stale}
 }
 
 func (a *bundleApply) step(kind, name, action, id, detail string, changes ...string) {
@@ -346,6 +366,7 @@ func (a *bundleApply) run() error {
 		return &bundleStepError{code: http.StatusServiceUnavailable, msg: "reading the workspace's tool servers: " + err.Error()}
 	}
 	a.stale = slices.Clone(a.prev.StaleSchedules)
+	a.saved = a.prev
 	if err := a.check(); err != nil {
 		return err
 	}
@@ -840,7 +861,11 @@ func (a *bundleApply) createSchedule(bs enterprise.BundleSchedule, agentID strin
 func (a *bundleApply) recordProgress() error {
 	a.incomplete = true
 	defer func() { a.incomplete = false }()
-	return a.record(a.answers)
+	if err := a.record(a.answers); err != nil {
+		// The store's fault, not the bundle's.
+		return &bundleStepError{code: http.StatusInternalServerError, msg: err.Error()}
+	}
+	return nil
 }
 
 // record saves what the workspace now has of the bundle.
@@ -871,5 +896,9 @@ func (a *bundleApply) record(answers map[string]string) error {
 			rec.Schedules[name] = id
 		}
 	}
-	return a.s.Governance.SaveAppliedBundle(rec)
+	if err := a.s.Governance.SaveAppliedBundle(rec); err != nil {
+		return err
+	}
+	a.saved = rec
+	return nil
 }

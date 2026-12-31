@@ -150,7 +150,7 @@ Removing an agent or a schedule from a bundle doesn't delete it from the workspa
 
 `GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents and schedules it created. If an apply stopped halfway, the record has `"incomplete": true`. Its `version` is still the last one that finished, or empty if none has, and `attempted` is the version that apply was writing. Apply again to finish: the next apply goes on from what the stopped one made, and `yaaf apply` reuses the answers of the stopped one.
 
-An apply saves its record before it makes anything and after each part it makes. If the record can't be saved at the start, the apply answers 503 and makes nothing. If it can't be saved later, the answer's error and its `made` field name the agents and schedules that exist but aren't recorded.
+An apply saves its record before it makes anything and after each part it makes. If the record can't be saved at the start, the apply answers 503 and makes nothing. If it can't be saved later, the apply answers 500. When everything it made is already on record, the error says to apply again. Otherwise the error and the answer's `made` field name the agents and schedules that exist but aren't on record.
 
 ## Limits
 
