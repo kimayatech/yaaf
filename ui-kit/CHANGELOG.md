@@ -1,6 +1,6 @@
 # Changelog: @yaaf-ai/react
 
-## Unreleased
+## 0.2.0-alpha.5
 
 - `MCPServerSpec.auth.type` can be `"workspace-oauth"`: the server is called with one
   account that an admin connected for the whole workspace.

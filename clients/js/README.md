@@ -31,7 +31,7 @@ If browsers reach yaaf at another address than your server does, pass it as `pub
 
 A backend in another language can call `POST /v1/auth/end-user-token` and return `{ baseUrl, token }`.
 
-The same object starts work nobody is watching, in versions after 0.2.0-alpha.4:
+The same object starts work nobody is watching:
 
 ```ts
 const run = await yaaf.createRun(AGENT_ID, { prompt: "Summarize yesterday's tickets", environment: "prod" });
