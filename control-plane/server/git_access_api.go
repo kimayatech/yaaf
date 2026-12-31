@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -152,7 +153,15 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 		s.gitAccessError(w, err)
 		return
 	}
+	before := ""
 	if secret != "" {
+		if old.ID != "" {
+			var err error
+			if before, _, err = s.Vault.GetWorkspaceSecretStrict(r.Context(), gitAccessSecretName(a.TenantID, a.ID)); err != nil {
+				s.gitAccessError(w, fmt.Errorf("reading the credential: %w", err))
+				return
+			}
+		}
 		if err := s.Vault.StoreWorkspaceSecret(gitAccessSecretName(a.TenantID, a.ID), secret, ""); err != nil {
 			s.gitAccessError(w, fmt.Errorf("storing the credential: %w", err))
 			return
@@ -160,8 +169,17 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := s.Governance.SaveGitAccess(a)
 	if err != nil {
-		if old.ID == "" {
-			s.Vault.DeleteWorkspaceSecret(gitAccessSecretName(a.TenantID, a.ID))
+		// The entry may still name the host from before, which must not get the new credential.
+		name := gitAccessSecretName(a.TenantID, a.ID)
+		switch {
+		case secret == "":
+		case before == "":
+			s.Vault.DeleteWorkspaceSecret(name)
+		default:
+			if e := s.Vault.StoreWorkspaceSecret(name, before, ""); e != nil {
+				log.Printf("git access %s: putting its credential back: %v", a.ID, e)
+				s.Vault.DeleteWorkspaceSecret(name)
+			}
 		}
 		s.gitAccessError(w, err)
 		return
@@ -368,7 +386,7 @@ func (s *Server) credentialForRun(ctx context.Context, tenant string, repos []sp
 	all, err := s.Governance.GitAccesses(tenant)
 	if err != nil {
 		log.Printf("git access: %v", err)
-		return gitproxy.Credential{}, errors.New("could not read the workspace's Git access")
+		return gitproxy.Credential{}, mayPass(errors.New("could not read the workspace's Git access"))
 	}
 	a, ok := enterprise.GitAccessFor(all, url)
 	if !ok {
@@ -376,6 +394,14 @@ func (s *Server) credentialForRun(ctx context.Context, tenant string, repos []sp
 	}
 	return s.credentialOf(ctx, a, repos[i])
 }
+
+// mayPass marks an error that can be over in a moment, so that a cluster asks again.
+func mayPass(err error) error { return passing{err} }
+
+type passing struct{ error }
+
+func (passing) Is(target error) bool { return target == fleet.ErrMayPass }
+func (p passing) Unwrap() error      { return p.error }
 
 // credentialsFor is how long an agent plane uses a credential that doesn't end by itself.
 // After that it asks again, and gets none if an admin has removed the access.
@@ -385,7 +411,11 @@ func (s *Server) credentialOf(ctx context.Context, a enterprise.GitAccess, repo 
 	secret, ok, err := s.Vault.GetWorkspaceSecretStrict(ctx, gitAccessSecretName(a.TenantID, a.ID))
 	if err != nil || !ok {
 		log.Printf("git access %s: reading its credential: found %v, %v", a.ID, ok, err)
-		return gitproxy.Credential{}, errors.New("could not read the credential of the workspace's Git access")
+		failed := errors.New("could not read the credential of the workspace's Git access")
+		if err != nil {
+			failed = mayPass(failed)
+		}
+		return gitproxy.Credential{}, failed
 	}
 	if a.Kind == enterprise.GitAccessToken {
 		return gitproxy.Credential{Username: a.Username, Token: secret, Expires: time.Now().Add(credentialsFor)}, nil

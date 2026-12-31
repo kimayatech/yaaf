@@ -65,7 +65,7 @@ In Studio, add them to the agent's **Harness & model** settings. In the spec:
 }
 ```
 
-The [agent spec](../../docs/agent-spec.md) lists all settings. With `push` you can narrow the branches further, for example to `yaaf/docs-*`. Naming a branch that the Git access doesn't allow is an error.
+The [agent spec](../../docs/agent-spec.md) lists all settings. With `push` you can narrow the branches further, for example to `yaaf/docs-*`. An empty list means none, like `readOnly`. Naming a branch that the Git access doesn't allow is an error.
 
 To choose the repositories for each task, send them when you start a thread or a run with a developer key. They take the place of the agent's:
 

@@ -61,6 +61,9 @@ type ClusterInfo struct {
 	LastSeenAt   time.Time         `json:"lastSeenAt"`
 }
 
+// ErrMayPass marks a failure that can be over in a moment.
+var ErrMayPass = errors.New("try again")
+
 // DispatchRunCommand is sent from the Control Plane down an outbound-only BYOC tunnel.
 type DispatchRunCommand struct {
 	RunID     string         `json:"runId"`
@@ -1556,7 +1559,11 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 		}
 		c, err := m.RepositoryCredential(r.Context(), normalizeFleetTenant(run.TenantID), run.Repositories, req.URL)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			code := http.StatusUnprocessableEntity
+			if errors.Is(err, ErrMayPass) {
+				code = http.StatusServiceUnavailable // the agent plane asks again
+			}
+			http.Error(w, err.Error(), code)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")

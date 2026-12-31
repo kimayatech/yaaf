@@ -417,7 +417,7 @@ export interface GitRepository {
   depth?: number;
   /** The folder in the workspace. The repository's name if unset. */
   path?: string;
-  /** Branches that the agent may push, within what the workspace's Git access allows. */
+  /** Branches that the agent may push, within what the workspace's Git access allows. All of those if unset, none if empty. */
   push?: string[];
   readOnly?: boolean;
 }

@@ -111,18 +111,21 @@ func (s *Server) callGitHub(ctx context.Context, method, target, bearer string, 
 	req.Header.Set("User-Agent", "yaaf")
 	resp, err := s.probeClient(false).Do(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("GitHub's API can't be reached: %w", withoutURL(err))
+		return 0, "", mayPass(fmt.Errorf("GitHub's API can't be reached: %w", withoutURL(err)))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return 0, "", fmt.Errorf("GitHub's API: %w", err)
+		return 0, "", mayPass(fmt.Errorf("GitHub's API: %w", err))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var e struct {
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(raw, &e)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return 0, "", mayPass(fmt.Errorf("GitHub's API answered %d: %s", resp.StatusCode, truncate(e.Message, 300)))
+		}
 		return resp.StatusCode, truncate(e.Message, 300), nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {

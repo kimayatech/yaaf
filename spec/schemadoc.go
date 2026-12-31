@@ -51,7 +51,7 @@ var fieldDocs = map[string]fieldDoc{
 	"runtime.repositories.branch":      {Desc: "Branch to check out. If unset, the repository's default branch."},
 	"runtime.repositories.depth":       {Desc: "How many commits of history to fetch. 0 means all."},
 	"runtime.repositories.path":        {Desc: "Folder in the workspace. If unset, the repository's name."},
-	"runtime.repositories.push":        {Desc: "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. Others can't be named here."},
+	"runtime.repositories.push":        {Desc: "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here."},
 	"runtime.repositories.readOnly":    {Desc: "The agent can't push to the repository.", Default: false},
 	"runtime.fallback":                 {Desc: "A second harness and model to use when the first fails.", Reserved: true},
 	"runtime.fallback.harness":         {Desc: "Fallback harness.", Enum: []string{HarnessClaudeAgentSDK, HarnessOpenAIAgents, HarnessPi, HarnessAntigravitySDK, HarnessGoogleADK, HarnessDemo}, Required: true},

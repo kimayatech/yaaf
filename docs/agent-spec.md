@@ -96,7 +96,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `runtime.repositories.branch` | string |  | Branch to check out. If unset, the repository's default branch. |
 | `runtime.repositories.depth` | integer |  | How many commits of history to fetch. 0 means all. |
 | `runtime.repositories.path` | string |  | Folder in the workspace. If unset, the repository's name. |
-| `runtime.repositories.push` | string[] |  | Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. Others can't be named here. |
+| `runtime.repositories.push` | string[] |  | Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here. |
 | `runtime.repositories.readOnly` | boolean |  | The agent can't push to the repository. Default `false`. |
 | `runtime.fallback` | object |  | A second harness and model to use when the first fails. *Reserved.* |
 | `runtime.fallback.harness` | string | yes | Fallback harness. One of `claude-agent-sdk`, `openai-agents-sdk`, `pi`, `antigravity-sdk`, `google-adk`, `demo`. |

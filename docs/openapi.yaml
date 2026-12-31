@@ -1589,7 +1589,7 @@ components:
         branch: { type: string, description: The repository's default branch if unset }
         depth: { type: integer, description: How many commits of history to fetch. 0 means all. }
         path: { type: string, description: The folder in the workspace. The repository's name if unset. }
-        push: { type: array, items: { type: string }, description: "Branches that the agent may push, such as yaaf/*, within what the workspace's Git access allows" }
+        push: { type: array, items: { type: string }, description: "Branches that the agent may push, such as yaaf/*, within what the workspace's Git access allows. All of those if unset, none if the list is empty." }
         readOnly: { type: boolean }
     GitAccessInput:
       type: object

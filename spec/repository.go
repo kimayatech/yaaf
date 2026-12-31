@@ -19,9 +19,9 @@ type Repository struct {
 	// Path is the folder in the workspace. Empty means the repository's name.
 	Path string `json:"path,omitempty"`
 	// Push names the branches that the agent may push, such as yaaf/*. A * stands for any
-	// text. In an agent and a thread, empty means those that the workspace's Git access
-	// allows, and ReadOnly that there are none. In a run, Push has all of them.
-	Push     []string `json:"push,omitempty"`
+	// text. In an agent and a thread, nil means those that the workspace's Git access allows,
+	// and an empty list or ReadOnly that there are none. In a run, Push has all of them.
+	Push     []string `json:"push,omitzero"`
 	ReadOnly bool     `json:"readOnly,omitempty"`
 }
 
@@ -82,6 +82,9 @@ func (r *Repository) Validate() error {
 	}
 	if r.ReadOnly && len(r.Push) > 0 {
 		return errors.New("a repository can't be readOnly and have branches to push")
+	}
+	if r.Push != nil && len(r.Push) == 0 {
+		r.ReadOnly = true
 	}
 	return ValidateBranchPatterns(r.Push)
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/spec"
@@ -154,6 +156,11 @@ func TestAgentsAndThreadsWithRepositories(t *testing.T) {
 		if out := e.want(t, 400, "POST", "/v1/agents", agentWith("bad", repo)); !strings.Contains(out["error"].(string), why) {
 			t.Errorf("%s: %v", why, out)
 		}
+	}
+	none := e.want(t, 201, "POST", "/v1/agents", agentWith("none", map[string]any{"url": shop, "push": []string{}}))["id"].(string)
+	rec, _ := e.srv.Store.GetAgent(none)
+	if got, err := e.srv.repositoriesForRun(rec.ActiveSpec(), nil, false); err != nil || len(got) != 1 || len(got[0].Push) != 0 {
+		t.Errorf("an empty push list: %+v %v", got, err)
 	}
 	other := agentWith("pi", map[string]any{"url": shop})
 	other["runtime"].(map[string]any)["harness"] = "pi"
@@ -394,5 +401,54 @@ func TestARunKeepsItsRepositories(t *testing.T) {
 	}
 	if _, err := next.srv.RepositoryCredential(ctx, run.ID, shop, false); err == nil {
 		t.Error("a credential after the run")
+	}
+}
+
+// brokenFor fails to save or list one kind of state while it is on.
+type brokenFor struct {
+	enterprise.Persistence
+	kind         string
+	saves, lists bool
+}
+
+func (b *brokenFor) SaveState(kind, id string, data []byte) error {
+	if b.saves && kind == b.kind {
+		return errors.New("the disk is full")
+	}
+	return b.Persistence.SaveState(kind, id, data)
+}
+
+func (b *brokenFor) ListState(kind string) (map[string][]byte, error) {
+	if b.lists && kind == b.kind {
+		return nil, errors.New("the database is away")
+	}
+	return b.Persistence.ListState(kind)
+}
+
+func TestGitAccessWhileTheStoreFails(t *testing.T) {
+	e := newTestEnv(t)
+	p := &brokenFor{Persistence: enterprise.NewMemoryPersistence(), kind: enterprise.StateGitAccess}
+	e.persistIn(p)
+	path := gitPath + "/" + e.want(t, 201, "POST", gitPath, tokenFor("github.com/acme/*"))["id"].(string)
+	repo := spec.Repository{URL: "https://github.com/acme/shop"}
+	get := func() (string, error) {
+		c, err := e.srv.credentialForRun(context.Background(), defaultTenant, []spec.Repository{repo}, repo.URL)
+		return c.Token, err
+	}
+	// The old host doesn't get the credential for the new one.
+	p.saves = true
+	e.want(t, 500, "PUT", path, map[string]any{"kind": "token", "repositories": []string{"git.test/acme/*"}, "token": "for-the-new-host"})
+	if tok, err := get(); tok != "secret-token" {
+		t.Error(tok, err)
+	}
+	// A cluster asks again after this, and not after a refusal.
+	p.lists = true
+	if _, err := get(); !errors.Is(err, fleet.ErrMayPass) {
+		t.Error(err)
+	}
+	p.lists = false
+	repo.URL = "https://github.com/acme/shop.git"
+	if _, err := e.srv.credentialForRun(context.Background(), defaultTenant, nil, repo.URL); err == nil || errors.Is(err, fleet.ErrMayPass) {
+		t.Error(err)
 	}
 }

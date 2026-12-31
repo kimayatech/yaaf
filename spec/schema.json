@@ -301,7 +301,7 @@
                 "type": "string"
               },
               "push": {
-                "description": "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. Others can't be named here.",
+                "description": "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here.",
                 "items": {
                   "type": "string"
                 },

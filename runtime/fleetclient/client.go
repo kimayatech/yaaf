@@ -563,7 +563,7 @@ func (c *Client) RepositoryCredential(ctx context.Context, runID, url string, _ 
 	var out gitproxy.Credential
 	err := c.postJSON(ctx, "/v1/fleet/broker/repository/credential", map[string]any{"runId": runID, "url": url}, &out)
 	var refused *statusError
-	if errors.As(err, &refused) && refused.code == http.StatusUnprocessableEntity {
+	if errors.As(err, &refused) && (refused.code == http.StatusUnprocessableEntity || refused.code == http.StatusServiceUnavailable) {
 		err = errors.New(strings.TrimSpace(refused.body)) // the agent gets to read it
 	}
 	return out, err

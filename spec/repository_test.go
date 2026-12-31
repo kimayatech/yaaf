@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -40,6 +41,27 @@ func TestRepositoryAddressesHaveOneForm(t *testing.T) {
 	} {
 		if r := (Repository{URL: in}); r.Validate() != nil || r.URL != want {
 			t.Errorf("%s became %s, not %s", in, r.URL, want)
+		}
+	}
+}
+
+// An empty list is not the same as none.
+func TestAnEmptyPushListIsReadOnly(t *testing.T) {
+	for in, want := range map[string]int{`{"url":"https://github.com/a/b","push":[]}`: 0, `{"url":"https://github.com/a/b"}`: 1, `{"url":"https://github.com/a/b","push":null}`: 1} {
+		var r Repository
+		if err := json.Unmarshal([]byte(in), &r); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(r) // as it is saved
+		r = Repository{}
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if push, err := r.NarrowPush([]string{"yaaf/*"}); err != nil || len(push) != want {
+			t.Errorf("%s: %q %v", in, push, err)
 		}
 	}
 }
