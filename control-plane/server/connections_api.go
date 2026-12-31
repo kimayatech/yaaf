@@ -54,7 +54,8 @@ func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
 			out = append(out, workspaceConnection{Provider: prov.Name})
 		}
 	}
-	// A connection outlives its OAuth app until its token runs out. It is listed, so that
+	// A connection from a shared OAuth app outlives the app until its token runs out, and one
+	// from the workspace's own app until its next use. It is listed, so that
 	// an admin can still see and remove it.
 	for _, c := range connected {
 		c.ProviderRemoved = true

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyRule } from "@yaaf-ai/react";
+import type { AgentSpec, GitRepository, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyRule } from "@yaaf-ai/react";
 import { Plug, Plus, Shield, Trash2, X } from "lucide-react";
 import { activeSpecOf, useAgents, useClusters, useGrantMCPServerAccess, useMCPServers, useSandboxEnvironments, useToolGovernance } from "../../api/hooks";
 import { useCan } from "../../auth";
@@ -129,6 +129,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                   if (h !== "claude-agent-sdk") {
                     delete d.runtime.longRunning;
                     delete d.runtime.sandboxEnvironment;
+                    delete d.runtime.repositories;
                   }
                   d.runtime.providerBaseUrl = "";
                 })
@@ -163,6 +164,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               d.runtime.model = "demo";
               delete d.runtime.longRunning;
               delete d.runtime.sandboxEnvironment;
+              delete d.runtime.repositories;
               d.runtime.providerBaseUrl = "";
             })}
           />
@@ -211,6 +213,13 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                 {sandbox && !sandboxKnown && <option value={sandbox}>{sandbox} (not found)</option>}
               </Select>
             </Field>
+          )}
+          {harness === "claude-agent-sdk" && (
+            <Repositories
+              value={spec.runtime.repositories ?? []}
+              readOnly={ro}
+              onChange={(next) => set((d) => void (d.runtime.repositories = next.length ? next : undefined))}
+            />
           )}
           {harness === "claude-agent-sdk" && (
             <div className="md:col-span-2">
@@ -759,5 +768,55 @@ const McpServerDialog: React.FC<{
         </div>
       </DialogContent>
     </Dialog>
+  );
+};
+
+/** The Git repositories that the agent works in. The JSON editor has the rarer settings. */
+const Repositories: React.FC<{ value: GitRepository[]; readOnly: boolean; onChange: (next: GitRepository[]) => void }> = ({ value, readOnly, onChange }) => {
+  const change = (i: number, next: Partial<GitRepository>) => onChange(value.map((r, n) => (n === i ? { ...r, ...next } : r)));
+  return (
+    <div className="flex flex-col gap-2 md:col-span-2" data-testid="repositories">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <div className="text-[13px] font-medium text-fg">Git repositories</div>
+          <p className="text-xs text-fg-muted">
+            Checked out in the agent's workspace. It needs your own cluster or server.{" "}
+            <Link to="/integrations" search={{ tab: "git" }} className="text-accent-text hover:underline">
+              Git access
+            </Link>{" "}
+            decides which branches it may push.
+          </p>
+        </div>
+        {!readOnly && value.length < 10 && (
+          <Button size="sm" onClick={() => onChange([...value, { url: "" }])} data-testid="add-repository">
+            <Plus /> Add repository
+          </Button>
+        )}
+      </div>
+      {value.map((r, i) => (
+        <div key={i} className="flex flex-wrap items-center gap-2" data-testid="repository-row">
+          <Input
+            aria-label="Repository address"
+            className="min-w-64 flex-1 font-mono"
+            placeholder="https://github.com/acme/shop"
+            value={r.url}
+            onChange={(e) => change(i, { url: e.target.value })}
+          />
+          <Input aria-label="Branch" className="w-40 font-mono" placeholder="Default branch" value={r.branch ?? ""} onChange={(e) => change(i, { branch: e.target.value || undefined })} />
+          <Select
+            aria-label="Pushes"
+            className="w-36"
+            value={r.readOnly ? "read" : "push"}
+            onChange={(e) => change(i, e.target.value === "read" ? { readOnly: true, push: undefined } : { readOnly: undefined })}
+          >
+            <option value="push">Can push</option>
+            <option value="read">Read only</option>
+          </Select>
+          {!readOnly && (
+            <IconButton label="Remove repository" size="sm" icon={<Trash2 />} onClick={() => onChange(value.filter((_, n) => n !== i))} />
+          )}
+        </div>
+      ))}
+    </div>
   );
 };

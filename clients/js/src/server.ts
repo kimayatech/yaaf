@@ -39,6 +39,8 @@ export interface CreateRunOptions {
   accountId?: string;
   /** Which deployment of the agent to run. Left out, the newest version runs. */
   environment?: "prod" | "dev";
+  /** Git repositories for the new thread, in place of the agent's. */
+  repositories?: { url: string; branch?: string; depth?: number; path?: string; push?: string[]; readOnly?: boolean }[];
 }
 
 /** A run as the API returns it. */

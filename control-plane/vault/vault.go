@@ -1073,11 +1073,19 @@ func (v *Vault) ExchangeCallback(ctx context.Context, workspace, state, code str
 		return "", "", fmt.Errorf("oauth provider returned empty access_token")
 	}
 
+	// What the provider says it granted, or else what was asked for.
+	granted := strings.FieldsFunc(tokenResp.Scope, func(r rune) bool { return r == ' ' || r == ',' })
+	if len(granted) == 0 {
+		granted = st.Scopes
+	}
+	if len(granted) == 0 {
+		granted = prov.Scopes
+	}
 	rec := TokenRecord{
 		AccessToken:  tokenResp.AccessToken,
 		RefreshToken: tokenResp.RefreshToken,
 		TokenType:    tokenResp.TokenType,
-		Scopes:       st.Scopes,
+		Scopes:       granted,
 		ClientID:     prov.ClientID,
 		TokenURL:     prov.TokenURL,
 		Workspace:    prov.Workspace,

@@ -342,6 +342,9 @@ func (g *Governance) RemoveAccess(orgID, tenant string) error {
 		if err := DeleteStateWhere(p, StateSandboxEnvironment, "tenantId", tenant); err != nil {
 			return err
 		}
+		if err := DeleteStateWhere(p, StateGitAccess, "tenantId", tenant); err != nil {
+			return err
+		}
 		if err := DeleteStateWhere(p, StateAPIKey, "tenantId", tenant); err != nil {
 			return err
 		}

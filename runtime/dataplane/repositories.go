@@ -24,6 +24,10 @@ func repositoriesOf(ctx context.Context) []spec.Repository {
 	return slices.Clone(repos) // the check changes them
 }
 
+// SetRepositoryBroker sets who finds the credentials for Git hosts. Call it before the first
+// run.
+func (ap *AgentPlane) SetRepositoryBroker(b gitproxy.Broker) { ap.gitBroker = b }
+
 // SupportsRepositories reports whether this plane's agents can work in Git repositories.
 // They need a sandbox, as environments do.
 func (ap *AgentPlane) SupportsRepositories() bool { return ap.SupportsEnvironments() }

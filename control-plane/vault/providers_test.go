@@ -484,3 +484,37 @@ func TestRefreshKeepsTheSignInTime(t *testing.T) {
 		t.Errorf("after a refresh: %+v, want connected at %v with scope repo", got, signedIn)
 	}
 }
+
+// A connection records the scopes it has: what the provider says it granted, or else what
+// was asked for, which is the app's own list when the request names none.
+func TestConnectionRecordsItsScopes(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer string
+		asked  []string
+		want   string
+	}{
+		"the provider says":   {`{"access_token":"t","scope":"repo,read:user"}`, []string{"repo"}, "repo read:user"},
+		"asked by name":       {`{"access_token":"t"}`, []string{"gist"}, "gist"},
+		"the app's own scope": {`{"access_token":"t"}`, nil, "repo"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, c.answer) }))
+			defer idp.Close()
+			v := New("k", "https://yaaf.test")
+			v.SetAllowPrivateEndpoints(true)
+			register(t, v, "", ProviderConfig{Name: "github", ClientID: "c", AuthURL: idp.URL, TokenURL: idp.URL, Scopes: []string{"repo"}})
+			connect, _, err := v.BeginConnectAuth(context.Background(), "", "alice", "github", c.asked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, _ := url.Parse(connect)
+			if _, _, err := v.ExchangeCallback(context.Background(), "", u.Query().Get("state"), "code"); err != nil {
+				t.Fatal(err)
+			}
+			got := v.ListSignedInConnections("alice")
+			if len(got) != 1 || strings.Join(got[0].Scopes, " ") != c.want {
+				t.Errorf("%+v, want scopes %q", got, c.want)
+			}
+		})
+	}
+}
