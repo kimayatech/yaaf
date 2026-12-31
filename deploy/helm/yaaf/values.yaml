@@ -76,8 +76,10 @@ controlPlane:
     requests:
       cpu: 250m
       memory: 512Mi
+    # Reading a PDF or Word file can take up to 768 MB, and reading a Git
+    # repository for agents to search up to 256 MB for each of Git's processes.
     limits:
-      memory: 1Gi
+      memory: 2Gi
   autoscaling:
     enabled: true
     maxReplicas: 10

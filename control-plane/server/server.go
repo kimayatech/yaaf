@@ -103,7 +103,10 @@ type Server struct {
 	// Knowledge has the documents that agents search.
 	Knowledge knowledge.Index
 	// Files reads PDF and Word files.
-	Files     *filetext.Reader
+	Files *filetext.Reader
+	// Program is this server's own, which calls filetext.Main. Git runs through it with a limit
+	// for its memory.
+	Program   string
 	syncNow   chan struct{} // see syncSoon
 	announced announced
 	Jobs      *jobs.Queue

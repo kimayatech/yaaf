@@ -344,11 +344,12 @@ func main() {
 	srv.RecoverRuns(bgCtx, pgDB != nil)
 	srv.Jobs.Start(bgCtx, 4)
 	srv.WatchWork(bgCtx)
-	if srv.Files.Program, err = os.Executable(); err != nil {
-		log.Printf("WARNING: PDF and Word files are read without limits: %v", err)
+	if srv.Program, err = os.Executable(); err != nil {
+		log.Printf("WARNING: PDF and Word files and Git repositories are read without limits: %v", err)
 	}
+	srv.Files.Program = srv.Program
 	defer srv.Files.Close()
-	srv.WatchKnowledge(bgCtx)
+	stopKnowledge := srv.WatchKnowledge(bgCtx)
 	srv.Scheduler.Start(bgCtx, 15*time.Second)
 
 	var handler http.Handler = srv.Handler()
@@ -402,6 +403,9 @@ func main() {
 		<-sig
 		drained()
 	}()
+	backCtx, back := context.WithTimeout(context.Background(), 5*time.Second)
+	stopKnowledge(backCtx)
+	back()
 	srv.Drain(drainCtx)
 	drained()
 

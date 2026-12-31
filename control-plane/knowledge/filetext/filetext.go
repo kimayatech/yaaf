@@ -14,16 +14,20 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const (
 	command   = "read-file" // the argument that has the server's program read one file
 	timeLimit = patience * time.Minute
-	maxMemory = 1 << 30
-	atOnce    = 2
+	maxMemory = 768 << 20
+	atOnce    = 1
+
+	withLimit = "run-with-limit" // the argument that has it run another program
 )
 
 // Kinds of files.
@@ -110,7 +114,7 @@ func (r *Reader) Read(ctx context.Context, kind string, body []byte) (title, tex
 func (r *Reader) start(ctx context.Context, kind, cache string, body []byte) (answer, error) {
 	cmd := exec.CommandContext(ctx, r.Program, command, kind, cache, fmt.Sprint(r.MaxText))
 	cmd.Dir = os.TempDir()
-	cmd.Env = []string{"GOMEMLIMIT=600MiB", "GOMAXPROCS=2"}
+	cmd.Env = []string{"GOMEMLIMIT=500MiB", "GOMAXPROCS=2"}
 	cmd.Stdin = bytes.NewReader(body)
 	cmd.WaitDelay = 5 * time.Second
 	out, said := &capped{most: 6*r.MaxText + 4096}, &capped{most: 4096}
@@ -159,8 +163,19 @@ func (r *Reader) Close() {
 }
 
 // Main reads one file from the input if the program was started for that, and ends the
-// process. Programs that set Reader.Program call it before anything else.
+// process. Programs that set Reader.Program or use WithLimit call it before anything else.
 func Main() {
+	if len(os.Args) > 3 && os.Args[1] == withLimit {
+		memory, err := strconv.ParseUint(os.Args[2], 10, 63)
+		if err == nil {
+			err = limitProcess(memory)
+		}
+		if err == nil {
+			err = syscall.Exec(os.Args[3], os.Args[3:], os.Environ())
+		}
+		fmt.Fprintln(os.Stderr, "limit the memory:", err)
+		os.Exit(1)
+	}
 	if len(os.Args) != 5 || os.Args[1] != command {
 		return
 	}

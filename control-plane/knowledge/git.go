@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -25,6 +26,15 @@ import (
 // folder for temporary files is memory.
 const maxFetched = 100 << 20
 
+const (
+	// maxListed is how many files a repository can have. A tiny one can be made to have billions,
+	// because its folders can all be the same.
+	maxListed = 500_000
+	maxPath   = 16 << 10
+	maxSaid   = 1 << 20   // that git says where little is expected
+	gitMemory = 256 << 20 // of each of git's processes
+)
+
 // ErrSameCommit says that a repository is still at the commit that was read last.
 var ErrSameCommit = errors.New("nothing has changed")
 
@@ -32,6 +42,10 @@ var ErrSameCommit = errors.New("nothing has changed")
 type GitReader struct {
 	Proxy  *gitproxy.Proxy
 	Broker gitproxy.Broker
+	// Program is one that calls filetext.Main. Git then runs with a limit for its memory.
+	Program string
+	// Listed, if set, hears which files there are before Read calls each with them.
+	Listed func(files []string) error
 }
 
 // Commit is what Read found.
@@ -47,6 +61,9 @@ func (g GitReader) Read(ctx context.Context, o GitOrigin, last string, each func
 	exe, err := exec.LookPath("git")
 	if err != nil {
 		return Commit{}, errors.New("this server has no git command. Install Git on it to read repositories")
+	}
+	if strings.HasPrefix(o.URL, "http:") && !g.Proxy.AllowsPrivate() {
+		return Commit{}, fmt.Errorf("the repository %s needs an https address. This server allows http and private hosts with YAAF_ALLOW_PRIVATE_PROBES=1", o.URL)
 	}
 	if err := g.Proxy.Check([]spec.Repository{{URL: o.URL}}); err != nil {
 		return Commit{}, err
@@ -79,21 +96,27 @@ func (g GitReader) Read(ctx context.Context, o GitOrigin, last string, each func
 	if err != nil {
 		return Commit{}, err
 	}
-	c := &gitCommand{exe: exe, dir: filepath.Join(dir, "repo.git"), env: []string{
+	c := &gitCommand{program: g.Program, exe: exe, dir: filepath.Join(dir, "repo.git"), env: []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=http",
-		"GIT_CONFIG_COUNT=2",
+		"GIT_LITERAL_PATHSPECS=1", "GIT_CONFIG_COUNT=5",
 		"GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer " + token,
 		"GIT_CONFIG_KEY_1=http.followRedirects", "GIT_CONFIG_VALUE_1=false",
+		// Larger files don't have to fit into git's memory.
+		"GIT_CONFIG_KEY_2=core.bigFileThreshold", "GIT_CONFIG_VALUE_2=" + strconv.Itoa(MaxFile),
+		"GIT_CONFIG_KEY_3=pack.threads", "GIT_CONFIG_VALUE_3=1", "GIT_CONFIG_KEY_4=core.deltaBaseCacheLimit", "GIT_CONFIG_VALUE_4=32m",
 	}}
 	origin := "http://" + l.Addr().String() + gitproxy.Path + host + "/" + repo
+	explain := func(err error) error {
+		if cause := context.Cause(ctx); err != nil && cause != nil {
+			return cause
+		} else if err != nil { // what git says names the proxy
+			return errors.New(strings.ReplaceAll(err.Error(), origin, strings.TrimSuffix(o.URL, "/")))
+		}
+		return nil
+	}
 	run := func(in io.Reader, args ...string) (string, error) {
 		out, err := c.run(ctx, in, args...)
-		if cause := context.Cause(ctx); err != nil && cause != nil {
-			err = cause
-		} else if err != nil { // what git says names the proxy
-			err = errors.New(strings.ReplaceAll(err.Error(), origin, strings.TrimSuffix(o.URL, "/")))
-		}
-		return out, err
+		return out, explain(err)
 	}
 	if _, err := run(nil, "init", "--quiet", "--bare", c.dir); err != nil {
 		return Commit{}, err
@@ -144,46 +167,61 @@ func (g GitReader) Read(ctx context.Context, o GitOrigin, last string, each func
 	}
 	at.ID = strings.TrimSpace(id)
 
-	tree, err := run(nil, "ls-tree", "-r", "-z", "--full-tree", at.ID)
-	if err != nil {
-		return at, err
-	}
 	var files, blobs []string
-	for entry := range strings.SplitSeq(tree, "\x00") {
+	listed := 0
+	list := []string{"ls-tree", "-r", "-z", "--full-tree", at.ID}
+	if o.Folder != "" {
+		list = append(list, "--", o.Folder+"/")
+	}
+	if err := explain(c.each(ctx, 0, func(entry string) error {
+		if listed++; listed > maxListed {
+			return fmt.Errorf("the repository has more than %d files. Choose a smaller folder", maxListed)
+		}
 		about, file, _ := strings.Cut(entry, "\t")
 		f := strings.Fields(about) // mode, type, id
 		if len(f) == 3 && f[1] == "blob" && f[0] != "120000" && o.Takes(file) {
 			files, blobs = append(files, file), append(blobs, f[2])
 		}
-	}
-	if len(files) > MaxGitFiles {
-		return at, fmt.Errorf("the source has %d files, and can have at most %d. Choose a smaller folder or fewer kinds of files", len(files), MaxGitFiles)
+		if len(files) > MaxGitFiles {
+			return fmt.Errorf("the source has more than %d files. Choose a smaller folder or fewer kinds of files", MaxGitFiles)
+		}
+		return nil
+	}, list...)); err != nil {
+		return at, err
 	}
 	if len(files) == 0 {
 		return at, nil
 	}
 
 	// A host without partial clones has sent everything already.
-	all, err := run(nil, "rev-list", "--objects", "--missing=print", "--no-object-names", at.ID)
-	if err != nil {
+	missing := map[string]bool{} // the blobs, and whether they are
+	for _, b := range blobs {
+		missing[b] = false
+	}
+	if err := explain(c.each(ctx, '\n', func(line string) error {
+		if id, ok := strings.CutPrefix(line, "?"); ok {
+			if _, wanted := missing[id]; wanted {
+				missing[id] = true
+			}
+		}
+		return nil
+	}, "rev-list", "--objects", "--missing=print", "--no-object-names", at.ID)); err != nil {
 		return at, err
 	}
-	missing := map[string]bool{}
-	for line := range strings.Lines(all) {
-		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "?"); ok {
-			missing[id] = true
-		}
-	}
 	var want strings.Builder
-	for _, b := range blobs {
-		if missing[b] {
+	for b, is := range missing {
+		if is {
 			want.WriteString(b + "\n")
-			delete(missing, b)
 		}
 	}
 	if want.Len() > 0 {
 		if _, err := run(strings.NewReader(want.String()), "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags",
 			"--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"); err != nil {
+			return at, err
+		}
+	}
+	if g.Listed != nil {
+		if err := g.Listed(files); err != nil {
 			return at, err
 		}
 	}
@@ -212,31 +250,99 @@ func (c *counted) Write(p []byte) (int, error) {
 func (c *counted) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 type gitCommand struct {
-	exe, dir string
-	env      []string
+	program, exe, dir string
+	env               []string
 }
 
-func (c *gitCommand) command(ctx context.Context, in io.Reader, args ...string) (*exec.Cmd, *bytes.Buffer) {
+// limited keeps the end of what is written to it, or fails if that is too much.
+type limited struct {
+	bytes.Buffer
+	all bool
+}
+
+func (l *limited) Write(p []byte) (int, error) {
+	if l.all && l.Len()+len(p) > maxSaid {
+		return 0, errors.New("git says too much")
+	}
+	n := len(p)
+	p = p[max(0, n-maxSaid):]
+	if l.Len()+len(p) > 2*maxSaid {
+		l.Next(l.Len() - maxSaid)
+	}
+	l.Buffer.Write(p)
+	return n, nil
+}
+
+func (c *gitCommand) command(ctx context.Context, in io.Reader, args ...string) (*exec.Cmd, *limited) {
 	if args[0] != "init" {
 		args = append([]string{"--git-dir=" + c.dir}, args...)
 	}
-	cmd := exec.CommandContext(ctx, c.exe, args...)
-	said := &bytes.Buffer{}
+	exe, args := filetext.WithLimit(c.program, gitMemory, c.exe, args...)
+	cmd := exec.CommandContext(ctx, exe, args...)
+	said := &limited{}
 	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stderr, cmd.WaitDelay = filepath.Dir(c.dir), c.env, in, said, 5*time.Second
 	return cmd, said
 }
 
 func (c *gitCommand) run(ctx context.Context, in io.Reader, args ...string) (string, error) {
 	cmd, said := c.command(ctx, in, args...)
-	out, err := cmd.Output()
-	if err != nil {
+	out := &limited{all: true}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
 		return "", gitError(err, said.String())
 	}
-	return string(out), nil
+	return out.String(), nil
+}
+
+// each calls do with each part of what git says, up to end, until do fails.
+func (c *gitCommand) each(ctx context.Context, end byte, do func(string) error, args ...string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd, said := c.command(ctx, nil, args...)
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	parts := bufio.NewScanner(pipe)
+	parts.Buffer(nil, maxPath)
+	parts.Split(func(data []byte, last bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, end); i >= 0 {
+			return i + 1, data[:i], nil
+		}
+		if last && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
+	for parts.Scan() {
+		if err := do(parts.Text()); err != nil {
+			cancel()
+			_ = cmd.Wait()
+			return err
+		}
+	}
+	if err := parts.Err(); err != nil {
+		cancel()
+		_ = cmd.Wait()
+		if errors.Is(err, bufio.ErrTooLong) {
+			return errors.New("the repository has a file with a very long name")
+		}
+		return err
+	}
+	if err := cmd.Wait(); err != nil {
+		return gitError(err, said.String())
+	}
+	return nil
 }
 
 // gitError is the most useful line of what Git said: the one from the proxy, or the last.
 func gitError(err error, said string) error {
+	if strings.Contains(strings.ToLower(said), "out of memory") {
+		return errors.New("git needs too much memory to read this repository")
+	}
 	line := ""
 	for l := range strings.Lines(said) {
 		l = strings.TrimSpace(l)

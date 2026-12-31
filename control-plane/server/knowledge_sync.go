@@ -29,9 +29,11 @@ const (
 	syncSweep  = 30 * time.Second
 	syncLimit  = 10 * time.Minute
 	// syncLease is after when another instance takes over from one that died.
-	syncLease  = syncLimit + 5*time.Minute
-	syncsAtOn  = 2 // of an instance at a time
-	skippedMax = 5
+	syncLease = syncLimit + 5*time.Minute
+	syncsAtOn = 2 // of an instance at a time
+	// repairEvery is how often documents that lack a part are read again after the first time.
+	repairEvery = 24 * time.Hour
+	skippedMax  = 5
 )
 
 // syncView is what people see of a source with documents from elsewhere.
@@ -65,6 +67,9 @@ func (s *Server) handleSourceRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	y, err := s.Governance.ChangeSync(src.ID, func(y *knowledge.Sync) error {
 		y.Next = time.Now().UTC()
+		if !y.RepairAt.IsZero() {
+			y.RepairAt = y.Next
+		}
 		return nil
 	})
 	if err != nil {
@@ -84,10 +89,13 @@ func (s *Server) syncSoon() {
 	}
 }
 
-// WatchKnowledge keeps documents from elsewhere up to date until ctx ends.
-func (s *Server) WatchKnowledge(ctx context.Context) {
+// WatchKnowledge keeps documents from elsewhere up to date until ctx ends, or stop is called.
+// That gives back the sources that aren't done, and waits for it.
+func (s *Server) WatchKnowledge(ctx context.Context) (stop func(ctx context.Context)) {
+	ctx, cancel := context.WithCancel(ctx)
+	var all sync.WaitGroup
 	for range syncsAtOn {
-		go func() {
+		all.Go(func() {
 			t := time.NewTicker(syncSweep)
 			defer t.Stop()
 			for {
@@ -101,7 +109,16 @@ func (s *Server) WatchKnowledge(ctx context.Context) {
 				case <-t.C:
 				}
 			}
-		}()
+		})
+	}
+	return func(ctx context.Context) {
+		cancel()
+		ended := make(chan struct{})
+		go func() { all.Wait(); close(ended) }()
+		select {
+		case <-ended:
+		case <-ctx.Done():
+		}
 	}
 }
 
@@ -178,7 +195,14 @@ func (s *Server) syncSource(ctx context.Context, src knowledge.Source, y knowled
 	} else if err == nil {
 		var whole bool
 		if whole, err = s.dropOthers(limited, src.ID, res.kept); !whole {
-			res.Commit = "" // the next time also saves again what lacks a part
+			// The service may only have been away. A text that it never takes isn't worth a download
+			// every hour.
+			res.RepairAt = time.Now().UTC()
+			if res.Repairs++; res.Repairs > 1 {
+				res.RepairAt = res.RepairAt.Add(repairEvery)
+			}
+		} else {
+			res.RepairAt, res.Repairs = time.Time{}, 0
 		}
 	}
 	res.Error = ""
@@ -310,8 +334,21 @@ func (workspaceGit) PullRequestCredential(context.Context, string, string) (gitp
 }
 
 func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResult) error {
-	reader := knowledge.GitReader{Proxy: gitproxy.NewThrough(s.probeClient(false).Transport, s.AllowPrivateProbes), Broker: workspaceGit{s, src.TenantID}}
-	found, err := reader.Read(ctx, *src.Git, r.Commit, func(at knowledge.Commit, file string, body []byte) error {
+	reader := knowledge.GitReader{Proxy: gitproxy.NewThrough(s.probeClient(false).Transport, s.AllowPrivateProbes), Broker: workspaceGit{s, src.TenantID}, Program: s.Program}
+	// What is gone makes room for what is new.
+	reader.Listed = func(files []string) error {
+		there := make(map[string]bool, len(files))
+		for _, f := range files {
+			there[knowledge.DocumentID(src.ID, f)] = true
+		}
+		_, err := s.dropOthers(ctx, src.ID, there)
+		return err
+	}
+	last := r.Commit
+	if !r.RepairAt.IsZero() && !time.Now().Before(r.RepairAt) {
+		last = ""
+	}
+	found, err := reader.Read(ctx, *src.Git, last, func(at knowledge.Commit, file string, body []byte) error {
 		if len(body) > knowledge.MaxFile {
 			r.skip(file, fmt.Errorf("a file can have at most %d MB", knowledge.MaxFile>>20))
 			return nil
@@ -409,6 +446,19 @@ func (s *Server) syncPages(ctx context.Context, src knowledge.Source, r *syncRes
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	gone := func(err error) bool {
+		var refused *webfetch.Refused
+		return errors.As(err, &refused) && (refused.Status == http.StatusNotFound || refused.Status == http.StatusGone)
+	}
+	there := map[string]bool{}
+	for i, address := range src.Pages {
+		if !gone(pages[i].err) {
+			there[knowledge.DocumentID(src.ID, address)] = true
+		}
+	}
+	if _, err := s.dropOthers(ctx, src.ID, there); err != nil { // it makes room for the others
+		return err
+	}
 	for i, address := range src.Pages {
 		p, err := pages[i].page, pages[i].err
 		if err == nil && p.Cut {
@@ -423,12 +473,11 @@ func (s *Server) syncPages(ctx context.Context, src knowledge.Source, r *syncRes
 			continue
 		}
 		var refused *webfetch.Refused
-		gone := errors.As(err, &refused) && (refused.Status == http.StatusNotFound || refused.Status == http.StatusGone)
-		if refused != nil {
+		if errors.As(err, &refused) {
 			err = fmt.Errorf("the server answered %d", refused.Status)
 		}
 		r.skip(address, webfetch.Explain(err))
-		if !gone { // the site may only be down
+		if !gone(pages[i].err) { // the site may only be down
 			r.kept[knowledge.DocumentID(src.ID, address)] = true
 		}
 	}

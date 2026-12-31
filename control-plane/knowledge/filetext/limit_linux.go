@@ -4,10 +4,20 @@ package filetext
 
 import (
 	"os"
+	"strconv"
 	"syscall"
 )
 
 const patience = 1
+
+// WithLimit returns the command that has program, which calls Main, run exe with so much memory
+// at most. It is for each process that exe starts too.
+func WithLimit(program string, memory int64, exe string, args ...string) (string, []string) {
+	if program == "" {
+		return exe, args
+	}
+	return program, append([]string{withLimit, strconv.FormatInt(memory, 10), exe}, args...)
+}
 
 // limitProcess limits this process's memory. If the machine runs out before that, the kernel
 // ends this process rather than the server.

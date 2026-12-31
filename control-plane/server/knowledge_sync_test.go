@@ -24,6 +24,11 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 )
 
+func TestMain(m *testing.M) {
+	filetext.Main() // if a test started this program to run git
+	os.Exit(m.Run())
+}
+
 // docsHost is a Git host with one private repository, acme/shop, that takes the password
 // "secret". It can only send whole commits if plain is set.
 type docsHost struct {
@@ -146,7 +151,7 @@ func TestKnowledgeFromARepository(t *testing.T) {
 func knowledgeFromARepository(t *testing.T, plain bool) {
 	host := newDocsHost(t, plain)
 	e := newTestEnv(t)
-	e.srv.AllowPrivateProbes = true
+	e.srv.AllowPrivateProbes, e.srv.Program = true, os.Args[0]
 	e.persistIn(enterprise.NewMemoryPersistence())
 	ctx := context.Background()
 	host.commit(map[string]string{
@@ -295,6 +300,36 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	host.commit(map[string]string{"docs/other.md": ""})
 	refresh()
 
+	// By itself, it does so once, and then after a day.
+	index.whole, index.puts = false, 0
+	e.srv.Knowledge = index
+	host.commit(map[string]string{"docs/other.md": "another"})
+	id = source[strings.LastIndex(source, "/")+1:]
+	for i, want := range []int{1, 2, 2, 3} {
+		if _, err := e.srv.Governance.ChangeSync(id, func(y *knowledge.Sync) error {
+			if y.Next = time.Now(); i == 3 {
+				y.RepairAt = y.RepairAt.Add(-repairEvery)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if e.srv.syncDue(ctx); index.puts != want {
+			t.Errorf("sync %d: saved %d times, want %d", i, index.puts, want)
+		}
+	}
+	host.commit(map[string]string{"docs/other.md": ""})
+	refresh()
+
+	// In a full workspace, files that moved take the place of the old ones.
+	names := e.names(t, source)
+	e.srv.Knowledge = fullIndex{index.Index, strings.Count(names, "docs/")}
+	host.commit(map[string]string{"docs/moved.md": "", "docs/a new place.md": "# Moved\nA quokka page"})
+	if y, now := refresh(), e.names(t, source); y["error"] != nil || !strings.Contains(now, "a new place") || strings.Contains(now, "moved") || strings.Count(now, "docs/") != strings.Count(names, "docs/") {
+		t.Errorf("%v %s", y, now)
+	}
+	e.srv.Knowledge = index.Index
+
 	// The documents stay while the host refuses.
 	host.commit(map[string]string{"docs/new.md": "new"})
 	access := e.want(t, 200, "GET", "/v1/git-access", nil)["gitAccess"].([]any)[0].(map[string]any)["id"].(string)
@@ -330,6 +365,17 @@ type partialIndex struct {
 	puts  int
 }
 
+// fullIndex has room for so many documents.
+type fullIndex struct {
+	knowledge.Index
+	most int
+}
+
+func (x fullIndex) Usage(ctx context.Context, tenant string) (int, int64, error) {
+	n, bytes, err := x.Index.Usage(ctx, tenant)
+	return n + knowledge.MaxDocuments - x.most, bytes, err
+}
+
 func (x *partialIndex) Put(ctx context.Context, d knowledge.Document) error {
 	if d.Name == "docs/other.md" {
 		x.puts++
@@ -353,6 +399,69 @@ func (x *partialIndex) List(ctx context.Context, source, after string, limit int
 		}
 	}
 	return all, err
+}
+
+// Folders that are all the same make a tiny repository with more files than anyone can list.
+func TestKnowledgeFromARepositoryMadeToBeHuge(t *testing.T) {
+	host := newDocsHost(t, false)
+	host.commit(map[string]string{"small/a.md": "# A\nquokka", "x/a.go": "x"})
+	tree := strings.TrimSpace(host.git("rev-parse", "HEAD:x"))
+	small := strings.TrimSpace(host.git("rev-parse", "HEAD:small"))
+	mktree := func(entries string) string {
+		cmd := exec.Command("git", "mktree")
+		cmd.Dir, cmd.Stdin = host.work, strings.NewReader(entries)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	for range 10 {
+		var entries strings.Builder
+		for i := range 10 {
+			fmt.Fprintf(&entries, "040000 tree %s\tf%d\n", tree, i)
+		}
+		tree = mktree(entries.String())
+	}
+	tree = mktree(fmt.Sprintf("040000 tree %s\thuge\n040000 tree %s\tsmall\n", tree, small))
+	host.git("push", "-q", "-f", "origin", strings.TrimSpace(host.git("commit-tree", "-m", "x", tree))+":refs/heads/main")
+
+	e := newTestEnv(t)
+	e.srv.AllowPrivateProbes, e.srv.Program = true, os.Args[0]
+	e.persistIn(enterprise.NewMemoryPersistence())
+	e.want(t, 201, "POST", "/v1/git-access", map[string]any{"kind": "token", "token": "secret", "repositories": []string{host.url}})
+	c := "/v1/knowledge/" + e.want(t, 201, "POST", "/v1/knowledge", map[string]any{"name": "Docs"})["id"].(string)
+	for folder, want := range map[string]string{"": "more than 500000 files", "small": "<nil>"} {
+		source := c + "/sources/" + e.want(t, 201, "POST", c+"/sources", map[string]any{"name": "x" + folder, "kind": "git", "git": map[string]any{"url": host.url, "folder": folder}})["id"].(string)
+		e.srv.syncDue(context.Background())
+		if y := e.syncOf(t, source); !strings.Contains(fmt.Sprint(y["error"]), want) {
+			t.Errorf("folder %q: %v", folder, y)
+		}
+	}
+}
+
+// An instance that stops gives back what it was reading.
+func TestKnowledgeSyncEndsWithItsInstance(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv.AllowPrivateProbes = true
+	e.persistIn(enterprise.NewMemoryPersistence())
+	asked := make(chan struct{}, 10)
+	site := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer site.Close()
+	c := "/v1/knowledge/" + e.want(t, 201, "POST", "/v1/knowledge", map[string]any{"name": "Site"})["id"].(string)
+	id := e.want(t, 201, "POST", c+"/sources", map[string]any{"name": "Pages", "kind": "pages", "pages": []string{site.URL}})["id"].(string)
+	stop := e.srv.WatchKnowledge(context.Background())
+	<-asked
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stop(ctx)
+	y, err := e.srv.Governance.ChangeSync(id, func(*knowledge.Sync) error { return nil })
+	if err != nil || ctx.Err() != nil || !y.Until.IsZero() || y.Next.After(time.Now()) || y.Error != "" {
+		t.Errorf("%+v %v", y, err)
+	}
 }
 
 func TestKnowledgeSyncIsDoneByOne(t *testing.T) {

@@ -143,8 +143,12 @@ type Sync struct {
 	Branch   string    `json:"branch,omitempty"`
 	Error    string    `json:"error,omitempty"`
 	// Skipped is how many files or pages couldn't be read, and SkippedWhy says why for a few.
-	Skipped    int      `json:"skipped,omitempty"`
-	SkippedWhy []string `json:"skippedWhy,omitempty"`
+	Skipped int `json:"skipped,omitempty"`
+	// RepairAt is when to read the same commit again, because documents lack a part. Repairs
+	// counts the times that this didn't help.
+	RepairAt   time.Time `json:"repairAt,omitzero"`
+	Repairs    int       `json:"repairs,omitempty"`
+	SkippedWhy []string  `json:"skippedWhy,omitempty"`
 }
 
 type Source struct {
