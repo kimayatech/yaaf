@@ -34,6 +34,8 @@ type RunStarter interface {
 	StartThreadRun(threadID, prompt string) (runID string, err error)
 	// RunTenant is the workspace a run belongs to, or "" when there is no such run.
 	RunTenant(runID string) string
+	// RunOver reports whether a run has ended or is gone.
+	RunOver(runID string) bool
 }
 
 // DefaultWorkspace is the operator's workspace. Its Slack and Teams apps answer on the
@@ -170,7 +172,11 @@ type Gateway struct {
 	threadsSynced time.Time
 	relays        sync.WaitGroup
 	relaying      atomic.Int32
-	relaySlots    map[string]int // answers under way, by workspace
+	relaySlots    map[string]int // recent messages without an answer, by workspace
+	stopping      chan struct{}  // closed when relays have to give up
+	stopOnce      sync.Once
+
+	slotTime, relayCheckEvery time.Duration // see the constants; shorter in tests
 
 	approvalPosts map[string]approvalPost // the messages in approvals channels, by run and call
 	// followed counts the conversations that follow each run and ask for its approvals.
@@ -181,6 +187,10 @@ type Gateway struct {
 	// OnChannelApproval, when set, hears that a person answered an approval with a button
 	// in Slack or Teams. user is their id there.
 	OnChannelApproval func(ws, channel, user, runID, callID string, approved bool)
+
+	// OnAskFailed, when set, hears of a request for approval that couldn't be shown in the
+	// conversation that follows the run.
+	OnAskFailed func(runID string, n ApprovalNotice)
 
 	// TeamsLoginURL is where bots get their access tokens; empty is Microsoft's.
 	TeamsLoginURL string
@@ -213,6 +223,9 @@ func NewGateway(st store.Repository, br *broker.Broker, starter RunStarter) *Gat
 		teams:            make(map[string]*TeamsConfig),
 		sockets:          make(map[string]*SlackSocketModeClient),
 		relaySlots:       make(map[string]int),
+		stopping:         make(chan struct{}),
+		slotTime:         slotTime,
+		relayCheckEvery:  relayCheckEvery,
 		approvalPosts:    make(map[string]approvalPost),
 		approvalOutcomes: make(map[string]approvalOutcome),
 		followed:         make(map[string]int),
@@ -674,13 +687,14 @@ func (g *Gateway) syncThreads() {
 	}
 }
 
-// maxRelays is how many messages of one workspace can wait for their answer at once.
+// maxRelays is how many messages of one workspace from the last slotTime can wait for
+// their answer at once.
 const maxRelays = 200
 
 var errTooManyMessages = errors.New("too many messages are waiting for an answer")
 
-// relaySlot reserves the place of one message until release. The operator's workspace
-// has no limit.
+// relaySlot reserves the place of one message until release or for slotTime, whichever
+// is shorter. The operator's workspace has no limit.
 func (g *Gateway) relaySlot(ws string) (release func(), err error) {
 	if ws == DefaultWorkspace {
 		return func() {}, nil
@@ -691,12 +705,17 @@ func (g *Gateway) relaySlot(ws string) (release func(), err error) {
 		return nil, errTooManyMessages
 	}
 	g.relaySlots[ws]++
-	return func() {
+	free := sync.OnceFunc(func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if g.relaySlots[ws]--; g.relaySlots[ws] <= 0 {
 			delete(g.relaySlots, ws)
 		}
+	})
+	t := time.AfterFunc(g.slotTime, free)
+	return func() {
+		t.Stop()
+		free()
 	}, nil
 }
 
@@ -719,7 +738,8 @@ func (g *Gateway) relay(release, f func()) {
 // Relaying reports whether an outcome is still to be posted.
 func (g *Gateway) Relaying() bool { return g.relaying.Load() > 0 }
 
-// WaitRelays waits until the outcomes of finished runs are posted, or ctx ends.
+// WaitRelays waits until the outcomes of finished runs are posted, or ctx ends. The
+// relays still open then say in their conversations that they stop.
 func (g *Gateway) WaitRelays(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
@@ -728,7 +748,13 @@ func (g *Gateway) WaitRelays(ctx context.Context) {
 	}()
 	select {
 	case <-done:
+		return
 	case <-ctx.Done():
+	}
+	g.stopOnce.Do(func() { close(g.stopping) })
+	select {
+	case <-done:
+	case <-time.After(lastPosts):
 	}
 }
 
@@ -902,20 +928,20 @@ func (g *Gateway) dispatchSlackEventPayload(cfg *SlackConfig, raw []byte) error 
 				return err
 			}
 			// Subscribe BEFORE starting the run so no events are missed.
-			ch, unsub := g.broker.Subscribe(threadID)
+			sub := g.subscribe(threadID)
 			runID, err := g.starter.StartThreadRun(threadID, prompt)
 			if msg := channelReply(err); msg != "" {
-				unsub()
+				sub.stop()
 				g.relay(release, func() { g.postSlackMessage(*cfg, envelope.Event.Channel, threadTS, msg, nil) })
 				return nil
 			}
 			if err != nil {
-				unsub()
+				sub.stop()
 				release()
 				return err
 			}
 			stop := g.followRun(runID)
-			g.relay(release, func() { defer stop(); g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, ch, unsub) })
+			g.relay(release, func() { defer stop(); g.relayRunToSlack(*cfg, envelope.Event.Channel, threadTS, runID, sub) })
 		}
 	}
 	return nil
@@ -972,110 +998,93 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 	return nil
 }
 
-func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID string, ch <-chan protocol.CanonicalEvent, unsub func()) {
-	defer unsub()
-	timeout := time.NewTimer(2 * time.Minute)
-	defer timeout.Stop()
-
-	var textBuf strings.Builder
-	for {
-		select {
-		case <-timeout.C:
-			return
-		case ev := <-ch:
-			if ev.RunID != runID {
-				continue
-			}
-			switch ev.Type {
-			case protocol.EventMessageDelta:
-				if d, ok := ev.Payload["delta"].(string); ok {
-					textBuf.WriteString(d)
-				}
-			case protocol.EventAuthRequired:
-				provider, _ := ev.Payload["provider"].(string)
-				connectURL, _ := ev.Payload["connectUrl"].(string)
-				toolName, _ := ev.Payload["toolName"].(string)
-				g.postSlackMessage(cfg, channel, threadTS,
-					fmt.Sprintf("Connect %s to continue (%s)", provider, toolName),
-					[]map[string]any{
-						{
-							"type": "section",
-							"text": map[string]any{
-								"type": "mrkdwn",
-								"text": fmt.Sprintf("*Authorization Required:* Connect *%s* for `%s`", provider, toolName),
-							},
-						},
-						{
-							"type": "actions",
-							"elements": []map[string]any{
-								{
-									"type":      "button",
-									"action_id": "yaaf_oauth_connect",
-									"style":     "primary",
-									"text":      map[string]any{"type": "plain_text", "text": "Connect " + provider},
-									"url":       connectURL,
-								},
-							},
-						},
-					},
-				)
-			case protocol.EventApprovalRequired:
-				callID, _ := ev.Payload["callId"].(string)
-				toolName, _ := ev.Payload["toolName"].(string)
-				args, _ := ev.Payload["args"].(map[string]any)
-				val := runID + "|" + callID
-				g.postSlackMessage(cfg, channel, threadTS,
-					fmt.Sprintf("Approval required for %s", toolName),
-					[]map[string]any{
-						{
-							"type": "section",
-							"text": map[string]any{
-								"type": "mrkdwn",
-								"text": "*Approval needed:* " + slackCode(toolName) + slackArgs(toolName, args),
-							},
-						},
-						{
-							"type": "actions",
-							"elements": []map[string]any{
-								{
-									"type":      "button",
-									"action_id": "yaaf_approve",
-									"style":     "primary",
-									"value":     val,
-									"text":      map[string]any{"type": "plain_text", "text": "Approve"},
-								},
-								{
-									"type":      "button",
-									"action_id": "yaaf_reject",
-									"style":     "danger",
-									"value":     val,
-									"text":      map[string]any{"type": "plain_text", "text": "Reject"},
-								},
-							},
-						},
-					},
-				)
-			case protocol.EventRunCompleted:
-				finalText, _ := ev.Payload["finalText"].(string)
-				if finalText == "" {
-					finalText = textBuf.String()
-				}
-				g.postSlackMessage(cfg, channel, threadTS, finalText, nil)
-				return
-			case protocol.EventRunFailed:
-				errMsg, _ := ev.Payload["error"].(string)
-				g.postSlackMessage(cfg, channel, threadTS, "Agent run failed: "+errMsg, nil)
-				return
-			case protocol.EventRunCancelled:
-				text := textBuf.String()
-				if text != "" {
-					text += "\n\n"
-				}
-				g.postSlackMessage(cfg, channel, threadTS, text+"_The run was stopped._", nil)
-				return
-			}
+func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID string, sub subscription) {
+	// The run can outlive the settings it started with, such as a token replaced since.
+	post := func(text string, blocks []map[string]any) error {
+		g.mu.RLock()
+		cur := g.slack[cfg.workspace]
+		g.mu.RUnlock()
+		if cur == nil {
+			log.Printf("slack: workspace %s disconnected Slack while run %s was going, so its conversation hears no more", cfg.workspace, runID)
+			return errNoConversation
 		}
+		_, err := g.postSlackMessageErr(*cur, channel, threadTS, text, blocks)
+		if err != nil {
+			log.Printf("slack: posting to the conversation of run %s: %v", runID, err)
+		}
+		return err
 	}
+	say := func(text string) { _ = post(text, nil) }
+	ask := func(ev protocol.CanonicalEvent) error {
+		switch ev.Type {
+		case protocol.EventAuthRequired:
+			provider, _ := ev.Payload["provider"].(string)
+			connectURL, _ := ev.Payload["connectUrl"].(string)
+			toolName, _ := ev.Payload["toolName"].(string)
+			return post(
+				fmt.Sprintf("Connect %s to continue (%s)", provider, toolName),
+				[]map[string]any{
+					{
+						"type": "section",
+						"text": map[string]any{
+							"type": "mrkdwn",
+							"text": fmt.Sprintf("*Authorization Required:* Connect *%s* for `%s`", provider, toolName),
+						},
+					},
+					{
+						"type": "actions",
+						"elements": []map[string]any{
+							{
+								"type":      "button",
+								"action_id": "yaaf_oauth_connect",
+								"style":     "primary",
+								"text":      map[string]any{"type": "plain_text", "text": "Connect " + provider},
+								"url":       connectURL,
+							},
+						},
+					},
+				},
+			)
+		case protocol.EventApprovalRequired:
+			callID, _ := ev.Payload["callId"].(string)
+			toolName, _ := ev.Payload["toolName"].(string)
+			args, _ := ev.Payload["args"].(map[string]any)
+			val := runID + "|" + callID
+			return post(
+				fmt.Sprintf("Approval required for %s", toolName),
+				[]map[string]any{
+					{
+						"type": "section",
+						"text": map[string]any{
+							"type": "mrkdwn",
+							"text": "*Approval needed:* " + slackCode(toolName) + slackArgs(toolName, args),
+						},
+					},
+					{
+						"type": "actions",
+						"elements": []map[string]any{
+							{
+								"type":      "button",
+								"action_id": "yaaf_approve",
+								"style":     "primary",
+								"value":     val,
+								"text":      map[string]any{"type": "plain_text", "text": "Approve"},
+							},
+							{
+								"type":      "button",
+								"action_id": "yaaf_reject",
+								"style":     "danger",
+								"value":     val,
+								"text":      map[string]any{"type": "plain_text", "text": "Reject"},
+							},
+						},
+					},
+				},
+			)
+		}
+		return nil
+	}
+	g.follow(runID, sub, relayTo{say, ask})
 }
 
 func (g *Gateway) postSlackMessage(cfg SlackConfig, channel, threadTS, text string, blocks []map[string]any) string {
@@ -1260,10 +1269,10 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		ch, unsub := g.broker.Subscribe(threadID)
+		sub := g.subscribe(threadID)
 		runID, err := g.starter.StartThreadRun(threadID, strings.TrimSpace(act.Text))
 		if msg := channelReply(err); msg != "" {
-			unsub()
+			sub.stop()
 			g.relay(release, func() {
 				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
@@ -1274,107 +1283,85 @@ func (g *Gateway) HandleTeamsMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			unsub()
+			sub.stop()
 			release()
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		stop := g.followRun(runID)
-		g.relay(release, func() { defer stop(); g.relayRunToTeams(to, runID, ch, unsub) })
+		g.relay(release, func() { defer stop(); g.relayRunToTeams(to, runID, sub) })
 	}
 
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, ch <-chan protocol.CanonicalEvent, unsub func()) {
-	defer unsub()
-	timeout := time.NewTimer(2 * time.Minute)
-	defer timeout.Stop()
-
-	var textBuf strings.Builder
-	for {
-		select {
-		case <-timeout.C:
-			return
-		case ev := <-ch:
-			if ev.RunID != runID {
-				continue
-			}
-			switch ev.Type {
-			case protocol.EventMessageDelta:
-				if d, ok := ev.Payload["delta"].(string); ok {
-					textBuf.WriteString(d)
-				}
-			case protocol.EventAuthRequired:
-				provider, _ := ev.Payload["provider"].(string)
-				connectURL, _ := ev.Payload["connectUrl"].(string)
-				g.postTeamsActivity(to, map[string]any{
-					"type": "message",
-					"text": "Connect " + provider,
-					"attachments": []map[string]any{
-						{
-							"contentType": "application/vnd.microsoft.card.adaptive",
-							"content": map[string]any{
-								"type":    "AdaptiveCard",
-								"version": "1.4",
-								"body":    []map[string]any{{"type": "TextBlock", "text": "Connect " + provider + " to continue", "weight": "Bolder"}},
-								"actions": []map[string]any{{"type": "Action.OpenUrl", "title": "Connect " + provider, "url": connectURL}},
-							},
-						},
-					},
-				})
-			case protocol.EventApprovalRequired:
-				callID, _ := ev.Payload["callId"].(string)
-				toolName, _ := ev.Payload["toolName"].(string)
-				args, _ := ev.Payload["args"].(map[string]any)
-				g.postTeamsActivity(to, map[string]any{
-					"type": "message",
-					"text": "Approval required for " + toolName,
-					"attachments": []map[string]any{
-						{
-							"contentType": "application/vnd.microsoft.card.adaptive",
-							"content": map[string]any{
-								"type":    "AdaptiveCard",
-								"version": "1.4",
-								"body":    append([]map[string]any{{"type": "TextBlock", "text": "Approval required: " + toolName, "weight": "Bolder"}}, teamsArgs(toolName, args)...),
-								"actions": []map[string]any{
-									{"type": "Action.Submit", "title": "Approve", "data": map[string]any{"yaafAction": "approve", "runId": runID, "callId": callID}},
-									{"type": "Action.Submit", "title": "Reject", "data": map[string]any{"yaafAction": "reject", "runId": runID, "callId": callID}},
-								},
-							},
-						},
-					},
-				})
-			case protocol.EventRunCompleted:
-				finalText, _ := ev.Payload["finalText"].(string)
-				if finalText == "" {
-					finalText = textBuf.String()
-				}
-				g.postTeamsActivity(to, map[string]any{
-					"type": "message",
-					"text": finalText,
-				})
-				return
-			case protocol.EventRunFailed:
-				errMsg, _ := ev.Payload["error"].(string)
-				g.postTeamsActivity(to, map[string]any{
-					"type": "message",
-					"text": "Agent run failed: " + errMsg,
-				})
-				return
-			case protocol.EventRunCancelled:
-				text := textBuf.String()
-				if text != "" {
-					text += "\n\n"
-				}
-				g.postTeamsActivity(to, map[string]any{
-					"type": "message",
-					"text": text + "_The run was stopped._",
-				})
-				return
-			}
+func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, sub subscription) {
+	// The run can outlive the settings it started with, such as a password replaced since.
+	send := func(activity map[string]any) error {
+		g.mu.RLock()
+		cur := g.teams[to.cfg.workspace]
+		g.mu.RUnlock()
+		if cur == nil {
+			log.Printf("teams: workspace %s disconnected Teams while run %s was going, so its conversation hears no more", to.cfg.workspace, runID)
+			return errNoConversation
 		}
+		// The reply's address was checked against the settings of that time. Credentials
+		// entered for another bot or signer must not go there.
+		if cur.AppID != to.cfg.AppID || cur.OpenIDMetadataURL != to.cfg.OpenIDMetadataURL || cur.RequireRS256 != to.cfg.RequireRS256 {
+			log.Printf("teams: workspace %s set up another bot or signer while run %s was going, so its conversation hears no more", to.cfg.workspace, runID)
+			return errNoConversation
+		}
+		now := to
+		now.cfg = *cur
+		return g.postTeamsActivity(now, activity)
 	}
+	say := func(text string) { _ = send(map[string]any{"type": "message", "text": text}) }
+	ask := func(ev protocol.CanonicalEvent) error {
+		switch ev.Type {
+		case protocol.EventAuthRequired:
+			provider, _ := ev.Payload["provider"].(string)
+			connectURL, _ := ev.Payload["connectUrl"].(string)
+			return send(map[string]any{
+				"type": "message",
+				"text": "Connect " + provider,
+				"attachments": []map[string]any{
+					{
+						"contentType": "application/vnd.microsoft.card.adaptive",
+						"content": map[string]any{
+							"type":    "AdaptiveCard",
+							"version": "1.4",
+							"body":    []map[string]any{{"type": "TextBlock", "text": "Connect " + provider + " to continue", "weight": "Bolder"}},
+							"actions": []map[string]any{{"type": "Action.OpenUrl", "title": "Connect " + provider, "url": connectURL}},
+						},
+					},
+				},
+			})
+		case protocol.EventApprovalRequired:
+			callID, _ := ev.Payload["callId"].(string)
+			toolName, _ := ev.Payload["toolName"].(string)
+			args, _ := ev.Payload["args"].(map[string]any)
+			return send(map[string]any{
+				"type": "message",
+				"text": "Approval required for " + toolName,
+				"attachments": []map[string]any{
+					{
+						"contentType": "application/vnd.microsoft.card.adaptive",
+						"content": map[string]any{
+							"type":    "AdaptiveCard",
+							"version": "1.4",
+							"body":    append([]map[string]any{{"type": "TextBlock", "text": "Approval required: " + toolName, "weight": "Bolder"}}, teamsArgs(toolName, args)...),
+							"actions": []map[string]any{
+								{"type": "Action.Submit", "title": "Approve", "data": map[string]any{"yaafAction": "approve", "runId": runID, "callId": callID}},
+								{"type": "Action.Submit", "title": "Reject", "data": map[string]any{"yaafAction": "reject", "runId": runID, "callId": callID}},
+							},
+						},
+					},
+				},
+			})
+		}
+		return nil
+	}
+	g.follow(runID, sub, relayTo{say, ask})
 }
 
 // ChannelStatus summarizes one channel integration for Studio.

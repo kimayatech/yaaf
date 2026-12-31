@@ -58,7 +58,7 @@ func TestOnlyRunsFromAChannelSkipTheApprovalsChannel(t *testing.T) {
 		t.Fatalf("a run its conversation follows was posted: %s", p)
 	case <-time.After(200 * time.Millisecond):
 	}
-	// The conversation has stopped following a long run: the channel hears of it.
+	// No conversation follows the run any more, as after a restart: the channel hears of it.
 	stop()
 	e.srv.announceApproval(RunRecord{ID: "run_1", ThreadID: "thr_1", FromChannel: true}, pa)
 	select {
