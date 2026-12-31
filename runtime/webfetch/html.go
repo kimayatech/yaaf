@@ -1,21 +1,30 @@
 package webfetch
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
 
+const (
+	// maxWritten is how much one page may write, with what is copied on the way. A small page
+	// can ask for far more text than it has.
+	maxWritten = 16 << 20
+	maxAddress = 2000 // of a link
+)
+
 // htmlText returns a page as Markdown, roughly: headings, lists, links, tables and code. If
-// the page says what its main part is, it returns only that.
-func htmlText(page string, base *url.URL) (title, text string, err error) {
+// the page says what its main part is, it returns only that. cut says that there was more.
+func htmlText(ctx context.Context, page string, base *url.URL) (title, text string, cut bool, err error) {
 	doc, err := html.Parse(strings.NewReader(page))
 	if err != nil {
-		return "", "", fmt.Errorf("read its HTML: %w", err)
+		return "", "", false, fmt.Errorf("read its HTML: %w", err)
 	}
 	var main []*html.Node
 	for n := range doc.Descendants() {
@@ -26,9 +35,12 @@ func htmlText(page string, base *url.URL) (title, text string, err error) {
 		case atom.Title:
 			if title == "" && n.Namespace == "" && n.FirstChild != nil {
 				title = strings.Join(strings.Fields(n.FirstChild.Data), " ")
+				if all := []rune(title); len(all) > 200 {
+					title = string(all[:200]) + "…"
+				}
 			}
 		case atom.Base:
-			if u, err := base.Parse(attr(n, "href")); err == nil && attr(n, "href") != "" {
+			if u, err := base.Parse(attr(n, "href")); err == nil && attr(n, "href") != "" && len(u.String()) <= maxAddress {
 				base = u
 			}
 		}
@@ -36,15 +48,18 @@ func htmlText(page string, base *url.URL) (title, text string, err error) {
 			main = append(main, n)
 		}
 	}
-	w := &writer{base: base}
+	w := &writer{base: base, work: &work{ctx: ctx, left: maxWritten}}
 	if len(main) == 1 {
 		w.children(main[0])
 	}
 	if strings.TrimSpace(w.b.String()) == "" {
-		w = &writer{base: base}
+		w = &writer{base: base, work: w.work}
 		w.children(doc)
 	}
-	return title, strings.TrimSpace(w.b.String()), nil
+	if err := ctx.Err(); err != nil {
+		return "", "", false, err
+	}
+	return title, strings.TrimSpace(w.b.String()), w.work.left <= 0, nil
 }
 
 func attr(n *html.Node, name string) string {
@@ -65,7 +80,22 @@ func hasAttr(n *html.Node, name string) bool {
 	return false
 }
 
+// work ends the writers of a page that takes too long or writes too much.
+type work struct {
+	ctx   context.Context
+	left  int
+	nodes int
+}
+
+func (w *work) over() bool {
+	if w.nodes++; w.nodes%1000 == 0 && w.ctx.Err() != nil {
+		w.left = 0
+	}
+	return w.left <= 0
+}
+
 type writer struct {
+	*work
 	b    strings.Builder
 	base *url.URL
 	// lines and space are what has to stand before the next text.
@@ -77,9 +107,10 @@ type writer struct {
 
 // put writes text as it is.
 func (w *writer) put(s string) {
-	if s == "" {
+	if s == "" || w.left <= 0 {
 		return
 	}
+	w.left -= len(s) + 1
 	if w.lines > 0 && w.b.Len() > 0 {
 		w.b.WriteString(strings.Repeat("\n", w.lines))
 	} else if w.space && w.b.Len() > 0 {
@@ -100,7 +131,8 @@ func (w *writer) words(s string) {
 		w.space = w.space || s != ""
 		return
 	}
-	first, last := rune(s[0]), rune(s[len(s)-1])
+	first, _ := utf8.DecodeRuneInString(s)
+	last, _ := utf8.DecodeLastRuneInString(s)
 	w.space = w.space || unicode.IsSpace(first)
 	w.put(strings.Join(fields, " "))
 	w.space = unicode.IsSpace(last)
@@ -110,14 +142,14 @@ func (w *writer) words(s string) {
 func (w *writer) block(n int) { w.lines, w.space = max(w.lines, n), false }
 
 func (w *writer) children(n *html.Node) {
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
+	for c := n.FirstChild; c != nil && !w.over(); c = c.NextSibling {
 		w.node(c)
 	}
 }
 
 // part returns what the children of a node write by themselves.
 func (w *writer) part(n *html.Node) string {
-	in := &writer{base: w.base, pre: w.pre, depth: w.depth}
+	in := &writer{work: w.work, base: w.base, pre: w.pre, depth: w.depth}
 	in.children(n)
 	return in.b.String()
 }
@@ -176,7 +208,7 @@ func (w *writer) node(n *html.Node) {
 		w.block(gap)
 	case atom.Pre:
 		w.block(2)
-		in := &writer{base: w.base, pre: true}
+		in := &writer{work: w.work, base: w.base, pre: true}
 		in.children(n)
 		w.put("```\n" + strings.Trim(in.b.String(), "\n") + "\n```")
 		w.block(2)
@@ -187,17 +219,16 @@ func (w *writer) node(n *html.Node) {
 			w.put("`" + text + "`")
 		}
 	case atom.A:
-		text := strings.TrimSpace(w.part(n))
-		to, err := w.base.Parse(strings.TrimSpace(attr(n, "href")))
-		href := attr(n, "href")
-		if text == "" {
-			return
-		}
-		if w.pre || err != nil || href == "" || href[0] == '#' || (to.Scheme != "http" && to.Scheme != "https") {
+		// Either way the children are written once. Links can be nested.
+		href := strings.TrimSpace(attr(n, "href"))
+		to, err := w.base.Parse(href)
+		if w.pre || err != nil || href == "" || href[0] == '#' || (to.Scheme != "http" && to.Scheme != "https") || len(to.String()) > maxAddress {
 			w.children(n)
 			return
 		}
-		w.put("[" + text + "](" + to.String() + ")")
+		if text := strings.TrimSpace(w.part(n)); text != "" {
+			w.put("[" + text + "](" + to.String() + ")")
+		}
 	case atom.Img:
 		if alt := strings.Join(strings.Fields(attr(n, "alt")), " "); alt != "" {
 			w.put("[Image: " + alt + "]")

@@ -66,6 +66,7 @@ test("sandbox environments: create, use in an agent, change and delete", async (
   await page.locator("#web-hosts").fill("docs.example.com\n\n *.example.org \n");
   if (SHOTS) await page.locator("#section-tools").screenshot({ animations: "disabled", path: `${SHOTS}/web-pages.png` });
   await page.getByTestId("save-version-btn").click();
+  await expect(page.getByTestId("spec-field-changes")).toContainText("On (docs.example.com, *.example.org)");
   await page.getByTestId("publish-confirm").click();
   await expect.poll(async () => {
     const agent = await (await request.get(`/v1/agents/${agentId}`)).json();

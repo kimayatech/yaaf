@@ -1,17 +1,21 @@
 package webfetch
 
 import (
+	"compress/gzip"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHTMLText(t *testing.T) {
 	base, _ := url.Parse("https://example.com/docs/start")
-	title, text, err := htmlText(`<!doctype html><html><head><title> Get
+	title, text, _, err := htmlText(t.Context(), `<!doctype html><html><head><title> Get
  started </title><style>p{color:red}</style></head><body>
 <nav><a href="/">Home</a></nav>
 <main><h1>Get <em>started</em></h1><script>alert(1)</script>
@@ -32,14 +36,64 @@ See <a href="#here">below</a>.<br>Done<b>!</b></p>
 	if title != "Get started" || text != want {
 		t.Errorf("%q\n got %q\nwant %q", title, text, want)
 	}
-	if _, text, _ := htmlText("<p>a<p>b <i>c</i>d", base); text != "a\n\nb cd" {
+	if _, text, _, _ := htmlText(t.Context(), "<p>a<p>b <i>c</i>d", base); text != "a\n\nb cd" {
 		t.Errorf("without main: %q", text)
 	}
-	if _, text, _ := htmlText("<nav>menu</nav><div role=main>text</div>", base); text != "text" {
+	if _, text, _, _ := htmlText(t.Context(), "<nav>menu</nav><div role=main>text</div>", base); text != "text" {
 		t.Errorf("a main part by its role: %q", text)
 	}
-	if _, _, err := htmlText(strings.Repeat("<div>", 100_000), base); err == nil {
+	if _, _, _, err := htmlText(t.Context(), strings.Repeat("<div>", 100_000), base); err == nil {
 		t.Log("deeply nested HTML is read") // it must only not take the process down
+	}
+}
+
+func TestHTMLTextKeepsCharactersApart(t *testing.T) {
+	base, _ := url.Parse("https://example.com/")
+	for page, want := range map[string]string{
+		"<p>voilà<b>!</b>":       "voilà!",
+		"<p><b>Å</b>rhus":        "Århus",
+		"<p>foo<b>&nbsp;bar</b>": "foo bar",
+	} {
+		if _, text, _, _ := htmlText(t.Context(), page, base); text != want {
+			t.Errorf("%s: %q, want %q", page, text, want)
+		}
+	}
+}
+
+// Small pages that ask for a lot of work or text.
+func TestHTMLTextOfHostilePages(t *testing.T) {
+	base, _ := url.Parse("https://example.com/")
+	start := time.Now()
+	for name, page := range map[string]string{
+		"nested links":       strings.Repeat("<a>x<marquee>", 200),
+		"nested good links":  strings.Repeat("<a href=/x>x<marquee>", 200),
+		"a long base":        `<base href="https://example.com/` + strings.Repeat("a", 40_000) + `/">` + strings.Repeat("<a href=b>c</a>", 2_666),
+		"a long link":        `<a href="/` + strings.Repeat("a", 40_000) + `">c</a>`,
+		"nested lists":       strings.Repeat("<ul><li>x", 150),
+		"nested table cells": strings.Repeat("<table><tr><td>x", 100),
+		"a long title":       "<title>" + strings.Repeat("a", 40_000) + "</title><p>x",
+	} {
+		title, text, _, err := htmlText(t.Context(), page, base)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(text) > maxWritten || len(title) > 1000 || (strings.Contains(name, "a long") && len(text) > 100_000) {
+			t.Errorf("%s: %d bytes, title %d", name, len(text), len(title))
+		}
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %s", took)
+	}
+
+	// Long paragraphs that repeat with every level of a list.
+	many := strings.Repeat("<ul><li>", 100) + strings.Repeat("word ", 200_000)
+	if _, text, cut, err := htmlText(t.Context(), many, base); err != nil || !cut || len(text) > maxWritten {
+		t.Errorf("%d bytes, cut %v, %v", len(text), cut, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, err := htmlText(ctx, strings.Repeat("<p>x", 10_000), base); !errors.Is(err, context.Canceled) {
+		t.Errorf("a run that ended: %v", err)
 	}
 }
 
@@ -57,6 +111,14 @@ func TestFetch(t *testing.T) {
 	page("/pdf", "application/pdf", "%PDF")
 	page("/long", "text/plain", strings.Repeat("ä", MaxText)+"the end")
 	page("/huge", "text/plain", strings.Repeat("a", maxBody+10))
+	mux.HandleFunc("/gzip", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(w)
+		fmt.Fprint(z, strings.Repeat("a", maxBody+10))
+		z.Close()
+	})
+	mux.HandleFunc("/br", func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Encoding", "br") })
 	page("/empty", "text/html", "<script>x()</script>")
 	mux.HandleFunc("/gone", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "moved to /new", http.StatusNotFound) })
 	mux.HandleFunc("/to", func(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +144,8 @@ func TestFetch(t *testing.T) {
 		{"/long", 1e300, true, "only 40007 characters"},
 		{"/long", -5, false, "ää"},
 		{"/huge", maxBody - 5, false, "aaaaa\n\n(The page goes on"},
+		{"/gzip", maxBody - 5, false, "aaaaa\n\n(The page goes on"},
+		{"/br", 0, true, `compressed as "br"`},
 		{"/empty", 0, false, "The page has no text"},
 		{"/gone", 0, true, "404 Not Found\n\nmoved to /new"},
 		{"/to?u=/headers", 0, false, "Address: " + srv.URL + `/headers` + "\n\n" + `referer "", agent "yaaf-web-fetch/1"`},

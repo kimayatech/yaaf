@@ -2,6 +2,7 @@
 package webfetch
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -103,7 +104,17 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 		return "", err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	var from io.Reader = resp.Body
+	switch enc := strings.ToLower(resp.Header.Get("Content-Encoding")); enc {
+	case "", "identity":
+	case "gzip", "x-gzip": // although it wasn't asked for
+		if from, err = gzip.NewReader(resp.Body); err != nil {
+			return "", fmt.Errorf("unpack it: %w", err)
+		}
+	default:
+		return "", fmt.Errorf("it is compressed as %.40q, which this tool can't read", enc)
+	}
+	body, err := io.ReadAll(io.LimitReader(from, maxBody+1))
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +122,8 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 	if cut {
 		body = body[:maxBody]
 	}
-	title, text, err := read(resp.Header.Get("Content-Type"), body, resp.Request.URL)
+	title, text, more, err := read(ctx, resp.Header.Get("Content-Type"), body, resp.Request.URL)
+	cut = cut || more
 	if resp.StatusCode >= 400 {
 		msg := "the server answered " + resp.Status
 		if said := []rune(strings.TrimSpace(text)); err == nil && len(said) > 0 {
@@ -142,13 +154,13 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 	if end := offset + len(part); end < len(rest) {
 		fmt.Fprintf(&b, "\n\n(These are the characters %d to %d of %d. To go on, call the tool again with offset %d.)", offset, end, len(rest), end)
 	} else if cut {
-		fmt.Fprintf(&b, "\n\n(The page goes on, but only its first %d MB are read.)", maxBody>>20)
+		b.WriteString("\n\n(The page goes on, but it is too long to read the rest.)")
 	}
 	return b.String(), nil
 }
 
 // read turns an answer into text.
-func read(contentType string, body []byte, base *url.URL) (title, text string, err error) {
+func read(ctx context.Context, contentType string, body []byte, base *url.URL) (title, text string, cut bool, err error) {
 	if contentType == "" {
 		contentType = http.DetectContentType(body)
 	}
@@ -159,19 +171,19 @@ func read(contentType string, body []byte, base *url.URL) (title, text string, e
 	html := kind == "text/html" || kind == "application/xhtml+xml"
 	if !html && !strings.HasPrefix(kind, "text/") && !strings.HasSuffix(kind, "json") && !strings.HasSuffix(kind, "xml") &&
 		!strings.HasSuffix(kind, "yaml") && !strings.HasSuffix(kind, "javascript") && len(body) > 0 {
-		return "", "", fmt.Errorf("it is a file of the type %s, and this tool only reads text", kind)
+		return "", "", false, fmt.Errorf("it is a file of the type %s, and this tool only reads text", kind)
 	}
 	if !html && !strings.Contains(strings.ToLower(contentType), "charset") && utf8.Valid(body) {
-		return "", strings.TrimSpace(string(body)), nil
+		return "", strings.TrimSpace(string(body)), false, nil
 	}
 	enc, _, _ := charset.DetermineEncoding(body, contentType)
 	decoded, err := enc.NewDecoder().Bytes(body)
 	if err != nil {
-		return "", "", fmt.Errorf("read its characters: %w", err)
+		return "", "", false, fmt.Errorf("read its characters: %w", err)
 	}
 	text = strings.ToValidUTF8(string(decoded), "")
 	if html {
-		return htmlText(text, base)
+		return htmlText(ctx, text, base)
 	}
-	return "", strings.TrimSpace(text), nil
+	return "", strings.TrimSpace(text), false, nil
 }
