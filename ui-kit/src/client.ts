@@ -857,6 +857,20 @@ export interface OAuthProviderTemplate {
   tokenAuth?: "basic";
 }
 
+/** A tool server yaaf knows the address and sign-in of. */
+export interface MCPGalleryEntry {
+  key: string;
+  /** The name the server gets in the catalog. */
+  name: string;
+  displayName: string;
+  description: string;
+  category: string;
+  url: string;
+  auth: MCPServerSpec["auth"];
+  docsUrl: string;
+  notes?: string;
+}
+
 export interface ArtifactInfo {
   name: string;
   sizeBytes: number;
@@ -1634,6 +1648,12 @@ export class YaafClient {
     const res = await this.fetch(`/v1/threads/${encodeURIComponent(threadId)}/artifacts/${encoded}`);
     if (!res.ok) throw new YaafApiError(`Failed to load artifact (${res.status})`, res.status);
     return res.blob();
+  }
+
+  /** Known tool servers, with the address and sign-in to add each to the catalog. */
+  async listMCPGallery(): Promise<MCPGalleryEntry[]> {
+    const data = await this.json<{ servers: MCPGalleryEntry[] }>("/v1/mcp-gallery");
+    return data.servers ?? [];
   }
 
   async listOAuthTemplates(): Promise<OAuthProviderTemplate[]> {
