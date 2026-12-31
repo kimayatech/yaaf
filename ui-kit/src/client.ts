@@ -1036,6 +1036,8 @@ export interface AgentTrigger {
   enabled: boolean;
   source: "webhook" | "github";
   github?: GitHubTrigger;
+  /** Set if events start pieces of work instead of single runs. */
+  work?: WorkTrigger;
   /** Where a webhook's events go on the server, and the whole address if the server knows its own. */
   path?: string;
   url?: string;
@@ -1066,12 +1068,22 @@ export interface AgentTriggerInput {
   /** `webhook` if unset. */
   source?: "webhook" | "github";
   github?: GitHubTrigger;
+  work?: WorkTrigger;
   environment?: string;
   conditions?: TriggerCondition[];
   endUserId?: string;
   accountId?: string;
   runsPerDay?: number;
   enabled?: boolean;
+}
+
+/** Later events about the same thing go to the same piece of work. */
+export interface WorkTrigger {
+  /** The field of the event that tells things apart, such as `issue.html_url`, which is also the default for GitHub. */
+  about?: string;
+  /** The field with the title. */
+  title?: string;
+  limits?: Partial<WorkLimits>;
 }
 
 export type WorkStatus = "working" | "needs_you" | "ready" | "done" | "cancelled";
@@ -1105,8 +1117,11 @@ export interface Work {
   createdBy?: string;
   /** The lead agent's thread. */
   threadId?: string;
-  /** What the lead agent was asked. Empty in a list. */
-  messages: { id: string; text: string; by?: string; at: string }[];
+  /** What events are about that go to this piece of work, such as an issue's address. */
+  about?: string;
+  triggerId?: string;
+  /** What the lead agent was asked. Empty in a list. `event` is set if a trigger sent it. */
+  messages: { id: string; text: string; by?: string; at: string; event?: string }[];
   tasks: WorkTask[];
   /** The runs, in the order in which they started. Empty in a list. */
   steps: WorkStep[];

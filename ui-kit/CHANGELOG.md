@@ -26,6 +26,7 @@
 - `YaafClient.startWork()`, `listWork()`, `getWork()`, `setWorkLimits()`, `sendWorkMessage()`,
   `finishWork()` and `cancelWork()` manage work that a lead agent splits into tasks for other
   agents. New types `Work`, `WorkInput`, `WorkLimits`, `WorkStatus`, `WorkStep` and `WorkTask`.
+- `AgentTrigger.work` has events start pieces of work instead of single runs. New type `WorkTrigger`.
 - `AgentSpec.policies` has `checks`, the commands that show whether an agent did its task right.
 
 ## 0.2.0-alpha.5

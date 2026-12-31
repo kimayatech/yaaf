@@ -456,3 +456,77 @@ func TestEachTaskHasABranch(t *testing.T) {
 		t.Error("a branch that the workspace doesn't allow")
 	}
 }
+
+func TestEventsAboutOneThingGoToOnePieceOfWork(t *testing.T) {
+	e, d := heldEnv(t)
+	d.say = "On it"
+	e.persistIn(enterprise.NewMemoryPersistence())
+	lead := e.tenantAgent("agt_lead", defaultTenant)
+	trigger := func(name string) enterprise.Trigger {
+		t.Helper()
+		id := e.want(t, http.StatusCreated, http.MethodPost, triggersPath, map[string]any{"agentId": lead.Metadata.ID, "name": name, "environment": "dev", "prompt": name + " {{ticket.id}}: {{ticket.text}}",
+			"work": map[string]any{"about": "ticket.id", "title": "ticket.title", "limits": map[string]any{"maxCostUsd": 5}}})["id"].(string)
+		tr, err := e.srv.Governance.TriggerByID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	opened, commented := trigger("opened"), trigger("commented")
+	e.want(t, http.StatusBadRequest, http.MethodPost, triggersPath, map[string]any{"agentId": lead.Metadata.ID, "name": "x", "prompt": "x", "work": map[string]any{"about": "{{ticket}}"}})
+	send := func(tr enterprise.Trigger, delivery, ticket, text string) {
+		t.Helper()
+		got, _, err := e.srv.fireTrigger(tr, delivery, map[string]any{"ticket": map[string]any{"id": ticket, "title": "The  export\nis empty", "text": text}}, "")
+		if err != nil || got.Status != "started" {
+			t.Fatalf("%+v %v", got, err)
+		}
+	}
+	all := func(n int) []work.Record {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			recs, err := e.srv.Governance.Work(defaultTenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			said := 0
+			for _, r := range recs {
+				said += len(r.Messages)
+			}
+			if said == n {
+				return recs
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d messages, want %d: %+v", said, n, recs)
+			}
+		}
+	}
+	send(opened, "1", "T-1", strings.Repeat("long ", 40<<10))
+	r := all(1)[0]
+	if r.Title != "The export is empty" || r.About != "T-1" || r.TriggerID != opened.ID || r.Limits.MaxCostUSD != 5 || r.EndUserID != "trigger:"+opened.ID || !strings.Contains(r.Messages[0].Text, "[cut off]") {
+		t.Fatalf("%.500v", r)
+	}
+	send(commented, "2", "T-1", "It is the CSV one")
+	send(opened, "3", "T-2", "Another")
+	for _, rec := range all(3) {
+		if rec.ID == r.ID && (len(rec.Messages) != 2 || !strings.Contains(rec.Messages[1].Text, "It is the CSV one")) {
+			t.Errorf("%.500v", rec)
+		}
+	}
+
+	// A job that runs again changes nothing.
+	job, _ := e.srv.Jobs.Get(triggerJobID(commented, "2"))
+	if err := e.srv.executeBackgroundJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	all(3)
+
+	e.want(t, http.StatusOK, http.MethodPost, "/v1/work/"+r.ID+"/cancel", nil)
+	send(commented, "4", "T-1", "Please go on")
+	if recs := all(4); len(recs) != 3 {
+		t.Errorf("after it was cancelled: %d pieces of work", len(recs))
+	}
+	if err := e.srv.executeBackgroundJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	all(4) // the old event was heard already
+}

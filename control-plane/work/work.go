@@ -59,6 +59,9 @@ type Record struct {
 	AccountID   string `json:"accountId,omitempty"`
 	CreatedBy   string `json:"createdBy,omitempty"`
 	ThreadID    string `json:"threadId,omitempty"` // the lead agent's
+	// About is what events are about that go to this piece of work, such as an issue's address.
+	About     string `json:"about,omitempty"`
+	TriggerID string `json:"triggerId,omitempty"` // what started it
 	// Repositories are what all agents of the work have, in place of their own.
 	Repositories []spec.Repository `json:"repositories,omitempty"`
 	Limits       Limits            `json:"limits"`
@@ -128,6 +131,8 @@ type Message struct {
 	By   string    `json:"by,omitempty"`
 	At   time.Time `json:"at"`
 	Step string    `json:"step,omitempty"` // that told the lead agent
+	// Event is the job of the event that sent it, if one did.
+	Event string `json:"event,omitempty"`
 }
 
 // Task is a part of the work that the lead agent gave to an agent.
@@ -275,6 +280,18 @@ func (r *Record) Say(text, by string, now time.Time) error {
 	r.Closed, r.Trouble, r.HeldStep = "", "", ""
 	r.Messages = append(r.Messages, Message{ID: fmt.Sprintf("msg-%d", len(r.Messages)+1), Text: text, By: by, At: now})
 	r.next(now)
+	return nil
+}
+
+// Hear passes an event on to the lead agent, once.
+func (r *Record) Hear(event, text string, now time.Time) error {
+	if slices.ContainsFunc(r.Messages, func(m Message) bool { return m.Event == event }) {
+		return nil
+	}
+	if err := r.Say(text, "", now); err != nil {
+		return err
+	}
+	r.Messages[len(r.Messages)-1].Event = event
 	return nil
 }
 

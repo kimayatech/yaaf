@@ -6,6 +6,8 @@ Use it for something that is too large for one run, or that has parts for differ
 
 ## Start a piece of work
 
+In Studio, open **Work** and choose **New work**. A [trigger](triggers.mdx#start-a-piece-of-work) can start work too, such as for a new label on an issue. Or use the API:
+
 ```bash
 curl -X POST "$YAAF_URL/v1/work" \
   -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
@@ -62,6 +64,8 @@ A check starts in the repository's folder if the agent has exactly one repositor
 The lead agent's own checks run when it ends a turn and no task is open. Checks only run for a piece of work, not when someone talks with the agent. They need the `docker`, `kubernetes` or `gke-gvisor` driver.
 
 ## Follow it
+
+Studio's **Work** page shows all of it on a board, from what needs you to what is closed. Open a card to see the tasks, what their checks said and the pull requests, and to write to the lead agent.
 
 `GET /v1/work/{id}` shows where the work is. `GET /v1/work` lists all of it, and takes `status` and `agentId`.
 

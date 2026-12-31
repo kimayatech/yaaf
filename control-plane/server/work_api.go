@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/control-plane/triggers"
 	"github.com/kimayatech/yaaf/control-plane/work"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
@@ -645,6 +648,111 @@ func (s *Server) resultsOf(run RunRecord) (checks []work.Check, prs []work.PullR
 
 // workJobTime is how long a job may take to start its run, which goes on without it.
 const workJobTime = 3 * time.Minute
+
+/* ---- Events ---- */
+
+// eventWorkID is the same for all events about one thing that go to one agent, whichever
+// trigger they came by.
+func eventWorkID(t enterprise.Trigger, job jobs.Job) string {
+	about := job.WorkAbout
+	if about == "" {
+		about = job.ID
+	}
+	user := t.EndUserID
+	if user == "trigger:"+t.ID {
+		user = ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{t.TenantID, t.AgentID, t.Environment, t.AccountID, user, about}, "\x00")))
+	return "work_" + hex.EncodeToString(sum[:8])
+}
+
+// workEventPrompt fits in a message to a lead agent.
+func workEventPrompt(t enterprise.Trigger, event any) string {
+	return triggers.RenderUpTo(max(0, work.MaxPrompt-len(t.Prompt)-4<<10), t.Prompt, event)
+}
+
+// executeWorkEvent passes a trigger's event to the piece of work that it is about, or starts
+// one. Work that someone cancelled stays so: another one takes its place.
+func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
+	t, err := s.Governance.TriggerByID(job.TriggerID)
+	if errors.Is(err, enterprise.ErrNotFound) || err == nil && t.Work == nil {
+		return errors.New("the trigger was deleted, or doesn't start work any more")
+	} else if err != nil {
+		return err
+	}
+	agent, ok := s.Store.GetAgent(job.AgentID)
+	if !ok {
+		return fmt.Errorf("agent %q not found", job.AgentID)
+	}
+	sp, err := workAgentSpec(agent, job.Environment)
+	if err != nil {
+		return err
+	}
+	user := store.EndUser{AccountID: job.AccountID, ID: job.EndUserID}
+	if gone, err := s.userGone(job.TenantID, user, job.CreatedAt); err != nil {
+		return err
+	} else if gone {
+		return errUserDeleted
+	}
+	if err := s.budgetError(job.TenantID); err != nil {
+		return err
+	}
+	hear := func(r *work.Record) error {
+		if slices.ContainsFunc(r.Messages, func(m work.Message) bool { return m.Event == job.ID }) {
+			return enterprise.ErrUnchanged // a try before got this far
+		}
+		return r.Hear(job.ID, job.Prompt, time.Now().UTC())
+	}
+	const most = 100 // cancelled ones about the same thing
+	for n := range most {
+		id := job.WorkID
+		if n > 0 {
+			id += "-" + strconv.Itoa(n)
+		}
+		rec, err := s.Governance.WorkByID(id)
+		if errors.Is(err, enterprise.ErrNotFound) {
+			var made *work.Record
+			made, err = work.New(work.Record{
+				ID: id, TenantID: job.TenantID, AgentID: job.AgentID, Environment: job.Environment, Title: titleFor(job),
+				EndUserID: job.EndUserID, AccountID: job.AccountID, About: job.WorkAbout, TriggerID: job.TriggerID,
+				Repositories: jobRepositories(sp, job.Repository), Limits: t.Work.Limits,
+			}, job.Prompt, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			made.Messages[0].Event = job.ID
+			if err = s.Governance.NewWork(made); err == nil {
+				s.startSteps(*made)
+				return nil
+			}
+			if errors.Is(err, enterprise.ErrExists) { // another event was faster
+				rec, err = s.Governance.WorkByID(id)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		mine := slices.ContainsFunc(rec.Messages, func(m work.Message) bool { return m.Event == job.ID })
+		if rec.Closed == work.StatusCancelled && !mine {
+			continue
+		}
+		_, err = s.changeWork(id, hear)
+		return err
+	}
+	return fmt.Errorf("work about %s was cancelled %d times", job.WorkAbout, most)
+}
+
+// titleFor shortens what an event says to a title.
+func titleFor(job *jobs.Job) string {
+	title := strings.Join(strings.Fields(job.WorkTitle), " ")
+	if title == "" {
+		title = job.WorkAbout
+	}
+	if r := []rune(title); len(r) > 150 {
+		title = string(r[:150]) + "…"
+	}
+	return title
+}
 
 // workSweep is how often watchWork looks.
 const workSweep = 15 * time.Second
