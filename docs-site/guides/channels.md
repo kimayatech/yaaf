@@ -32,6 +32,14 @@ yaaf checks each request against Microsoft's signing keys, or those of the **Ope
 
 The default agent answers everywhere. To send one channel to another agent, open **Channels → Routing → Edit links** and add the channel's ID. In Slack that looks like `C0123ABCD`, and you'll find it under the channel's details. In Teams, use a channel or team ID such as `19:…@thread.tacv2`.
 
+## Send approvals to a Slack channel
+
+A run that was started from Slack asks for approval in its own conversation. Other runs, such as scheduled ones and those your app starts, have no conversation in Slack. To have them ask in a channel, open **Channels → Approvals in Slack**, enter the channel's ID and save. Invite the bot to that channel first.
+
+When such a run waits for a person, yaaf posts the tool's name, the agent and the arguments there, with **Approve** and **Reject** buttons. After an answer, from Slack or from the [Approvals page](background-runs.mdx#when-a-run-needs-approval), the message shows the outcome and loses its buttons. Arguments longer than 600 characters are cut off in the message.
+
+Anyone in the channel can answer, so use a private channel with the people who may approve. The audit log records the Slack user ID of whoever pressed the button. The call also stays on the Approvals page, and `approval.required` still goes to your webhooks.
+
 ## Webhook addresses
 
 Each workspace has its own addresses, and Studio shows the full ones:

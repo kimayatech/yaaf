@@ -259,6 +259,7 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	s.OrgSAML.Keys = s.Governance.SAMLKeyPair
 	s.LookupTXT = net.DefaultResolver.LookupTXT
 	s.Channels = channels.NewGateway(st, br, s)
+	s.Channels.OnChannelApproval = s.onChannelApproval
 	s.Jobs = jobs.NewQueue(s.executeBackgroundJob, 500*time.Millisecond)
 	s.Scheduler = jobs.NewScheduler(func(sc jobs.Schedule) (string, error) {
 		job := jobs.Job{
@@ -494,6 +495,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/channels/slack/interactions", s.Channels.HandleSlackInteractions)
 	s.mux.HandleFunc("/v1/channels/teams/config", s.handleTeamsConfig)
 	s.mux.HandleFunc("/v1/channels/slack/routes", s.handleChannelRoutes)
+	s.mux.HandleFunc("/v1/channels/slack/approvals", s.handleSlackApprovalsChannel)
 	s.mux.HandleFunc("/v1/channels/teams/routes", s.handleChannelRoutes)
 	s.mux.HandleFunc("/v1/channels/teams/messages", s.Channels.HandleTeamsMessages)
 	s.mux.HandleFunc("/v1/fleet/clusters", s.handleFleetClusters)

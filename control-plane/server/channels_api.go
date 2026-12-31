@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kimayatech/yaaf/control-plane/broker"
 	"log"
 	"net/http"
 	"strings"
@@ -434,4 +435,67 @@ func (s *Server) WatchChannels(ctx context.Context) {
 			s.RestoreChannels()
 		}
 	}
+}
+
+// PUT /v1/channels/slack/approvals — the Slack channel that hears about tool calls waiting
+// for a person. Body: {"channel": "C0123ABCD"}; an empty channel turns the messages off.
+func (s *Server) handleSlackApprovalsChannel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.authorize(w, r, enterprise.RoleAdmin)
+	if !ok {
+		return
+	}
+	ws := s.ownTenant(p)
+	var body struct {
+		Channel string `json:"channel"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	s.RestoreChannels()
+	if !s.channelStatus(ws, "slack").Configured {
+		writeErr(w, http.StatusConflict, "set up the slack channel before choosing where approvals go")
+		return
+	}
+	if err := s.changeChannel(r.Context(), ws, "slack", func() error {
+		return s.Channels.SetApprovalsChannel(ws, body.Channel)
+	}); err != nil {
+		s.writeChannelErr(w, err)
+		return
+	}
+	s.Governance.RecordAudit(p, "channel.approvals_updated", "slack", map[string]any{"channel": strings.TrimSpace(body.Channel)})
+	writeJSON(w, http.StatusOK, s.channelStatus(ws, "slack"))
+}
+
+// announceApproval tells the workspace's approvals channel about a tool call that waits
+// for a person. A run that was started from Slack or Teams asks in its own conversation.
+func (s *Server) announceApproval(rec RunRecord, pa broker.PendingApproval) {
+	if s.Channels.ChannelForThread(rec.ThreadID) != "" {
+		return
+	}
+	n := channels.ApprovalNotice{RunID: pa.RunID, CallID: pa.CallID, ToolName: pa.ToolName, Args: pa.Args}
+	if a, ok := s.Store.GetAgent(rec.AgentID); ok {
+		if v, ok := a.Versions[a.LatestVersion]; ok {
+			n.AgentName = v.Metadata.Name
+		}
+	}
+	if base := strings.TrimRight(s.PublicURL, "/"); base != "" {
+		n.InboxURL = base + "/approvals"
+	}
+	go s.Channels.AnnounceApproval(tenantOfRun(rec), n)
+}
+
+// onChannelApproval records who answered an approval with a button in Slack or Teams.
+func (s *Server) onChannelApproval(ws, channel, user, runID, callID string, approved bool) {
+	tenant := ws
+	if rec, ok := s.getRun(runID); ok {
+		tenant = tenantOfRun(rec)
+	}
+	s.approvalReadings.Delete(tenant)
+	s.Governance.RecordAudit(enterprise.Principal{TenantID: tenant, Subject: channel + ":" + user}, "approval.resolved", runID+"/"+callID,
+		map[string]any{"approved": approved, "via": channel})
 }

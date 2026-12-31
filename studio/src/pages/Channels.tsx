@@ -3,8 +3,8 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useWizardClose } from "../lib/useWizardClose";
 import { useCan, useCurrentUser } from "../auth";
 import type { ChannelRoute, ChannelStatus } from "@yaaf-ai/react";
-import { Globe, Hash, MessageSquareText, Pencil, Plus, Route, Settings2, Trash2, Unplug } from "lucide-react";
-import { activeSpecOf, useAgents, useChannels, useConfigureChannel, useDisconnectChannel, useUpdateChannelRoutes } from "../api/hooks";
+import { Globe, Hash, MessageSquareText, Pencil, Plus, Route, Settings2, ShieldCheck, Trash2, Unplug } from "lucide-react";
+import { activeSpecOf, useAgents, useChannels, useConfigureChannel, useDisconnectChannel, useSetSlackApprovalsChannel, useUpdateChannelRoutes } from "../api/hooks";
 import { Page, PageBody, PageHeader } from "../shell/PageHeader";
 import { Badge, Button, Card, CardHeader, CopyButton, Dialog, DialogContent, Field, IconButton, Input, KeyValue, Select, Skeleton, SwitchRow, Wizard, useToast } from "../ui";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
@@ -94,9 +94,71 @@ export const ChannelsPage: React.FC = () => {
           </div>
         )}
         {channels.data && <RoutingCard channels={channels.data} names={names} />}
+        {channels.data?.some((c) => c.channel === "slack" && c.configured) && (
+          <SlackApprovalsCard slack={channels.data.find((c) => c.channel === "slack")!} />
+        )}
         <DisconnectDialog channel={disconnecting} onClose={() => setDisconnecting(null)} />
       </PageBody>
     </Page>
+  );
+};
+
+/** The Slack channel that hears about tool calls waiting for a person. */
+const SlackApprovalsCard: React.FC<{ slack: ChannelStatus }> = ({ slack }) => {
+  const save = useSetSlackApprovalsChannel();
+  const toast = useToast();
+  const can = useCan();
+  const current = slack.approvalsChannel ?? "";
+  const [value, setValue] = useState(current);
+  const [seen, setSeen] = useState(current);
+  if (seen !== current) {
+    // Saved here or by someone else: show what is stored.
+    setSeen(current);
+    setValue(current);
+  }
+  const id = value.trim();
+  const set = (channel: string) =>
+    save.mutate(channel, {
+      onSuccess: () => toast({ title: channel ? "Approvals go to that Slack channel" : "Approvals in Slack turned off", tone: "success" }),
+      onError: (e) => toast({ title: "Couldn't save the channel", description: friendlyMessage(e), tone: "danger" }),
+    });
+  return (
+    <Card data-testid="slack-approvals">
+      <CardHeader
+        title={
+          <span className="flex items-center gap-2 [&_svg]:size-4 [&_svg]:text-fg-muted">
+            <ShieldCheck /> Approvals in Slack
+          </span>
+        }
+        description="When a run that wasn't started from Slack waits for a person, yaaf posts the tool call to this channel with Approve and Reject buttons. Anyone in the channel can answer, so use a private channel, and invite the bot to it. Runs started from Slack ask in their own conversation."
+        actions={current ? <Badge tone="success" dot>On</Badge> : <Badge tone="outline">Off</Badge>}
+      />
+      <div className="flex flex-wrap items-end gap-2 px-4 pb-4">
+        <Field label="Channel ID" htmlFor="slack-approvals-channel" hint="Slack shows it at the end of the channel's details, such as C0123ABCD.">
+          <Input
+            id="slack-approvals-channel"
+            data-testid="slack-approvals-channel"
+            className="w-56 font-mono"
+            value={value}
+            disabled={!can("admin")}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="C0123ABCD"
+          />
+        </Field>
+        {can("admin") && (
+          <>
+            <Button variant="primary" disabled={!id || id === current} loading={save.isPending} onClick={() => set(id)} data-testid="slack-approvals-save">
+              Save
+            </Button>
+            {current && (
+              <Button variant="ghost" disabled={save.isPending} onClick={() => set("")} data-testid="slack-approvals-off">
+                Turn off
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    </Card>
   );
 };
 
