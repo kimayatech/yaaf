@@ -220,6 +220,7 @@ export function specFieldChanges(a: AgentSpec | undefined, b: AgentSpec | undefi
     ["Provider base URL", (s) => s.runtime.providerBaseUrl || "—"],
     ["Cluster", (s) => s.runtime.clusterId || "Automatic"],
     ["Sandbox environment", (s) => s.runtime.sandboxEnvironment || "None"],
+    ["Git repositories", (s) => fmtList((s.runtime.repositories ?? []).map((r) => `${r.url}${r.branch ? ` (${r.branch})` : ""}${r.readOnly ? " (read only)" : r.push?.length ? ` (pushes ${r.push.join(", ")})` : ""}`))],
     ["Long-running", (s) => fmtBool(s.runtime.longRunning)],
     ["Fallback", (s) => (s.runtime.fallback ? `${HARNESS_LABEL[s.runtime.fallback.harness] ?? s.runtime.fallback.harness} · ${s.runtime.fallback.model}` : "None")],
     ["Memory", (s) => fmtBool(s.tools.builtIn.memory)],

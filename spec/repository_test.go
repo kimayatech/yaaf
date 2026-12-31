@@ -2,6 +2,7 @@ package spec
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +58,28 @@ func TestMayPush(t *testing.T) {
 	}
 	if (Repository{}).MayPush("x") {
 		t.Error("without a pattern")
+	}
+}
+
+func TestNarrowPush(t *testing.T) {
+	for _, c := range []struct {
+		repo    Repository
+		allowed string
+		want    string // "error" if it goes beyond allowed
+	}{
+		{Repository{}, "yaaf/*", "yaaf/*"},
+		{Repository{ReadOnly: true}, "yaaf/*", ""},
+		{Repository{Push: []string{"yaaf/docs-*"}}, "yaaf/*", "yaaf/docs-*"},
+		{Repository{Push: []string{"yaaf/x", "main"}}, "yaaf/*", "error"},
+		{Repository{Push: []string{"*"}}, "yaaf/*", "error"},
+		{Repository{Push: []string{"y*"}}, "yaaf/*", "error"},
+		{Repository{Push: []string{"*/x"}}, "yaaf/*", "error"},
+		{Repository{Push: []string{"yaaf/x"}}, "", "error"},
+		{Repository{}, "", ""},
+	} {
+		got, err := c.repo.NarrowPush(strings.Fields(c.allowed))
+		if have := strings.Join(got, " "); (err != nil) != (c.want == "error") || (err == nil && have != c.want) {
+			t.Errorf("%+v within %q: %q, %v", c.repo, c.allowed, have, err)
+		}
 	}
 }

@@ -143,6 +143,8 @@ export interface AgentSpec {
     longRunning?: boolean;
     /** The id or the name of the workspace's sandbox environment that the agent works in. */
     sandboxEnvironment?: string;
+    /** Git repositories that are checked out in the agent's workspace. */
+    repositories?: GitRepository[];
     fallback?: HarnessBinding;
     harnessOverrides?: Record<string, Record<string, unknown>>;
   };
@@ -404,6 +406,49 @@ export interface SandboxEnvironment extends SandboxEnvironmentInput {
   updatedAt: string;
   /** The agents that use it. */
   agents: { id: string; name: string }[];
+}
+
+/** A Git repository that an agent works in. */
+export interface GitRepository {
+  /** Such as https://github.com/acme/shop. */
+  url: string;
+  branch?: string;
+  /** How many commits of history to fetch. 0 means all. */
+  depth?: number;
+  /** The folder in the workspace. The repository's name if unset. */
+  path?: string;
+  /** Branches that the agent may push, within what the workspace's Git access allows. */
+  push?: string[];
+  readOnly?: boolean;
+}
+
+/** A credential for repositories at a Git host. It can't be read back. */
+export interface GitAccessInput {
+  kind: "github_app" | "token";
+  /** Such as github.com/acme/shop, or github.com/acme/* for all that begin so. */
+  repositories: string[];
+  /** Branches that agents may push. yaaf/* if unset, none if empty. */
+  push?: string[];
+  /** A GitHub App's ID or client ID. */
+  appId?: string;
+  /** The app's .pem file. Leave it out to keep the saved one. */
+  privateKey?: string;
+  username?: string;
+  /** Leave it out to keep the saved one. */
+  token?: string;
+}
+
+export interface GitAccess {
+  id: string;
+  kind: "github_app" | "token";
+  repositories: string[];
+  push: string[];
+  appId?: string;
+  username?: string;
+  tenantId: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /** Where a workspace sends its runs' traces. Header values can't be read back. */
@@ -1458,6 +1503,24 @@ export class YaafClient {
   /** Makes the next run install the packages and run the setup script again. */
   async rebuildSandboxEnvironment(id: string): Promise<SandboxEnvironment> {
     return this.json<SandboxEnvironment>(`/v1/sandbox-environments/${encodeURIComponent(id)}/rebuild`, "POST");
+  }
+
+  async listGitAccess(): Promise<GitAccess[]> {
+    return (await this.json<{ gitAccess: GitAccess[] }>("/v1/git-access")).gitAccess;
+  }
+
+  /** Adds Git access, or replaces the entry with this id. Needs the admin role. */
+  async saveGitAccess(input: GitAccessInput, id?: string): Promise<GitAccess> {
+    return id ? this.json<GitAccess>(`/v1/git-access/${encodeURIComponent(id)}`, "PUT", input) : this.json<GitAccess>("/v1/git-access", "POST", input);
+  }
+
+  async deleteGitAccess(id: string): Promise<void> {
+    await this.json(`/v1/git-access/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Tries the credential on one repository, without changing it. */
+  async testGitAccess(id: string, repository: string): Promise<{ ok: boolean; error?: string }> {
+    return this.json(`/v1/git-access/${encodeURIComponent(id)}/test`, "POST", { repository });
   }
 
   /** Where this workspace sends its runs' traces, or null. */

@@ -23,6 +23,7 @@ import (
 
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/dataplane"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/runtime/version"
 	"github.com/kimayatech/yaaf/spec"
@@ -53,8 +54,10 @@ type dispatchRunPayload struct {
 	Agent     spec.AgentSpec `json:"agent"`
 	// SandboxEnvironment is the machine that the agent works in, if it has one.
 	SandboxEnvironment *spec.SandboxEnvironment `json:"sandboxEnvironment,omitempty"`
-	Prompt             string                   `json:"prompt"`
-	Handoff            *protocol.HandoffContext `json:"handoff,omitempty"`
+	// Repositories are what the agent works in, with the branches that it may push.
+	Repositories []spec.Repository        `json:"repositories,omitempty"`
+	Prompt       string                   `json:"prompt"`
+	Handoff      *protocol.HandoffContext `json:"handoff,omitempty"`
 	// Cancel is set on the cancel_run event, which ends the run with this id.
 	Cancel bool `json:"cancel,omitempty"`
 	// Message is set on the run_message event: something the user says to a run under way.
@@ -145,6 +148,8 @@ func New(cfg Config) (*Client, error) {
 		MemoryStore:    c,
 		AuthBroker:     c,
 		ApprovalBroker: c,
+
+		RepositoryBroker: c,
 	})
 	if err != nil {
 		return nil, err
@@ -181,6 +186,7 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("accounts", "1")     // runs may be for a customer account's user
 	q.Set("long", "1")         // long-running runs survive a restart on either side
 	q.Set("environments", "1") // agents may have a sandbox environment
+	q.Set("repositories", "1") // and Git repositories
 	q.Set("plane", c.id)
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.
@@ -358,6 +364,9 @@ func (c *Client) executeDispatchedRun(ctx, runCtx context.Context, cancel contex
 	turnCtx := dataplane.WithAccount(runCtx, cmd.AccountID)
 	if cmd.SandboxEnvironment != nil {
 		turnCtx = dataplane.WithSandboxEnvironment(turnCtx, cmd.SandboxEnvironment)
+	}
+	if len(cmd.Repositories) > 0 {
+		turnCtx = dataplane.WithRepositories(turnCtx, cmd.Repositories)
 	}
 	if cmd.Resume {
 		turnCtx = dataplane.WithEarlier(turnCtx, cmd.Earlier)
@@ -547,6 +556,17 @@ func (c *Client) SearchMemory(scope, query string) ([]mcpproxy.MemoryEntry, erro
 		"scope": scope, "query": query,
 	}, &out)
 	return out.Entries, err
+}
+
+// RepositoryCredential implements gitproxy.Broker.
+func (c *Client) RepositoryCredential(ctx context.Context, runID, url string, _ bool) (gitproxy.Credential, error) {
+	var out gitproxy.Credential
+	err := c.postJSON(ctx, "/v1/fleet/broker/repository/credential", map[string]any{"runId": runID, "url": url}, &out)
+	var refused *statusError
+	if errors.As(err, &refused) && refused.code == http.StatusUnprocessableEntity {
+		err = errors.New(strings.TrimSpace(refused.body)) // the agent gets to read it
+	}
+	return out, err
 }
 
 func (c *Client) GetAccessToken(ctx context.Context, endUserID, provider string) (string, bool, error) {

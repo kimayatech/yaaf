@@ -284,6 +284,46 @@
           "description": "Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key.",
           "type": "string"
         },
+        "repositories": {
+          "description": "Git repositories that yaaf checks out in the agent's workspace, at most 10. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "items": {
+            "properties": {
+              "branch": {
+                "description": "Branch to check out. If unset, the repository's default branch.",
+                "type": "string"
+              },
+              "depth": {
+                "description": "How many commits of history to fetch. 0 means all.",
+                "type": "integer"
+              },
+              "path": {
+                "description": "Folder in the workspace. If unset, the repository's name.",
+                "type": "string"
+              },
+              "push": {
+                "description": "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. Others can't be named here.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "readOnly": {
+                "default": false,
+                "description": "The agent can't push to the repository.",
+                "type": "boolean"
+              },
+              "url": {
+                "description": "The repository's address, such as `https://github.com/acme/shop`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "sandboxEnvironment": {
           "description": "Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers.",
           "type": "string"

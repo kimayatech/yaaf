@@ -21,6 +21,7 @@ import type {
   EvalCase,
   EvalTarget,
   SandboxEnvironmentInput,
+  GitAccessInput,
 } from "@yaaf-ai/react";
 import { client, STUDIO_END_USER } from "./client";
 
@@ -50,6 +51,7 @@ export const qk = {
   webhooks: ["webhooks"] as const,
   traceExport: ["trace-export"] as const,
   sandboxEnvironments: ["sandbox-environments"] as const,
+  gitAccess: ["git-access"] as const,
   evals: (agentId: string) => ["evals", agentId] as const,
   eval: (id: string) => ["eval", id] as const,
   modelProviders: ["model-providers"] as const,
@@ -724,6 +726,25 @@ export function useDeleteSandboxEnvironment() {
 export function useRebuildSandboxEnvironment() {
   const inv = useInvalidate();
   return useMutation({ mutationFn: (id: string) => client.rebuildSandboxEnvironment(id), onSuccess: () => inv(["sandbox-environments"], ["audit"]) });
+}
+
+export const useGitAccess = () => useQuery({ queryKey: qk.gitAccess, queryFn: () => client.listGitAccess() });
+
+export function useSaveGitAccess() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: string; input: GitAccessInput }) => client.saveGitAccess(input, id),
+    onSuccess: () => inv(["git-access"], ["audit"]),
+  });
+}
+
+export function useDeleteGitAccess() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteGitAccess(id), onSuccess: () => inv(["git-access"], ["audit"]) });
+}
+
+export function useTestGitAccess() {
+  return useMutation({ mutationFn: ({ id, repository }: { id: string; repository: string }) => client.testGitAccess(id, repository) });
 }
 
 export const useTraceExport = () => useQuery({ queryKey: qk.traceExport, queryFn: () => client.getTraceExport() });

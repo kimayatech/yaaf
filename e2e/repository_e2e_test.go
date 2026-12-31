@@ -92,6 +92,13 @@ func startGitHost(t *testing.T) *gitHost {
 	return nil
 }
 
+// GitHost starts a Git server for package e2e_test, with the repositories shop and other.
+// ref returns the commit of a branch.
+func GitHost(t *testing.T) (address, token string, ref func(repo, branch string) string) {
+	h := startGitHost(t)
+	return "http://" + h.addr + "/acme", h.token, func(repo, branch string) string { return h.ref(repo, "heads/"+branch) }
+}
+
 func (h *gitHost) sh(script string) string {
 	out, _ := exec.Command("docker", "exec", "-u", "0:0", h.id, "sh", "-c", script).CombinedOutput()
 	return strings.TrimSpace(string(out))
@@ -111,7 +118,8 @@ func (h *gitHost) RepositoryCredential(_ context.Context, runID, url string, _ b
 	return gitproxy.Credential{Token: h.token, Expires: time.Now().Add(time.Hour)}, nil
 }
 
-func eventsOf(events []protocol.CanonicalEvent, typ string) (all []map[string]any) {
+// EventsOf returns the payloads of the events of a type.
+func EventsOf(events []protocol.CanonicalEvent, typ string) (all []map[string]any) {
 	for _, ev := range events {
 		if ev.Type == typ {
 			all = append(all, ev.Payload)
@@ -130,12 +138,12 @@ func worksInRepository(t *testing.T, cfg dataplane.Config, env spec.SandboxEnvir
 
 	events := l.want("repo", env, `cd shop && git config remote.origin.url && ls -l link test.sh && (./test.sh || true) && echo two >> a.txt && ./test.sh && ln -s test.sh link2 && git checkout -qb yaaf/change && git add . && git commit -qm change && git push 2>&1 && git log -1 --format='by %an'`,
 		h.url("shop")+"\n", "link -> a.txt", "tests fail", "tests pass", "by environment-test")
-	out := eventsOf(events, protocol.EventRepositoryCheckedOut)
+	out := EventsOf(events, protocol.EventRepositoryCheckedOut)
 	if len(out) != 1 || out[0]["commit"] != main || out[0]["branch"] != "main" || out[0]["path"] != "shop" {
 		t.Errorf("checked out: %v", out)
 	}
 	first := h.ref("shop", "heads/yaaf/change")
-	pushed := eventsOf(events, protocol.EventRepositoryPushed)
+	pushed := EventsOf(events, protocol.EventRepositoryPushed)
 	if first == "" || len(pushed) != 1 || pushed[0]["commit"] != first || pushed[0]["branch"] != "yaaf/change" || pushed[0]["created"] != true {
 		t.Errorf("pushed %q: %v", first, pushed)
 	}
@@ -146,7 +154,7 @@ func worksInRepository(t *testing.T, cfg dataplane.Config, env spec.SandboxEnvir
 	if second := h.ref("shop", "heads/yaaf/change"); second == first || second == "" {
 		t.Errorf("the second push didn't arrive: %q", second)
 	}
-	if n := len(eventsOf(events, protocol.EventRepositoryCheckedOut)); n != 0 {
+	if n := len(EventsOf(events, protocol.EventRepositoryCheckedOut)); n != 0 {
 		t.Errorf("checked out again, %d times", n)
 	}
 
@@ -155,7 +163,7 @@ func worksInRepository(t *testing.T, cfg dataplane.Config, env spec.SandboxEnvir
 	if h.ref("shop", "heads/main") != main || h.ref("shop", "tags/v1") != "" || h.ref("shop", "heads/yaaf/x") != "" {
 		t.Errorf("a refused push arrived: %s", h.sh("git -c safe.directory='*' -C /repos/acme/shop.git show-ref"))
 	}
-	if n := len(eventsOf(events, protocol.EventPolicyBlocked)); n != 3 {
+	if n := len(EventsOf(events, protocol.EventPolicyBlocked)); n != 3 {
 		t.Errorf("%d refusals reported", n)
 	}
 

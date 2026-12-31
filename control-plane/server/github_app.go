@@ -1,0 +1,141 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/runtime/gitproxy"
+	"github.com/kimayatech/yaaf/spec"
+)
+
+// gitHubAPI is the address of the API of GitHub, GitHub Enterprise Cloud with data
+// residency, or a GitHub Enterprise Server.
+func gitHubAPI(host string) string {
+	if host == "github.com" || strings.HasSuffix(host, ".ghe.com") {
+		return "https://api." + host
+	}
+	return "https://" + host + "/api/v3"
+}
+
+// gitHubToken makes a token that opens one repository for an hour, with a GitHub App's key.
+// It can only read if the agent may not push.
+func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key string, repo spec.Repository) (gitproxy.Credential, error) {
+	none := gitproxy.Credential{}
+	private, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(key))
+	if err != nil {
+		return none, errors.New("the GitHub App's private key can't be read")
+	}
+	now := time.Now()
+	// GitHub's clock can be behind.
+	app, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+		Issuer: a.AppID, IssuedAt: jwt.NewNumericDate(now.Add(-time.Minute)), ExpiresAt: jwt.NewNumericDate(now.Add(8 * time.Minute)),
+	}).SignedString(private)
+	if err != nil {
+		return none, fmt.Errorf("sign in as the GitHub App: %w", err)
+	}
+	host, name, err := spec.ParseRepositoryURL(repo.URL)
+	if err != nil {
+		return none, err
+	}
+	owner, short, ok := strings.Cut(name, "/")
+	if !ok || strings.Contains(short, "/") {
+		return none, fmt.Errorf("%s is not a repository on GitHub", repo.URL)
+	}
+	api := s.GitHubAPI(host)
+
+	var installation struct {
+		ID int64 `json:"id"`
+	}
+	switch status, msg, err := s.callGitHub(ctx, http.MethodGet, api+"/repos/"+owner+"/"+short+"/installation", app, nil, &installation); {
+	case err != nil:
+		return none, err
+	case status == http.StatusUnauthorized:
+		return none, fmt.Errorf("GitHub doesn't take the app's ID with this private key: %s", msg)
+	case status == http.StatusNotFound:
+		return none, fmt.Errorf("the GitHub App isn't installed on %s, or the repository doesn't exist", name)
+	case status == http.StatusMovedPermanently:
+		return none, fmt.Errorf("%s has moved. Use its new address", name)
+	case status != http.StatusOK:
+		return none, fmt.Errorf("GitHub answered %d: %s", status, msg)
+	}
+
+	contents := "read"
+	if len(repo.Push) > 0 {
+		contents = "write"
+	}
+	var token struct {
+		Token   string    `json:"token"`
+		Expires time.Time `json:"expires_at"`
+	}
+	ask := map[string]any{"repositories": []string{short}, "permissions": map[string]string{"contents": contents}}
+	status, msg, err := s.callGitHub(ctx, http.MethodPost, fmt.Sprintf("%s/app/installations/%d/access_tokens", api, installation.ID), app, ask, &token)
+	switch {
+	case err != nil:
+		return none, err
+	case status == http.StatusUnprocessableEntity:
+		return none, fmt.Errorf("the GitHub App needs the repository permission Contents (%s): %s", contents, msg)
+	case status != http.StatusCreated || token.Token == "" || token.Expires.IsZero():
+		return none, fmt.Errorf("GitHub made no token, and answered %d: %s", status, msg)
+	}
+	return gitproxy.Credential{Token: token.Token, Expires: token.Expires}, nil
+}
+
+// callGitHub returns GitHub's message if the answer isn't a 2xx one.
+func (s *Server) callGitHub(ctx context.Context, method, target, bearer string, in, out any) (status int, message string, err error) {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return 0, "", err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", "yaaf")
+	resp, err := s.probeClient(false).Do(req)
+	if err != nil {
+		return 0, "", fmt.Errorf("GitHub's API can't be reached: %w", withoutURL(err))
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, "", fmt.Errorf("GitHub's API: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var e struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &e)
+		return resp.StatusCode, truncate(e.Message, 300), nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return 0, "", fmt.Errorf("GitHub's API sent something else than JSON: %w", err)
+	}
+	return resp.StatusCode, "", nil
+}
+
+// withoutURL leaves the address out of a request's error.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
