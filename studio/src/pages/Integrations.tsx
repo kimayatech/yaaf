@@ -1069,6 +1069,7 @@ export const MCPServerWizardPage: React.FC = () => {
       agents={agents.data ?? []}
       oauthProviders={oauthProviders}
       secretNames={secretNames}
+      listsLoaded={{ oauth: providers.isSuccess, secrets: secrets.isSuccess }}
     />
   );
 };
@@ -1100,7 +1101,9 @@ const MCPServerWizard: React.FC<{
   agents: Array<{ id: string; latestVersion: number; versions: Record<string, { metadata?: { name?: string } }> }>;
   oauthProviders: string[];
   secretNames: string[];
-}> = ({ state, onClose, agents, oauthProviders, secretNames }) => {
+  /** Whether each list was read. Until then nothing can be called missing. */
+  listsLoaded: { oauth: boolean; secrets: boolean };
+}> = ({ state, onClose, agents, oauthProviders, secretNames, listsLoaded }) => {
   const [step, setStep] = useState(0);
   const createMCP = useCreateMCPServer();
   const updateMCP = useUpdateMCPServer();
@@ -1119,6 +1122,7 @@ const MCPServerWizard: React.FC<{
   const [allowedAgentIds, setAllowedAgentIds] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; latencyMs: number; tools: DiscoveredMCPTool[]; error?: string } | null>(null);
   const gallery = useMCPGallery(state?.mode === "create");
+  const accounts = useWorkspaceConnections();
   const [known, setKnown] = useState<MCPGalleryEntry | null>(null);
   const applyKnown = (g: MCPGalleryEntry) => {
     setKnown(g);
@@ -1344,10 +1348,17 @@ const MCPServerWizard: React.FC<{
               {known && (
                 <p className="text-xs text-fg-muted" data-testid="mcp-gallery-note">
                   {known.notes}{" "}
-                  {known.auth.type === "workspace-oauth" && known.auth.provider && !oauthProviders.includes(known.auth.provider) && (
+                  {known.auth.type === "workspace-oauth" && known.auth.provider && listsLoaded.oauth && !oauthProviders.includes(known.auth.provider) && (
                     <span data-testid="mcp-gallery-missing">This workspace has no OAuth app named {known.auth.provider} yet. </span>
                   )}
-                  {known.auth.type === "workspace-secret" && known.auth.secretRef && !secretNames.includes(known.auth.secretRef) && (
+                  {known.auth.type === "workspace-oauth" &&
+                    known.auth.provider &&
+                    oauthProviders.includes(known.auth.provider) &&
+                    accounts.isSuccess &&
+                    !accounts.data.some((c) => c.provider === known.auth.provider && c.connected) && (
+                      <span data-testid="mcp-gallery-missing">The workspace's {known.auth.provider} account isn't connected yet. </span>
+                    )}
+                  {known.auth.type === "workspace-secret" && known.auth.secretRef && listsLoaded.secrets && !secretNames.includes(known.auth.secretRef) && (
                     <span data-testid="mcp-gallery-missing">This workspace has no secret named {known.auth.secretRef} yet. </span>
                   )}
                   <a className="underline" href={known.docsUrl} target="_blank" rel="noreferrer">

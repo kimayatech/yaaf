@@ -26,9 +26,18 @@ test("the wizard fills in a known tool server", async ({ page, request }) => {
   await page.getByTestId("wizard-next").click();
   await expect(page.locator("#cat-mcp-secret")).toHaveValue("stripe-api-key");
 
-  // GitHub's OAuth app exists in this workspace, so nothing is reported missing.
+  // GitHub's OAuth app exists in this workspace. What is missing is the connected account.
   await page.getByTestId("wizard-back").click();
+  await request.delete("/v1/connections/github");
   await page.getByTestId("mcp-gallery-github").click();
   await expect(page.getByTestId("mcp-gallery-note")).toContainText("GitHub");
+  await expect(page.getByTestId("mcp-gallery-missing")).toContainText("account isn't connected");
+
+  // A list that couldn't be read doesn't count as empty.
+  await page.route("**/v1/secrets", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
+  await page.reload();
+  await waitForShell(page);
+  await page.getByTestId("mcp-gallery-stripe").click();
+  await expect(page.getByTestId("mcp-gallery-note")).toContainText("agent API key");
   await expect(page.getByTestId("mcp-gallery-missing")).toHaveCount(0);
 });

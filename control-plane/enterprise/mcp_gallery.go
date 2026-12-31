@@ -51,7 +51,7 @@ func MCPGallery() []MCPGalleryEntry {
 			URL:         "https://mcp.stripe.com",
 			Auth:        spec.MCPAuthSpec{Type: "workspace-secret", SecretRef: "stripe-api-key"},
 			DocsURL:     "https://docs.stripe.com/mcp",
-			Notes:       "Uses a Stripe API key. In Stripe, create a restricted key for agents with only the permissions the agent needs, and store it under Secrets as stripe-api-key.",
+			Notes:       "Uses a Stripe agent API key. When you create the key in Stripe, choose Giving an AI agent access to operate your account, and grant only the permissions the agent needs. Store it under Secrets as stripe-api-key. Stripe's server refuses other kinds of key.",
 		},
 	}
 }
