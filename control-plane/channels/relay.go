@@ -113,8 +113,8 @@ func (g *Gateway) follow(runID string, sub subscription, to relayTo) {
 			}
 			return
 		case ev := <-sub.events:
-			if read == 0 && ev.RunID == runID && ev.Seq > 0 {
-				read = ev.Seq - 1 // nothing before the run's first event matters
+			if ev.RunID == runID && ev.Type == protocol.EventRunStarted {
+				read = max(read, ev.Seq) // earlier events are of earlier runs
 			}
 			if show(ev) {
 				return

@@ -48,7 +48,7 @@ func startRelay(t *testing.T, channel string, slot, check time.Duration) *relayE
 	e := &relayEnv{T: t, br: broker.New(), run: &oneRun{thread: make(chan string, 1)}, posts: make(chan string, 20)}
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		e.posts <- string(b)
+		e.posts <- r.Header.Get("Authorization") + " " + string(b)
 		_, _ = w.Write([]byte(`{"ok":true,"ts":"1.1"}`))
 	}))
 	t.Cleanup(platform.Close)
@@ -67,7 +67,10 @@ func startRelay(t *testing.T, channel string, slot, check time.Duration) *relayE
 	g.SetAllowPrivateURLs(true)
 	g.slotTime, g.relayCheckEvery = slot, check
 	if channel == "slack" {
-		cfg := SlackConfig{SigningSecret: "s", BotToken: "xoxb", APIBaseURL: platform.URL, DefaultAgentID: "agt_1", workspace: "ws"}
+		cfg, err := g.ConfigureSlackFor("ws", SlackConfig{SigningSecret: "s", BotToken: "xoxb-old", APIBaseURL: platform.URL, DefaultAgentID: "agt_1"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := g.dispatchSlackEventPayload(&cfg, []byte(`{"type":"event_callback","event":{"type":"message","user":"U1","text":"hi","channel":"C1","ts":"1.0"}}`)); err != nil {
 			t.Fatal(err)
 		}
@@ -168,5 +171,27 @@ func TestConversationsHearThatNoAnswerWillCome(t *testing.T) {
 	cancel()
 	e.g.WaitRelays(ctx)
 	e.wantPost("yaaf restarted")
+	e.wantDone()
+}
+
+// The answer goes out with the token of that moment, not the one the run started with.
+func TestAnswersUseTheCurrentToken(t *testing.T) {
+	e := startRelay(t, "slack", time.Minute, 20*time.Millisecond)
+	if _, err := e.g.ConfigureSlackFor("ws", SlackConfig{BotToken: "xoxb-new", APIBaseURL: e.g.slack["ws"].APIBaseURL, DefaultAgentID: "agt_1"}); err != nil {
+		t.Fatal(err)
+	}
+	e.br.Publish(e.store(protocol.EventRunCompleted, map[string]any{"finalText": "all done"}))
+	e.wantPost("Bearer xoxb-new")
+	e.wantDone()
+}
+
+// A request missed before the first event that arrived is still shown.
+func TestConversationsHearOfARequestMissedAtTheStart(t *testing.T) {
+	e := startRelay(t, "slack", time.Minute, 50*time.Millisecond)
+	e.store(protocol.EventApprovalRequired, map[string]any{"callId": "c1", "toolName": "crm:delete"})
+	e.br.Publish(e.store(protocol.EventMessageDelta, map[string]any{"delta": "x"}))
+	e.wantPost("crm:delete")
+	e.br.Publish(e.store(protocol.EventRunCompleted, map[string]any{"finalText": "all done"}))
+	e.wantPost("all done")
 	e.wantDone()
 }
