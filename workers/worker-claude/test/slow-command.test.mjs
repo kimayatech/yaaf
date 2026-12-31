@@ -22,14 +22,18 @@ async function listen(handler) {
   return { url: `http://127.0.0.1:${server.address().port}`, close: () => (server.closeAllConnections(), server.close()) };
 }
 
-test("a command that reaches its timeout doesn't keep the run open", { timeout: 60_000 }, async (t) => {
+for (const [name, timeout, sandboxTimeoutSec] of [
+  ["a command that reaches its timeout doesn't keep the run open", { timeout: 1000 }, 120],
+  ["a command without a timeout is stopped before the run's time limit", {}, 4],
+  ["a command can't ask for more time than the run has", { timeout: 600_000 }, 4],
+]) test(name, { timeout: 60_000 }, async (t) => {
   let toolResult;
   const model = await listen((req, res, body) => {
     if (!req.url.startsWith("/v1/messages") || req.url.includes("count_tokens")) return res.writeHead(404).end("{}");
     const results = body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b) => b.type === "tool_result");
     if (results.length) toolResult = JSON.stringify(results.at(-1));
     const useTool = !results.length && body.tools?.some((tool) => tool.name === "Bash");
-    const input = { command: `node -e "setTimeout(() => {}, ${COMMAND_SECONDS * 1000})"`, timeout: 1000, description: "Wait" };
+    const input = { command: `node -e "setTimeout(() => {}, ${COMMAND_SECONDS * 1000})"`, ...timeout, description: "Wait" };
     const events = [
       { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
       { type: "content_block_start", index: 0, content_block: useTool ? { type: "tool_use", id: "toolu_1", name: "Bash", input: {} } : { type: "text", text: "" } },
@@ -70,7 +74,7 @@ test("a command that reaches its timeout doesn't keep the run open", { timeout: 
       runId: "run_1", threadId: "thr_1", endUserId: "u", prompt: "wait", workspaceDir: dir, mcpProxyUrl: plane.url, sessionToken: "s",
       agent: {
         metadata: { id: "agt_1", name: "a" }, instructions: { system: "x" }, runtime: { harness: "claude-agent-sdk", model: "claude-sonnet-5" },
-        tools: { builtIn: { memory: false, workspace: { enabled: true, bash: true } } }, policies: {},
+        tools: { builtIn: { memory: false, workspace: { enabled: true, bash: true } } }, policies: { budgets: { sandboxTimeoutSec } },
       },
     },
   }) + "\n");
@@ -79,5 +83,5 @@ test("a command that reaches its timeout doesn't keep the run open", { timeout: 
   assert.match(toolResult ?? "", /timed out/i, `the model got: ${toolResult}\n${out}\n${err}`);
   assert.doesNotMatch(toolResult, /background/i);
   assert.match(out, /"run.completed"/, `${out}\n${err}`);
-  assert.ok(seconds < COMMAND_SECONDS - 5, `the run took ${seconds} seconds`);
+  assert.ok(seconds < 15, `the run took ${seconds} seconds`);
 });

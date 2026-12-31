@@ -171,7 +171,16 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   // Claude Code moves a command that reaches its timeout to the background, and the stream
   // stays open until the command ends. An ordinary run has a short time limit and would
   // fail after its answer, so there such a command is stopped at its timeout.
-  if (!long) process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
+  // The timeout has to come before the run's limit, with time left for the answer: Claude
+  // Code's own are 2 minutes, and 10 if the model asks, but a run's default is 2 minutes.
+  if (!long) {
+    process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
+    const runMs = (cmd.agent.policies?.budgets?.sandboxTimeoutSec || 0) * 1000;
+    if (runMs > 0) {
+      process.env.BASH_DEFAULT_TIMEOUT_MS = String(Math.floor(Math.min(runMs / 2, 120_000)));
+      process.env.BASH_MAX_TIMEOUT_MS = String(Math.floor(Math.min(runMs * 0.75, 600_000)));
+    }
+  }
 
   const stream = query({
     prompt: long ? long.input() : cmd.prompt,
