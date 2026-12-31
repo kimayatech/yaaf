@@ -23,6 +23,9 @@ const (
 	HeaderSince = "Yaaf-Files-Since"
 	// HeaderID names the state that both sides have after the transfer.
 	HeaderID = "Yaaf-Files-Id"
+	// HeaderNoRoom asks for only the harness's own files: the volume has no room for the
+	// thread's. What both sides agreed on before stays.
+	HeaderNoRoom = "Yaaf-Files-No-Room"
 )
 
 // Agreed is a state that both sides had at some moment.

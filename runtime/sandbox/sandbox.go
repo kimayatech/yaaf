@@ -306,7 +306,7 @@ func (s *session) fetchFiles(ctx context.Context) error {
 		// The folders can be on two volumes, and nobody uses them yet.
 		_, err = s.tree().Unpack(resp.Body, "", nil)
 		if errors.Is(err, filesync.ErrTooBig) {
-			return &refusedError{err.Error()}
+			return &refusedError{msg: err.Error()}
 		}
 		return err
 	})
@@ -354,9 +354,13 @@ func (s *session) saveFiles(ctx context.Context) error {
 }
 
 // refusedError is an answer that another try won't change.
-type refusedError struct{ msg string }
+type refusedError struct {
+	msg   string
+	cause error
+}
 
 func (e *refusedError) Error() string { return e.msg }
+func (e *refusedError) Unwrap() error { return e.cause }
 
 func (s *session) request(ctx context.Context, method string, body io.Reader) (*http.Response, error) {
 	return s.requestTo(ctx, method, s.cmd.FilesURL, s.cmd.SessionToken, body)
@@ -385,7 +389,7 @@ func (s *session) requestTo(ctx context.Context, method, url, token string, body
 		resp.Body.Close()
 		msg := fmt.Sprintf("the agent plane answered %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		if resp.StatusCode < 500 {
-			return nil, &refusedError{msg}
+			return nil, &refusedError{msg: msg}
 		}
 		return nil, errors.New(msg)
 	}

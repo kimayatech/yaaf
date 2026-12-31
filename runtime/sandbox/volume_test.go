@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,13 +19,16 @@ type volumeBox struct {
 	*box
 	t      *testing.T
 	agreed string
-	got    int64  // bytes that the last turn fetched
+	got    int64 // bytes that the last turn fetched
+	newRun bool
 	refuse string // the method that is answered with an error
 }
 
 func newVolumeBox(t *testing.T) *volumeBox {
-	b, e, leave := filesync.MaxBytes, filesync.MaxEntries, filesync.LeaveOut
-	t.Cleanup(func() { filesync.MaxBytes, filesync.MaxEntries, filesync.LeaveOut = b, e, leave })
+	b, e, n, leave := filesync.MaxBytes, filesync.MaxEntries, filesync.MaxNames, filesync.LeaveOut
+	t.Cleanup(func() {
+		filesync.MaxBytes, filesync.MaxEntries, filesync.MaxNames, filesync.LeaveOut = b, e, n, leave
+	})
 	v := &volumeBox{box: newBox(t, nil), t: t}
 	dir := filepath.Dir(v.plane)
 	v.agreed = filepath.Join(dir, "agreed-at-plane")
@@ -34,11 +38,14 @@ func newVolumeBox(t *testing.T) *volumeBox {
 			http.Error(w, "refused", http.StatusTeapot)
 			return
 		}
-		if r.Method == http.MethodGet {
+		if side == nil || v.newRun {
+			v.newRun = false
 			side = &filesync.Plane{
 				Tree:    filesync.Tree{"files": v.plane, "native": filepath.Join(dir, "plane-native")},
 				Scratch: filepath.Join(dir, "scratch"), Agreed: v.agreed,
 			}
+		}
+		if r.Method == http.MethodGet {
 			c := &counting{ResponseWriter: w}
 			defer func() { v.got = c.n }()
 			w = c
@@ -69,6 +76,7 @@ func (c *counting) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 // turn runs a script in the workspace, in a new pod: only the volume is as it was.
 func (v *volumeBox) turn(script string) string {
 	v.t.Helper()
+	v.newRun = true
 	os.RemoveAll(filepath.Dir(v.cmd.NativeStatePath))
 	code, out := v.run(v.t, `cd "$BOX" && { `+script+"\n}; "+done)
 	if code != 0 {
@@ -172,6 +180,117 @@ func TestAVolumeGetsBothVersionsInTheNextTurn(t *testing.T) {
 	v.check("volume", map[string]string{"notes.txt": "mine", "notes.older.txt": ""})
 	v.turn(`true`)
 	v.check("volume", map[string]string{"notes.txt": "mine", "notes.older.txt": "theirs", "up": "up"})
+}
+
+// The same with a checkpoint after it, whose agreement must not hide the other version.
+func TestAVolumeGetsBothVersionsAfterACheckpoint(t *testing.T) {
+	v := newVolumeBox(t)
+	v.cmd.CheckpointSec = 1
+	v.put("notes.txt", "one")
+	t.Setenv("PLANE", v.plane)
+	v.turn(`echo mine > notes.txt; sleep 0.1; echo theirs > "$PLANE/notes.txt"; sleep 1.5; echo x > other; sleep 1.5; echo y > other`)
+	want := map[string]string{"notes.txt": "theirs", "notes.older.txt": "mine", "other": "y"}
+	v.check("plane", want)
+	v.turn(`true`)
+	v.check("volume", want)
+	v.check("plane", want)
+}
+
+// The agent plane must not show the version from before a file got too large to copy.
+func TestAFileOutgrowsTheCopy(t *testing.T) {
+	limit := maxCopied
+	maxCopied = 1000
+	t.Cleanup(func() { maxCopied = limit })
+	v := newVolumeBox(t)
+	v.turn(`echo small > data; echo a > a`)
+	v.check("plane", map[string]string{"data": "small"})
+	v.turn(`head -c 5000 /dev/zero | tr '\0' x > data`)
+	v.check("plane", map[string]string{"data": "", "a": "a"})
+	big := map[string]string{"data": strings.Repeat("x", 5000), "data.older": ""}
+	v.check("volume", big)
+	v.turn(`true`)
+	os.Remove(v.agreed)
+	v.turn(`true`)
+	v.check("volume", big)
+	v.turn(`echo small again > data`)
+	v.check("plane", map[string]string{"data": "small again"})
+}
+
+// smallDisk mounts one of 4 MB for the thread's volume.
+func smallDisk(t *testing.T, v *volumeBox) {
+	dir := v.cmd.WorkspaceDir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sudo := []string{}
+	if os.Getuid() != 0 {
+		if os.Getenv("CI") == "" {
+			t.Skip("mounting a small disk needs root")
+		}
+		sudo = []string{"sudo", "-n"}
+	}
+	run := func(args ...string) error {
+		args = append(append([]string{}, sudo...), args...)
+		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+		if err != nil {
+			t.Logf("%v: %s", args, out)
+		}
+		return err
+	}
+	if run("mount", "-t", "tmpfs", "-o", "size=4m,mode=0777", "tmpfs", dir) != nil {
+		t.Skip("can't mount a small disk here")
+	}
+	t.Cleanup(func() { _ = run("umount", "-l", dir) })
+}
+
+func TestAFullVolume(t *testing.T) {
+	const fullWarning = "volume is full"
+	v := newVolumeBox(t)
+	smallDisk(t, v)
+	os.MkdirAll(filepath.Join(filepath.Dir(v.plane), "plane-native"), 0o755)
+	os.WriteFile(filepath.Join(filepath.Dir(v.plane), "plane-native", "session"), []byte("s"), 0o644)
+	session := `[ -e ` + filepath.Join(filepath.Dir(v.cmd.NativeStatePath), "session") + ` ] && echo has the session`
+	v.turn(`head -c 2300000 /dev/urandom > data; mkdir node_modules; head -c 700000 /dev/zero > node_modules/lib; echo old > note`)
+	v.put("upload", strings.Repeat("u", 1_500_000))
+	v.put("note", "theirs")
+	for range 3 {
+		if out := v.turn(session); !strings.Contains(out, fullWarning) || !strings.Contains(out, "has the session") {
+			t.Fatalf("%s", out)
+		}
+	}
+	// The agent's change of a file that has a newer version it never got.
+	v.turn(`sleep 0.1; echo mine > note; rm -r node_modules`)
+	v.check("plane", map[string]string{"note": "mine", "note.older": "theirs"})
+	if out := v.turn(session); strings.Contains(out, fullWarning) {
+		t.Fatalf("there is room now: %s", out)
+	}
+	v.check("volume", map[string]string{"note": "mine", "note.older": "theirs", "upload": strings.Repeat("u", 1_500_000)})
+
+	// Another agent plane takes the thread. Its copy is what the volume has, and it has no
+	// room for that twice.
+	os.Remove(v.agreed)
+	if out := v.turn(session); strings.Contains(out, fullWarning) {
+		t.Fatalf("nothing is new: %s", out)
+	}
+	// Then one with more than fits.
+	os.Remove(v.agreed)
+	v.put("more", strings.Repeat("m", 1_000_000))
+	if out := v.turn(session); !strings.Contains(out, fullWarning) || !strings.Contains(out, "has the session") {
+		t.Fatalf("%s", out)
+	}
+	v.turn(`rm upload`)
+	v.turn(`true`)
+	v.check("volume", map[string]string{"more": strings.Repeat("m", 1_000_000), "upload": "", "data.older": ""})
+	v.check("plane", map[string]string{"upload": "", "data.older": "", "note": "mine"})
+}
+
+// Many names on the volume are no reason to refuse the thread's next turn.
+func TestAVolumeWithManyNames(t *testing.T) {
+	v := newVolumeBox(t)
+	v.turn(`for i in 1 2 3 4 5 6 7 8 9; do echo x > a-rather-long-name-$i; done`)
+	filesync.MaxNames = 100
+	v.turn(`echo ok > ok`)
+	v.check("plane", map[string]string{"ok": "ok"})
 }
 
 // What the volume holds beyond the limits of the copy must not end the thread.

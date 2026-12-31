@@ -10,7 +10,7 @@ sandbox:
     size: ""
     # Empty means the cluster's default storage class.
     storageClassName: ""
-    # Delete the volume of a thread that had no turn for this many days.
+    # Delete the volume of a thread that had no turn for this many days, 8 or more.
     keepDays: 30
   resources:
     requests:

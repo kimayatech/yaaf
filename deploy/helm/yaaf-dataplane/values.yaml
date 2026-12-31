@@ -68,7 +68,7 @@ sandbox:
     size: ""
     # Empty means the cluster's default storage class.
     storageClassName: ""
-    # Delete the volume of a thread that had no turn for this many days.
+    # Delete the volume of a thread that had no turn for this many days, 8 or more.
     keepDays: 30
   # Limit sandbox pods to DNS, this agent plane's two proxies and public HTTPS.
   # Needs a network plugin that enforces NetworkPolicy.

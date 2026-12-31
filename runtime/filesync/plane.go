@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"sync"
@@ -27,6 +28,8 @@ type Plane struct {
 	seen State      // what the sandbox's copy is based on
 	// remembers is set if the sandbox has a volume.
 	remembers bool
+	// before is what the sandbox had when it last asked for files.
+	before Agreed
 
 	state   sync.Mutex // guards the fields below
 	current *transfer
@@ -144,14 +147,25 @@ func (p *Plane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := ""
 		if have := r.Header.Values(HeaderHave); len(have) > 0 && p.Agreed != "" {
 			p.remembers = true
-			if last := LoadAgreed(p.Agreed); last.ID != "" && last.ID == have[0] {
-				since = last.State
-				w.Header().Set(HeaderSince, last.ID)
+			// If not, the sandbox may have been unable to use the last answer, and ask again.
+			if last := LoadAgreed(p.Agreed); last.ID == have[0] {
+				p.before = last
 			}
-			id = newID()
-			w.Header().Set(HeaderID, id)
+			if p.before.ID != "" && p.before.ID == have[0] {
+				since = p.before.State
+				w.Header().Set(HeaderSince, p.before.ID)
+			}
+			if r.Header.Get(HeaderNoRoom) == "" {
+				id = newID()
+				w.Header().Set(HeaderID, id)
+			}
 		}
-		seen, err := p.Tree.Pack(extending{t: t, w: w}, since)
+		tree := p.Tree
+		if r.Header.Get(HeaderNoRoom) != "" {
+			tree = maps.Clone(tree)
+			delete(tree, "files")
+		}
+		seen, err := tree.Pack(extending{t: t, w: w}, sinceIn(tree, since))
 		if err != nil {
 			log.Printf("files: sending a thread's files to its sandbox: %v", err)
 			panic(http.ErrAbortHandler) // so that the sandbox doesn't take a part for the whole
@@ -159,13 +173,18 @@ func (p *Plane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.seen = seen
 		if id != "" {
 			p.agree(id)
+		} else if p.remembers {
+			maps.Copy(p.seen, since)
+			if err := SaveAgreed(p.Agreed, p.before); err != nil {
+				log.Printf("files: remembering what a sandbox has: %v", err)
+			}
 		}
 		p.state.Lock()
 		p.fetched = true
 		p.state.Unlock()
 		return
 	}
-	conflict, err := p.apply(http.MaxBytesReader(w, io.NopCloser(extending{t: t, r: r.Body}), MaxBytes+Headroom+1<<30))
+	err := p.apply(http.MaxBytesReader(w, io.NopCloser(extending{t: t, r: r.Body}), MaxBytes+Headroom+1<<30))
 	_ = t.extend() // applying it can take longer than the limit for standing still
 	if err != nil {
 		log.Printf("files: saving what changed in a sandbox: %v", err)
@@ -180,30 +199,33 @@ func (p *Plane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.remembers {
-		if conflict {
-			// The sandbox doesn't have both versions. The next one gets everything.
-			_ = ForgetAgreed(p.Agreed)
-		} else {
-			id := newID()
-			p.agree(id)
-			w.Header().Set(HeaderID, id)
-		}
+		id := newID()
+		p.agree(id)
+		w.Header().Set(HeaderID, id)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// apply puts an archive in place. conflict says that something had changed on both sides.
-func (p *Plane) apply(r io.Reader) (conflict bool, err error) {
+// sinceIn is the part of a state that is in a tree.
+func sinceIn(t Tree, since State) State {
+	in := maps.Clone(since)
+	maps.DeleteFunc(in, func(name string, _ Stamp) bool {
+		_, _, err := t.split(name)
+		return err != nil
+	})
+	return in
+}
+
+// apply puts an archive in place. Where something had changed on both sides, seen doesn't
+// name what is kept beside the sandbox's version, so the thread's next turn gets it.
+func (p *Plane) apply(r io.Reader) error {
 	if err := os.MkdirAll(p.Scratch, 0o700); err != nil {
-		return false, err
+		return err
 	}
 	// A file that changed here after the sandbox got its copy, such as an upload, isn't the
 	// one that the agent changed or deleted. Looked up when the archive has arrived.
 	changed := func(name string) bool {
-		differs := p.Tree.Stamp(name) != p.seen[name]
-		// What is gone here has one version, the sandbox's.
-		conflict = conflict || (differs && p.Tree.Stamp(name) != (Stamp{}))
-		return differs
+		return p.Tree.Stamp(name) != p.seen[name]
 	}
 	written, err := p.Tree.Unpack(r, p.Scratch, changed)
 	if p.seen == nil {
@@ -213,7 +235,7 @@ func (p *Plane) apply(r io.Reader) (conflict bool, err error) {
 		p.seen[name] = p.Tree.Stamp(name)
 	}
 	if err != nil {
-		return conflict, fmt.Errorf("apply the archive: %w", err)
+		return fmt.Errorf("apply the archive: %w", err)
 	}
-	return conflict, nil
+	return nil
 }

@@ -26,6 +26,10 @@ const (
 	volumeUsed      = "yaaf.dev/last-used"
 )
 
+// MinThreadVolumeDays is longer than a run can take, because a volume counts as used when a
+// run's sandbox starts.
+const MinThreadVolumeDays = int(MaxRunTime/(24*time.Hour)) + 1
+
 var volumeSize = regexp.MustCompile(`^[1-9][0-9]*(\.[0-9]+)?(Mi|Gi|Ti|M|G|T)$`)
 
 // ValidVolumeSize reports whether Kubernetes would take a size.

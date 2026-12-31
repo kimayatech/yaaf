@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path"
@@ -17,7 +18,7 @@ import (
 )
 
 // maxCopied is the largest file on a thread's volume that the agent plane gets a copy of.
-const maxCopied = 256 << 20
+var maxCopied int64 = 256 << 20
 
 // installed names folders that hold what a package manager installed.
 var installed = map[string]bool{"node_modules": true, ".venv": true, "venv": true, "__pycache__": true}
@@ -61,7 +62,7 @@ func (s *session) unsaved(otherwise string) string {
 func (s *session) updateVolume(ctx context.Context) error {
 	filesync.LeaveOut = onlyOnVolume
 	// The limits are for the agent plane's copy. This side has a disk of its own.
-	filesync.MaxBytes, filesync.MaxEntries = 1<<50, 1<<30
+	filesync.MaxBytes, filesync.MaxEntries, filesync.MaxNames = 1<<50, 1<<30, 1<<30
 	tree := s.tree()
 	// What a sandbox left that was killed while it unpacked an archive.
 	left, _ := filepath.Glob(filepath.Join(s.cmd.WorkspaceDir, ".incoming-*"))
@@ -78,8 +79,14 @@ func (s *session) updateVolume(ctx context.Context) error {
 	var written []string
 	id, full := "", false
 	base := filesync.State{} // what the agent plane has besides what it sent now
-	err := s.transfer(ctx, func(ctx context.Context) error {
-		resp, err := s.requestTo(ctx, http.MethodGet, s.cmd.FilesURL, s.cmd.SessionToken, nil, filesync.HeaderHave, last.ID)
+	fetch := func(ctx context.Context) error {
+		tree, header := tree, []string{filesync.HeaderHave, last.ID}
+		if full {
+			tree = maps.Clone(tree)
+			delete(tree, "files")
+			header = append(header, filesync.HeaderNoRoom, "1")
+		}
+		resp, err := s.requestTo(ctx, http.MethodGet, s.cmd.FilesURL, s.cmd.SessionToken, nil, header...)
 		if err != nil {
 			return err
 		}
@@ -87,25 +94,33 @@ func (s *session) updateVolume(ctx context.Context) error {
 		id, base = resp.Header.Get(filesync.HeaderID), filesync.State{}
 		if since := resp.Header.Get(filesync.HeaderSince); since != "" {
 			if since != last.ID {
-				return &refusedError{"the agent plane sent changes to other files"}
+				return &refusedError{msg: "the agent plane sent changes to other files"}
 			}
 			base = last.State
 		}
 		written, err = tree.Unpack(resp.Body, "", changed)
-		if full = errors.Is(err, syscall.ENOSPC); full || errors.Is(err, filesync.ErrTooBig) {
-			return &refusedError{err.Error()}
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, filesync.ErrTooBig) {
+			return &refusedError{msg: err.Error(), cause: err}
+		}
+		return err
+	}
+	err := s.transfer(ctx, func(ctx context.Context) error {
+		err := fetch(ctx)
+		if !full && errors.Is(err, syscall.ENOSPC) {
+			// The agent can make room, which it couldn't if the turn ended here.
+			full = true
+			err = fetch(ctx)
 		}
 		return err
 	})
-	if full && last.ID != "" {
-		// The agent can make room, which it couldn't if the turn ended here.
+	if err != nil {
+		return err
+	}
+	if full {
 		s.emit(protocol.EventPolicyWarning, map[string]any{
 			"toolName": "workspace", "action": "warn",
-			"reason": "The thread's volume is full, so files that were added since the last turn are missing.",
+			"reason": "The thread's volume is full, so files that were added or changed since the last turn may be missing. They come once there is room.",
 		})
-		base, written, id = last.State, nil, ""
-	} else if err != nil {
-		return err
 	}
 	s.sent = filesync.State{}
 	for name, was := range base {
@@ -117,6 +132,8 @@ func (s *session) updateVolume(ctx context.Context) error {
 	for _, name := range written {
 		s.sent[name] = tree.Stamp(name)
 	}
-	s.agree(id)
+	if !full { // else the last agreement holds
+		s.agree(id)
+	}
 	return nil
 }

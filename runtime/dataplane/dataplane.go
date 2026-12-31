@@ -216,8 +216,8 @@ func New(cfg Config) (*AgentPlane, error) {
 		}
 		if raw := strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_DAYS")); raw != "" {
 			n, err := strconv.Atoi(raw)
-			if err != nil || n < 1 {
-				return nil, fmt.Errorf("YAAF_THREAD_VOLUME_DAYS is %q. Give a number of days, 1 or more", raw)
+			if err != nil || n < drivers.MinThreadVolumeDays {
+				return nil, fmt.Errorf("YAAF_THREAD_VOLUME_DAYS is %q. Give a number of days, %d or more", raw, drivers.MinThreadVolumeDays)
 			}
 			gke.ThreadVolumeDays = n
 		}

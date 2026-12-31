@@ -264,9 +264,11 @@ sandbox:
 
 Without the charts, set `YAAF_THREAD_VOLUME_SIZE`, `YAAF_THREAD_VOLUME_CLASS` and `YAAF_THREAD_VOLUME_DAYS` on the agent plane. Its service account needs to create, get, list, patch and delete `persistentvolumeclaims` in the sandbox namespace.
 
-- The agent plane still gets a copy of the files, for yaaf's file tools and in case the volume is lost. Only changes are copied. `node_modules`, `.venv`, `venv` and `__pycache__` folders, and files over 256 MB, stay on the volume.
+- The agent plane still gets a copy of the files, for yaaf's file tools and in case the volume is lost. Only changes are copied. `node_modules`, `.venv`, `venv` and `__pycache__` folders, and files over 256 MB, stay on the volume. When a file grows past that size, its older copy is removed.
 - A sandbox environment's `diskGb` sets the size of a new volume. Volumes that exist keep their size.
-- A volume is deleted with its thread, or when the thread had no turn for `keepDays` days. The copy stays, and a later turn gets a new volume with it. A cluster you connected with `yaaf cluster` doesn't hear about deleted threads, so its volumes go after `keepDays` days.
+- A volume is deleted with its thread, or when the thread had no turn for `keepDays` days, which must be 8 or more. The copy stays, and a later turn gets a new volume with it. A cluster you connected with `yaaf cluster` doesn't hear about deleted threads, so its volumes go after `keepDays` days.
+- If a volume is full, the thread's turns still run, so the agent can delete something. The turn shows a warning, and new uploads reach the volume once there is room.
+- Turning thread volumes off leaves the existing volumes in the cluster. Delete them with `kubectl delete pvc -n <sandbox namespace> -l app.kubernetes.io/component=thread-volume`. What was only on a volume is then gone.
 - yaaf looks for idle volumes at most once an hour, when it creates a new one.
 - The warm pool is off, because a pod gets its volume when it starts.
 - You pay your cloud provider for the full size of each volume, so choose `size` and `keepDays` with the number of threads in mind.
