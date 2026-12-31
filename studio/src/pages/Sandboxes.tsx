@@ -255,7 +255,7 @@ const EnvironmentForm: React.FC<{ saved: SandboxEnvironment | null; registries: 
     <SheetContent
       className="max-w-2xl"
       title={saved ? saved.name : "New sandbox environment"}
-      description="Agents use it with the Claude harness, on the docker, kubernetes and gke-gvisor drivers."
+      description="Agents on any harness can use it, on the docker, kubernetes and gke-gvisor drivers."
       footer={
         <>
           <Button onClick={onClose}>{readOnly ? "Close" : "Cancel"}</Button>
@@ -301,7 +301,7 @@ const EnvironmentForm: React.FC<{ saved: SandboxEnvironment | null; registries: 
         <Field
           label="Image"
           htmlFor="sandbox-image"
-          hint="Any Linux image with a shell and glibc, such as Debian or Ubuntu. Alpine doesn't work. Leave it empty for yaaf's own image, which has Node 22."
+          hint="Any Linux image with a shell and glibc, such as Debian or Ubuntu. Alpine doesn't work. Leave it empty for yaaf's own image, which has Node 22, or Python 3.12 for google-adk and antigravity-sdk. Those two need it empty."
         >
           <Input id="sandbox-image" data-testid="sandbox-image" className="font-mono" placeholder="python:3.12-slim" value={image} onChange={(e) => setImage(e.target.value)} />
         </Field>

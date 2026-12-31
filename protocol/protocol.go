@@ -127,7 +127,7 @@ type Verdict struct {
 	Args    map[string]any `json:"args,omitempty"`
 }
 
-// GitSetup is what the worker has to know to check out a run's repositories.
+// GitSetup is what yaaf-sandbox has to know to check out a run's repositories.
 type GitSetup struct {
 	// URL is where the sandbox reaches the agent plane's Git proxy, with a slash at the end.
 	// Token only opens that, for the run's repositories.
@@ -171,6 +171,10 @@ var EnvironmentVars = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY",
 	"PYTHONUSERBASE", "npm_config_prefix", "PIP_BREAK_SYSTEM_PACKAGES", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
 }
+
+// WorkerPathVar is the variable with the PATH of a sandbox from before its environment's
+// folders were added, in which yaaf-sandbox finds the worker's interpreter.
+const WorkerPathVar = "YAAF_WORKER_PATH"
 
 // AgentInstallDir is where pip and npm put what an agent installs during a turn in a sandbox
 // with an environment. It is gone after the turn.

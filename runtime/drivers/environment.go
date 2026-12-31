@@ -64,13 +64,17 @@ func hostPort(raw string) string {
 // SetupScript is the shell script that installs an environment's packages and then runs its
 // own script. Everything goes to HOME, which is protocol.EnvironmentDir.
 func SetupScript(env *spec.SandboxEnvironment) string {
+	missing := "This image has no $1, which the $2 packages need. Choose another image."
+	if env.Image == "" {
+		missing = "yaaf's own image for this harness has no $1, which the $2 packages need."
+	}
 	var b strings.Builder
 	b.WriteString(`set -e
 export HOME=` + protocol.EnvironmentDir + ` npm_config_prefix=` + protocol.EnvironmentDir + ` PYTHONUSERBASE=` + protocol.EnvironmentDir + `
 export npm_config_cache=/tmp/npm npm_config_update_notifier=false XDG_CACHE_HOME=/tmp/cache PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
 export PATH="` + protocol.EnvironmentDir + `/bin:` + protocol.EnvironmentDir + `/.local/bin:$PATH"
 cd "$HOME"
-need() { command -v "$1" >/dev/null 2>&1 || { echo "This image has no $1, which the $2 packages need. Choose another image."; exit 1; }; }
+need() { command -v "$1" >/dev/null 2>&1 || { echo "` + missing + `"; exit 1; }; }
 `)
 	if len(env.Packages.NPM) > 0 {
 		b.WriteString("need npm npm\nnpm install --global --no-audit --no-fund --" + quoteAll(env.Packages.NPM) + "\n")

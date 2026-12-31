@@ -187,6 +187,7 @@ func (c *Client) Run(ctx context.Context, readyCh chan<- struct{}) error {
 	q.Set("long", "1")         // long-running runs survive a restart on either side
 	q.Set("environments", "1") // agents may have a sandbox environment
 	q.Set("repositories", "1") // and Git repositories
+	q.Set("harnesses", "1")    // and both on every harness
 	q.Set("plane", c.id)
 	if ps, known := c.dp.ReadyProviders(ctx); known {
 		// Names only, never keys: Studio shows which models this cluster can run.

@@ -163,8 +163,8 @@ func TestAgentsAndThreadsWithRepositories(t *testing.T) {
 	if got, err := e.srv.repositoriesForRun(rec.ActiveSpec(), nil, false); err != nil || len(got) != 1 || len(got[0].Push) != 0 {
 		t.Errorf("an empty push list: %+v %v", got, err)
 	}
-	other := agentWith("pi", map[string]any{"url": shop})
-	other["runtime"].(map[string]any)["harness"] = "pi"
+	other := agentWith("demo", map[string]any{"url": shop})
+	other["runtime"].(map[string]any)["harness"] = "demo"
 	e.want(t, 400, "POST", "/v1/agents", other)
 	id := e.want(t, 201, "POST", "/v1/agents", agentWith("a", map[string]any{"url": shop}))["id"].(string)
 	e.want(t, 400, "PUT", "/v1/agents/"+id, agentWith("a", map[string]any{"url": shop, "push": []string{"main"}}))

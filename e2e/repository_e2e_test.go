@@ -56,9 +56,12 @@ const gitHostSetup = `set -e
 export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 mkdir -p /tmp/w && cd /tmp/w && git init -q -b main .
 echo one > a.txt && ln -s a.txt link && printf '#!/bin/sh\ngrep -q two a.txt && echo tests pass || { echo tests fail; exit 1; }\n' > test.sh && chmod +x test.sh
+echo 'The secret code is OTTER-31.' > AGENTS.md
 git add . && git commit -qm first
 for r in shop other; do git clone -q --bare . /repos/acme/$r.git; git -C /repos/acme/$r.git config http.receivepack true; done
 echo ready`
+
+const gitHostCode = "OTTER-31" // in the repository's AGENTS.md
 
 func startGitHost(t *testing.T) *gitHost {
 	t.Helper()
@@ -97,6 +100,25 @@ func startGitHost(t *testing.T) *gitHost {
 func GitHost(t *testing.T) (address, token string, ref func(repo, branch string) string) {
 	h := startGitHost(t)
 	return "http://" + h.addr + "/acme", h.token, func(repo, branch string) string { return h.ref(repo, "heads/"+branch) }
+}
+
+// GitHostWith starts a Git server whose repository shop has other files. show returns one of
+// them on a branch, or the branch's last commit without a file.
+func GitHostWith(t *testing.T, files map[string]string) (url string, access gitproxy.Broker, show func(branch, file string) string) {
+	h := startGitHost(t)
+	script := "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; cd /tmp/w; git rm -rqf .\n"
+	for name, text := range files {
+		script += "cat > " + name + " <<'YAAF_END'\n" + text + "YAAF_END\n"
+	}
+	if got := h.sh(script + "git add .; git -c user.name=a -c user.email=a@example.com commit -qm files; git push -q /repos/acme/shop.git main; echo ready"); !strings.HasSuffix(got, "ready") {
+		t.Fatalf("add the files: %s", got)
+	}
+	return h.url("shop"), h, func(branch, file string) string {
+		if file != "" {
+			branch += ":" + file
+		}
+		return h.sh("git -c safe.directory='*' -C /repos/acme/shop.git show " + branch)
+	}
 }
 
 func (h *gitHost) sh(script string) string {
@@ -181,6 +203,9 @@ func TestE2E_RepositoriesOnDocker(t *testing.T) {
 	if os.Getenv("YAAF_DOCKER_E2E") != "1" {
 		t.Skip("set YAAF_DOCKER_E2E=1 with a running Docker daemon to run this test")
 	}
+	if err := BuildSandboxBin(); err != nil {
+		t.Fatal(err)
+	}
 	cfg := dataplane.Config{DriverMode: "docker"}
 	t.Run("turns", func(t *testing.T) { worksInRepository(t, cfg, spec.SandboxEnvironment{}) })
 	t.Run("closed network", func(t *testing.T) {
@@ -202,6 +227,82 @@ func TestE2E_RepositoriesOnDocker(t *testing.T) {
 			t.Errorf("%v", err)
 		}
 	})
+}
+
+// worksOnEveryHarness has an agent work in a repository, in a sandbox with an environment of
+// its own. The environment has programs and modules with the names of those that the workers
+// use, which must not get in their way.
+func worksOnEveryHarness(t *testing.T, cfg dataplane.Config, h shellHarness) {
+	host := startGitHost(t)
+	cfg.RepositoryBroker = host
+	l := newShellLab(t, cfg, h)
+	l.repos = []spec.Repository{{URL: host.url("shop"), Push: []string{"yaaf/*"}}}
+	l.env = &spec.SandboxEnvironment{ID: "senv_every", Name: "every", SetupScript: `mkdir -p bin && echo set up > stamp
+for p in node python3; do printf '#!/bin/sh\necho not the one of the worker; exit 9\n' > bin/$p && chmod +x bin/$p; done
+if [ -x /usr/local/bin/python3 ]; then
+  d=$(/usr/local/bin/python3 -m site --user-site) && mkdir -p "$d" && echo 'answer = 42' > "$d/mine.py"
+  for m in json google; do echo 'raise SystemExit("not for the worker")' > "$d/$m.py"; done
+fi`}
+	bash := func(command string) toolCall { return toolCall{h.bash, map[string]any{"command": command}} }
+
+	python := `/usr/local/bin/python3 -c 'import mine; print("mine", mine.answer)'`
+	if !spec.PythonHarness(h.harness) {
+		python = "echo mine 42"
+	}
+	got, events := l.turn(
+		bash("cat /env/stamp; node; "+python+"; echo proxy: ${HTTPS_PROXY%%://*}"),
+		bash("cd shop && readlink link && (./test.sh || true) && echo two >> a.txt && ./test.sh && ln -s test.sh link2"),
+		bash("cd /workspace/shop && git checkout -qb yaaf/change && git add . && git commit -qm change && git push 2>&1 && git push origin HEAD:main 2>&1 | grep -o 'yaaf: .*'"),
+	)
+	for i, want := range [][]string{{"set up", "not the one of the worker", "mine 42", "proxy: http"}, {"a.txt", "tests fail", "tests pass"}, {"yaaf/change", "may only push yaaf/*"}} {
+		for _, w := range want {
+			l.has(got[i], w)
+		}
+	}
+	l.has(l.say("repeat the code"), gitHostCode)
+
+	first := host.ref("shop", "heads/yaaf/change")
+	if pushed := EventsOf(events, protocol.EventRepositoryPushed); first == "" || len(pushed) != 1 || pushed[0]["commit"] != first {
+		t.Errorf("pushed %q: %v", first, pushed)
+	}
+	if n := len(EventsOf(events, protocol.EventRepositoryCheckedOut)); n != 1 {
+		t.Errorf("checked out %d times", n)
+	}
+
+	got, events = l.turn(
+		bash(`cd shop && echo "changed: $(git status --porcelain | wc -l)" && git branch --show-current && readlink link2 && echo three >> a.txt && git commit -qam more && git push 2>&1 && echo pushed`),
+		bash(`(env; cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' '\n') | grep -c 'git-e2e-secre[t]' | sed 's/^/found: /'`),
+	)
+	for _, w := range []string{"changed: 0", "yaaf/change", "test.sh", "pushed"} {
+		l.has(got[0], w)
+	}
+	l.has(got[1], "found: 0")
+	if second := host.ref("shop", "heads/yaaf/change"); second == first || second == "" || len(EventsOf(events, protocol.EventRepositoryCheckedOut)) != 0 {
+		t.Errorf("the second turn: %q, %v", second, events)
+	}
+}
+
+func TestE2E_RepositoriesOnDockerWithEveryHarness(t *testing.T) {
+	if os.Getenv("YAAF_DOCKER_E2E") != "1" {
+		t.Skip("set YAAF_DOCKER_E2E=1 with a running Docker daemon to run this test")
+	}
+	if err := BuildSandboxBin(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("YAAF_ALLOW_PRIVATE_EGRESS", "true") // for the Git server
+	for _, h := range shellHarnesses {
+		t.Run(h.name, func(t *testing.T) {
+			t.Parallel()
+			worksOnEveryHarness(t, dataplane.Config{DriverMode: "docker"}, h)
+		})
+	}
+}
+
+func TestE2E_RepositoriesOnKubernetesWithEveryHarness(t *testing.T) {
+	cfg, kubeCtx, ns := k8sConfig(t)
+	t.Setenv("YAAF_ALLOW_PRIVATE_EGRESS", "true")
+	closeSandboxes(t, cfg, kubeCtx, ns)
+	onEveryImage(t, cfg, func(t *testing.T, h shellHarness) { worksOnEveryHarness(t, cfg, h) })
 }
 
 func TestE2E_RepositoriesOnKubernetes(t *testing.T) {

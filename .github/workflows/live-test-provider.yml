@@ -84,6 +84,13 @@ jobs:
       - name: Install Google's Antigravity SDK
         if: inputs.antigravity
         run: make antigravity
+      # Its agents run in the release's image, and the published one is older than this commit.
+      - name: Build the Antigravity worker's image
+        if: inputs.antigravity
+        run: |
+          version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' runtime/version/version.go)
+          docker buildx build --load --build-arg HARNESS=antigravity -f deploy/Dockerfile.worker \
+            -t "ghcr.io/kimayatech/yaaf-worker-antigravity:$version" .
       - name: Run the live tests
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

@@ -319,8 +319,8 @@ func (s *Server) allowRepositories(w http.ResponseWriter, tenant string, sp spec
 	case isEndUser:
 		writeErr(w, http.StatusForbidden, "only a developer key can set a thread's repositories")
 		return false
-	case sp.Runtime.Harness != spec.HarnessClaudeAgentSDK:
-		writeErr(w, http.StatusBadRequest, "repositories need an agent with the "+spec.HarnessClaudeAgentSDK+" harness")
+	case sp.Runtime.Harness == spec.HarnessDemo:
+		writeErr(w, http.StatusBadRequest, "agents with the "+spec.HarnessDemo+" harness can't work in repositories")
 		return false
 	}
 	if err := s.checkRepositories(tenant, repos); err != nil {

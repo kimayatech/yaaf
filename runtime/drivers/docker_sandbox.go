@@ -49,7 +49,7 @@ func (d *DockerDriver) sandboxBin(ctx context.Context) (args []string, path stri
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
-		return nil, "", fmt.Errorf("the agent's shell needs %s in yaaf's folder, which `make build` puts there, or the image %s of this release: %w (%s)",
+		return nil, "", fmt.Errorf("the agent's sandbox needs %s in yaaf's folder, which `make build` puts there, or the image %s of this release: %w (%s)",
 			built, image, err, strings.TrimSpace(string(out)))
 	}
 	s.args, s.path = []string{"-v", volume + ":/yaaf-bin:ro"}, "/yaaf-bin/yaaf-sandbox"

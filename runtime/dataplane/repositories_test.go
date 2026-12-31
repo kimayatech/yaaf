@@ -19,10 +19,6 @@ func TestRepositoriesAreRefusedWhereTheyCannotBe(t *testing.T) {
 	}
 	ap.driver = &setupDriver{}
 	agent := spec.AgentSpec{Runtime: spec.RuntimeSpec{Harness: spec.HarnessPi}}
-	if err := ap.checkRepositories(agent, repos); err == nil || !strings.Contains(err.Error(), spec.HarnessClaudeAgentSDK) {
-		t.Errorf("with another harness: %v", err)
-	}
-	agent.Runtime.Harness = spec.HarnessClaudeAgentSDK
 	if err := ap.checkRepositories(agent, repos); err != nil {
 		t.Error(err)
 	}
