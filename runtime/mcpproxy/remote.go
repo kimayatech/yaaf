@@ -44,8 +44,9 @@ type Remote struct {
 	protocol  string // the version the server chose
 	// unnotified is true while the server has answered initialize and has not yet taken
 	// notifications/initialized.
-	unnotified bool
-	lastSet    func(*http.Request)
+	unnotified  bool
+	notifyTries int
+	lastSet     func(*http.Request)
 }
 
 // Call sends one request and returns the JSON-RPC answer and the HTTP status. set adds the
@@ -61,8 +62,9 @@ func (r *Remote) Call(ctx context.Context, method string, params any, limit int6
 			}
 		}
 		r.tried = true
+	} else {
+		r.notify(ctx, set)
 	}
-	r.notify(ctx, set)
 	session, confirmed := r.current(), r.confirmed
 	r.lastSet = set
 	r.mu.Unlock()
@@ -158,28 +160,51 @@ func (r *Remote) initialize(ctx context.Context, set func(*http.Request)) error 
 	r.confirmed = true
 	r.protocol = headerValue(answer.Result.ProtocolVersion)
 	r.session = headerValue(resp.Header.Get(sessionHeader))
-	r.unnotified = true
+	r.unnotified, r.notifyTries = true, 0
 	r.notify(ctx, set)
 	return nil
 }
 
+// notifyFor is how long the server gets to take the notification. The run doesn't wait a
+// whole request's time for it.
+const notifyFor = 5 * time.Second
+
 // notify tells the server that the session is ready for use. r.mu is held. A strict server
-// refuses everything else until it has this, so one that got lost is sent again before the
-// next request.
+// refuses everything else until it has this, so one that got lost is sent once more, before
+// the next request. A server that doesn't take it then is used without it.
 func (r *Remote) notify(ctx context.Context, set func(*http.Request)) {
 	if !r.unnotified {
 		return
 	}
+	r.unnotified = false
+	for r.notifyTries < 2 {
+		r.notifyTries++
+		started := time.Now()
+		if r.notifyOnce(ctx, set) {
+			return
+		}
+		// A quick refusal is tried again at once. After a slow one the request goes first,
+		// and the next call tries again.
+		if time.Since(started) > time.Second {
+			r.unnotified = r.notifyTries < 2
+			return
+		}
+	}
+}
+
+func (r *Remote) notifyOnce(ctx context.Context, set func(*http.Request)) bool {
+	ctx, cancel := context.WithTimeout(ctx, notifyFor)
+	defer cancel()
 	req, err := r.request(ctx, "notifications/initialized", nil, false, set, r.current())
 	if err != nil {
-		return
+		return false
 	}
 	resp, err := r.Client.Do(req)
 	if err != nil {
-		return
+		return false
 	}
 	resp.Body.Close()
-	r.unnotified = resp.StatusCode < 200 || resp.StatusCode >= 300
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
 func (r *Remote) post(ctx context.Context, method string, params any, limit int64, set func(*http.Request), session remoteSession) ([]byte, int, error) {

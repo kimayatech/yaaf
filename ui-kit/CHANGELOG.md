@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `MCPServerSpec.auth.type` can be `"workspace-oauth"`: the server is called with one
+  account that an admin connected for the whole workspace.
+- `YaafClient.listWorkspaceConnections()`, `connectWorkspaceAccount(provider, scopes?)`
+  and `disconnectWorkspaceAccount(provider)`. New type `WorkspaceConnection`.
 - `YaafClient.listGitAccess()`, `saveGitAccess()`, `deleteGitAccess()` and `testGitAccess()`
   manage the workspace's credentials for Git hosts. Agent specs can have
   `runtime.repositories`. New types `GitAccess`, `GitAccessInput` and `GitRepository`.

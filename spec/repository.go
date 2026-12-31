@@ -23,6 +23,9 @@ type Repository struct {
 	// and an empty list or ReadOnly that there are none. In a run, Push has all of them.
 	Push     []string `json:"push,omitzero"`
 	ReadOnly bool     `json:"readOnly,omitempty"`
+	// PullRequests is set in a run, from the workspace's Git access: the agent gets GitHub's
+	// tools for pull requests. In an agent and a thread it means nothing.
+	PullRequests bool `json:"pullRequests,omitempty"`
 }
 
 // MaxRepositories is how many one thread can have.

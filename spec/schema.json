@@ -300,6 +300,10 @@
                 "description": "Folder in the workspace. If unset, the repository's name.",
                 "type": "string"
               },
+              "pullRequests": {
+                "description": "Set by the control plane in a run, from the workspace's Git access. Values in a stored spec are ignored.",
+                "type": "boolean"
+              },
               "push": {
                 "description": "Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here.",
                 "items": {
@@ -309,7 +313,7 @@
               },
               "readOnly": {
                 "default": false,
-                "description": "The agent can't push to the repository.",
+                "description": "The agent can't push to the repository, or work with its pull requests.",
                 "type": "boolean"
               },
               "url": {
@@ -423,7 +427,7 @@
                 "description": "How yaaf authenticates to the server. Credentials never reach the sandbox.",
                 "properties": {
                   "provider": {
-                    "description": "OAuth provider name, for `end-user-oauth`.",
+                    "description": "OAuth provider name, for `end-user-oauth` and `workspace-oauth`.",
                     "type": "string"
                   },
                   "scopes": {
@@ -443,10 +447,11 @@
                   },
                   "type": {
                     "default": "none",
-                    "description": "`end-user-oauth` asks each end user to connect their account; `workspace-secret` uses a vault secret (catalog servers only).",
+                    "description": "`end-user-oauth` asks each end user to connect their account; `workspace-oauth` uses the account an admin connected for the workspace, and `workspace-secret` a vault secret (both for catalog servers only).",
                     "enum": [
                       "none",
                       "end-user-oauth",
+                      "workspace-oauth",
                       "workspace-secret"
                     ],
                     "type": "string"

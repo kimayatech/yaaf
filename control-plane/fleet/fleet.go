@@ -147,6 +147,10 @@ type Manager struct {
 	// unguarded request is never made.
 	EndpointClient func() *http.Client
 
+	// AgentUsesWorkspaceAccount, if set, reports whether an agent has a tool server that
+	// signs in with its workspace's own account at an OAuth provider.
+	AgentUsesWorkspaceAccount func(agentID, provider string) bool
+
 	// WorkerProxyURL returns the public URL that workers on Vertex AI Agent
 	// Engine call back on. Nil when this control plane has no agent plane.
 	WorkerProxyURL func() string
@@ -165,8 +169,9 @@ type Manager struct {
 	// PendingRuns, when set, lists a cluster's long-running runs in progress, also those
 	// that no server instance looks after.
 	PendingRuns func(clusterID string) ([]PendingRun, error)
-	// RepositoryCredential finds the credential for one of a run's repositories.
-	RepositoryCredential func(ctx context.Context, tenant string, repos []spec.Repository, url string) (gitproxy.Credential, error)
+	// RepositoryCredential finds the credential for one of a run's repositories, or for its
+	// pull requests.
+	RepositoryCredential func(ctx context.Context, tenant string, repos []spec.Repository, url string, pullRequests bool) (gitproxy.Credential, error)
 
 	state          StateStore    // see shared.go
 	peers          *broker.Peers // nil when this is the only instance
@@ -1045,6 +1050,16 @@ func servesEndUser(id, scopedUser string, runs []runInfo) bool {
 	if !ok {
 		return false
 	}
+	if mcpproxy.IsWorkspaceConnection(scopedUser) {
+		// The workspace's own connection has no run of its own. A cluster may use it while
+		// it runs something for that workspace, whoever the end user is.
+		for _, ar := range runs {
+			if (id == anyCluster || ar.ClusterID == id) && normalizeFleetTenant(ar.TenantID) == tenant {
+				return true
+			}
+		}
+		return id == anyCluster
+	}
 	someoneElse := false
 	for _, ar := range runs {
 		if (id != anyCluster && ar.ClusterID != id) || ar.EndUserID != endUserID {
@@ -1059,6 +1074,29 @@ func servesEndUser(id, scopedUser string, runs []runInfo) bool {
 	// dispatched by an instance that has died. But a match in a different workspace or
 	// account means an agent plane from before those is asking about the wrong person.
 	return id == anyCluster && !someoneElse
+}
+
+// runUsesWorkspaceAccount narrows servesEndUser for a workspace's own connection: one of the
+// cluster's runs for that workspace must be of an agent with a tool server that signs in
+// with the workspace's account at this provider. So a cluster gets only the accounts that
+// the agents it runs were given. It is true for anyone else's connection.
+func (m *Manager) runUsesWorkspaceAccount(id, scopedUser, provider string, runs []runInfo) bool {
+	if !mcpproxy.IsWorkspaceConnection(scopedUser) || m.AgentUsesWorkspaceAccount == nil {
+		return true
+	}
+	tenant, _, _, _ := mcpproxy.SplitScopedEndUser(scopedUser)
+	ours := false
+	for _, ar := range runs {
+		if (id != anyCluster && ar.ClusterID != id) || normalizeFleetTenant(ar.TenantID) != tenant {
+			continue
+		}
+		ours = true
+		if m.AgentUsesWorkspaceAccount(ar.AgentID, provider) {
+			return true
+		}
+	}
+	// The operator's shared secret, for a run that an instance which has died dispatched.
+	return id == anyCluster && !ours
 }
 
 func pause(ctx context.Context, d time.Duration) {
@@ -1534,6 +1572,13 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 				"no active run for this end user on this cluster")
 			return
 		}
+		if !m.runUsesWorkspaceAccount(cluster, req.EndUserID, req.Provider, m.remoteRuns(r.Context())) {
+			// A run that waits to be picked up after a restart may be the one that uses it.
+			m.refuseCaller(w, cluster, func(runs []runInfo) bool {
+				return servesEndUser(cluster, req.EndUserID, runs) && m.runUsesWorkspaceAccount(cluster, req.EndUserID, req.Provider, runs)
+			}, "no active run on this cluster uses the workspace's account at this provider")
+			return
+		}
 		tok, ok, err := m.authBroker.GetAccessToken(r.Context(), req.EndUserID, req.Provider)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1543,8 +1588,9 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 
 	case "repository/credential":
 		var req struct {
-			RunID string `json:"runId"`
-			URL   string `json:"url"`
+			RunID        string `json:"runId"`
+			URL          string `json:"url"`
+			PullRequests bool   `json:"pullRequests"`
 		}
 		if !decodeJSONBody(w, r, &req) {
 			return
@@ -1557,7 +1603,7 @@ func (m *Manager) HandleBroker(w http.ResponseWriter, r *http.Request, action st
 			http.Error(w, "this server has no Git access", http.StatusNotFound)
 			return
 		}
-		c, err := m.RepositoryCredential(r.Context(), normalizeFleetTenant(run.TenantID), run.Repositories, req.URL)
+		c, err := m.RepositoryCredential(r.Context(), normalizeFleetTenant(run.TenantID), run.Repositories, req.URL, req.PullRequests)
 		if err != nil {
 			code := http.StatusUnprocessableEntity
 			if errors.Is(err, ErrMayPass) {

@@ -1,6 +1,6 @@
 # Git repositories
 
-An agent can work in your Git repositories. yaaf clones them into the agent's workspace before its first turn, and the agent changes files, runs your tests, commits and pushes a branch with ordinary Git commands. The credential for your Git host stays out of the sandbox.
+An agent can work in your Git repositories. yaaf clones them into the agent's workspace before its first turn, and the agent changes files, runs your tests, commits and pushes a branch with ordinary Git commands. On GitHub it can open the pull request too. The credential for your Git host stays out of the sandbox.
 
 ## What you need
 
@@ -28,7 +28,7 @@ Use the test button in the list to check an entry on one of its repositories.
 ### Set up a GitHub App
 
 1. On GitHub, open your organization's **Settings**, **Developer settings**, **GitHub Apps**, and create an app. Turn the webhook off, because yaaf doesn't use it.
-2. Under **Repository permissions**, set **Contents** to **Read and write**. yaaf's tokens never include the **Workflows** permission, so GitHub refuses pushes that change files in `.github/workflows`.
+2. Under **Repository permissions**, set **Contents** to **Read and write**, and also **Pull requests** if agents should [open them](#pull-requests). With **Checks** and **Commit statuses** set to **Read-only**, agents can see how the tests of a pull request went. yaaf's tokens never include the **Workflows** permission, so GitHub refuses pushes that change files in `.github/workflows`.
 3. Create a private key. GitHub downloads it as a `.pem` file.
 4. Install the app on the repositories that agents work in.
 5. In Studio, add Git access with the app's ID, the contents of the `.pem` file, and the repositories.
@@ -89,6 +89,25 @@ A push to a branch that isn't allowed is refused, and Git tells the agent which 
 Commits have the agent's name as their author, and the email address `agent@yaaf.invalid`.
 
 The run's trace shows each [checkout and push](../../docs/events.md) with its branch and commit, and each push that yaaf refused.
+
+## Pull requests
+
+Turn on **Let agents open pull requests** in the Git access, or set `pullRequests` in the API. Agents then get these tools from [GitHub's tool server](https://github.com/github/github-mcp-server) for the repositories of that entry:
+
+| Tool | What it does |
+| --- | --- |
+| `github__create_pull_request` | Opens a pull request for a branch that the agent pushed |
+| `github__update_pull_request` | Changes its title, description, base branch or reviewers, or closes it |
+| `github__list_pull_requests`, `github__pull_request_read` | Read pull requests, with their changes, reviews and checks |
+| `github__add_issue_comment`, `github__add_reply_to_pull_request_comment` | Comment, and answer review comments |
+
+None of them merges or approves a pull request, or writes to a branch. With a GitHub App, yaaf uses a separate token for these tools that can't push. The tools only work on the run's repositories.
+
+Your [tool rules](tool-rules.mdx) apply. For example, a rule that asks for approval of `github:create_pull_request` lets a person look first. The run's trace has the address of each pull request that the agent opened, in the event [`repository.pull_request_opened`](../../docs/events.md).
+
+An agent that has a tool server of its own named `github` gets that one's tools, not these. If an agent's repository is set to read only, it has no pull request tools there. A run can't use these tools for two repositories with the same owner and name on different hosts.
+
+For a GitHub Enterprise Server, run GitHub's tool server yourself and [give the agent plane its address](../../docs/self-hosting.md#git-repositories).
 
 ## How the credential stays out of the sandbox
 

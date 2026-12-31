@@ -54,6 +54,7 @@ nothing.
 | `environment.setup` | The packages and the setup script of the agent's sandbox environment are being installed. This happens before the first run that needs them | `environment` (its name), `status` (`started`, `completed` or `failed`), and `durationMs` at the end |
 | `repository.checked_out` | A Git repository is ready in the agent's workspace. Sent when it was cloned, not on later runs that find it there | `repository` (its URL), `path` (the folder), `branch`, `commit`, `durationMs` |
 | `repository.pushed` | The agent pushed to a branch of one of its Git repositories | `repository`, `branch`, `commit`, `created` when the branch is new, or `deleted` instead of `commit` |
+| `repository.pull_request_opened` | The agent opened a pull request on GitHub | `repository`, `url`, `title`, `head`, `base` |
 | `run.resumed` | A [long-running](agent-spec.md) run goes on in a new sandbox because its last one stopped, or because the server or agent plane it ran on did. A tool call that was in progress gets no result, and the agent may make it again | `sandbox`, how many the run has had, and `newServer`, true when another server goes on with a run on the built-in cluster |
 | `message.user` | The user sent a message to a long-running run while it was working (`POST /v1/runs/{runId}/messages`) | `messageId`, `text` |
 | `run.completed` | The run finished | `finalText` |

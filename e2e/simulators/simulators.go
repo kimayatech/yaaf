@@ -25,9 +25,12 @@ import (
 type Bundle struct {
 	Server *httptest.Server
 
-	mu                   sync.Mutex
-	ValidAccessToken     string
-	ValidRefreshToken    string
+	mu                sync.Mutex
+	ValidAccessToken  string
+	ValidRefreshToken string
+	// TokenLifetime is the expires_in of the tokens the OAuth server gives, 3600 if zero.
+	TokenLifetime        int
+	TokenRefreshes       int
 	LastMCPAuthHeader    string
 	NotebooksStarted     int
 	NotebooksEnded       int
@@ -936,22 +939,44 @@ func (b *Bundle) handleOAuthApprove(w http.ResponseWriter, r *http.Request) {
 
 func (b *Bundle) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
-	code := r.FormValue("code")
 	b.mu.Lock()
-	valid := b.PendingOAuthCodes[code]
-	delete(b.PendingOAuthCodes, code)
-	b.mu.Unlock()
-	if !valid {
-		http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
-		return
+	defer b.mu.Unlock()
+	lifetime := b.TokenLifetime
+	if lifetime == 0 {
+		lifetime = 3600
+	}
+	if r.FormValue("grant_type") == "refresh_token" {
+		// A refresh gives a new access token, and the old one stops working.
+		if r.FormValue("refresh_token") != b.ValidRefreshToken {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		b.TokenRefreshes++
+		b.ValidAccessToken = fmt.Sprintf("yaaf_oauth_refreshed_access_token_%d", b.TokenRefreshes)
+	} else {
+		code := r.FormValue("code")
+		valid := b.PendingOAuthCodes[code]
+		delete(b.PendingOAuthCodes, code)
+		if !valid {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"access_token":  b.ValidAccessToken,
 		"refresh_token": b.ValidRefreshToken,
 		"token_type":    "Bearer",
-		"expires_in":    3600,
+		"expires_in":    lifetime,
 	})
+}
+
+// OAuthTokenState reports the access token the simulated provider accepts now, how many
+// times one was refreshed, and the Authorization header of the last GitHub tool call.
+func (b *Bundle) OAuthTokenState() (accessToken string, refreshes int, lastAuth string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ValidAccessToken, b.TokenRefreshes, b.LastMCPAuthHeader
 }
 
 // --- A tool server that keeps a session ---

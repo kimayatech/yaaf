@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -113,6 +114,8 @@ type SessionContext struct {
 	Emit         EventSink
 	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
 	Files http.Handler
+	// GitHub names the repositories whose pull requests the agent can work with.
+	GitHub []*GitHubRepository
 	// Messages, if set, gives a long-running run the messages sent to it meanwhile.
 	Messages Mailbox
 	// Waiting, if set, is called when the run starts to wait for a person or the app, and
@@ -415,14 +418,13 @@ const sessionlessFor = 10 * time.Minute
 
 // remote returns this run's conversation with a tool server, starting one if needed.
 func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredential bool) (*Remote, string) {
-	key := sessionTenant(sc) + "\x00" + srv.URL
-	// Two of an agent's servers can have one address and different credentials. Each has
-	// its own session.
 	// Requests with a credential don't go into a session that was started without one: a
 	// server can tie a session to whoever started it, and tools are listed before an end
 	// user has connected their account. The token itself is not part of the key, so a
-	// refreshed token keeps its session.
-	own := srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
+	// refreshed token keeps its session. Two of an agent's servers can have one address and
+	// different credentials, so the name is part of it too.
+	own := remoteKey(srv, withCredential)
+	key := sessionTenant(sc) + "\x00" + own
 	sc.remoteMu.Lock()
 	defer sc.remoteMu.Unlock()
 	if r := sc.remotes[own]; r != nil {
@@ -439,10 +441,15 @@ func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredentia
 	return r, key
 }
 
+// remoteKey names a run's session with a tool server.
+func remoteKey(srv spec.MCPServerSpec, withCredential bool) string {
+	return srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
+}
+
 // remoteRPC sends one request to a tool server within this run's session with it.
-func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken, method string, params any, limit int64) ([]byte, error) {
+func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken, method string, params any, limit int64) ([]byte, int, error) {
 	r, key := p.remote(sc, srv, bearerToken != "")
-	raw, _, err := r.Call(ctx, method, params, limit, func(req *http.Request) {
+	raw, status, err := r.Call(ctx, method, params, limit, func(req *http.Request) {
 		if bearerToken != "" {
 			// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
 			req.Header.Set("Authorization", "Bearer "+bearerToken)
@@ -455,7 +462,7 @@ func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPS
 	case answered:
 		p.sessionless.Store(key, time.Now())
 	}
-	return raw, err
+	return raw, status, err
 }
 
 // beginCall returns a context for a tool call that ends with its session as well.
@@ -684,19 +691,30 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		tools = append(tools, appActionTools(sc.Agent)...)
 	}
 
+	tools = append(tools, p.listGitHubTools(ctx, sc)...)
+
 	// Discover tools from each configured external MCP server.
 	for _, srv := range sc.Agent.Tools.MCPServers {
 		var bearer string
-		if srv.Auth.Type == "workspace-secret" {
-			tok, err := p.resolveWorkspaceSecret(ctx, sessionTenant(sc), srv.Auth.SecretRef)
+		var missing error // why there is no credential to list with
+		if srv.Auth.Type == "workspace-secret" || srv.Auth.Type == "workspace-oauth" {
+			tok, err := p.workspaceCredential(ctx, sc, srv)
 			if errors.Is(err, errReservedSecretRef) {
 				// Never send a platform credential to an MCP server, not even to list tools.
 				return nil, fmt.Errorf("discover mcp %s: %w", srv.Name, err)
 			}
 			// Other lookup failures list tools without credentials; calls report the error.
 			bearer = tok
+			missing = err
 		}
 		extTools, err := p.fetchRemoteTools(ctx, sc, srv, bearer)
+		if err != nil && srv.Auth.Type == "workspace-oauth" {
+			// The workspace's account isn't connected, or the provider has ended it, and
+			// the server lists nothing without it. That is the admin's to fix, and must not
+			// cost the agent its other tools.
+			log.Printf("mcpproxy: run %s: leaving out MCP server %s: %v", sc.RunID, srv.Name, errors.Join(missing, err))
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("discover mcp %s: %w", srv.Name, err)
 		}
@@ -1043,6 +1061,9 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 			return p.callAppAction(ctx, sc, action, args)
 		}
 	}
+	if serverName == GitHubServer && len(gitHubRepositories(sc)) > 0 {
+		return p.callGitHubTool(ctx, sc, remoteToolName, args)
+	}
 	var target *spec.MCPServerSpec
 	for i := range sc.Agent.Tools.MCPServers {
 		if sc.Agent.Tools.MCPServers[i].Name == serverName {
@@ -1114,8 +1135,8 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 			}
 		}
 		bearerToken = tok
-	} else if target.Auth.Type == "workspace-secret" {
-		tok, err := p.resolveWorkspaceSecret(ctx, sessionTenant(sc), target.Auth.SecretRef)
+	} else if target.Auth.Type == "workspace-secret" || target.Auth.Type == "workspace-oauth" {
+		tok, err := p.workspaceCredential(ctx, sc, *target)
 		if err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
@@ -1146,7 +1167,9 @@ func sessionTenant(sc *SessionContext) string {
 // others become "tenant:<tenant>:user:<id>". A user of a customer account is always
 // "tenant:<tenant>:account:<account>:user:<id>". An empty id stays empty.
 func ScopedEndUser(tenant, account, endUserID string) string {
-	if endUserID == "" {
+	// No end user is in the account that holds the workspace's own connections, whatever
+	// a request says.
+	if endUserID == "" || account == workspaceAccount {
 		return ""
 	}
 	if tenant == "" {
@@ -1169,6 +1192,22 @@ func AccountScope(tenant, account string) string {
 		tenant = "default"
 	}
 	return "tenant:" + tenant + ":account:" + account + ":"
+}
+
+// workspaceAccount is not a valid account id (those start with a letter or digit), so no
+// end user's scoped id can be WorkspaceConnection's.
+const workspaceAccount = "_workspace"
+
+// WorkspaceConnection is who a workspace's own connections belong to in the auth broker:
+// the accounts that an admin connected for the whole workspace, as opposed to an end user's.
+func WorkspaceConnection(tenant string) string {
+	return AccountScope(tenant, workspaceAccount) + "user:workspace"
+}
+
+// IsWorkspaceConnection reports whether a scoped id is some workspace's WorkspaceConnection.
+func IsWorkspaceConnection(scoped string) bool {
+	tenant, account, _, ok := SplitScopedEndUser(scoped)
+	return ok && account == workspaceAccount && scoped == WorkspaceConnection(tenant)
 }
 
 // SplitScopedEndUser undoes ScopedEndUser. ok is false for a malformed value.
@@ -1225,6 +1264,36 @@ func setIdentity(req *http.Request, sc *SessionContext, srv spec.MCPServerSpec, 
 	}
 }
 
+// errNotConnected is a workspace-oauth server whose account nobody has connected yet.
+var errNotConnected = errors.New("not connected")
+
+// workspaceCredential returns what yaaf sends to a server on the workspace's behalf: a
+// secret from the vault, or the token of the account that an admin connected. It is ""
+// for the other kinds of auth.
+func (p *Proxy) workspaceCredential(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec) (string, error) {
+	switch srv.Auth.Type {
+	case "workspace-secret":
+		return p.resolveWorkspaceSecret(ctx, sessionTenant(sc), srv.Auth.SecretRef)
+	case "workspace-oauth":
+		if p.authBroker == nil {
+			return "", errors.New("OAuth auth broker not configured")
+		}
+		// Like a vault secret, the workspace's account goes only to servers an admin set up.
+		if strings.TrimSpace(srv.ID) == "" {
+			return "", fmt.Errorf("MCP server %s is not in the workspace catalog, so it can't use the workspace's %s account", srv.Name, srv.Auth.Provider)
+		}
+		tok, ok, err := p.authBroker.GetAccessToken(ctx, WorkspaceConnection(sessionTenant(sc)), srv.Auth.Provider)
+		if err != nil {
+			return "", fmt.Errorf("the workspace's %s account: %w", srv.Auth.Provider, err)
+		}
+		if !ok {
+			return "", fmt.Errorf("the workspace's %s account is %w: an admin connects it in Studio under Integrations", srv.Auth.Provider, errNotConnected)
+		}
+		return tok, nil
+	}
+	return "", nil
+}
+
 // resolveWorkspaceSecret looks up the bearer token for a workspace-secret MCP
 // server. Every path that sends a workspace secret to an MCP server (tools/list
 // and tools/call) goes through here, so reserved refs are refused everywhere.
@@ -1261,7 +1330,7 @@ func (p *Proxy) getSecretBroker() SecretBroker {
 }
 
 func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken string) ([]mcpTool, error) {
-	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/list", nil, MaxToolListBytes)
+	raw, _, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/list", nil, MaxToolListBytes)
 	if err != nil {
 		return nil, fmt.Errorf("remote tools/list: %w", err)
 	}
@@ -1281,10 +1350,15 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 }
 
 func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, toolName string, args map[string]any, bearerToken string) (map[string]any, error) {
-	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/call", map[string]any{
+	raw, status, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/call", map[string]any{
 		"name":      toolName,
 		"arguments": args,
 	}, maxToolResultBytes)
+	if srv.Auth.Type == "workspace-oauth" && status == http.StatusUnauthorized {
+		// yaaf learns that a grant has ended only when it refreshes. Until then the server
+		// is the one that knows.
+		return mcpTextResult(fmt.Sprintf("The server refused the workspace's %s account (HTTP 401): an admin connects it again in Studio under Integrations", srv.Auth.Provider), true), nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("remote tools/call: %w", err)
 	}

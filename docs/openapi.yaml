@@ -1354,6 +1354,50 @@ paths:
       responses:
         "200": { description: Deleted, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean }, name: { type: string } } } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/connections:
+    get:
+      operationId: listWorkspaceConnections
+      tags: [Security]
+      summary: List the workspace's own accounts at its OAuth providers
+      description: One entry for each OAuth provider the workspace can use. A connected account is the one an admin signed in with for the whole workspace. Tool servers with `auth.type` `workspace-oauth` are called with its token.
+      responses:
+        "200":
+          description: Connections
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connections: { type: array, items: { $ref: "#/components/schemas/WorkspaceConnection" } }
+  /v1/connections/{provider}/connect:
+    parameters: [{ name: provider, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: connectWorkspaceAccount
+      tags: [Security]
+      summary: Start connecting the workspace's account at a provider
+      description: Admins only. Open `connectUrl` in a browser and sign in there. Connecting again replaces the account.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scopes: { type: array, items: { type: string }, description: Defaults to the provider's scopes }
+      responses:
+        "200": { description: Where to sign in, content: { application/json: { schema: { type: object, properties: { connectUrl: { type: string } } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/connections/{provider}:
+    parameters: [{ name: provider, in: path, required: true, schema: { type: string } }]
+    delete:
+      operationId: disconnectWorkspaceAccount
+      tags: [Security]
+      summary: Remove the workspace's account at a provider
+      description: Admins only. Tool servers that use it stop working until an admin connects again.
+      responses:
+        "200": { description: Disconnected, content: { application/json: { schema: { type: object, properties: { status: { type: string } } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
   /v1/oauth/templates:
     get:
       operationId: listOAuthTemplates
@@ -1598,6 +1642,7 @@ components:
         kind: { type: string, enum: [github_app, token] }
         repositories: { type: array, maxItems: 100, items: { type: string }, description: "All at one host. Such as github.com/acme/shop, or github.com/acme/* for all that begin so." }
         push: { type: array, items: { type: string }, default: ["yaaf/*"], description: Branches that agents may push. An empty list lets them only read. }
+        pullRequests: { type: boolean, default: false, description: "Gives agents GitHub's tools to open, read, change and answer pull requests. They can't merge or approve." }
         appId: { type: string, description: A GitHub App's ID or client ID }
         privateKey: { type: string, writeOnly: true, description: The app's .pem file }
         token: { type: string, writeOnly: true }
@@ -1609,6 +1654,7 @@ components:
         kind: { type: string, enum: [github_app, token] }
         repositories: { type: array, items: { type: string } }
         push: { type: array, items: { type: string } }
+        pullRequests: { type: boolean }
         appId: { type: string }
         username: { type: string }
         tenantId: { type: string }
@@ -1859,6 +1905,15 @@ components:
         scopes: { type: array, items: { type: string }, description: Requested when an agent names no scopes }
         tokenAuth: { type: string, enum: [basic], description: Set to `basic` to sign in at tokenUrl with an HTTP Basic header instead of in the body }
         shared: { type: boolean, readOnly: true, description: An app of the home workspace }
+    WorkspaceConnection:
+      type: object
+      required: [provider, connected]
+      properties:
+        provider: { type: string }
+        connected: { type: boolean }
+        connectedAt: { type: string, format: date-time }
+        scopes: { type: array, items: { type: string } }
+        providerRemoved: { type: boolean, description: "The OAuth app was deleted. An account from an app shared with every workspace stays in use until its token runs out or an admin disconnects it. One from the workspace's own app stops working at the next call." }
     OAuthTemplate:
       type: object
       properties:

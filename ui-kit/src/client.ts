@@ -79,7 +79,8 @@ export interface MCPServerSpec {
   transport?: string;
   url: string;
   auth: {
-    type: "none" | "end-user-oauth" | "workspace-secret";
+    /** workspace-oauth and workspace-secret are for servers in the workspace's catalog. */
+    type: "none" | "end-user-oauth" | "workspace-oauth" | "workspace-secret";
     provider?: string;
     scopes?: string[];
     secretRef?: string;
@@ -429,6 +430,8 @@ export interface GitAccessInput {
   repositories: string[];
   /** Branches that agents may push. yaaf/* if unset, none if empty. */
   push?: string[];
+  /** Gives agents GitHub's tools for pull requests. */
+  pullRequests?: boolean;
   /** A GitHub App's ID or client ID. */
   appId?: string;
   /** The app's .pem file. Leave it out to keep the saved one. */
@@ -443,6 +446,7 @@ export interface GitAccess {
   kind: "github_app" | "token";
   repositories: string[];
   push: string[];
+  pullRequests: boolean;
   appId?: string;
   username?: string;
   tenantId: string;
@@ -825,6 +829,20 @@ export interface OAuthProviderSummary {
   tokenAuth?: "basic";
   /** An app of the server's home workspace that every workspace may use. */
   shared?: boolean;
+}
+
+/** The workspace's own account at an OAuth provider, which an admin connects for all its agents. */
+export interface WorkspaceConnection {
+  provider: string;
+  connected: boolean;
+  connectedAt?: string;
+  scopes?: string[];
+  /**
+   * The OAuth app was deleted. An account from an app shared with every workspace stays in
+   * use until its token runs out or an admin disconnects it. One from the workspace's own
+   * app stops working at the next call.
+   */
+  providerRemoved?: boolean;
 }
 
 export interface OAuthProviderTemplate {
@@ -1691,6 +1709,23 @@ export class YaafClient {
     tokenAuth?: "basic";
   }): Promise<void> {
     await this.json("/v1/oauth/providers", "POST", cfg);
+  }
+
+  /** Every OAuth provider the workspace can use, and whether the workspace has an account connected there. */
+  async listWorkspaceConnections(): Promise<WorkspaceConnection[]> {
+    const data = await this.json<{ connections?: WorkspaceConnection[] }>("/v1/connections");
+    return data.connections ?? [];
+  }
+
+  /** Starts connecting the workspace's account at a provider. Open the returned address to sign in. Admins only. */
+  async connectWorkspaceAccount(provider: string, scopes?: string[]): Promise<string> {
+    const data = await this.json<{ connectUrl: string }>(`/v1/connections/${encodeURIComponent(provider)}/connect`, "POST", scopes?.length ? { scopes } : {});
+    return data.connectUrl;
+  }
+
+  /** Removes the workspace's account at a provider. Admins only. */
+  async disconnectWorkspaceAccount(provider: string): Promise<void> {
+    await this.json(`/v1/connections/${encodeURIComponent(provider)}`, "DELETE");
   }
 
   async deleteOAuthProvider(name: string): Promise<void> {

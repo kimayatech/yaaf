@@ -97,7 +97,8 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `runtime.repositories.depth` | integer |  | How many commits of history to fetch. 0 means all. |
 | `runtime.repositories.path` | string |  | Folder in the workspace. If unset, the repository's name. |
 | `runtime.repositories.push` | string[] |  | Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here. |
-| `runtime.repositories.readOnly` | boolean |  | The agent can't push to the repository. Default `false`. |
+| `runtime.repositories.readOnly` | boolean |  | The agent can't push to the repository, or work with its pull requests. Default `false`. |
+| `runtime.repositories.pullRequests` | boolean |  | Set by the control plane in a run, from the workspace's Git access. Values in a stored spec are ignored. |
 | `runtime.fallback` | object |  | A second harness and model to use when the first fails. *Reserved.* |
 | `runtime.fallback.harness` | string | yes | Fallback harness. One of `claude-agent-sdk`, `openai-agents-sdk`, `pi`, `antigravity-sdk`, `google-adk`, `demo`. |
 | `runtime.fallback.model` | string | yes | Fallback model. |
@@ -110,8 +111,8 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `tools.mcpServers.transport` | string |  | Transport. One of `streamable-http`, `managed-mcp`. Default `streamable-http`. |
 | `tools.mcpServers.url` | string | yes | Server URL. |
 | `tools.mcpServers.auth` | object |  | How yaaf authenticates to the server. Credentials never reach the sandbox. |
-| `tools.mcpServers.auth.type` | string |  | `end-user-oauth` asks each end user to connect their account; `workspace-secret` uses a vault secret (catalog servers only). One of `none`, `end-user-oauth`, `workspace-secret`. Default `none`. |
-| `tools.mcpServers.auth.provider` | string |  | OAuth provider name, for `end-user-oauth`. |
+| `tools.mcpServers.auth.type` | string |  | `end-user-oauth` asks each end user to connect their account; `workspace-oauth` uses the account an admin connected for the workspace, and `workspace-secret` a vault secret (both for catalog servers only). One of `none`, `end-user-oauth`, `workspace-oauth`, `workspace-secret`. Default `none`. |
+| `tools.mcpServers.auth.provider` | string |  | OAuth provider name, for `end-user-oauth` and `workspace-oauth`. |
 | `tools.mcpServers.auth.scopes` | string[] |  | OAuth scopes to request. |
 | `tools.mcpServers.auth.secretRef` | string |  | Vault secret name, for `workspace-secret`. Names starting with `__` are reserved. |
 | `tools.mcpServers.auth.sendIdentity` | boolean |  | Name the end user, and their customer account if they have one, in the headers of each call. Needs `workspace-secret`. |
