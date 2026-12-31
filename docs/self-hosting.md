@@ -228,7 +228,7 @@ The connected cluster needs an agent plane of this version. Long-running runs on
 
 The LLM and MCP proxies bind ports chosen at startup, except under `gke-gvisor` and `kubernetes`, where they bind 8091 (LLM) and 8092 (MCP) so the sandbox `NetworkPolicy` can admit only those. Set `YAAF_LLM_PROXY_PORT` and `YAAF_MCP_PROXY_PORT` to pin other ports with any driver, and keep the `NetworkPolicy` in step.
 
-Agents may only reach public addresses through their own settings: a custom `runtime.providerBaseUrl` or an MCP server the agent defines itself (not one from the workspace catalog) may not point at loopback, private, link-local (cloud metadata) or other internal addresses, and redirects are never followed. For local development against simulators, `YAAF_ALLOW_PRIVATE_PROVIDER_URLS=1` and `YAAF_ALLOW_PRIVATE_MCP_URLS=1` lift this; never set them where agent specs are not fully trusted. Endpoints the operator configures (provider settings, catalog MCP servers) are not restricted.
+Agents may only reach public addresses through their own settings: a custom `runtime.providerBaseUrl` or an MCP server the agent defines itself (not one from the workspace catalog) may not point at loopback, private, link-local (cloud metadata) or other internal addresses, or at an address of the machine yaaf runs on, and redirects are never followed. For local development against simulators, `YAAF_ALLOW_PRIVATE_PROVIDER_URLS=1` and `YAAF_ALLOW_PRIVATE_MCP_URLS=1` lift this; never set them where agent specs are not fully trusted. Endpoints the operator configures (provider settings, catalog MCP servers) are not restricted.
 
 ### Sandbox environments
 

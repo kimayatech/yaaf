@@ -1,9 +1,9 @@
 // Package netguard keeps outbound requests that an agent spec can aim (a
 // provider base URL, a custom MCP server) away from internal addresses: the
-// loopback interface, private networks, the cloud metadata endpoint and
-// other non-public ranges. The check runs on the resolved IP at dial time,
-// so DNS tricks (a public name that resolves to 10.0.0.1, rebinding between
-// lookup and connect) cannot get around it.
+// loopback interface, private networks, the cloud metadata endpoint, other
+// non-public ranges and this machine's own addresses. The check runs on the
+// resolved IP at dial time, so DNS tricks (a public name that resolves to
+// 10.0.0.1, rebinding between lookup and connect) cannot get around it.
 package netguard
 
 import (
@@ -64,8 +64,25 @@ func IsPublicIP(ip net.IP) bool {
 	return true
 }
 
+var interfaceAddrs = net.InterfaceAddrs // replaced in tests
+
+// IsOwnAddress reports whether ip is an address of one of this machine's network
+// interfaces. A public one counts too: a connection from here to it stays on the
+// machine. It reads the interfaces each time, because addresses can change, and
+// reports true when it can't.
+func IsOwnAddress(ip net.IP) bool {
+	addrs, err := interfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return err != nil
+}
+
 // RefuseNonPublic returns a net.Dialer Control function that fails any
-// connection to a non-public address with errRefused (ErrNonPublic when nil).
+// connection to a non-public address, or to this machine, with errRefused
+// (ErrNonPublic when nil).
 func RefuseNonPublic(errRefused error) func(network, address string, c syscall.RawConn) error {
 	if errRefused == nil {
 		errRefused = ErrNonPublic
@@ -75,7 +92,7 @@ func RefuseNonPublic(errRefused error) func(network, address string, c syscall.R
 		if err != nil {
 			return err
 		}
-		if !IsPublicIP(net.ParseIP(host)) {
+		if ip := net.ParseIP(host); !IsPublicIP(ip) || IsOwnAddress(ip) {
 			return errRefused
 		}
 		return nil
@@ -89,7 +106,7 @@ func RefuseNonPublic(errRefused error) func(network, address string, c syscall.R
 func NoRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Dialer returns a dialer with the given timeout; when publicOnly is set it
-// refuses non-public addresses with errRefused.
+// refuses non-public addresses and this machine's own with errRefused.
 func Dialer(timeout time.Duration, publicOnly bool, errRefused error) *net.Dialer {
 	d := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	if publicOnly {

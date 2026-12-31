@@ -47,3 +47,29 @@ func TestDialerRefusesLoopback(t *testing.T) {
 	}
 	c.Close()
 }
+
+func TestRefusesThisMachinesPublicAddresses(t *testing.T) {
+	old := interfaceAddrs
+	defer func() { interfaceAddrs = old }()
+	var failure error
+	interfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("8.8.4.4"), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("2606:4700::1111"), Mask: net.CIDRMask(64, 128)},
+		}, failure
+	}
+	sentinel := errors.New("refused for test")
+	check := RefuseNonPublic(sentinel)
+	for addr, want := range map[string]error{
+		"8.8.4.4:5432": sentinel, "[::ffff:8.8.4.4]:443": sentinel, "[2606:4700::1111]:443": sentinel,
+		"8.8.4.5:443": nil, "[2606:4700::1112]:443": nil, // neighbours in the same network
+	} {
+		if err := check("tcp", addr, nil); !errors.Is(err, want) {
+			t.Errorf("%s: err=%v, want %v", addr, err, want)
+		}
+	}
+	failure = errors.New("no interfaces")
+	if err := check("tcp", "1.1.1.1:443", nil); !errors.Is(err, sentinel) {
+		t.Errorf("when the interfaces can't be read: err=%v, want %v", err, sentinel)
+	}
+}
