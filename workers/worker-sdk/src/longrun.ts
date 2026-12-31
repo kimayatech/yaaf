@@ -129,12 +129,15 @@ function statusOf(err: unknown): number {
   return Number((err as { status?: unknown } | undefined)?.status) || Number(/^\D{0,20}\b([45]\d\d)\b/.exec(text)?.[1]) || 0;
 }
 
+/** What a rate limit says, where only its text is left. */
+const RATE_LIMIT = /rate.?limit|per.?min|(retry|try again) (in|after) [\d.]+ ?s/i;
+
 /** Errors of models that were sent more than they can read. */
 export function tooLong(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err);
   const request = /(prompt|input|request).{0,40}too (long|large)/i;
   // A rate limit speaks of tokens too, but passes. Unless one request is more than it allows.
-  if (statusOf(err) === 429 || /rate.?limit/i.test(text)) return request.test(text);
+  if (statusOf(err) === 429 || RATE_LIMIT.test(text)) return request.test(text);
   return request.test(text) || /context.{0,20}(length|window|size|limit)|maximum.{0,30}tokens|exceeds?.{0,40}(token|context)/i.test(text);
 }
 
@@ -159,7 +162,7 @@ export function passing(err: unknown): boolean {
   if (tooLong(err) || /insufficient_quota/i.test(text)) return false;
   const status = statusOf(err);
   if (status) return status >= 500 || [408, 409, 425, 429].includes(status);
-  return /connection|network|socket|terminated|fetch failed|premature|ECONN|EPIPE|EAI_AGAIN|tim(ed|e) ?out|ended (without|before)|cut off|empty response|overloaded|server.?error|rate.?limit|error occurred while processing|try again/i.test(text);
+  return RATE_LIMIT.test(text) || /connection|network|socket|terminated|fetch failed|premature|ECONN|EPIPE|EAI_AGAIN|tim(ed|e) ?out|ended (without|before)|cut off|empty response|overloaded|server.?error|error occurred while processing|try again/i.test(text);
 }
 
 /** How many seconds a model says to wait, in a header or in its text. */

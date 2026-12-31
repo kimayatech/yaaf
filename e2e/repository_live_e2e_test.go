@@ -47,6 +47,15 @@ func (a liveApp) call(method, path, bearer string, in any) map[string]any {
 // api calls GitHub's API for the repository, as the app.
 func (a liveApp) api(method, path string, in any) map[string]any {
 	a.t.Helper()
+	app := a.signIn()
+	id := a.call("GET", "/repos/"+a.repo+"/installation", app, nil)["id"].(float64)
+	token := a.call("POST", fmt.Sprintf("/app/installations/%.0f/access_tokens", id), app, nil)["token"].(string)
+	return a.call(method, "/repos/"+a.repo+path, token, in)
+}
+
+// signIn returns a token for what GitHub lets the app do for itself.
+func (a liveApp) signIn() string {
+	a.t.Helper()
 	key, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(a.key))
 	if err != nil {
 		a.t.Fatal("the app's key can't be read") // and isn't printed
@@ -55,9 +64,7 @@ func (a liveApp) api(method, path string, in any) map[string]any {
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	id := a.call("GET", "/repos/"+a.repo+"/installation", app, nil)["id"].(float64)
-	token := a.call("POST", fmt.Sprintf("/app/installations/%.0f/access_tokens", id), app, nil)["token"].(string)
-	return a.call(method, "/repos/"+a.repo+path, token, in)
+	return app
 }
 
 // Claude changes a repository on GitHub, runs its test, pushes a branch and opens a pull

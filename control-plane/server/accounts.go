@@ -525,11 +525,16 @@ func (s *Server) deleteUser(ctx context.Context, tenant string, u store.EndUser,
 	return threads, nil
 }
 
-// deleteUserJobs deletes the user's schedules and jobs, those from up to until if it is set.
+// deleteUserJobs deletes the user's schedules, triggers and jobs, those from up to until if it is set.
 func (s *Server) deleteUserJobs(d userDeletion, until time.Time) error {
 	who := jobs.User{TenantID: d.TenantID, AccountID: d.AccountID, ID: d.UserID}
 	if err := s.Scheduler.DeleteUser(who, until); err != nil {
 		return fmt.Errorf("schedules: %w", err)
+	}
+	if err := s.deleteTriggers(func(t enterprise.Trigger) bool {
+		return t.TenantID == d.TenantID && t.AccountID == d.AccountID && (d.UserID == "" || t.EndUserID == d.UserID) && (until.IsZero() || !t.CreatedAt.After(until))
+	}); err != nil {
+		return err
 	}
 	if err := s.Jobs.DeleteUser(who, until); err != nil {
 		return fmt.Errorf("jobs: %w", err)
