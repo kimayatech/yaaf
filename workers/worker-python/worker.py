@@ -213,8 +213,9 @@ def stream_chat_completion(
     messages: List[Dict[str, Any]],
     tools: List[Dict[str, Any]],
     emitter: WorkerEmitter,
-) -> tuple[str, List[Dict[str, Any]], int, int]:
-    """Calls OpenAI/Gemini-compatible /chat/completions with SSE streaming."""
+) -> tuple[str, List[Dict[str, Any]], int, int, bool]:
+    """Calls OpenAI/Gemini-compatible /chat/completions with SSE streaming. Returns the text,
+    the tool calls, the tokens read and written, and whether the response got too long."""
     endpoint = base_url.rstrip("/") + "/chat/completions"
     body: Dict[str, Any] = {
         "model": model,
@@ -255,14 +256,16 @@ def stream_chat_completion(
         if len(detail) > 1000:
             detail = detail[:1000] + "..."
         passing = exc.code in (408, 409, 425, 429) or exc.code >= 500
-        if "insufficient_quota" in detail or "billing" in detail.lower():
-            passing = False
-        kind = ModelUnavailable if passing else RuntimeError
-        raise kind(f"HTTP {exc.code} {exc.reason}: {detail}" if detail else f"HTTP {exc.code} {exc.reason}") from exc
+        text = f"HTTP {exc.code} {exc.reason}: {detail}" if detail else f"HTTP {exc.code} {exc.reason}"
+        if not passing or "insufficient_quota" in detail:
+            raise RuntimeError(text) from exc
+        after = exc.headers.get("Retry-After") or ""
+        raise ModelUnavailable(text, float(after) if after.isdigit() else 0) from exc
     except OSError as exc:
         raise ModelUnavailable(f"The model can't be reached: {exc}") from exc
 
     ended = False
+    finish = None
     with resp_ctx as resp:
         for raw_line in _lines(resp):
             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -286,7 +289,7 @@ def stream_chat_completion(
             choices = chunk.get("choices") or []
             if not choices:
                 continue
-            ended = ended or bool(choices[0].get("finish_reason"))
+            finish = choices[0].get("finish_reason") or finish
             delta = choices[0].get("delta") or {}
             content = delta.get("content")
             if isinstance(content, str) and content:
@@ -319,11 +322,11 @@ def stream_chat_completion(
                 if fn.get("arguments"):
                     entry["function"]["arguments"] += fn["arguments"]
 
-    if not ended:
+    if not ended and not finish:
         raise ModelUnavailable("The model's response was cut off")
     ordered_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]
     emitter.cache_read_tokens += cached
-    return "".join(text_chunks), ordered_calls, in_tokens, out_tokens
+    return "".join(text_chunks), ordered_calls, in_tokens, out_tokens, finish == "length"
 
 
 def run_tools(
@@ -336,13 +339,23 @@ def run_tools(
     results: List[Dict[str, Any]] = []
     for tc in tool_calls:
         name = tc["function"]["name"]
+        said = tc["function"].get("arguments") or "{}"
         try:
-            args = json.loads(tc["function"].get("arguments") or "{}")
-        except Exception:
-            args = {}
-        emitter.tool_started(tc["id"], name, args)
-        running(name, args)
-        text, is_err = mcp.call_tool(name, args)
+            args = json.loads(said)
+        except ValueError:
+            args = None
+        if not isinstance(args, dict):
+            # Some models refuse a history with arguments that are not JSON.
+            tc["function"]["arguments"] = "{}"
+            emitter.tool_started(tc["id"], name, {})
+            text, is_err = f"The tool did not run, because its arguments were not a JSON object: {said[:2000]}", True
+        else:
+            emitter.tool_started(tc["id"], name, args)
+            running(name, args)
+            try:
+                text, is_err = mcp.call_tool(name, args)
+            except (RuntimeError, OSError, ValueError, http.client.HTTPException) as exc:
+                text, is_err = f"The tool failed: {exc}", True
         emitter.tool_result(tc["id"], name, text, is_err)
         results.append({"role": "tool", "tool_call_id": tc["id"], "name": name, "content": text})
     return results
@@ -661,29 +674,27 @@ def main() -> None:
 
         if runtime.get("longRunning"):
 
-            def ask(system: Optional[str], history: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
-                start = [{"role": "system", "content": system}] if system else []
-                text, calls, tin, tout = stream_chat_completion(
-                    base_url, api_key, model, start + history, tools, emitter if tools else Quiet(emitter)
-                )
+            def ask(history: List[Dict[str, Any]], tools: List[Dict[str, Any]], out: Any):
+                text, calls, tin, tout, cut = stream_chat_completion(base_url, api_key, model, history, tools, out)
                 spent[0] += tin
                 spent[1] += tout
                 emitter.usage(spent[0], spent[1], final=False)
-                return text, calls, tin
+                return text, calls, tin, cut
 
             def step(system, history, running):
-                text, calls, tin = ask(system, history, openai_tools)
+                start = [{"role": "system", "content": system}] if system else []
+                text, calls, tin, cut = ask(start + history, openai_tools, emitter)
                 if not calls:
-                    return history + [{"role": "assistant", "content": text}], text, tin
+                    return history + [{"role": "assistant", "content": text}], text, tin, cut
                 said = {"role": "assistant", "content": text or None, "tool_calls": calls}
-                return history + [said] + run_tools(calls, mcp, emitter, running), None, tin
+                return history + [said] + run_tools(calls, mcp, emitter, running), None, tin, False
 
             spent = [0, 0]
             run_long(
                 cmd,
                 emitter,
                 step,
-                lambda prompt: ask(None, [{"role": "user", "content": prompt}], [])[0],
+                lambda prompt: ask([{"role": "user", "content": prompt}], [], Quiet(emitter))[0],
                 build_system_prompt,
                 save_native_state,
             )
@@ -701,7 +712,7 @@ def main() -> None:
         total_out = 0
 
         for _ in range(max_turns):
-            text, tool_calls, tin, tout = stream_chat_completion(
+            text, tool_calls, tin, tout, _ = stream_chat_completion(
                 base_url, api_key, model, messages, openai_tools, emitter
             )
             total_in += tin

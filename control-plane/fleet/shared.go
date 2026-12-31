@@ -72,7 +72,7 @@ type streamInfo struct {
 	Repositories bool `json:"repositories,omitempty"` // and runs with Git repositories
 	// Harnesses is what the agent plane can do on other harnesses than Claude's: 1 is
 	// environments and repositories, 2 also long-running runs.
-	Harnesses int `json:"onHarnesses,omitempty"`
+	Harnesses int `json:"harnessLevel,omitempty"`
 	// EnvironmentsOnHarnesses is Harnesses >= 1, for instances of a version that knows only that.
 	EnvironmentsOnHarnesses bool `json:"harnesses,omitempty"`
 	// Plane is the agent plane's process.

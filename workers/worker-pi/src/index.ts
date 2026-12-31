@@ -212,7 +212,9 @@ async function main(): Promise<void> {
           await agent.continue();
           await settle(agent);
           const history = withoutSystem(agent.state.messages);
-          return { history, answer: lastText(history), inputTokens: totalIn - before };
+          const last = history.at(-1);
+          const cut = last?.role === "assistant" && last.stopReason === "length";
+          return { history, answer: lastText(history), cut, inputTokens: totalIn - before };
         },
         ask: async (prompt) => {
           const agent = newAgent({});

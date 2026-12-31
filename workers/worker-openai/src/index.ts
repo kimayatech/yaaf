@@ -25,29 +25,52 @@ function tokenCounts(usage: Usage): [number, number, number, number] {
   return [usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, cached("cached_tokens"), cached("cache_write_tokens")];
 }
 
-/** Passes on what the model writes, and returns its answer. */
+/** What a response says of its failure. The SDK's own error leaves it out. */
+function failureIn(event: Record<string, unknown> | undefined): (Error & { code?: string; cut?: boolean }) | undefined {
+  const response = event?.response as { error?: { code?: string; message?: string }; incomplete_details?: { reason?: string } } | undefined;
+  switch (event?.type) {
+    case "response.incomplete": {
+      const why = response?.incomplete_details?.reason;
+      return Object.assign(new Error(`the response is incomplete: ${why}`), { cut: why === "max_output_tokens" });
+    }
+    case "response.failed":
+    case "error": {
+      const { code, message } = response?.error ?? (event.error as { code?: string; message?: string } | undefined) ?? (event as { code?: string; message?: string });
+      return Object.assign(new Error(message || "the model stopped with an error"), { code: code || "server_error" });
+    }
+  }
+}
+
+/** Passes on what the model writes, and returns its answer, and whether that was cut off. */
 async function streamText(
   result: AsyncIterable<{ type: string; data?: unknown }> & { completed: Promise<void>; finalOutput?: unknown },
   emitter: WorkerEmitter,
   onStep: () => void = () => {},
-): Promise<string> {
+): Promise<{ text: string; cut?: boolean }> {
   let streamedText = "";
-  for await (const ev of result) {
-    if (ev.type === "run_item_stream_event") onStep();
-    if (ev.type === "raw_model_stream_event") {
-      const data = ev.data as Record<string, unknown>;
-      const inner = data?.type === "model" ? (data.event as Record<string, unknown> | undefined) : undefined;
-      const delta = data?.type === "output_text_delta" ? data.delta : inner?.type === "response.output_text.delta" ? inner.delta : undefined;
-      if (typeof delta === "string") {
-        streamedText += delta;
-        emitter.delta(delta);
+  let failure: ReturnType<typeof failureIn>;
+  try {
+    for await (const ev of result) {
+      if (ev.type === "run_item_stream_event") onStep();
+      if (ev.type === "raw_model_stream_event") {
+        const data = ev.data as Record<string, unknown>;
+        const inner = data?.type === "model" ? (data.event as Record<string, unknown> | undefined) : undefined;
+        failure ??= failureIn(inner);
+        // The "model" event with the same text comes too.
+        if (data?.type === "output_text_delta" && typeof data.delta === "string") {
+          streamedText += data.delta;
+          emitter.delta(data.delta);
+        }
       }
     }
+    await result.completed;
+  } catch (err) {
+    if (failure?.cut && streamedText) return { text: streamedText, cut: true };
+    throw failure ?? err;
   }
-  await result.completed;
   const finalOut = typeof result.finalOutput === "string" && result.finalOutput.length > 0 ? result.finalOutput : streamedText;
   if (!streamedText && finalOut) emitter.delta(finalOut);
-  return finalOut;
+  return { text: finalOut };
 }
 
 async function main(): Promise<void> {
@@ -87,7 +110,7 @@ async function main(): Promise<void> {
           const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
           emitter.toolStarted(callId, t.name, args);
           running(t.name, args);
-          const result = await mcp.callTool(t.name, args);
+          const result = await mcp.callTool(t.name, args).catch((err: unknown) => ({ text: `The tool failed: ${err instanceof Error ? err.message : err}`, isError: true }));
           emitter.toolResult(callId, t.name, result.text, result.isError);
           return result.text;
         },
@@ -114,19 +137,24 @@ async function main(): Promise<void> {
             toolUseBehavior: () => ({ isFinalOutput: true, isInterrupted: undefined, finalOutput: "" }),
           });
           const result = await runner.run(agent, history, { stream: true, maxTurns: 1 });
-          let text = "";
+          let said: { text: string; cut?: boolean };
           let inputTokens = 0;
           try {
-            text = await streamText(result, emitter);
+            said = await streamText(result, emitter);
           } catch (err) {
             // The SDK would take another turn after a response with no text and no tool call.
-            throw err instanceof MaxTurnsExceededError ? new Error("the model sent an empty response") : err;
+            if (!(err instanceof MaxTurnsExceededError)) throw err;
+            said = { text: "" };
           } finally {
             inputTokens = count(result.state?.usage);
           }
+          if (said.cut) {
+            const part: AgentInputItem = { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: said.text }] };
+            return { history: [...history, part], answer: said.text, cut: true, inputTokens };
+          }
           // Also a call that the SDK answered itself, for example because its arguments were not JSON.
           const called = result.newItems.some((item) => item.type === "tool_call_item" || item.type === "tool_call_output_item");
-          return { history: result.history, answer: called ? undefined : text, inputTokens };
+          return { history: result.history, answer: called ? undefined : said.text, inputTokens };
         },
         ask: async (prompt) => {
           const result = await runner.run(new Agent({ name, model }), prompt, { maxTurns: 1 });
@@ -156,7 +184,7 @@ async function main(): Promise<void> {
     const tokens = () => tokenCounts(streamResult.state?.usage);
 
     // After each step, so a run that is stopped still has its tokens counted.
-    const finalOut = await streamText(streamResult, emitter, () => emitter.usageSoFar(...tokens()));
+    const { text: finalOut } = await streamText(streamResult, emitter, () => emitter.usageSoFar(...tokens()));
 
     emitter.usage(...tokens());
 

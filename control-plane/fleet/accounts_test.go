@@ -156,7 +156,12 @@ func TestOldAgentPlaneDoesLessForOtherHarnesses(t *testing.T) {
 				t.Errorf("%v", err)
 			}
 			noRun(t, old, "it has them for Claude only")
-			upgraded := f[0].connectWith(t, id, token, older+"&harnesses=2")
+			upgraded := f[0].connectWith(t, id, token, older+"&harnesses=1&harnessLevel=2")
+			for _, c := range f[0].ListClusters() {
+				if c.ID == id && len(c.Harnesses) < 2 {
+					t.Errorf("its harnesses: %v", c.Harnesses)
+				}
+			}
 			go func() { _ = f[0].DispatchRun(ctx, id, cmd, func(protocol.CanonicalEvent) {}) }()
 			if got := nextRun(t, upgraded); got.RunID != cmd.RunID {
 				t.Errorf("%+v", got)

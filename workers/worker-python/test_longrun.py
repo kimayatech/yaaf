@@ -50,7 +50,7 @@ class LongRunTest(unittest.TestCase):
                 running(value, {"n": 1})
             if kind == "lost":
                 raise KeyboardInterrupt
-            return history + [{"role": "assistant", "content": value}], value if kind == "answer" else None, tokens
+            return history + [{"role": "assistant", "content": value}], value if kind == "answer" else None, tokens, False
 
         def ask(prompt):
             self.asked.append(prompt)

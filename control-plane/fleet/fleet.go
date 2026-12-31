@@ -1289,8 +1289,13 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		driver = "local-process"
 	}
 	harnesses := []string{spec.HarnessClaudeAgentSDK, spec.HarnessOpenAIAgents, spec.HarnessPi, spec.HarnessGoogleADK, spec.HarnessAntigravitySDK, spec.HarnessDemo}
-	if hs := q.Get("harnesses"); hs != "" {
+	// It is a list of names, or 1 if every harness can have environments and repositories.
+	level, notLevel := strconv.Atoi(q.Get("harnesses"))
+	if hs := q.Get("harnesses"); hs != "" && notLevel != nil {
 		harnesses = strings.Split(hs, ",")
+	}
+	if n, err := strconv.Atoi(q.Get("harnessLevel")); err == nil {
+		level = n
 	}
 
 	providers := parseProviders(q)
@@ -1347,8 +1352,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		http.Error(w, "the cluster store is unavailable; try again", http.StatusServiceUnavailable)
 		return
 	}
-	otherHarnesses, _ := strconv.Atoi(q.Get("harnesses"))
-	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", repositories: q.Get("repositories") == "1", harnesses: otherHarnesses, plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
+	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", repositories: q.Get("repositories") == "1", harnesses: level, plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
 	rc := &remoteCluster{info: info, stream: stream, changed: time.Now()}
 	m.mu.Lock()
 	m.clusters[clusterID] = rc
