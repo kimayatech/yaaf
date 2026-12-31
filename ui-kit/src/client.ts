@@ -3,6 +3,8 @@ export type ToolPolicyAction = "allow" | "warn" | "approve" | "block";
 export interface ToolPolicyRule {
   id?: string;
   pattern: string;
+  /** Limits a rule for the shell (`workspace:bash`) to the commands that match, such as `git push`. */
+  command?: string;
   action: ToolPolicyAction;
   reason?: string;
   scope?: "workspace" | "agent" | "legacy";
@@ -160,6 +162,7 @@ export interface AgentSpec {
         bash?: boolean;
       };
       delegateAgents?: string[];
+      webFetch?: { enabled: boolean; allowedHosts?: string[] };
     };
   };
   policies: {
@@ -455,6 +458,18 @@ export interface GitAccess {
   updatedAt: string;
 }
 
+/** Whether a GitHub App sends its events to the server. */
+export interface GitHubAppEvents {
+  on: boolean;
+  url?: string;
+  /** Where the app sends them instead. */
+  otherUrl?: string;
+  app: string;
+  appUrl?: string;
+  /** The events that are ticked in the app's settings on GitHub. */
+  events: string[];
+}
+
 /** Where a workspace sends its runs' traces. Header values can't be read back. */
 export interface TraceExport {
   /** The full URL traces are posted to, ending in /v1/traces. */
@@ -642,6 +657,8 @@ export interface ChannelStatus {
   tenantId?: string;
   apiBaseUrl?: string;
   socketMode?: boolean;
+  /** Slack: the id of the channel that hears about tool calls waiting for a person. */
+  approvalsChannel?: string;
   requireRs256?: boolean;
   openIdMetadataUrl?: string;
   threads: number;
@@ -858,6 +875,64 @@ export interface OAuthProviderTemplate {
 }
 
 /** A tool server yaaf knows the address and sign-in of. */
+/** A whole setup in one document: agents, the tool servers they use, schedules and evals. */
+export interface Bundle {
+  name: string;
+  version: string;
+  title?: string;
+  description?: string;
+  questions?: { key: string; prompt: string; default?: string; required?: boolean }[];
+  toolServers?: { name: string; gallery?: string; url?: string; auth?: Record<string, unknown>; description?: string }[];
+  agents: { name: string; spec: Record<string, unknown>; toolServers?: string[]; delegates?: string[] }[];
+  schedules?: { name: string; agent: string; cron: string; prompt: string; enabled?: boolean }[];
+  evals?: { name: string; agent: string; cases: Record<string, unknown>[] }[];
+}
+
+export interface BundleStep {
+  /** `access` lets an agent use a tool server; `evals` are the eval cases kept with the bundle. */
+  kind: "toolServer" | "agent" | "schedule" | "access" | "evals";
+  name: string;
+  action: "create" | "update" | "unchanged" | "delete";
+  id?: string;
+  /** The fields an update changes, such as instructions.system. */
+  changes?: string[];
+  detail?: string;
+}
+
+export interface BundleApplyResult {
+  name: string;
+  version: string;
+  /** False for a dry run. */
+  applied: boolean;
+  /** The version the workspace had applied before. */
+  previous?: string;
+  /** The last apply of this bundle stopped halfway; this one goes on from what it made. */
+  incomplete?: boolean;
+  /** The version the apply that stopped was writing. */
+  attempted?: string;
+  steps: BundleStep[];
+  /** What the workspace still has to set up before the agents can use a tool server. */
+  needs?: { kind: "oauthApp" | "account" | "secret"; name: string; toolServer: string }[];
+}
+
+export interface AppliedBundle {
+  name: string;
+  version: string;
+  title?: string;
+  answers?: Record<string, string>;
+  agents: Record<string, { id: string; version: number }>;
+  schedules: Record<string, string>;
+  /**
+   * The last apply stopped halfway. `version` is then the last one that finished, or
+   * empty if none has, and `attempted` is the version that apply was writing.
+   */
+  incomplete?: boolean;
+  attempted?: string;
+  appliedBy?: string;
+  appliedAt: string;
+  createdAt: string;
+}
+
 export interface MCPGalleryEntry {
   key: string;
   /** The name the server gets in the catalog. */
@@ -896,6 +971,74 @@ export interface AgentSchedule {
   createdAt: string;
 }
 
+/** Which events of a GitHub App start an agent. */
+export interface GitHubTrigger {
+  /** Git access with a GitHub App. Only events from its repositories count. */
+  gitAccessId: string;
+  /** Such as `issues.labeled`, or `issues` for all of its actions. */
+  events: string[];
+  repositories?: string[];
+  /** The agent works in the event's repository, in place of its own ones. */
+  checkout?: boolean;
+  /** Events that other apps caused count too. */
+  bots?: boolean;
+}
+
+/** What starts an agent when another service sends a signed event. */
+export interface AgentTrigger {
+  id: string;
+  tenantId: string;
+  agentId: string;
+  name: string;
+  environment: string;
+  /** What the agent is told. `{{issue.title}}` stands for a field of the event. */
+  prompt: string;
+  /** The event must meet each of them. */
+  conditions?: TriggerCondition[];
+  endUserId: string;
+  accountId?: string;
+  runsPerDay: number;
+  enabled: boolean;
+  source: "webhook" | "github";
+  github?: GitHubTrigger;
+  /** Where a webhook's events go on the server, and the whole address if the server knows its own. */
+  path?: string;
+  url?: string;
+  /** Only in the answer that made it. */
+  secret?: string;
+  lastDelivery?: TriggerDelivery;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TriggerCondition {
+  field: string;
+  values: string[];
+}
+
+export interface TriggerDelivery {
+  at: string;
+  status: "started" | "duplicate" | "ignored" | "refused";
+  reason?: string;
+  jobId?: string;
+}
+
+export interface AgentTriggerInput {
+  agentId: string;
+  name: string;
+  prompt: string;
+  /** `webhook` if unset. */
+  source?: "webhook" | "github";
+  github?: GitHubTrigger;
+  environment?: string;
+  conditions?: TriggerCondition[];
+  endUserId?: string;
+  accountId?: string;
+  runsPerDay?: number;
+  enabled?: boolean;
+}
+
 export interface BackgroundJob {
   id: string;
   tenantId?: string;
@@ -906,6 +1049,8 @@ export interface BackgroundJob {
   environment?: string;
   webhookUrl?: string;
   scheduleId?: string;
+  triggerId?: string;
+  repository?: string;
   status: "queued" | "running" | "completed" | "dead_letter";
   attempts: number;
   maxAttempts: number;
@@ -1307,6 +1452,14 @@ export class YaafClient {
     await this.json(`/v1/channels/${encodeURIComponent(channel)}/config`, "DELETE");
   }
 
+  /**
+   * Choose the Slack channel that hears about tool calls waiting for a person, by its id
+   * (such as C0123ABCD). An empty id turns the messages off.
+   */
+  async setSlackApprovalsChannel(channel: string): Promise<ChannelStatus> {
+    return this.json<ChannelStatus>("/v1/channels/slack/approvals", "PUT", { channel });
+  }
+
   /** Replace the agent links on a configured Slack or Teams channel. */
   async updateChannelRoutes(
     channel: "slack" | "teams",
@@ -1555,6 +1708,16 @@ export class YaafClient {
     return this.json(`/v1/git-access/${encodeURIComponent(id)}/test`, "POST", { repository });
   }
 
+  /** Whether the GitHub App of an entry sends its events here. Needs the admin role. */
+  async getGitHubAppEvents(id: string): Promise<GitHubAppEvents> {
+    return this.json(`/v1/git-access/${encodeURIComponent(id)}/events`);
+  }
+
+  /** Has the GitHub App send its events here. `replace` takes the place of another address. */
+  async setGitHubAppEvents(id: string, replace = false): Promise<GitHubAppEvents> {
+    return this.json(`/v1/git-access/${encodeURIComponent(id)}/events`, "POST", { replace });
+  }
+
   /** Where this workspace sends its runs' traces, or null. */
   async getTraceExport(): Promise<TraceExport | null> {
     return (await this.json<{ traceExport: TraceExport | null }>("/v1/trace-export")).traceExport;
@@ -1656,6 +1819,20 @@ export class YaafClient {
     return data.servers ?? [];
   }
 
+  /** Create or update everything a bundle describes. With dryRun, nothing changes. */
+  async applyBundle(
+    bundle: Bundle,
+    opts: { answers?: Record<string, string>; runtime?: { harness: string; model: string }; dryRun?: boolean } = {},
+  ): Promise<BundleApplyResult> {
+    return this.json<BundleApplyResult>("/v1/bundles/apply", "POST", { bundle, answers: opts.answers, runtime: opts.runtime, dryRun: opts.dryRun });
+  }
+
+  /** The bundles the workspace has applied. */
+  async listBundles(): Promise<AppliedBundle[]> {
+    const data = await this.json<{ bundles: AppliedBundle[] }>("/v1/bundles");
+    return data.bundles ?? [];
+  }
+
   async listOAuthTemplates(): Promise<OAuthProviderTemplate[]> {
     const data = await this.json<{ templates: OAuthProviderTemplate[] }>("/v1/oauth/templates");
     return data.templates ?? [];
@@ -1686,6 +1863,35 @@ export class YaafClient {
 
   async deleteSchedule(id: string): Promise<void> {
     await this.json(`/v1/schedules/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async listTriggers(agentId?: string): Promise<AgentTrigger[]> {
+    const q = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
+    const data = await this.json<{ triggers: AgentTrigger[] }>(`/v1/triggers${q}`);
+    return data.triggers ?? [];
+  }
+
+  /** The answer for a webhook has the trigger's signing secret, which isn't shown again. */
+  async createTrigger(trigger: AgentTriggerInput): Promise<AgentTrigger> {
+    return this.json<AgentTrigger>("/v1/triggers", "POST", trigger);
+  }
+
+  async updateTrigger(id: string, trigger: AgentTriggerInput): Promise<AgentTrigger> {
+    return this.json<AgentTrigger>(`/v1/triggers/${encodeURIComponent(id)}`, "PUT", trigger);
+  }
+
+  async deleteTrigger(id: string): Promise<void> {
+    await this.json(`/v1/triggers/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** Makes a new signing secret. The old one stops working at once. */
+  async renewTriggerSecret(id: string): Promise<AgentTrigger> {
+    return this.json<AgentTrigger>(`/v1/triggers/${encodeURIComponent(id)}/secret`, "POST");
+  }
+
+  /** Shows what an event would do, without starting the agent. */
+  async testTrigger(id: string, event: unknown): Promise<{ starts: boolean; reason?: string; prompt?: string }> {
+    return this.json(`/v1/triggers/${encodeURIComponent(id)}/test`, "POST", event);
   }
 
   async listJobs(): Promise<BackgroundJob[]> {
@@ -1812,6 +2018,8 @@ export class YaafClient {
 
   async simulateToolPolicy(req: {
     toolName: string;
+    /** The command to try, when toolName is the shell. */
+    command?: string;
     agentId?: string;
     agentRules?: ToolPolicyRule[];
   }): Promise<{ toolName: string; canonicalToolName: string; decision: ToolPolicyDecision }> {

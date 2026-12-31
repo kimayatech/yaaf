@@ -51,9 +51,13 @@ export const PolicyActionBadge: React.FC<{ action: ToolPolicyAction; className?:
   );
 };
 
-const PRESETS: Array<{ label: string; pattern: string; action: ToolPolicyAction; reason: string }> = [
+/** Whether a pattern is a name of the shell, whose rules can be limited to some commands. */
+export const isShellPattern = (pattern: string) => ["workspace:bash", "workspace_bash", "Bash"].includes(pattern.trim());
+
+const PRESETS: Array<{ label: string; pattern: string; command?: string; action: ToolPolicyAction; reason: string }> = [
   { label: "Block all deletes (*:delete_*)", pattern: "*:delete_*", action: "block", reason: "Destructive delete operations are blocked" },
   { label: "Approve shell (workspace:bash)", pattern: "workspace:bash", action: "approve", reason: "Shell execution requires human approval" },
+  { label: "Approve git push", pattern: "workspace:bash", command: "git push", action: "approve", reason: "Pushing requires human approval" },
   { label: "Warn on writes (*:write_*)", pattern: "*:write_*", action: "warn", reason: "Flag write operations for review" },
   { label: "Approve all GitHub (github:*)", pattern: "github:*", action: "approve", reason: "Require approval for GitHub actions" },
 ];
@@ -82,15 +86,17 @@ export const ToolPolicyEditor: React.FC<ToolPolicyEditorProps> = ({
   testIdPrefix = "policy",
 }) => {
   const [pattern, setPattern] = useState("");
+  const [command, setCommand] = useState("");
   const [action, setAction] = useState<ToolPolicyAction>("approve");
   const [reason, setReason] = useState("");
 
-  const addRule = (p = pattern, a = action, r = reason) => {
+  const addRule = (p = pattern, a = action, r = reason, c = command) => {
     const clean = p.trim();
     if (!clean) return;
     const nextRule: ToolPolicyRule = {
       id: `rule_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       pattern: clean,
+      command: (isShellPattern(clean) && c.trim()) || undefined,
       action: a,
       reason: r.trim() || undefined,
       scope,
@@ -99,6 +105,7 @@ export const ToolPolicyEditor: React.FC<ToolPolicyEditorProps> = ({
     onChange([...rules, nextRule]);
     if (p === pattern) {
       setPattern("");
+      setCommand("");
       setReason("");
     }
   };
@@ -172,13 +179,35 @@ export const ToolPolicyEditor: React.FC<ToolPolicyEditorProps> = ({
               <Plus /> Add rule
             </Button>
           </div>
+          {isShellPattern(pattern) && (
+            <Field
+              label="Command (optional)"
+              htmlFor={`${testIdPrefix}-new-command`}
+              hint="Limits the rule to matching commands. git push also matches git push --force. Leave it empty for every command."
+            >
+              <Input
+                id={`${testIdPrefix}-new-command`}
+                data-testid={`${testIdPrefix}-rule-command`}
+                className="font-mono"
+                placeholder="e.g. git push, rm -rf *"
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addRule();
+                  }
+                }}
+              />
+            </Field>
+          )}
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
             <span>Presets:</span>
             {PRESETS.map((pr) => (
               <button
-                key={pr.pattern}
+                key={pr.label}
                 type="button"
-                onClick={() => addRule(pr.pattern, pr.action, pr.reason)}
+                onClick={() => addRule(pr.pattern, pr.action, pr.reason, pr.command ?? "")}
                 className="cursor-pointer rounded-xs border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-fg-secondary hover:border-line-strong hover:text-fg"
               >
                 + {pr.label}
@@ -216,6 +245,7 @@ export const ToolPolicyEditor: React.FC<ToolPolicyEditorProps> = ({
                 {readOnly ? (
                   <>
                     <span className="font-mono text-[13px] font-medium text-fg">{r.pattern}</span>
+                    {r.command && <span className="font-mono text-[13px] text-fg-secondary">{r.command}</span>}
                     {r.reason && <span className="min-w-0 flex-1 truncate text-xs text-fg-muted">{r.reason}</span>}
                   </>
                 ) : (
@@ -226,6 +256,15 @@ export const ToolPolicyEditor: React.FC<ToolPolicyEditorProps> = ({
                       value={r.pattern}
                       onChange={(e) => updateAt(i, { pattern: e.target.value })}
                     />
+                    {(isShellPattern(r.pattern) || r.command) && (
+                      <Input
+                        aria-label={`Command for rule ${i + 1}`}
+                        className="w-40 font-mono"
+                        placeholder="Any command"
+                        value={r.command ?? ""}
+                        onChange={(e) => updateAt(i, { command: e.target.value || undefined })}
+                      />
+                    )}
                     <Select
                       aria-label={`Action for rule ${i + 1}`}
                       className="w-44"

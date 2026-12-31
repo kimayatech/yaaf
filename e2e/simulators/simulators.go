@@ -256,9 +256,24 @@ var stepsPattern = regexp.MustCompile(`do steps: (.+?) ;; end`)
 // wordPattern is a message that the agent must have seen to answer rightly.
 var wordPattern = regexp.MustCompile(`the word is ([A-Za-z0-9]+)`)
 
+// workspaceTools are what a harness calls its shell and its file tool.
+type workspaceTools struct {
+	bash, write string
+	bashArgs    func(command string) map[string]any
+}
+
+var (
+	claudeTools = workspaceTools{"Bash", "mcp__yaaf__workspace_write_file", func(command string) map[string]any {
+		return map[string]any{"command": command, "description": "Do a step", "timeout": 600000}
+	}}
+	yaafTools = workspaceTools{"workspace_bash", "workspace_write_file", func(command string) map[string]any {
+		return map[string]any{"command": command, "timeoutSec": 600}
+	}}
+)
+
 // planSteps does the next command, by how many the conversation holds the results of. A
 // harness that lost its session starts again from the first.
-func planSteps(allText string, done int) (plannedAction, bool) {
+func planSteps(allText string, done int, tools workspaceTools) (plannedAction, bool) {
 	m := stepsPattern.FindStringSubmatch(allText)
 	if m == nil {
 		return plannedAction{}, false
@@ -266,9 +281,9 @@ func planSteps(allText string, done int) (plannedAction, bool) {
 	steps := strings.Split(m[1], " ;; ")
 	if done < len(steps) {
 		if name, ok := strings.CutPrefix(steps[done], "write "); ok {
-			return plannedAction{ToolName: "mcp__yaaf__workspace_write_file", ToolArgs: map[string]any{"path": name, "content": name}}, true
+			return plannedAction{ToolName: tools.write, ToolArgs: map[string]any{"path": name, "content": name}}, true
 		}
-		return plannedAction{ToolName: "Bash", ToolArgs: map[string]any{"command": steps[done], "description": "Do a step", "timeout": 600000}}, true
+		return plannedAction{ToolName: tools.bash, ToolArgs: tools.bashArgs(steps[done])}, true
 	}
 	text := fmt.Sprintf("Did %d steps.", len(steps))
 	for _, w := range wordPattern.FindAllStringSubmatch(allText, -1) {
@@ -361,7 +376,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 					} else if contentArr, ok := bm["content"].([]any); ok {
 						for _, sub := range contentArr {
 							if sm, ok := sub.(map[string]any); ok {
-								if t, ok := sm["text"].(string); ok {
+								if t, ok := sm["text"].(string); ok && !strings.HasPrefix(strings.TrimSpace(t), "<system-reminder>") {
 									toolResults = append(toolResults, t)
 								}
 							}
@@ -373,7 +388,7 @@ func (b *Bundle) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 
 	plan := planTurn("claude-harness", allText.String(), lastUser, toolResults)
-	if steps, ok := planSteps(allText.String(), stepsDone); ok {
+	if steps, ok := planSteps(allText.String(), stepsDone, claudeTools); ok {
 		plan = steps
 	}
 	// It also puts its own prefix before the names of tools.
@@ -556,15 +571,18 @@ func (b *Bundle) handleOpenAIResponses(w http.ResponseWriter, r *http.Request, h
 	}
 
 	plan := planTurn(harnessTag, allText.String(), lastUser, toolResults)
+	if steps, ok := planSteps(allText.String(), len(toolResults), yaafTools); ok {
+		plan = steps
+	}
 
 	var outputItems []map[string]any
 	if plan.ToolName != "" {
 		argJSON, _ := json.Marshal(plan.ToolArgs)
 		outputItems = []map[string]any{
 			{
-				"id":        "fc_sim_01",
+				"id":        fmt.Sprintf("fc_sim_%02d", len(toolResults)+1),
 				"type":      "function_call",
-				"call_id":   "call_oai_01",
+				"call_id":   fmt.Sprintf("call_oai_%02d", len(toolResults)+1),
 				"name":      plan.ToolName,
 				"arguments": string(argJSON),
 				"status":    "completed",
@@ -698,6 +716,10 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	}
 
 	plan := planTurn(harnessTag, allText.String(), lastUser, toolResults)
+	if steps, ok := planSteps(allText.String(), len(toolResults), yaafTools); ok {
+		plan = steps
+	}
+	callID := fmt.Sprintf("call_pi_%02d", len(toolResults)+1)
 
 	if !req.Stream {
 		msg := map[string]any{"role": "assistant"}
@@ -708,7 +730,7 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 			msg["content"] = nil
 			msg["tool_calls"] = []map[string]any{
 				{
-					"id":   "call_pi_01",
+					"id":   callID,
 					"type": "function",
 					"function": map[string]any{
 						"name":      plan.ToolName,
@@ -753,7 +775,7 @@ func (b *Bundle) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 		argJSON, _ := json.Marshal(plan.ToolArgs)
 		call := map[string]any{
 			"index": 0,
-			"id":    "call_pi_01",
+			"id":    callID,
 			"type":  "function",
 			"function": map[string]any{
 				"name":      plan.ToolName,

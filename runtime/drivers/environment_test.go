@@ -3,7 +3,9 @@ package drivers
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -83,5 +85,14 @@ func TestSetupScriptIsValidShell(t *testing.T) {
 	}
 	if !strings.Contains(script, `'b>=1, <2'`) || strings.Contains(script, "\r") {
 		t.Error(script)
+	}
+}
+
+func TestEnvironmentVarsAreAllNamed(t *testing.T) {
+	env := environmentEnv(protocol.StartRunCommand{MCPProxyURL: "http://10.0.0.1:8092/mcp", Environment: &protocol.SandboxSetup{Token: "t"}})
+	got := slices.Sorted(maps.Keys(env))
+	want := slices.Sorted(slices.Values(protocol.EnvironmentVars))
+	if !slices.Equal(got, want) {
+		t.Errorf("a shell in a sandbox gets %v, and the sandbox has %v", want, got)
 	}
 }

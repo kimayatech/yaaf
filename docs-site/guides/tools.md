@@ -120,7 +120,40 @@ Adds `memory_store` and `memory_search`. Memories belong to an end user (of one 
 
 Gives the agent a folder that lasts as long as the thread, with tools to read, write and list files. Users can upload files into it from the chat (up to 5 MB each) and download what the agent creates.
 
-Setting `"bash": true` also allows shell commands. It needs a driver that isolates runs, `docker` or `gke-gvisor`. See [runtime drivers](../../docs/self-hosting.md#runtime-drivers).
+### Shell
+
+```json
+{ "tools": { "builtIn": { "workspace": { "enabled": true, "bash": true } } } }
+```
+
+Lets the agent run commands in its sandbox, on every harness. It needs a driver that isolates runs: `docker`, `kubernetes` or `gke-gvisor`. See [runtime drivers](../../docs/self-hosting.md#runtime-drivers).
+
+`claude-agent-sdk` uses Claude Code's own shell, `Bash`, and its file tools. The other harnesses get these from yaaf:
+
+| Tool | What it does |
+| --- | --- |
+| `workspace_bash` | Runs a command. A command is stopped after 2 minutes, or after `timeoutSec` seconds, which can be up to 600. The next command starts in the folder where the last one ended. A server started with `&` keeps running until the turn ends. |
+| `workspace_read_file` | Reads a text file, or part of it with `offset` and `limit`. |
+| `workspace_write_file` | Writes a file. |
+| `workspace_edit_file` | Replaces text in a file. |
+| `workspace_list_files` | Lists files, all or those that match a `glob`. |
+| `workspace_search_files` | Searches files with a regular expression. |
+
+The model gets at most 30,000 characters of a command's output: the start and the end.
+
+[Tool rules](tool-rules.mdx#rules-for-the-shell) apply to these tools too, and can ask a person before a command runs.
+
+### Web pages
+
+```json
+{ "tools": { "builtIn": { "webFetch": { "enabled": true, "allowedHosts": ["docs.example.com", "*.example.org"] } } } }
+```
+
+Adds `web_fetch`, which reads a page at an address and gives the agent its text, with headings, links, tables and code. Long pages come in parts of 40,000 characters. It also reads JSON, Markdown and other text, but no PDFs or images. It doesn't run a page's JavaScript or sign in anywhere, and it doesn't search the web.
+
+yaaf fetches the page, not the sandbox, so this works on every harness and every driver. Without `allowedHosts` the agent can read any public site. If it has a [sandbox environment](sandbox-environments.md), that one's network rules apply as well. Private addresses can't be reached, unless your operator allows them and the environment names the host.
+
+A page can contain text that tries to give the agent instructions. And an agent that can read any site can also send data to it, as part of the address. If an agent works with data that must not leave, set `allowedHosts`, or use a [tool rule](tool-rules.mdx) for `web_fetch` that asks a person first.
 
 ### Other agents
 

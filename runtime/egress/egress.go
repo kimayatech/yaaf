@@ -127,6 +127,40 @@ func (p *Proxy) Register(rules spec.SandboxNetwork, refused func(host string)) (
 	}
 }
 
+// Transport makes requests of yaaf's own for an agent. Both its environment's network and its
+// own rules have to allow a host, and only the environment can name one with a private address.
+func (p *Proxy) Transport(environment, own spec.SandboxNetwork) http.RoundTripper {
+	return guarded{p, environment, own}
+}
+
+type guarded struct {
+	p                *Proxy
+	environment, own spec.SandboxNetwork
+}
+
+func (g guarded) RoundTrip(r *http.Request) (*http.Response, error) {
+	defaultPort := 443
+	if r.URL.Scheme == "http" {
+		defaultPort = 80
+	}
+	host, port, err := splitHost(r.URL.Host, defaultPort)
+	if err != nil {
+		return nil, err
+	}
+	if !g.environment.Allows(host, port) || !g.own.Allows(host, port) {
+		return nil, fmt.Errorf("%s isn't among the hosts that this agent may reach", r.URL.Host)
+	}
+	out := g.p.public
+	if g.environment.Names(host, port) {
+		out = g.p.named
+	}
+	resp, err := out.transport.RoundTrip(r)
+	if errors.Is(err, errPrivate) {
+		return nil, fmt.Errorf("%s can't be reached: %w", r.URL.Host, errPrivate)
+	}
+	return resp, err
+}
+
 // URL is what a sandbox sets as its proxy. addr is the host and port that it reaches this
 // proxy at.
 func URL(addr, token string) string { return "http://" + user + ":" + token + "@" + addr }

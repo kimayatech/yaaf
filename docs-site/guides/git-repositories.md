@@ -4,7 +4,7 @@ An agent can work in your Git repositories. yaaf clones them into the agent's wo
 
 ## What you need
 
-- The `claude-agent-sdk` harness, with the shell turned on under **Tools**.
+- Any harness except `demo`, with the shell turned on under **Tools**.
 - An agent plane on the `docker`, `kubernetes` or `gke-gvisor` [driver](../../docs/self-hosting.md#runtime-drivers). Runs on other drivers fail with a message that says so.
 - If your workspace is on someone else's yaaf server, a cluster of your own. Agents with repositories don't run on the shared cluster.
 - Git 2.31 or later in the sandbox. yaaf's own images have it. If the agent uses a [sandbox environment](sandbox-environments.md) with another image, that image needs Git.
@@ -27,7 +27,7 @@ Use the test button in the list to check an entry on one of its repositories.
 
 ### Set up a GitHub App
 
-1. On GitHub, open your organization's **Settings**, **Developer settings**, **GitHub Apps**, and create an app. Turn the webhook off, because yaaf doesn't use it.
+1. On GitHub, open your organization's **Settings**, **Developer settings**, **GitHub Apps**, and create an app. Turn the webhook off, unless [events from GitHub](triggers.mdx#events-from-github) should start agents.
 2. Under **Repository permissions**, set **Contents** to **Read and write**, and also **Pull requests** if agents should [open them](#pull-requests). With **Checks** and **Commit statuses** set to **Read-only**, agents can see how the tests of a pull request went. yaaf's tokens never include the **Workflows** permission, so GitHub refuses pushes that change files in `.github/workflows`.
 3. Create a private key. GitHub downloads it as a `.pem` file.
 4. Install the app on the repositories that agents work in.
@@ -83,6 +83,10 @@ End users can't choose repositories.
 ## What the agent sees
 
 Each repository is a folder in the workspace, with its name unless you set `path`. The agent's instructions list the repositories and the branches it may push. Later turns of the thread find the folder as the agent left it, with changes it hasn't committed. yaaf doesn't pull new commits by itself, but the agent can.
+
+yaaf adds the repository's `AGENTS.md` and `CLAUDE.md` to the agent's instructions, whichever harness it uses. It takes the files in the repository's main folder, up to 32 KB each, as they are when a turn starts. The agent also gets the names of those in other folders, to read before it works there. Where they contradict your own instructions, the agent is told to follow yours.
+
+Only the text of these two files counts. Settings, hooks, tool servers and permissions in a repository, such as those in `.claude` or `.mcp.json`, have no effect on the agent. Still, whoever can change `AGENTS.md` can tell the agent what to do, as with any other text it reads. Use [tool rules](tool-rules.mdx) for what it must not do.
 
 A push to a branch that isn't allowed is refused, and Git tells the agent which ones are. If one push changes several branches, all of them have to be allowed. Tags are always refused.
 

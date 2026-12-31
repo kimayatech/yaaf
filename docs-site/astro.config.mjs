@@ -22,7 +22,7 @@ export default defineConfig({
       sidebar: [
         { label: "Start", items: ["index", "getting-started", "concepts"] },
         { label: "Build an agent", items: ["guides/harnesses", "guides/tools", "guides/tool-rules", "guides/sandbox-environments", "guides/git-repositories", "guides/user-accounts", "guides/evals"] },
-        { label: "Reach your users", items: ["guides/your-api", "guides/embed", "guides/customer-accounts", "guides/channels", "guides/background-runs", "guides/production"] },
+        { label: "Reach your users", items: ["guides/your-api", "guides/embed", "guides/customer-accounts", "guides/channels", "guides/background-runs", "guides/triggers", "guides/production"] },
         { label: "Manage your organization", items: ["guides/single-sign-on", "guides/traces"] },
         { label: "Run it yourself", items: ["self-hosting", "vertex-ai", "architecture"] },
         { label: "Reference", items: ["reference/agent-spec", "reference/limits", "reference/events", "reference/cli", "reference/javascript", "reference/react", "reference/python", ...openAPISidebarGroups] },

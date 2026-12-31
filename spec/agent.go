@@ -181,6 +181,22 @@ type BuiltInToolsSpec struct {
 	Memory         bool            `json:"memory"`
 	Workspace      WorkspacePolicy `json:"workspace"`
 	DelegateAgents []string        `json:"delegateAgents,omitempty"` // opt-in allowlist of agent IDs this agent may delegate to
+	WebFetch       WebFetchPolicy  `json:"webFetch,omitzero"`
+}
+
+// WebFetchPolicy lets an agent read web pages. The network rules of its sandbox environment
+// apply too, if it has one.
+type WebFetchPolicy struct {
+	Enabled      bool     `json:"enabled"`
+	AllowedHosts []string `json:"allowedHosts,omitempty"` // as in SandboxNetwork. Empty means any
+}
+
+// Network returns AllowedHosts as rules.
+func (w WebFetchPolicy) Network() SandboxNetwork {
+	if len(w.AllowedHosts) == 0 {
+		return SandboxNetwork{Access: NetworkOpen}
+	}
+	return SandboxNetwork{Access: NetworkLimited, AllowedHosts: w.AllowedHosts}
 }
 
 type WorkspacePolicy struct {
@@ -282,6 +298,11 @@ func (a *AgentSpec) ApplyDefaults() {
 	}
 }
 
+// PythonHarness reports whether a harness's worker is in Python and not in Node.
+func PythonHarness(harness string) bool {
+	return harness == HarnessGoogleADK || harness == HarnessAntigravitySDK
+}
+
 // Validate verifies the portable AgentSpec is well-formed.
 func (a *AgentSpec) Validate() error {
 	a.ApplyDefaults()
@@ -294,16 +315,16 @@ func (a *AgentSpec) Validate() error {
 	if strings.TrimSpace(a.Runtime.Model) == "" {
 		return fmt.Errorf("runtime.model is required")
 	}
-	if a.Runtime.LongRunning && a.Runtime.Harness != HarnessClaudeAgentSDK {
-		return fmt.Errorf("runtime.longRunning needs the %s harness", HarnessClaudeAgentSDK)
+	if a.Runtime.LongRunning && (a.Runtime.Harness == HarnessDemo || a.Runtime.Harness == HarnessAntigravitySDK) {
+		return fmt.Errorf("runtime.longRunning doesn't work with the %s harness", a.Runtime.Harness)
 	}
 	a.Runtime.SandboxEnvironment = strings.TrimSpace(a.Runtime.SandboxEnvironment)
-	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness != HarnessClaudeAgentSDK {
-		return fmt.Errorf("runtime.sandboxEnvironment needs the %s harness", HarnessClaudeAgentSDK)
+	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness == HarnessDemo {
+		return fmt.Errorf("runtime.sandboxEnvironment doesn't work with the %s harness, which has no sandbox", HarnessDemo)
 	}
 	if len(a.Runtime.Repositories) > 0 {
-		if a.Runtime.Harness != HarnessClaudeAgentSDK {
-			return fmt.Errorf("runtime.repositories needs the %s harness", HarnessClaudeAgentSDK)
+		if a.Runtime.Harness == HarnessDemo {
+			return fmt.Errorf("runtime.repositories doesn't work with the %s harness, which has no sandbox", HarnessDemo)
 		}
 		// On a copy, because it fills in the folders.
 		if err := ValidateRepositories(slices.Clone(a.Runtime.Repositories)); err != nil {
@@ -340,6 +361,9 @@ func (a *AgentSpec) Validate() error {
 		if err := srv.Auth.CheckIdentity(); err != nil {
 			return fmt.Errorf("mcpServers[%s]: %w", srv.Name, err)
 		}
+	}
+	if err := validateHosts(a.Tools.BuiltIn.WebFetch.AllowedHosts); err != nil {
+		return fmt.Errorf("tools.builtIn.webFetch.allowedHosts: %w", err)
 	}
 	if err := validateAppActions(a.Tools); err != nil {
 		return err

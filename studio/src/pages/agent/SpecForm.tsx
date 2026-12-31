@@ -21,6 +21,7 @@ import {
   Input,
   Select,
   SwitchRow,
+  Textarea,
   cn,
 } from "../../ui";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../../lib/format";
@@ -51,6 +52,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
     fn(next);
     onChange(next);
   };
+  const setWebHosts = (hosts: string[]) =>
+    set((d) => void (d.tools.builtIn.webFetch = { enabled: true, allowedHosts: hosts.length > 0 ? hosts : undefined }));
   const delegatableAgents = useMemo(
     () => (allAgents.data ?? []).filter((a) => !a.archived && a.id !== spec.metadata.id),
     [allAgents.data, spec.metadata.id],
@@ -68,6 +71,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
   const sandbox = spec.runtime.sandboxEnvironment ?? "";
   const sandboxKnown = sandboxes.data?.sandboxEnvironments.find((e) => e.id === sandbox || e.name.toLowerCase() === sandbox.toLowerCase());
   const harness = spec.runtime.harness;
+  // The workers of these harnesses only run in yaaf's own image.
+  const ownImageOnly = harness === "google-adk" || harness === "antigravity-sdk";
   const harnessOpts = useHarnessOptions(spec.runtime.clusterId);
   const modelOptions = harnessOpts
     .models(harness)
@@ -126,8 +131,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                   const h = e.target.value as HarnessName;
                   d.runtime.harness = h;
                   d.runtime.model = harnessOpts.defaultModel(h);
-                  if (h !== "claude-agent-sdk") {
-                    delete d.runtime.longRunning;
+                  if (!canBeLongRunning(h)) delete d.runtime.longRunning;
+                  if (h === "demo") {
                     delete d.runtime.sandboxEnvironment;
                     delete d.runtime.repositories;
                   }
@@ -192,7 +197,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               onChange={(e) => set((d) => void (d.runtime.providerBaseUrl = e.target.value))}
             />
           </Field>
-          {harness === "claude-agent-sdk" && (sandboxes.data?.sandboxEnvironments.length || sandbox) && (
+          {harness !== "demo" && (sandboxes.data?.sandboxEnvironments.length || sandbox) && (
             <Field
               label="Sandbox environment"
               htmlFor="sandbox-select"
@@ -206,22 +211,23 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               >
                 <option value="">None</option>
                 {(sandboxes.data?.sandboxEnvironments ?? []).map((e) => (
-                  <option key={e.id} value={e.id}>
+                  <option key={e.id} value={e.id} disabled={ownImageOnly && !!e.image && e.id !== sandboxKnown?.id}>
                     {e.name}
+                    {ownImageOnly && e.image ? ` (${HARNESS_LABEL[harness]} can't use its image)` : ""}
                   </option>
                 ))}
                 {sandbox && !sandboxKnown && <option value={sandbox}>{sandbox} (not found)</option>}
               </Select>
             </Field>
           )}
-          {harness === "claude-agent-sdk" && (
+          {harness !== "demo" && (
             <Repositories
               value={spec.runtime.repositories ?? []}
               readOnly={ro}
               onChange={(next) => set((d) => void (d.runtime.repositories = next.length ? next : undefined))}
             />
           )}
-          {harness === "claude-agent-sdk" && (
+          {canBeLongRunning(harness) && (
             <div className="md:col-span-2">
               <SwitchRow
                 id="long-running"
@@ -287,11 +293,37 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               <SwitchRow
                 id="tool-bash"
                 label="Shell access"
-                description="Allow bash inside the sandbox."
+                description="Let the agent run commands in its sandbox."
                 checked={!!spec.tools.builtIn?.workspace?.bash}
                 disabled={ro}
                 onCheckedChange={(v) => set((d) => void (d.tools.builtIn.workspace.bash = v))}
               />
+            </div>
+          )}
+          <SwitchRow
+            id="tool-web"
+            label="Web pages"
+            description="Let the agent read pages at addresses it is given or finds."
+            checked={!!spec.tools.builtIn?.webFetch?.enabled}
+            disabled={ro}
+            onCheckedChange={(v) => set((d) => void (d.tools.builtIn.webFetch = { ...d.tools.builtIn.webFetch, enabled: v }))}
+          />
+          {spec.tools.builtIn?.webFetch?.enabled && (
+            <div className="animate-reveal py-3">
+              <Field
+                label="Allowed hosts"
+                htmlFor="web-hosts"
+                hint="One per line, such as docs.example.com or *.example.com. Leave it empty for any public site. The rules of the agent's sandbox environment apply too."
+              >
+                <Textarea
+                  id="web-hosts"
+                  className="font-mono"
+                  value={(spec.tools.builtIn.webFetch.allowedHosts ?? []).join("\n")}
+                  readOnly={ro}
+                  onChange={(e) => setWebHosts(e.target.value ? e.target.value.split("\n") : [])}
+                  onBlur={() => !ro && setWebHosts((spec.tools.builtIn.webFetch?.allowedHosts ?? []).map((h) => h.trim()).filter(Boolean))}
+                />
+              </Field>
             </div>
           )}
           <McpServers
@@ -374,7 +406,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                       className="inline-flex items-center gap-1.5 rounded-sm border border-line bg-surface px-2 py-1 text-xs"
                     >
                       <PolicyActionBadge action={r.action} />
-                      <span className="font-mono text-fg">{r.pattern}</span>
+                      <span className="font-mono text-fg">{r.pattern}{r.command ? ` ${r.command}` : ""}</span>
                     </span>
                   ))}
               </div>
@@ -506,6 +538,9 @@ const TagInput: React.FC<{ id: string; values: string[]; onChange: (v: string[])
     </div>
   );
 };
+
+// The harnesses whose runs can go on in another sandbox.
+const canBeLongRunning = (h: HarnessName) => h !== "antigravity-sdk" && h !== "demo";
 
 const EMPTY_SERVER: MCPServerSpec = { name: "", transport: "streamable-http", url: "", auth: { type: "none" } };
 

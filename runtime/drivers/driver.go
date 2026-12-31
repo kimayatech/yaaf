@@ -3,6 +3,7 @@ package drivers
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -183,7 +184,8 @@ type DockerDriver struct {
 	RepoRoot         string
 	Entrypoints      HarnessEntrypointResolver
 
-	relay dockerRelay
+	relay   dockerRelay
+	sandbox dockerSandbox
 }
 
 func (d *DockerDriver) nodeWorkerImage() string {
@@ -191,6 +193,26 @@ func (d *DockerDriver) nodeWorkerImage() string {
 		return d.Image
 	}
 	return nodeImage
+}
+
+func (d *DockerDriver) pythonWorkerImage() string {
+	return cmp.Or(d.PythonImage, "python:3.12-slim")
+}
+
+// workerImage returns the image for the run's harness.
+func (d *DockerDriver) workerImage(cmd protocol.StartRunCommand) string {
+	switch {
+	case !spec.PythonHarness(cmd.Agent.Runtime.Harness):
+		if cmd.Git != nil && d.Image == "" {
+			return nodeGitImage
+		}
+		return d.nodeWorkerImage()
+	case cmd.Agent.Runtime.Harness == spec.HarnessAntigravitySDK && cmd.ProviderEnv["YAAF_AGY_MODE"] != "compat":
+		return cmp.Or(d.AntigravityImage, "ghcr.io/kimayatech/yaaf-worker-antigravity:"+version.Version)
+	case cmd.Git != nil && d.PythonImage == "":
+		return pythonGitImage
+	}
+	return d.pythonWorkerImage()
 }
 
 func (d *DockerDriver) Name() string { return "local-docker" }
@@ -223,22 +245,7 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		return fmt.Errorf("no worker entrypoint registered for harness %q", startCmd.Agent.Runtime.Harness)
 	}
 	dockerBin := d.bin()
-	image, interpreter := d.nodeWorkerImage(), "node"
-	if startCmd.Git != nil && d.Image == "" {
-		image = nodeGitImage
-	}
-	if strings.HasSuffix(entry, ".py") {
-		image, interpreter = d.PythonImage, "python3"
-		if image == "" {
-			image = "python:3.12-slim"
-		}
-		if startCmd.Agent.Runtime.Harness == spec.HarnessAntigravitySDK && startCmd.ProviderEnv["YAAF_AGY_MODE"] != "compat" {
-			image = d.AntigravityImage
-			if image == "" {
-				image = "ghcr.io/kimayatech/yaaf-worker-antigravity:" + version.Version
-			}
-		}
-	}
+	image, python := d.workerImage(startCmd), spec.PythonHarness(startCmd.Agent.Runtime.Harness)
 	relEntry, err := filepath.Rel(d.RepoRoot, entry)
 	if err != nil {
 		return err
@@ -253,7 +260,10 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 		if startCmd, closed, closedEnv, err = d.environment(ctx, startCmd); err != nil {
 			return fmt.Errorf("prepare the sandbox's environment: %w", err)
 		}
-		interpreter = closedEnv["YAAF_NODE"]
+	}
+	interpreter := cmp.Or(closedEnv["YAAF_NODE"], "node")
+	if python {
+		interpreter = "python3"
 	}
 
 	// Translate localhost MCP proxy URL for container access on Docker Desktop/Linux.
@@ -320,13 +330,21 @@ func (d *DockerDriver) ExecuteTurn(ctx context.Context, startCmd protocol.StartR
 	if closed != nil {
 		script = environmentScript + script
 	}
+	command := []string{interpreter, "/yaaf/" + filepath.ToSlash(relEntry)}
+	if startCmd.SandboxTools || startCmd.Git != nil || python && closed != nil {
+		mounts, bin, err := d.sandboxBin(ctx)
+		if err != nil {
+			return err
+		}
+		args, command = append(args, mounts...), append([]string{bin}, command...)
+	}
 	args = append(args, "--user", "0:0", "--entrypoint", "sh", image, "-c", script)
 	if runtime.GOOS == "linux" && os.Getuid() > 0 {
 		args = append(args, "chown")
 	} else {
 		args = append(args, "keep")
 	}
-	args = append(args, interpreter, "/yaaf/"+filepath.ToSlash(relEntry))
+	args = append(args, command...)
 
 	proc := exec.CommandContext(ctx, dockerBin, args...)
 	proc.Env = cliEnv
@@ -439,6 +457,9 @@ func streamWorker(ctx context.Context, proc *exec.Cmd, cmd protocol.StartRunComm
 	}
 	return err
 }
+
+// WorkerEnv is the environment that the process driver gives a worker.
+func WorkerEnv(providerEnv map[string]string) []string { return buildScrubbedEnv(providerEnv) }
 
 func buildScrubbedEnv(providerEnv map[string]string) []string {
 	allowedHostKeys := []string{"PATH", "HOME", "TMPDIR", "LANG", "NODE_ENV"}

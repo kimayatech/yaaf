@@ -49,14 +49,31 @@ test("sandbox environments: create, use in an agent, change and delete", async (
   // Choose it in an agent.
   const { id: agentId } = await createAgent(request, uniqueName("sandboxed"));
   await page.goto(`/agents/${agentId}/build`);
+  // Workers in Python only run in yaaf's own image, and this environment has another.
+  const harness = await page.getByTestId("harness-select").inputValue();
+  await page.getByTestId("harness-select").selectOption("google-adk");
+  await expect(page.getByTestId("sandbox-select").locator("option", { hasText: name })).toBeDisabled();
+  await page.getByTestId("harness-select").selectOption("openai-agents-sdk");
+  await page.getByTestId("sandbox-select").selectOption({ label: name });
+  await page.getByTestId("harness-select").selectOption("pi");
+  await expect(page.getByTestId("sandbox-select").locator("option:checked")).toHaveText(name);
+  await page.getByTestId("harness-select").selectOption("demo");
+  await expect(page.getByTestId("sandbox-select")).toHaveCount(0);
+  await page.getByTestId("harness-select").selectOption(harness);
   await page.getByTestId("sandbox-select").selectOption({ label: name });
   if (SHOTS) await page.screenshot({ animations: "disabled", path: `${SHOTS}/sandbox-select.png` });
+  await page.locator("#tool-web").click();
+  await page.locator("#web-hosts").fill("docs.example.com\n\n *.example.org \n");
+  if (SHOTS) await page.locator("#section-tools").screenshot({ animations: "disabled", path: `${SHOTS}/web-pages.png` });
   await page.getByTestId("save-version-btn").click();
+  await expect(page.getByTestId("spec-field-changes")).toContainText("On (docs.example.com, *.example.org)");
   await page.getByTestId("publish-confirm").click();
   await expect.poll(async () => {
     const agent = await (await request.get(`/v1/agents/${agentId}`)).json();
     return agent.versions[String(agent.latestVersion)].runtime.sandboxEnvironment;
   }).toBe(saved.id);
+  const agent = await (await request.get(`/v1/agents/${agentId}`)).json();
+  expect(agent.versions[String(agent.latestVersion)].tools.builtIn.webFetch).toEqual({ enabled: true, allowedHosts: ["docs.example.com", "*.example.org"] });
 
   // While the agent uses it, it can't be deleted.
   await page.goto("/sandboxes");

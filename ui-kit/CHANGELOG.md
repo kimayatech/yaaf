@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `YaafClient.applyBundle(bundle, { answers, runtime, dryRun })` creates or updates the agents,
+  tool servers and schedules a bundle describes, and `listBundles()` lists what the
+  workspace has applied. New types `Bundle`, `BundleStep`, `BundleApplyResult` and
+  `AppliedBundle`.
+- `ToolPolicyRule` has a `command`, which limits a rule for the shell to some commands. `simulateToolPolicy` takes a `command` to try.
+- `AgentSpec.tools.builtIn` has `webFetch`, which lets an agent read web pages.
+- `YaafClient.listTriggers()`, `createTrigger()`, `updateTrigger()`, `deleteTrigger()`,
+  `renewTriggerSecret()` and `testTrigger()` manage what starts an agent when another
+  service sends an event. New types `AgentTrigger`, `AgentTriggerInput`,
+  `TriggerCondition` and `TriggerDelivery`.
+- A trigger with the source `github` starts an agent on a GitHub App's events.
+  `YaafClient.getGitHubAppEvents()` and `setGitHubAppEvents()` have the app send them.
+  New types `GitHubTrigger` and `GitHubAppEvents`.
+
+## 0.2.0-alpha.5
+
+- `YaafClient.setSlackApprovalsChannel(channelId)` chooses the Slack channel that hears
+  about tool calls waiting for a person. `ChannelStatus.approvalsChannel` shows it.
 - `MCPServerSpec.auth.type` can be `"workspace-oauth"`: the server is called with one
   account that an admin connected for the whole workspace.
 - `YaafClient.listMCPGallery()` lists known tool servers with their address and

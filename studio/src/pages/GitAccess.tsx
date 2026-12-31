@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import type { GitAccess, GitAccessInput } from "@yaaf-ai/react";
-import { CheckCircle2, FolderGit2, PlugZap, Plus, Trash2 } from "lucide-react";
-import { useDeleteGitAccess, useGitAccess, useSaveGitAccess, useTestGitAccess } from "../api/hooks";
+import { CheckCircle2, ExternalLink, FolderGit2, PlugZap, Plus, Trash2, Webhook } from "lucide-react";
+import { useDeleteGitAccess, useGitAccess, useGitHubAppEvents, useSaveGitAccess, useSetGitHubAppEvents, useTestGitAccess } from "../api/hooks";
 import { ErrorState, RefreshError } from "../components/app/ErrorState";
 import { friendlyMessage } from "../lib/errors";
 import { relativeTime } from "../lib/format";
@@ -21,6 +21,7 @@ export const GitAccessTab: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
   const q = useGitAccess();
   const [editing, setEditing] = useState<GitAccess | "new" | null>(null);
   const [testing, setTesting] = useState<GitAccess | null>(null);
+  const [receiving, setReceiving] = useState<GitAccess | null>(null);
   const [removing, setRemoving] = useState<GitAccess | null>(null);
   const del = useDeleteGitAccess();
   const toast = useToast();
@@ -86,6 +87,9 @@ export const GitAccessTab: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
                     {isAdmin && (
                       <div className="flex justify-end gap-1">
                         <IconButton label="Test on a repository" size="sm" icon={<PlugZap />} onClick={() => setTesting(a)} data-testid="git-access-test" />
+                        {a.kind === "github_app" && (
+                          <IconButton label="Events for triggers" size="sm" icon={<Webhook />} onClick={() => setReceiving(a)} data-testid="git-access-events" />
+                        )}
                         <IconButton label="Delete" size="sm" icon={<Trash2 />} onClick={() => setRemoving(a)} data-testid="git-access-delete" />
                       </div>
                     )}
@@ -101,6 +105,7 @@ export const GitAccessTab: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
         {editing && <GitAccessForm key={editing === "new" ? "new" : editing.id} saved={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       </Sheet>
       <Dialog open={!!testing} onOpenChange={(o) => !o && setTesting(null)}>{testing && <TestDialog access={testing} onClose={() => setTesting(null)} />}</Dialog>
+      <Dialog open={!!receiving} onOpenChange={(o) => !o && setReceiving(null)}>{receiving && <EventsDialog access={receiving} onClose={() => setReceiving(null)} />}</Dialog>
       <Dialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
         <DialogContent
           size="sm"
@@ -309,6 +314,68 @@ const TestDialog: React.FC<{ access: GitAccess; onClose: () => void }> = ({ acce
           {test.data && !test.data.ok && <span className="text-danger">{test.data.error}</span>}
           {test.isError && <span className="text-danger">{friendlyMessage(test.error)}</span>}
         </div>
+      </div>
+    </DialogContent>
+  );
+};
+
+/** Has the GitHub App send its events to this server, so that they can start agents. */
+const EventsDialog: React.FC<{ access: GitAccess; onClose: () => void }> = ({ access, onClose }) => {
+  const q = useGitHubAppEvents(access.id);
+  const set = useSetGitHubAppEvents();
+  const app = q.data;
+  return (
+    <DialogContent
+      title="Events for triggers"
+      description="A trigger can start an agent when something happens in these repositories, such as a new label on an issue."
+      data-testid="git-events-dialog"
+      footer={
+        <>
+          <Button onClick={onClose}>Close</Button>
+          {app && !app.on && (
+            <Button variant="primary" loading={set.isPending} onClick={() => set.mutate({ id: access.id, replace: !!app.otherUrl })}>
+              {app.otherUrl ? "Replace the address" : "Turn on events"}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-[13px]">
+        {q.isPending && <Skeleton className="h-16" />}
+        {q.isError && <span className="text-danger">{friendlyMessage(q.error)}</span>}
+        {set.isError && (
+          <span role="alert" className="text-danger">
+            {friendlyMessage(set.error)}
+          </span>
+        )}
+        {app && !app.on && app.otherUrl && (
+          <p className="text-warning">
+            The app {app.app} sends its events to <span className="font-mono text-xs break-all">{app.otherUrl}</span>. An app has one address, so that service gets none once you replace it.
+          </p>
+        )}
+        {app && !app.on && !app.otherUrl && <p className="text-fg-secondary">yaaf sets the address and a secret on the app {app.app}, with its private key.</p>}
+        {app?.on && (
+          <>
+            <p className="flex items-center gap-1.5 text-success">
+              <CheckCircle2 className="size-4" /> {app.app} sends its events here.
+            </p>
+            <p className="text-fg-secondary">
+              {app.events.length ? (
+                <>
+                  Ticked on GitHub: <span className="font-mono text-xs">{app.events.join(", ")}</span>.
+                </>
+              ) : (
+                "No events are ticked on GitHub yet, so none arrive."
+              )}{" "}
+              Choose them in the app’s settings, under Permissions &amp; events. The webhook also has to be active, under General.
+            </p>
+          </>
+        )}
+        {app?.appUrl && (
+          <a href={app.appUrl} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-accent-text hover:underline">
+            Open {app.app} on GitHub <ExternalLink className="size-3.5" />
+          </a>
+        )}
       </div>
     </DialogContent>
   );

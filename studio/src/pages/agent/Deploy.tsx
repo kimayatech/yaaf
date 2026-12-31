@@ -28,6 +28,7 @@ import { SpecChanges } from "../../components/app/SpecChanges";
 import { UnavailableHelpersNotice } from "../../components/app/helpers";
 import { friendlyMessage } from "../../lib/errors";
 import { useAgentWorkspace } from "./context";
+import { TriggersSection } from "./Triggers";
 
 const ENVS = [
   { id: "dev", label: "Development", description: "Internal testing. Safe to change often." },
@@ -157,6 +158,7 @@ export const DeployTab: React.FC = () => {
           />
         </section>
 
+        <TriggersSection agentId={agent.id} inProd={!!agent.environments?.prod} />
         <SchedulesAndJobsSection agentId={agent.id} inProd={!!agent.environments?.prod} />
       </div>
       <PromoteDialog state={promote} onClose={() => setPromote(null)} />

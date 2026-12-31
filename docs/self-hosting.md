@@ -39,7 +39,7 @@ By default only people you invite, or whose email domain you allow, can sign in.
 | `YAAF_MIN_SCHEDULE_INTERVAL` | 15m | Shortest time between two runs of a customer's schedule. 0 is unlimited. |
 | `YAAF_ALLOW_PROCESS_OPEN_SIGNUP` | off | Allow open signup, and customers' turns, with the `process` driver. Never set it on a server strangers can sign up to. |
 
-- **Run customers' agents off your server.** Customers share your built-in cluster unless they connect their own. We recommend [Vertex AI Agent Engine](vertex-ai.md#share-an-engine-with-customers) for it: `YAAF_DRIVER=vertex-agent-engine`. Use `gke-gvisor` if customers need `Bash`. With the `process` driver, agents run on your server as the control plane's own user, with no sandbox to contain them. yaaf refuses that combination unless you set `YAAF_ALLOW_PROCESS_OPEN_SIGNUP=1`, and refuses the turns of customers who already signed up, even after you turn signup off. Workspaces you create count as your own and may run there, unless you give them another `orgId`.
+- **Run customers' agents off your server.** Customers share your built-in cluster unless they connect their own. We recommend [Vertex AI Agent Engine](vertex-ai.md#share-an-engine-with-customers) for it: `YAAF_DRIVER=vertex-agent-engine`. Use `gke-gvisor` if customers' agents need a shell. With the `process` driver, agents run on your server as the control plane's own user, with no sandbox to contain them. yaaf refuses that combination unless you set `YAAF_ALLOW_PROCESS_OPEN_SIGNUP=1`, and refuses the turns of customers who already signed up, even after you turn signup off. Workspaces you create count as your own and may run there, unless you give them another `orgId`.
 - **Emails must be verified.** Open signup can't be combined with accepting unverified emails.
 - **Roles are per workspace.** Whoever signs up is the admin of their organization's first workspace, and so of every workspace in the organization. People invited to one workspace have a role there and nowhere else, and an API key works only in its own workspace.
 - **Invitations wait for an answer.** Any customer can invite any email address, so while open signup is on nobody joins without accepting. Someone who signs in for the first time chooses between joining and an organization of their own, and gets only the one they choose. People who already have an account see the invitation in Studio.
@@ -193,7 +193,7 @@ Slack's Socket Mode and connected agent planes need a connection that is always 
 `-driver` (or `YAAF_DRIVER`) picks where workers run:
 
 - `process` (default): a child process per turn, next to the control plane, as the same user. There is no sandbox: the control plane hides its memory and environment from workers, file tools are confined to each run's workspace, and `Bash` is off unless you set `YAAF_ALLOW_PROCESS_BASH=1`. Use `docker` or `gke-gvisor` for agents you don't trust with that.
-- `docker`: a container per turn, from `node:22-slim` for the Claude, OpenAI and Pi harnesses, `yaaf-worker-antigravity` for `antigravity-sdk` and `python:3.12-slim` for `google-adk`. The proxies bind the `docker0` bridge so containers can reach them.
+- `docker`: a container per turn, from `node:22-slim` for the Claude, OpenAI and Pi harnesses, `yaaf-worker-antigravity` for `antigravity-sdk` and `python:3.12-slim` for `google-adk`. The shell of the harnesses other than Claude's is in `yaaf-sandbox`, which `make build` puts into `bin/`. Without it, yaaf takes the one of the `yaaf-worker-python` image. The proxies bind the `docker0` bridge so containers can reach them.
 - `gke-gvisor`: a gVisor-sandboxed pod per turn. Set `YAAF_PROXY_ADVERTISE_HOST` to the agent plane pod's IP so sandboxes can reach its proxies. Set `YAAF_SANDBOX_WARM_POOL_SIZE=<N>` (for example `2`) to keep that many idle gVisor pods booted per harness. yaaf claims them with `kubectl exec`, for sub-second cold starts, and recycles each pod right after its turn, so tenant state is never reused.
 - `kubernetes`: the same sandbox pods as `gke-gvisor`, for clusters without gVisor. They use the cluster's default runtime unless you set `YAAF_SANDBOX_RUNTIME_CLASS`.
 - `vertex-agent-engine`: Google's managed agent runtime. See [Vertex AI Agent Engine](#vertex-ai-agent-engine-vertex-agent-engine).
@@ -205,15 +205,15 @@ On Kubernetes, each pod copies them from the agent plane when it starts, through
 
 - A thread can keep 2 GiB, or 100 MB compressed if the control plane stores the files in Postgres. The run shows a warning when files couldn't be saved. The copying counts towards `sandboxTimeoutSec`. A turn that is stopped has 30 seconds to save.
 - The Claude session is in `/tmp`, which holds 512 MiB. Everything else in `/tmp`, and programs installed outside `/workspace`, are gone after the turn. Symbolic links aren't copied, except those in the folders of [Git repositories](#git-repositories).
-- During a turn, yaaf's own file tools (`workspace_read_file` and the like) work on the agent plane's copy, and the agent's shell and built-in file tools on the pod's. If both change a file, the newer version keeps the name and the other is saved next to it, as `notes.older.txt`.
+- During a turn, Claude's shell and built-in file tools work on the pod's copy, and yaaf's own file tools (`workspace_read_file` and the like) on the agent plane's. For the other harnesses, yaaf's file tools work on the pod's copy too if the agent has the shell. If both change a file, the newer version keeps the name and the other is saved next to it, as `notes.older.txt`.
 - The sandbox images must have the agent plane's version. With older ones turns run, but nothing is kept and the agent plane logs a warning. If you build your own, start from `deploy/Dockerfile.worker` and keep its entrypoint, `/yaaf/bin/yaaf-sandbox`.
 
-**Long-running agents.** An agent with `runtime.longRunning: true` can work for hours on `process`, `docker`, `gke-gvisor` and `kubernetes`. If its container or pod is lost, the run goes on in a new one with the files and the Claude session that were saved last. It fails when three sandboxes in a row stop before the agent got any further, when no new one starts for 10 minutes, or when it has lost 50. `sandboxTimeoutSec` counts only the time the agent works, and not the time it waits for a person or for your app. Settings on the agent plane:
+**Long-running agents.** An agent with `runtime.longRunning: true` can work for hours on `process`, `docker`, `gke-gvisor` and `kubernetes`, on every harness except `antigravity-sdk` and `demo`. If its container or pod is lost, the run goes on in a new one with the files and the conversation that were saved last. It fails when three sandboxes in a row stop before the agent got any further, when no new one starts for 10 minutes, or when it has lost 50. `sandboxTimeoutSec` counts only the time the agent works, and not the time it waits for a person or for your app. Settings on the agent plane:
 
 - `YAAF_MAX_WORKING_TIME` (default `8h`): the most any run may work, whatever its agent says. The clock stands still while a tool call waits for a person or the app and the agent makes no model calls. A run ends 7 days after it started in any case.
 - `YAAF_CHECKPOINT_INTERVAL` (default `1m`): on Kubernetes, how often a pod sends its changed files to the agent plane while the agent works. What the agent did after the last time is lost with the pod. On `process` and `docker` the files are on the agent plane's disk already.
 
-With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there, at half that rate: every 2 minutes by default. Long-running runs don't use the warm pool. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
+With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there, at half that rate: every 2 minutes by default. Long-running runs don't use the warm pool. On `google-adk` they always use yaaf's own loop, and never the `google-adk` package. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
 
 A long-running run also goes on when the control plane stops, is upgraded or crashes. With Postgres and Redis another instance takes it over: at once if its instance shut down, and after `YAAF_INSTANCE_TIMEOUT_SECONDS` if it died. Otherwise the run goes on when the server starts again.
 
@@ -221,6 +221,8 @@ A long-running run also goes on when the control plane stops, is upgraded or cra
 - **On the built-in cluster** the agent works inside the server's own agent plane, so it goes on in a new sandbox. If the machine and its disk are gone, it starts from the last copy in the shared store.
 
 The thread's next message waits until the run has ended, also while no server has it.
+
+When the conversation of a long-running run gets longer than about 120,000 tokens, the model writes a summary that takes its place, together with the user's own messages. Claude Code decides this by itself, and for the other harnesses yaaf does it. It also does so when the model answers that the conversation is too long.
 
 The connected cluster needs an agent plane of this version. Long-running runs on older ones fail with a message that says so.
 
@@ -280,7 +282,8 @@ Admins of a workspace can give agents [Git repositories](../docs-site/guides/git
 - The agent plane has to reach the Git host over HTTPS. For a host with a private address, or one without TLS, set `YAAF_ALLOW_PRIVATE_EGRESS=1` on the agent plane.
 - The control plane reaches GitHub's API to make tokens for a GitHub App, and the Git host when an admin tests an entry. For a host with a private address it needs `YAAF_ALLOW_PRIVATE_PROBES=1`, which lifts the same check for its other connection tests.
 - For [pull requests](../docs-site/guides/git-repositories.md#pull-requests), the agent plane calls GitHub's tool server at `api.githubcopilot.com`, or at `copilot-api.<your subdomain>.ghe.com`. GitHub doesn't run one for a GitHub Enterprise Server. Run [your own](https://github.com/github/github-mcp-server) there with its `http` command, and set `YAAF_GITHUB_MCP_URL` on the agent plane to the host and its server's address, such as `github.acme.com=https://github-mcp.acme.com`. Separate several with commas. With each call, a server gets the workspace's Git credential for its host.
-- With `docker`, runs with repositories use the `node:22` image, which has Git, unless their sandbox environment names another.
+- With `docker`, runs with repositories use an image with Git, unless their sandbox environment names another: `node:22`, `python:3.12` for `google-adk`, and yaaf's own for `antigravity-sdk`.
+- With `docker` they also need `yaaf-sandbox`, which clones the repositories. `make build` puts it in `bin/`. Without it, the agent plane takes it from the release's `yaaf-worker-python` image.
 
 ### Google harnesses
 
@@ -288,7 +291,7 @@ Admins of a workspace can give agents [Git repositories](../docs-site/guides/git
 
 - **From source:** `make build` installs the SDK in `workers/worker-antigravity/.venv`, which needs Python 3.10 or later. If that failed or you skipped it, run `make antigravity`. Without the SDK, runs fail with that instruction.
 - **`docker` driver:** containers for this harness use `ghcr.io/kimayatech/yaaf-worker-antigravity`. Set `YAAF_SANDBOX_IMAGE_ANTIGRAVITY` to use another image, such as one from your own registry.
-- **Tools:** agents get the tools you give them in yaaf, so tool rules and approvals apply. The SDK's own file, web and subagent tools are off. Its shell is on only when the agent has `Bash` and no tool rules, tool lists or approvals.
+- **Tools:** agents get the tools you give them in yaaf, so tool rules and approvals apply. The SDK's own file, web and subagent tools are off. So is its shell: an agent with `bash` gets yaaf's.
 - **Other endpoints:** the SDK calls Gemini's native API. If the Google provider's URL only offers the OpenAI-compatible API, such as a gateway or a local server, the harness uses yaaf's own agent loop instead. yaaf takes a URL ending in `/v1beta/openai` to serve both. Set `YAAF_AGY_MODE` to `sdk` or `compat` on the agent plane to choose yourself.
 
 `google-adk` always runs yaaf's own agent loop against Gemini's OpenAI-compatible API. Google's ADK library can't run behind yaaf's model proxy, which every run goes through.
@@ -429,7 +432,7 @@ If you run containers, build the image from that clone instead, such as `docker 
 
 ## Upgrading
 
-- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.4` get only their full version, never `latest`. Pin a version in production.
+- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.5` get only their full version, never `latest`. Pin a version in production.
 - Postgres migrations run on start. One of this release replaces an index on `canonical_events`, and new events wait until it is built. If that table has millions of rows, upgrade at a quiet time.
 - Read the release notes for spec changes. For example, MCP server names containing `__` or `:`, or starting with `workspace_` or `memory_`, are now rejected and must be renamed on the agent's next edit.
 

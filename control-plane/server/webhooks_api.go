@@ -291,6 +291,7 @@ func (s *Server) onApprovalRequested(pa broker.PendingApproval) {
 		"toolName": pa.ToolName,
 		"args":     pa.Args,
 	})
+	s.announceApproval(rec, pa)
 }
 
 // onApprovalResolved emits approval.resolved however the approval was
@@ -312,4 +313,5 @@ func (s *Server) onApprovalResolved(pa broker.PendingApproval, approved bool, re
 		"approved": approved,
 		"reason":   reason,
 	})
+	s.Channels.ApprovalAnswered(pa.RunID, pa.CallID, approved, reason)
 }

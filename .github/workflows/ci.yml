@@ -41,8 +41,9 @@ jobs:
         run: npm run test:workers
       - name: Check Python workers compile & pass ADK tests
         run: |
-          python -m py_compile workers/worker-python/worker.py workers/worker-antigravity/worker.py
+          python -m py_compile workers/worker-python/worker.py workers/worker-python/longrun.py workers/worker-antigravity/worker.py
           python workers/worker-python/test_worker_adk.py
+          python workers/worker-python/test_longrun.py
       - name: Test the Gemini worker with Google's Antigravity SDK
         run: |
           make antigravity
@@ -128,9 +129,9 @@ jobs:
           mine=$(awk -v part="${PART#e2e-}" 'NR % 2 == part % 2' tests.txt | paste -sd '|')
           test -n "$mine"
           ./e2e.test -test.v -test.timeout 10m -test.run "^($mine)\$"
-      - name: Threads, long-running runs and environments with the docker driver
+      - name: Threads, long-running runs, shells and environments with the docker driver
         if: matrix.part == 'docker'
-        run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run 'TestE2E_(DockerDriverKeeps|LongRunOnDocker|LongHaulOnDocker|RepositoriesOn(Docker|AConnectedCluster)|SandboxEnvironmentOn(Docker|AConnectedCluster))' ./e2e
+        run: YAAF_DOCKER_E2E=1 go test -count=1 -v -run 'TestE2E_(DockerDriverKeeps|LongRunOnDocker|LongHaulOnDocker|RepositoriesOn(Docker|AConnectedCluster)|ShellOnDocker|SandboxEnvironmentOn(Docker|AConnectedCluster))' ./e2e
 
   # The check that branch rules require. It passes when all the parts above do.
   go-and-ts:
@@ -414,13 +415,25 @@ jobs:
           YAAF_KUBECTL_CONTEXT: kind-sandboxes
           YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
         run: go test -count=1 -timeout 20m -v -run 'TestE2E_SandboxEnvironmentOnKubernetes' ./e2e
-      - name: Files, threads and repositories
+      # They share most layers with Claude's.
+      - name: Build the other harnesses' worker images
+        if: matrix.tests == 'threads'
+        run: |
+          for harness in openai pi python antigravity; do
+            docker buildx build --quiet --load -f deploy/Dockerfile.worker --build-arg HARNESS=$harness -t yaaf-worker-$harness:ci .
+            kind load docker-image yaaf-worker-$harness:ci --name sandboxes
+          done
+      - name: Files, threads, repositories and shells
         if: matrix.tests == 'threads'
         env:
           YAAF_K8S_E2E: "1"
           YAAF_KUBECTL_CONTEXT: kind-sandboxes
           YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
-        run: go test -count=1 -timeout 20m -v -run 'TestE2E_(KubernetesKeeps|RepositoriesOnKubernetes|ThreadVolumes)' ./e2e
+          YAAF_SANDBOX_IMAGE_OPENAI: yaaf-worker-openai:ci
+          YAAF_SANDBOX_IMAGE_PI: yaaf-worker-pi:ci
+          YAAF_SANDBOX_IMAGE_PYTHON: yaaf-worker-python:ci
+          YAAF_SANDBOX_IMAGE_ANTIGRAVITY: yaaf-worker-antigravity:ci
+        run: go test -count=1 -timeout 20m -v -run 'TestE2E_(KubernetesKeeps|RepositoriesOnKubernetes|ShellOnKubernetes|ThreadVolumes)' ./e2e
       # Not with gVisor.
       - name: Long-running runs
         if: matrix.tests == 'threads' && matrix.runtime == 'runc'
@@ -428,6 +441,9 @@ jobs:
           YAAF_K8S_E2E: "1"
           YAAF_KUBECTL_CONTEXT: kind-sandboxes
           YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker-claude:ci
+          YAAF_SANDBOX_IMAGE_OPENAI: yaaf-worker-openai:ci
+          YAAF_SANDBOX_IMAGE_PI: yaaf-worker-pi:ci
+          YAAF_SANDBOX_IMAGE_PYTHON: yaaf-worker-python:ci
         run: go test -count=1 -timeout 20m -v -run 'TestE2E_(LongRunOnKubernetes|LongHaulOnKubernetes)' ./e2e
 
   # The check that branch rules require. It passes when both jobs above do.

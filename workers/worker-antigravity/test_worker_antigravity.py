@@ -181,25 +181,18 @@ class TestWithSDK(unittest.TestCase):
         self.assertEqual((usage["inputTokens"], usage["outputTokens"]), (22, 14))
 
     def test_native_tools_stay_off(self):
-        # They would bypass yaaf's proxy, and with it tool rules, approvals and confinement.
+        # They would bypass yaaf's proxy, and with it tool rules, approvals and confinement. The shell
+        # is one of yaaf's tools.
         workspace = {"builtIn": {"workspace": {"enabled": True}}}
         with_bash = {"builtIn": {"workspace": {"enabled": True, "bash": True}}}
-        rules = {"toolRules": [{"pattern": "docs__*", "action": "warn"}]}
         allowed = {"mcp_yaaf_docs__search", "list_resources", "read_resource"}
-        for name, tools, policies, extra in [
-            ("default", None, None, set()),
-            ("workspace", workspace, None, set()),
-            ("bash", with_bash, None, {"run_command"}),
-            ("bash with rules", with_bash, rules, set()),
-            ("bash with an allowlist", with_bash, {"allowedTools": ["docs__search"]}, set()),
-        ]:
+        for name, tools in [("default", None), ("workspace", workspace), ("bash", with_bash)]:
             with self.subTest(name):
                 sim = Simulator()
-                self.run_worker(sim, tools, policies)
-                self.assertIn("mcp_yaaf_docs__search", tool_names(sim.model_requests[0]["body"]))
-                unexpected = set(tool_names(sim.model_requests[0]["body"])) - allowed
-                self.assertEqual(unexpected & {"run_command"}, extra)
-                self.assertLessEqual(unexpected, extra | ({"manage_task"} if extra else set()))
+                self.run_worker(sim, tools)
+                offered = set(tool_names(sim.model_requests[0]["body"]))
+                self.assertIn("mcp_yaaf_docs__search", offered)
+                self.assertEqual(offered - allowed, set())
 
     def test_tool_errors_are_reported(self):
         events = self.run_worker(Simulator(tool_error=True, tool_output="Tool execution blocked by policy"))
@@ -259,6 +252,8 @@ class TestCompatStreamChatCompletion(unittest.TestCase):
 
     def _worker_modules(self):
         py_worker_path = Path(worker.__file__).resolve().parent.parent / "worker-python" / "worker.py"
+        if str(py_worker_path.parent) not in sys.path:
+            sys.path.append(str(py_worker_path.parent))  # for the modules next to it
         spec = importlib.util.spec_from_file_location("yaaf_worker_python_under_test", py_worker_path)
         py_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(py_mod)
@@ -318,7 +313,7 @@ class TestCompatStreamChatCompletion(unittest.TestCase):
             url = f"http://127.0.0.1:{srv.server_address[1]}"
             for mod_name, mod in self._worker_modules():
                 emitter = mod.WorkerEmitter({"runId": "r1", "threadId": "t1", "agent": {"runtime": {}}})
-                text, tool_calls, tin, tout = mod.stream_chat_completion(
+                text, tool_calls, tin, tout, *_ = mod.stream_chat_completion(
                     url, "test-key", "gemini-3.8-flash", [{"role": "user", "content": "hi"}], [], emitter,
                 )
                 self.assertEqual(text, "")

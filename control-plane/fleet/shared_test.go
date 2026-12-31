@@ -156,7 +156,9 @@ func (f *fleetInstance) join(t *testing.T, name string) (id, token string) {
 }
 
 func testCommand(id string) DispatchRunCommand {
-	return DispatchRunCommand{RunID: id, ThreadID: "thr_1", EndUserID: "alice", Agent: spec.AgentSpec{Metadata: spec.AgentMetadata{ID: "agt_1"}}}
+	return DispatchRunCommand{RunID: id, ThreadID: "thr_1", EndUserID: "alice", Agent: spec.AgentSpec{
+		Metadata: spec.AgentMetadata{ID: "agt_1"}, Runtime: spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK},
+	}}
 }
 
 func nextRun(t *testing.T, runs <-chan DispatchRunCommand) DispatchRunCommand {

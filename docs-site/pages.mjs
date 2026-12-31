@@ -13,6 +13,7 @@ export const PAGES = [
   { source: "docs-site/guides/git-repositories.md", slug: "guides/git-repositories", description: "Let an agent clone your repositories, run their tests and push branches, without giving it the credential." },
   { source: "docs-site/guides/user-accounts.md", slug: "guides/user-accounts", description: "Let an agent act with each end user's own OAuth account." },
   { source: "docs-site/guides/evals.md", slug: "guides/evals", description: "Compare versions, harnesses and models on a test set before you promote." },
+  { source: "docs-site/guides/bundles.md", slug: "guides/bundles", description: "Describe agents, tool servers and schedules in one document and apply it to a workspace in one call." },
 
   { source: "docs-site/guides/your-api.mdx", slug: "guides/your-api", description: "A tutorial: an agent that reads and changes a signed-in user's data through your own API." },
   { source: "docs-site/guides/embed.mdx", slug: "guides/embed", description: "Add an agent chat to your product with React, a script tag or your own interface." },
@@ -21,6 +22,7 @@ export const PAGES = [
   { source: "docs-site/guides/channels.md", slug: "guides/channels", description: "Answer in Slack and Microsoft Teams." },
   { source: "docs-site/guides/ai-apps.md", slug: "guides/ai-apps", description: "Set up yaaf and create, test and publish agents from an AI app over MCP." },
   { source: "docs-site/guides/background-runs.mdx", slug: "guides/background-runs", description: "Start runs from your backend or on a schedule, and get results by webhook." },
+  { source: "docs-site/guides/triggers.mdx", slug: "guides/triggers", description: "Start an agent when another service sends an event." },
   { source: "docs-site/guides/production.mdx", slug: "guides/production", description: "What to check before real users reach an agent, on yaaf Cloud or your own server." },
   { source: "docs-site/guides/traces.md", slug: "guides/traces", description: "Send a trace of every run to your own OpenTelemetry collector or tracing service." },
 

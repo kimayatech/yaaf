@@ -22,6 +22,14 @@ func withEnvironment(ctx context.Context, env string) context.Context {
 	return context.WithValue(ctx, runEnvironmentKey{}, env)
 }
 
+type fromChannelKey struct{}
+
+// withFromChannel marks ctx as that of a run started by a message in Slack or Teams, which
+// that conversation follows.
+func withFromChannel(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fromChannelKey{}, true)
+}
+
 func environmentOf(ctx context.Context) string {
 	env, _ := ctx.Value(runEnvironmentKey{}).(string)
 	return env

@@ -22,6 +22,8 @@ import (
 	"github.com/kimayatech/yaaf/runtime/egress"
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/netguard"
+	"github.com/kimayatech/yaaf/runtime/sandboxtools"
+	"github.com/kimayatech/yaaf/runtime/webfetch"
 	"github.com/kimayatech/yaaf/runtime/workspace"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -112,8 +114,13 @@ type SessionContext struct {
 	Agent        spec.AgentSpec
 	WorkspaceDir string
 	Emit         EventSink
+	// Box, if set, has the shell and file tools of a worker that runs on this machine. The
+	// workers in sandboxes have them there.
+	Box *sandboxtools.Box
 	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
 	Files http.Handler
+	// Network, if set, is what the run's sandbox environment lets the agent reach.
+	Network *spec.SandboxNetwork
 	// GitHub names the repositories whose pull requests the agent can work with.
 	GitHub []*GitHubRepository
 	// Messages, if set, gives a long-running run the messages sent to it meanwhile.
@@ -174,6 +181,8 @@ type Proxy struct {
 	// Egress and Archive, if set before Start, serve sandboxes that have an environment: the
 	// way out, and what its setup made.
 	Egress, Archive, Git http.Handler
+	// Web, if set, is the way to the pages that agents read.
+	Web *egress.Proxy
 }
 
 func New(memory MemoryStore, auth AuthBroker, approval ApprovalBroker) *Proxy {
@@ -304,6 +313,7 @@ func (p *Proxy) Handler() http.Handler {
 		}
 	})
 	mux.HandleFunc(MessagesPath, p.handleMessages)
+	mux.HandleFunc("POST "+protocol.AuthorizePath, p.handleAuthorize)
 	if p.Git != nil {
 		mux.Handle(gitproxy.Path, p.Git)
 	}
@@ -317,6 +327,39 @@ func (p *Proxy) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// handleAuthorize answers a sandbox about a tool call that it makes itself.
+func (p *Proxy) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+	sc, ok := p.getSession(r)
+	if !ok {
+		http.Error(w, "invalid session token", http.StatusUnauthorized)
+		return
+	}
+	var check protocol.ToolCheck
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxRequestBytes)).Decode(&check); err != nil || len(check.Tools) == 0 {
+		http.Error(w, "expected the names and arguments of a tool", http.StatusBadRequest)
+		return
+	}
+	if check.Args == nil {
+		check.Args = map[string]any{}
+	}
+	ctx, done, ok := p.beginCall(r.Context(), sc)
+	if !ok {
+		http.Error(w, "the run has ended", http.StatusGone)
+		return
+	}
+	defer done()
+	stop := KeepAlive(w)
+	defer stop()
+	args, refusal, err := p.authorize(ctx, sc, check.Tools, check.Args)
+	stop()
+	verdict := protocol.Verdict{Allowed: err == nil && refusal == "", Message: refusal, Args: args}
+	if err != nil {
+		verdict.Message = err.Error()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(verdict)
 }
 
 // ArchivePath is where a sandbox gets what the setup of its environment made.
@@ -606,6 +649,10 @@ func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (p *Proxy) readsWeb(sc *SessionContext) bool {
+	return sc.Agent.Tools.BuiltIn.WebFetch.Enabled && p.Web != nil
+}
+
 func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, error) {
 	tools := make([]mcpTool, 0)
 
@@ -636,7 +683,15 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		)
 	}
 
-	if sc.Agent.Tools.BuiltIn.Workspace.Enabled {
+	if p.readsWeb(sc) {
+		tools = append(tools, mcpTool{Name: webfetch.ToolName, Description: webfetch.Description, InputSchema: webfetch.InputSchema})
+	}
+
+	if sc.Box != nil {
+		for _, t := range sc.Box.Tools() {
+			tools = append(tools, mcpTool(t))
+		}
+	} else if sc.Agent.Tools.BuiltIn.Workspace.Enabled {
 		tools = append(tools,
 			mcpTool{
 				Name:        "workspace_write_file",
@@ -736,24 +791,26 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 	return tools, nil
 }
 
-func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, args map[string]any) (map[string]any, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
-
+// authorize applies the agent's tool rules to a call, and waits for a person if they ask for
+// that. It returns the arguments to use, or what to tell the model when the call must not be
+// made. names are the names of the tool, its own first.
+func (p *Proxy) authorize(ctx context.Context, sc *SessionContext, names []string, args map[string]any) (_ map[string]any, refusal string, _ error) {
 	// Canonical colon form (e.g. "github:create_issue" or "workspace:write_file") for policy matching.
-	policyName := spec.CanonicalToolName(name)
+	policyName := spec.CanonicalToolName(names[0])
 
 	// 1. Unified Governance & HITL Policy Gate (block / approve / warn / allow),
 	// enforced identically across all harnesses at the Go Agent Plane boundary.
-	decision := spec.EvaluateToolPolicy(policyName, nil, sc.Agent, sc.Agent.Policies.DefaultAction)
+	decision := spec.EvaluateToolCall(names, args, sc.Agent, sc.Agent.Policies.DefaultAction)
 	matchedPattern := ""
 	if decision.MatchedRule != nil {
 		matchedPattern = decision.MatchedRule.Pattern
 	}
 
-	switch decision.Action {
-	case spec.PolicyActionBlock:
+	blocked := func(d spec.ToolPolicyDecision, args map[string]any) string {
+		pattern := ""
+		if d.MatchedRule != nil {
+			pattern = d.MatchedRule.Pattern
+		}
 		if sc.Emit != nil {
 			sc.Emit(protocol.CanonicalEvent{
 				RunID:     sc.RunID,
@@ -766,14 +823,19 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 				Payload: map[string]any{
 					"toolName": policyName,
 					"action":   spec.PolicyActionBlock,
-					"pattern":  matchedPattern,
-					"source":   decision.Source,
-					"reason":   decision.Reason,
+					"pattern":  pattern,
+					"source":   d.Source,
+					"reason":   d.Reason,
 					"args":     args,
 				},
 			})
 		}
-		return mcpTextResult(fmt.Sprintf("Tool execution blocked by policy: %s", decision.Reason), true), nil
+		return "Tool execution blocked by policy: " + d.Reason
+	}
+
+	switch decision.Action {
+	case spec.PolicyActionBlock:
+		return nil, blocked(decision, args), nil
 
 	case spec.PolicyActionWarn:
 		if sc.Emit != nil {
@@ -799,7 +861,7 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 	case spec.PolicyActionApprove:
 		if p.approvalBroker == nil {
 			// Fail closed: without an approver the call can never be approved.
-			return mcpTextResult(fmt.Sprintf("Tool %s needs human approval, and no approver is configured on this agent plane.", policyName), true), nil
+			return nil, fmt.Sprintf("Tool %s needs human approval, and no approver is configured on this agent plane.", policyName), nil
 		}
 		{
 			callID := randomID("appr")
@@ -870,12 +932,50 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 				})
 			}
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if !approved {
-				return mcpTextResult(fmt.Sprintf("Tool execution rejected by user: %s", reason), true), nil
+				return nil, fmt.Sprintf("Tool execution rejected by user: %s", reason), nil
+			}
+			if editedArgs != nil {
+				// Whoever approves a call can't turn it into one that a rule blocks.
+				if d := spec.EvaluateToolCall(names, args, sc.Agent, sc.Agent.Policies.DefaultAction); d.Action == spec.PolicyActionBlock {
+					return nil, blocked(d, args), nil
+				}
 			}
 		}
+	}
+	return args, "", nil
+}
+
+func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, args map[string]any) (map[string]any, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+
+	args, refusal, err := p.authorize(ctx, sc, []string{name}, args)
+	if err != nil {
+		return nil, err
+	}
+	if refusal != "" {
+		return mcpTextResult(refusal, true), nil
+	}
+	policyName := spec.CanonicalToolName(name)
+
+	if sc.Box != nil && sandboxtools.Has(name) {
+		text, failed := sc.Box.Call(ctx, name, args)
+		return sandboxtools.Result(text, failed), nil
+	}
+
+	if name == webfetch.ToolName {
+		if !p.readsWeb(sc) {
+			return mcpTextResult("Reading web pages is not enabled for this agent", true), nil
+		}
+		network := spec.SandboxNetwork{Access: spec.NetworkOpen}
+		if sc.Network != nil {
+			network = *sc.Network
+		}
+		return mcpTextResult(webfetch.Fetch(ctx, p.Web.Transport(network, sc.Agent.Tools.BuiltIn.WebFetch.Network()), args)), nil
 	}
 
 	// 2. Built-in Memory and Workspace tools, only when the agent enables them.
@@ -1147,7 +1247,7 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 }
 
 // MaxRequestBytes bounds one JSON-RPC request from a worker.
-const MaxRequestBytes = 4 << 20
+const MaxRequestBytes = sandboxtools.MaxRequest
 
 // errReservedSecretRef marks a secretRef that names a platform credential
 // (__llm:*, __webhook:*, __fleet:*, __cluster:*), which no MCP server may get.
@@ -1387,40 +1487,9 @@ func mcpTextResult(text string, isError bool) map[string]any {
 // keepAliveEvery is how often a response that has no result yet sends a byte.
 var keepAliveEvery = 15 * time.Second
 
-// KeepAlive sends a space now and then until stop is called: JSON allows it in front of
-// the result. Defer stop, or a panic leaves it writing to a finished response, and call it
-// again before the result. The caller must not write to w before that. started says whether anything
-// was sent, and with it status 200.
+// KeepAlive is sandboxtools.KeepAlive at this proxy's pace.
 func KeepAlive(w http.ResponseWriter) (stop func() (started bool)) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		return func() bool { return false }
-	}
-	quit, done, started := make(chan struct{}), make(chan struct{}), false
-	go func() {
-		defer close(done)
-		t := time.NewTicker(keepAliveEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-quit:
-				return
-			case <-t.C:
-				if !started {
-					w.Header().Set("Content-Type", "application/json")
-					started = true
-				}
-				_, _ = w.Write([]byte(" "))
-				flusher.Flush()
-			}
-		}
-	}()
-	var once sync.Once
-	return func() bool {
-		once.Do(func() { close(quit) })
-		<-done
-		return started
-	}
+	return sandboxtools.KeepAlive(w, keepAliveEvery)
 }
 
 func writeRPC(w http.ResponseWriter, resp jsonRPCResp) {

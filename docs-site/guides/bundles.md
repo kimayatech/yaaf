@@ -1,0 +1,157 @@
+# Bundles
+
+A bundle describes a whole setup in one JSON document: agents that hand work to each other, the tool servers they use, and their schedules and evals. Applying it to a workspace creates all of it in one call. Applying a newer version changes only what differs.
+
+## Write a bundle
+
+```json
+{
+  "name": "support-desk",
+  "version": "1.0.0",
+  "title": "Support desk",
+  "questions": [
+    { "key": "company", "prompt": "What is your company called?", "required": true },
+    { "key": "tone", "prompt": "How should the agents sound?", "default": "friendly" }
+  ],
+  "toolServers": [
+    { "name": "stripe", "gallery": "stripe" },
+    { "name": "orders", "url": "https://tools.example.com/mcp", "auth": { "type": "workspace-secret", "secretRef": "orders-key" } }
+  ],
+  "agents": [
+    {
+      "name": "lead",
+      "spec": {
+        "metadata": { "name": "{{company}} support" },
+        "instructions": { "system": "You answer customers of {{company}}. Be {{tone}}. Hand billing questions to the billing agent." },
+        "runtime": { "harness": "claude-agent-sdk", "model": "claude-sonnet-4-6" }
+      },
+      "delegates": ["billing"],
+      "toolServers": ["orders"]
+    },
+    {
+      "name": "billing",
+      "spec": {
+        "metadata": { "name": "{{company}} billing" },
+        "instructions": { "system": "You answer billing questions for {{company}}." },
+        "runtime": { "harness": "claude-agent-sdk", "model": "claude-sonnet-4-6" }
+      },
+      "toolServers": ["stripe"]
+    }
+  ],
+  "schedules": [
+    { "name": "daily-summary", "agent": "lead", "cron": "0 9 * * *", "prompt": "Sum up yesterday's conversations for {{company}}." }
+  ],
+  "evals": [
+    { "name": "refunds", "agent": "lead", "cases": [{ "name": "late refund", "input": "Can I get a refund after 40 days?" }] }
+  ]
+}
+```
+
+- `name` identifies the bundle in a workspace. Applying a bundle with the same name again updates what the first apply created.
+- `questions` are asked before the bundle is applied. An answer replaces `{{key}}` everywhere in the bundle. A question with no answer uses its `default`; a `required` question with neither stops the apply.
+- `toolServers` are added to the workspace's catalog. `gallery` names one of the [known servers](tools.md) by its key; otherwise give `url` and `auth`. A server the catalog already has under that name and address is used as it is. If the name is taken by a server at another address, the apply is refused.
+- Each agent's `spec` is an ordinary [agent spec](../../docs/agent-spec.md). `toolServers` and `delegates` refer to the bundle's own tool servers and agents by name, so a spec in a bundle never contains ids.
+- An agent's spec can leave out `runtime.harness` and `runtime.model`. Then whoever applies the bundle chooses them: `"runtime": { "harness": "…", "model": "…" }` beside `bundle` in the API call, or `-harness` and `-model` with `yaaf apply`. This lets one bundle work in workspaces with different model keys.
+- `schedules` name their agent the same way. Set `"enabled": false` to create one switched off.
+- `evals` are saved with the bundle so the cases travel with it. Applying a bundle doesn't run them.
+
+## Keep a bundle in a folder
+
+A bundle of several agents is easier to read and review as a folder. [`yaaf apply`](cli.md) takes one:
+
+```
+support-desk/
+  bundle.json
+  agents/
+    lead.json
+    lead.md
+    billing.json
+  evals/
+    refunds.json
+```
+
+In `bundle.json`, an agent can name files instead of holding its spec:
+
+```json
+{ "name": "lead", "file": "agents/lead.json", "instructionsFile": "agents/lead.md", "delegates": ["billing"] }
+```
+
+`file` is an agent spec. `instructionsFile` is a text file that becomes the agent's system instructions, and replaces the ones in the spec if it has any. An eval can name a `file` with its cases, in the format [`yaaf eval`](evals.md) takes. `{{key}}` works in these files too.
+
+The command reads these files from the bundle's own folder only. A path that leads outside it, directly or through a link, is refused.
+
+## Apply it
+
+```bash
+yaaf apply ./support-desk -answer company=Acme
+```
+
+The command lists what it would change, asks, and then applies. With the API, send the bundle as one JSON document:
+
+```bash
+curl -X POST "$YAAF_URL/v1/bundles/apply" \
+  -H "X-Yaaf-API-Key: $YAAF_API_KEY" -H "Content-Type: application/json" \
+  -d '{ "bundle": { ... }, "answers": { "company": "Acme" } }'
+```
+
+The answer lists each part and what happened to it:
+
+```json
+{
+  "name": "support-desk",
+  "version": "1.0.0",
+  "applied": true,
+  "steps": [
+    { "kind": "toolServer", "name": "stripe", "action": "create", "id": "mcp_…" },
+    { "kind": "agent", "name": "lead", "action": "create", "id": "agt_…" },
+    { "kind": "schedule", "name": "daily-summary", "action": "create", "id": "sch_…" }
+  ],
+  "needs": [
+    { "kind": "secret", "name": "stripe-api-key", "toolServer": "stripe" }
+  ]
+}
+```
+
+`needs` lists what the workspace still has to set up before the agents can use a tool server: a `secret`, an `oauthApp`, or a connected `account`. An admin adds these in Studio under Integrations. The bundle never carries a secret.
+
+Everything is created in dev. Publishing an agent to prod stays a separate step.
+
+Applying needs the developer role. Adding a tool server to the catalog, or letting an agent use one, needs the admin role, so the first apply of a bundle with tool servers has to come from an admin. The request is refused before anything is created if the caller's role doesn't cover it, or if one of its agents, schedules or new tool servers isn't valid.
+
+## See what an apply would change
+
+Send `"dryRun": true` to get the same answer without changing anything:
+
+```json
+{ "bundle": { ... }, "answers": { "company": "Acme" }, "dryRun": true }
+```
+
+`yaaf apply ./support-desk -dry-run` does the same from the command line.
+
+When the workspace has an earlier version of the bundle, `previous` holds that version and each step's `action` is `create`, `update` or `unchanged`. An agent is updated when the spec the bundle asks for differs from the one the bundle last wrote. The update is a new version of the agent in dev, and the step's `changes` names the fields that differ:
+
+```
+support-desk 1.1.0, now at 1.0.0
+  unchanged  tool server  stripe
+  update     agent        lead  (instructions.system, runtime.model)
+  unchanged  agent        billing
+  unchanged  schedule     daily-summary
+```
+
+Two more kinds of step can appear. `access` lets an agent use one of the bundle's tool servers, and `evals` are the eval cases kept with the bundle.
+
+A changed schedule replaces the old one, which doesn't count against the workspace's number of schedules. Whether an existing schedule runs is the workspace's choice: a new version of the bundle that changes `enabled` leaves it as it is, and the step's `detail` says so.
+
+If someone changed an agent after the bundle wrote it, the step's `detail` says so. The bundle's version goes on top, and the hand-made changes stay in the agent's version history.
+
+Removing an agent or a schedule from a bundle doesn't delete it from the workspace. Delete it yourself if you no longer want it.
+
+## List applied bundles
+
+`GET /v1/bundles` returns the bundles the workspace has applied, each with its version, the answers it was applied with and the ids of the agents and schedules it created. If an apply stopped halfway, the record has `"incomplete": true`. Its `version` is still the last one that finished, or empty if none has, and `attempted` is the version that apply was writing. Apply again to finish: the next apply goes on from what the stopped one made, and `yaaf apply` reuses the answers of the stopped one.
+
+An apply saves its record before it makes anything and after each part it makes. If the record can't be saved at the start, the apply answers 503 and makes nothing. If it can't be saved later, the apply answers 500. When everything it made is already on record, the error says to apply again. Otherwise the error and the answer's `made` field name the agents and schedules that exist but aren't on record.
+
+## Limits
+
+A bundle holds at most 20 agents, 20 questions, and 50 tool servers, 50 schedules and 50 evals.

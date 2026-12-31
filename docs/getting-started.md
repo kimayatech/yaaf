@@ -11,7 +11,7 @@ To host yaaf yourself, pick one of these.
 **Container (recommended).** One image holds the control plane, Studio and every harness worker:
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -v yaaf-data:/data ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.4
+docker run --rm -p 127.0.0.1:8080:8080 -v yaaf-data:/data ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.5
 ```
 
 With Postgres, use the compose file: `docker compose -f deploy/docker-compose.yml up --build`.

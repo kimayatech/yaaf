@@ -2,7 +2,7 @@
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-Use a background run when nobody is watching the conversation: summarizing yesterday's tickets, answering a queue, or a report every Monday.
+Use a background run when nobody is watching the conversation: summarizing yesterday's tickets, answering a queue, or a report every Monday. To start one when another service sends an event, use a [trigger](triggers.mdx).
 
 ## Start a run
 
@@ -41,11 +41,11 @@ run = client.create_run("agt_...", "Summarize yesterday's tickets", environment=
 </TabItem>
 </Tabs>
 
-The TypeScript methods need a version of `@yaaf-ai/client` after 0.2.0-alpha.4. The call returns at once with a run id. Send a `threadId` to continue an earlier conversation, or an `endUserId` to act for a user.
+The call returns at once with a run id. Send a `threadId` to continue an earlier conversation, or an `endUserId` to act for a user.
 
 ## When a run needs approval
 
-A background run has no conversation open where someone could answer an approval card. Its call waits on the **Approvals** page in Studio, and `approval.required` goes to your webhooks. The wait counts toward the run's `sandboxTimeoutSec`, so raise that, or set [`runtime.longRunning`](../../docs/agent-spec.md), on agents whose runs wait for people. See [approvals](tool-rules.mdx#approvals).
+A background run has no conversation open where someone could answer an approval card. Its call waits on the **Approvals** page in Studio, and `approval.required` goes to your webhooks. yaaf can also [post it to a Slack channel](channels.md#send-approvals-to-a-slack-channel) with buttons to answer it. The wait counts toward the run's `sandboxTimeoutSec`, so raise that, or set [`runtime.longRunning`](../../docs/agent-spec.md), on agents whose runs wait for people. See [approvals](tool-rules.mdx#approvals).
 
 ## Get the result
 

@@ -212,6 +212,10 @@ func (s *Server) Drain(ctx context.Context) {
 		defer cancel()
 		if !l.waitIdle(sctx) {
 			log.Printf("shutting down: %d turn(s) didn't stop; they are recorded as failed later", l.liveRuns())
+			// Their conversations hear now that no answer will come.
+			gone, cancel := context.WithCancel(context.Background())
+			cancel()
+			s.Channels.WaitRelays(gone)
 			return // keep our last report, so that the others look for them
 		}
 	}

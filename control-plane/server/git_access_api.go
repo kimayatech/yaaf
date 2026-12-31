@@ -27,6 +27,7 @@ func (s *Server) gitAccessRoutes() {
 	s.mux.HandleFunc("PUT /v1/git-access/{id}", s.handleGitAccessSave)
 	s.mux.HandleFunc("DELETE /v1/git-access/{id}", s.handleGitAccessDelete)
 	s.mux.HandleFunc("POST /v1/git-access/{id}/test", s.handleGitAccessTest)
+	s.gitHubEventRoutes()
 }
 
 // gitAccessSecretName is under the prefix that Vault.PurgeTenant removes. The API for
@@ -213,6 +214,7 @@ func (s *Server) handleGitAccessDelete(w http.ResponseWriter, r *http.Request) {
 		s.gitAccessError(w, err)
 		return
 	}
+	s.Vault.DeleteWorkspaceSecret(gitHubHookName(a))
 	if err := s.Governance.DeleteGitAccess(a.ID); err != nil {
 		s.gitAccessError(w, err)
 		return
@@ -319,8 +321,8 @@ func (s *Server) allowRepositories(w http.ResponseWriter, tenant string, sp spec
 	case isEndUser:
 		writeErr(w, http.StatusForbidden, "only a developer key can set a thread's repositories")
 		return false
-	case sp.Runtime.Harness != spec.HarnessClaudeAgentSDK:
-		writeErr(w, http.StatusBadRequest, "repositories need an agent with the "+spec.HarnessClaudeAgentSDK+" harness")
+	case sp.Runtime.Harness == spec.HarnessDemo:
+		writeErr(w, http.StatusBadRequest, "agents with the "+spec.HarnessDemo+" harness can't work in repositories")
 		return false
 	}
 	if err := s.checkRepositories(tenant, repos); err != nil {

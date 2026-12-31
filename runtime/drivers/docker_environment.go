@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/protocol"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 // A container with an environment has no network. It reaches yaaf's proxies like this:
@@ -36,7 +37,8 @@ var relayScript string
 const (
 	nodeImage = "node:22-slim"
 	// nodeGitImage is the same with Git and tools to build with, for a run with repositories.
-	nodeGitImage = "node:22"
+	nodeGitImage   = "node:22"
+	pythonGitImage = "python:3.12"
 	// nodeVolume holds nodeImage's Node, for images that have none.
 	nodeVolume = "yaaf-node-22"
 	relayDir   = "/run/yaaf-relay"
@@ -52,6 +54,7 @@ while [ ! -e /tmp/.yaaf-relay ]; do
   sleep 0.05
 done
 export HTTP_PROXY="$YAAF_PROXY" HTTPS_PROXY="$YAAF_PROXY" http_proxy="$YAAF_PROXY" https_proxy="$YAAF_PROXY"
+export ` + protocol.WorkerPathVar + `="$PATH"
 export PATH="` + protocol.AgentInstallDir + `/bin:` + protocol.EnvironmentDir + `/bin:` + protocol.EnvironmentDir + `/.local/bin:$PATH"
 for d in ` + protocol.EnvironmentDir + `/lib/python3.*/site-packages; do
   [ -d "$d" ] && export PYTHONPATH="` + protocol.AgentInstallDir + `${d#` + protocol.EnvironmentDir + `}:$d${PYTHONPATH:+:$PYTHONPATH}"
@@ -179,12 +182,18 @@ func (d *DockerDriver) fillNodeVolume(ctx context.Context) error {
 	if d.relay.node {
 		return nil
 	}
-	out, err := exec.CommandContext(ctx, d.bin(), "run", "--rm", "--network", "none", "-v", nodeVolume+":/usr/local", "--entrypoint", "node", nodeImage, "--version").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("prepare Node for the image: %w (%s)", err, bytes.TrimSpace(out))
+	for try := 1; ; try++ {
+		out, err := exec.CommandContext(ctx, d.bin(), "run", "--rm", "--network", "none", "-v", nodeVolume+":/usr/local", "--entrypoint", "node", nodeImage, "--version").CombinedOutput()
+		if err == nil {
+			d.relay.node = true
+			return nil
+		}
+		// Another agent plane on this machine may be filling it: until then Node isn't there.
+		if try == 10 || ctx.Err() != nil {
+			return fmt.Errorf("prepare Node for the image: %w (%s)", err, bytes.TrimSpace(out))
+		}
+		time.Sleep(time.Second)
 	}
-	d.relay.node = true
-	return nil
 }
 
 // environment returns the command as a container with an environment needs it, the docker
@@ -216,7 +225,7 @@ func (d *DockerDriver) environment(ctx context.Context, cmd protocol.StartRunCom
 	}
 	node, image := "node", cmd.Environment.Image
 	args := []string{"--network", "none", "--volumes-from", relay + ":ro", "--pids-limit", "4096"}
-	if image != "" {
+	if image != "" || spec.PythonHarness(cmd.Agent.Runtime.Harness) {
 		if err := d.fillNodeVolume(ctx); err != nil {
 			return fail(err)
 		}
@@ -258,6 +267,9 @@ func (d *DockerDriver) SetupEnvironment(ctx context.Context, cmd protocol.StartR
 	image := cmd.Environment.Image
 	if image == "" {
 		image = d.nodeWorkerImage()
+		if spec.PythonHarness(cmd.Agent.Runtime.Harness) {
+			image = d.pythonWorkerImage()
+		}
 	}
 	cmd, args, env, err := d.environment(ctx, cmd)
 	if err != nil {

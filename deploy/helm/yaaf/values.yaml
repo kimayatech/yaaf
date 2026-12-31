@@ -20,11 +20,11 @@ sandbox:
       cpu: 1000m
       memory: 2Gi
   images:
-    claude: ghcr.io/kimayatech/yaaf-worker-claude:0.2.0-alpha.4
-    openai: ghcr.io/kimayatech/yaaf-worker-openai:0.2.0-alpha.4
-    pi: ghcr.io/kimayatech/yaaf-worker-pi:0.2.0-alpha.4
-    python: ghcr.io/kimayatech/yaaf-worker-python:0.2.0-alpha.4
-    antigravity: ghcr.io/kimayatech/yaaf-worker-antigravity:0.2.0-alpha.4
+    claude: ghcr.io/kimayatech/yaaf-worker-claude:0.2.0-alpha.5
+    openai: ghcr.io/kimayatech/yaaf-worker-openai:0.2.0-alpha.5
+    pi: ghcr.io/kimayatech/yaaf-worker-pi:0.2.0-alpha.5
+    python: ghcr.io/kimayatech/yaaf-worker-python:0.2.0-alpha.5
+    antigravity: ghcr.io/kimayatech/yaaf-worker-antigravity:0.2.0-alpha.5
   # Sandbox pods reach the LLM and MCP proxies of the agent plane that started
   # them. Those proxies run inside the control-plane pods (embedded agent
   # plane) or inside BYOC data-plane pods. The chart pins them to these ports
@@ -50,7 +50,7 @@ controlPlane:
   # How long running turns may take to finish when a pod stops. The pod gets 15
   # seconds more than this before Kubernetes kills it.
   shutdownGraceSeconds: 20
-  image: ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.4
+  image: ghcr.io/kimayatech/yaaf-controlplane:0.2.0-alpha.5
   servicePort: 8080
   # Require an API key or SSO session on every request (YAAF_ENFORCE_AUTH=1).
   enforceAuth: true

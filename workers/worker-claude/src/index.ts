@@ -5,7 +5,6 @@ import Anthropic from "@anthropic-ai/sdk";
 import { query, type HookInput, type McpHttpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import {
   WorkerEmitter,
-  checkOutRepositories,
   YaafMCPClient,
   buildSystemPrompt,
   loadNativeState,
@@ -13,7 +12,7 @@ import {
   saveNativeState,
   type StartRunCommand,
 } from "@yaaf-ai/worker-sdk";
-import { decideToolUse, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink } from "./confine.js";
+import { permit, preToolUseDecision, staticallyBlockedTools, type PolicyEventSink, type Verdict } from "./confine.js";
 import { LongRun } from "./longrun.js";
 import { planSession, type ClaudeNativeState } from "./session.js";
 
@@ -24,6 +23,18 @@ function claudeBuiltInTools(cmd: StartRunCommand): string[] {
   const tools = ["Read", "Glob", "Grep", "Write", "Edit"];
   if (ws.bash) tools.push("Bash");
   return tools;
+}
+
+/** Asks the agent plane about a call that needs approval, for as long as the person takes. */
+async function authorize(cmd: StartRunCommand, tools: string[], args: Record<string, unknown>, signal?: AbortSignal): Promise<Verdict> {
+  const res = await fetch(cmd.mcpProxyUrl.replace(/\/mcp$/, "/authorize"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${cmd.sessionToken}` },
+    body: JSON.stringify({ tools, args }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`the agent plane answered ${res.status}`);
+  return (await res.json()) as Verdict;
 }
 
 /**
@@ -209,8 +220,8 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       },
       // The agent's tool policies apply to built-in tools too, and file
       // paths are rewritten to their canonical in-workspace form.
-      canUseTool: async (tool: string, input: Record<string, unknown>, options: { toolUseID?: string }) =>
-        decideToolUse(tool, input, policyOpts(options.toolUseID)),
+      canUseTool: async (tool: string, input: Record<string, unknown>, options: { signal?: AbortSignal; toolUseID?: string }) =>
+        permit(tool, input, policyOpts(options.toolUseID), (names, args) => authorize(cmd, names, args, options.signal)),
       mcpServers: {
         yaaf: yaafMcp,
       },
@@ -225,7 +236,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   // sandbox is lost.
   let call: Record<string, number> = {};
   const spent: [number, number, number, number] = [0, 0, 0, 0];
-  const answers: string[] = [];
+  const answers: string[] = (long && session.interrupted && nativeState?.answers) || [];
   // Tool names by tool_use id, so results can be reported under the same name.
   const toolNames = new Map<string, string>();
   // Tokens of the model calls finished so far, by message id: one message can arrive in
@@ -262,7 +273,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
     if (long && capturedSessionId && savedMessages !== long.received) {
       // From here on another sandbox can go on with the session.
       savedMessages = long.received;
-      saveNativeState(cmd.nativeStatePath, { ...session.next(capturedSessionId, cmd.agent.runtime.model, false, savedMessages), runId: cmd.runId });
+      saveNativeState(cmd.nativeStatePath, { ...session.next(capturedSessionId, cmd.agent.runtime.model, false, savedMessages), runId: cmd.runId, answers });
     }
     if (m.type === "assistant" && !long) {
       // Reported as the run goes, so a run that is stopped still has its tokens counted.
@@ -323,6 +334,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
       if (!long) reportResultUsage(m.usage as Record<string, number> | undefined);
       if (long) {
         if (typeof m.result === "string" && m.result) answers.push(m.result);
+        savedMessages = -1; // saves the answer with the next message, if there is one
         await long.answered();
       }
     }
@@ -332,7 +344,7 @@ async function runWithClaudeAgentSDK(cmd: StartRunCommand, emitter: WorkerEmitte
   if (long && answers.length > 0) finalText = answers.join("\n\n");
   saveNativeState(cmd.nativeStatePath, {
     ...session.next(capturedSessionId, cmd.agent.runtime.model, finalText !== "", long?.received),
-    ...(long ? { runId: cmd.runId, done: { finalText, received: long.received } } : {}),
+    ...(long ? { runId: cmd.runId, done: { finalText, received: long.received }, answers } : {}),
   });
   emitter.completed(finalText);
 }
@@ -432,10 +444,8 @@ async function runWithAnthropicMessagesSDK(cmd: StartRunCommand, emitter: Worker
 async function main(): Promise<void> {
   const cmd = await readStartRunCommand();
   const emitter = new WorkerEmitter(cmd);
-  let leaveRepositories = () => {};
 
   try {
-    leaveRepositories = await checkOutRepositories(cmd, emitter);
     const baseURL = cmd.agent.runtime.providerBaseUrl || process.env.ANTHROPIC_BASE_URL;
     const mode = process.env.YAAF_CLAUDE_MODE;
     if (mode === "messages" || (mode !== "agent-sdk" && isLocalEndpoint(baseURL))) {
@@ -448,13 +458,11 @@ async function main(): Promise<void> {
       // Claude Code was killed, for example because memory ran out. That isn't how the run
       // ends: it goes on in another sandbox.
       console.error(err);
-      leaveRepositories();
       process.exit(3);
     }
     emitter.failed(err);
     process.exitCode = 1;
   }
-  leaveRepositories();
   if (cmd.agent.runtime.longRunning) process.stdin.destroy(); // see LongRun
 }
 

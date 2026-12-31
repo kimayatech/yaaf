@@ -70,6 +70,11 @@ type streamInfo struct {
 	// Environments: the agent plane knows sandbox environments.
 	Environments bool `json:"environments,omitempty"`
 	Repositories bool `json:"repositories,omitempty"` // and runs with Git repositories
+	// Harnesses is what the agent plane can do on other harnesses than Claude's: 1 is
+	// environments and repositories, 2 also long-running runs.
+	Harnesses int `json:"harnessLevel,omitempty"`
+	// EnvironmentsOnHarnesses is Harnesses >= 1, for instances of a version that knows only that.
+	EnvironmentsOnHarnesses bool `json:"harnesses,omitempty"`
 	// Plane is the agent plane's process.
 	Plane string `json:"plane,omitempty"`
 }
@@ -362,6 +367,7 @@ type clusterStream struct {
 	long         bool
 	environments bool
 	repositories bool
+	harnesses    int
 	plane        string
 	cmds         chan streamCommand
 	gone         chan struct{} // closed when the connection ends
@@ -543,6 +549,13 @@ func (m *Manager) deliver(ctx context.Context, clusterID string, cmd DispatchRun
 }
 
 func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
+	if n := needsHarnesses(cmd); n > 0 {
+		what := "have Git repositories and sandbox environments"
+		if n == 2 {
+			what = "be long-running"
+		}
+		return fmt.Errorf("cluster %q runs a yaaf version in which only claude-agent-sdk agents can %s; upgrade it", clusterID, what)
+	}
 	if len(cmd.Repositories) > 0 {
 		return fmt.Errorf("cluster %q runs a yaaf version from before Git repositories; upgrade it", clusterID)
 	}
@@ -558,7 +571,21 @@ func errOldPlane(clusterID string, cmd DispatchRunCommand) error {
 // canRun reports whether an agent plane is new enough for a command.
 func canRun(s streamInfo, cmd DispatchRunCommand) bool {
 	return (cmd.AccountID == "" || s.Accounts) && (!cmd.Agent.Runtime.LongRunning || s.Long) && (cmd.SandboxEnvironment == nil || s.Environments) &&
-		(len(cmd.Repositories) == 0 || s.Repositories)
+		(len(cmd.Repositories) == 0 || s.Repositories) &&
+		(s.Harnesses >= needsHarnesses(cmd) || s.EnvironmentsOnHarnesses && needsHarnesses(cmd) == 1)
+}
+
+// needsHarnesses is the streamInfo.Harnesses that a command needs.
+func needsHarnesses(cmd DispatchRunCommand) int {
+	switch {
+	case cmd.Agent.Runtime.Harness == spec.HarnessClaudeAgentSDK:
+		return 0
+	case cmd.Agent.Runtime.LongRunning:
+		return 2
+	case cmd.SandboxEnvironment != nil || len(cmd.Repositories) > 0:
+		return 1
+	}
+	return 0
 }
 
 var (
@@ -655,7 +682,7 @@ func (m *Manager) connections(ctx context.Context, clusterID string) []announced
 }
 
 func (s *clusterStream) announced(clusterID string) announcedStream {
-	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Plane: s.plane}, clusterID, s.id}
+	return announcedStream{streamInfo{ConnectedAt: s.connectedAt, Accounts: s.accounts, Long: s.long, Environments: s.environments, Repositories: s.repositories, Harnesses: s.harnesses, EnvironmentsOnHarnesses: s.harnesses > 0, Plane: s.plane}, clusterID, s.id}
 }
 
 // SendMessage passes a user's message to a long-running run on a cluster. The run's

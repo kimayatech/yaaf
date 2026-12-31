@@ -219,3 +219,37 @@ func TestGivesUpAConnectionThatStandsStill(t *testing.T) {
 		t.Fatalf("exit %d after %d requests", code, tries)
 	}
 }
+
+// The worker finds the shell among its tools, and what a command left running ends with the
+// worker.
+func TestServesTools(t *testing.T) {
+	b := newBox(t, nil)
+	plane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"allowed":true}`)
+	}))
+	defer plane.Close()
+	b.cmd.MCPProxyURL, b.cmd.SandboxTools = plane.URL+"/mcp", true
+	b.cmd.ProviderEnv = map[string]string{"SOME_API_KEY": "x"}
+	t.Setenv("SOME_API_KEY", "key-4711")
+	code, out := b.run(t, `
+read -r cmd
+url=$(echo "$cmd" | sed 's/.*"mcpProxyUrl":"\([^"]*\)".*/\1/')
+call() { curl -s --noproxy '*' -H 'Authorization: Bearer tok' -d '{"id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' "$url" >&2; }
+call workspace_write_file '{"path":"made.txt","content":"x"}'
+call workspace_bash '{"command":"echo key:$SOME_API_KEY > key.txt; (while :; do date > ticks.txt; sleep 0.05; done) & until [ -f ticks.txt ]; do sleep 0.02; done"}'
+`+done)
+	if code != 0 || !strings.Contains(out, `"type":"artifact.created"`) || !strings.Contains(out, `"name":"made.txt"`) {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b.plane, "key.txt")); string(got) != "key:\n" {
+		t.Errorf("key.txt = %q", got)
+	}
+	ticks := filepath.Join(b.cmd.WorkspaceDir, "ticks.txt")
+	if err := os.Remove(ticks); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(ticks); err == nil {
+		t.Error("the program is still running")
+	}
+}

@@ -273,6 +273,9 @@ func (s *Server) deleteAgentData(ctx context.Context, d agentData) error {
 	if err := s.Scheduler.DeleteAgent(d.AgentID); err != nil {
 		return fmt.Errorf("schedules: %w", err)
 	}
+	if err := s.deleteTriggers(func(t enterprise.Trigger) bool { return t.AgentID == d.AgentID }); err != nil {
+		return err
+	}
 	if err := s.Jobs.Delete("", d.AgentID); err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/llmproxy"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
+	"github.com/kimayatech/yaaf/runtime/sandboxtools"
 	"github.com/kimayatech/yaaf/runtime/workspace"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -163,7 +164,7 @@ func New(cfg Config) (*AgentPlane, error) {
 		return nil, err
 	}
 	git := gitproxy.New(envTrue("YAAF_ALLOW_PRIVATE_EGRESS"))
-	proxy.Egress, proxy.Archive, proxy.Git = envs.egress, envs, git
+	proxy.Egress, proxy.Archive, proxy.Git, proxy.Web = envs.egress, envs, git, envs.egress
 	llmPort, mcpPort, err := proxyPorts(cfg)
 	if err != nil {
 		return nil, err
@@ -601,6 +602,9 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		Files:        filesHandler,
 		GitHub:       ap.gitHubRepositories(t),
 	}
+	if t.env != nil {
+		session.Network = &t.env.Network
+	}
 	messagesURL := ""
 	if t.long != nil {
 		session.Messages, session.Waiting = t.long, t.long.wait
@@ -694,12 +698,16 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 	// sandboxing driver (docker, gke-gvisor) unless the operator opts in.
 	// Agent Engine reuses a container for later runs, which a shell could
 	// tamper with, and files there aren't the thread's workspace.
+	// Claude Code has its own shell and file tools. For the others yaaf serves them.
+	ownShell := agent.Runtime.Harness == spec.HarnessClaudeAgentSDK && env["YAAF_CLAUDE_MODE"] == "agent-sdk"
 	bashOffReason := ""
-	switch {
-	case ap.driver.Name() == "local-process" && !envTrue("YAAF_ALLOW_PROCESS_BASH"):
+	switch driver := ap.driver.Name(); {
+	case driver == "local-process" && !envTrue("YAAF_ALLOW_PROCESS_BASH"):
 		bashOffReason = "Bash is off on the process driver, which has no sandbox. Use the docker or gke-gvisor driver, or set YAAF_ALLOW_PROCESS_BASH=1 for trusted agents."
-	case ap.driver.Name() == "gcp-vertex-agent-engine":
+	case driver == "gcp-vertex-agent-engine":
 		bashOffReason = "Bash is off on Vertex AI Agent Engine, where runs share containers. Use the docker or gke-gvisor driver."
+	case !ownShell && driver != "local-process" && driver != "local-docker" && driver != "gke-gvisor":
+		bashOffReason = "Bash is off for this harness on " + driver + ". Use the docker or gke-gvisor driver."
 	}
 	if sandboxAgent.Tools.BuiltIn.Workspace.Bash && bashOffReason != "" {
 		sandboxAgent.Tools.BuiltIn.Workspace.Bash = false
@@ -715,6 +723,15 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 				},
 			})
 		}
+	}
+
+	serveTools := !ownShell && sandboxAgent.Tools.BuiltIn.Workspace.Enabled && sandboxAgent.Tools.BuiltIn.Workspace.Bash
+	if serveTools && ap.driver.Name() == "local-process" {
+		serveTools = false // the worker shares this machine, so its tools are here too
+		session.Box = sandboxtools.New(t.wsDir, sandboxtools.Env(drivers.WorkerEnv(env), env, sessionToken), func(name string, size int) {
+			onEvent(t.event(protocol.EventArtifactCreated, map[string]any{"name": name, "sizeBytes": size}))
+		})
+		defer session.Box.Close()
 	}
 
 	setup, endSetup, err := ap.sandboxSetup(t)
@@ -742,6 +759,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		MessagesURL:       messagesURL,
 		Environment:       setup,
 		Git:               git,
+		SandboxTools:      serveTools,
 	}
 	if t.long != nil {
 		startCmd.CheckpointSec = int(checkpointEvery() / time.Second)
@@ -765,6 +783,9 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		onEvent(ev)
 	})
 	ap.mcpProxy.UnregisterSession(sessionToken) // the worker is gone
+	if session.Box != nil {
+		session.Box.Close() // before the files are saved
+	}
 	endGit()
 	if files != nil {
 		files.Close()

@@ -238,6 +238,7 @@ func (st storage) customer(t *testing.T, name string) customer {
 		if _, err := s.Scheduler.Create(jobs.Schedule{TenantID: ws, AgentID: agent, EndUserID: "u", Prompt: "every day for " + name, CronExpr: "0 9 * * *", Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
+		s.newTestTrigger(t, enterprise.Trigger{TenantID: ws, AgentID: agent, EndUserID: "u", Prompt: "an event for " + name})
 		s.Jobs.Enqueue(jobs.Job{TenantID: ws, AgentID: "agt_missing", ThreadID: "none", Prompt: "a job of " + name, MaxAttempts: 1})
 		if err := s.Store.PutMemory(mcpproxy.MemoryEntry{ID: "mem_" + ws, Scope: "tenant:" + ws + ":user:u", Key: "k", Value: "a memory of " + name}); err != nil {
 			t.Fatal(err)
