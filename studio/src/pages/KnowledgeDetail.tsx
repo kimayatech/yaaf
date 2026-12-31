@@ -84,6 +84,11 @@ const Documents: React.FC<{ source: KnowledgeSource; canChange: boolean; onOpen:
               <span className="block truncate text-fg hover:underline">{d.title}</span>
               {d.title !== d.name && <span className="block truncate font-mono text-[11px] text-fg-muted">{d.name}</span>}
             </button>
+            {d.wordsOnly && (
+              <Badge tone="warning" title={`The embeddings service failed. ${source.kind === "files" ? "Upload the file again to repair it." : "yaaf tries again at the next sync."}`}>
+                Found by words only
+              </Badge>
+            )}
             <span className="shrink-0 text-xs text-fg-muted">{fileSize(d.bytes)}</span>
             <span className="hidden shrink-0 text-xs text-fg-muted sm:inline">{relativeTime(d.updatedAt)}</span>
             {deletable && <IconButton label={`Delete ${d.name}`} size="sm" icon={<Trash2 />} onClick={() => setRemoving(d)} />}

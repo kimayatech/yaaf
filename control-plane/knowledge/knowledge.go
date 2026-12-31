@@ -180,6 +180,9 @@ type Document struct {
 	FileHash  string    `json:"-"` // of a file that takes long to read, such as a PDF
 	Bytes     int64     `json:"bytes"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// WordsOnly is set if the embeddings service failed, so that a search finds the document only
+	// by its words. The index sets it.
+	WordsOnly bool `json:"wordsOnly,omitempty"`
 }
 
 // Hit is a passage that a search found.

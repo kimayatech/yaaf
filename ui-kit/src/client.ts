@@ -1219,6 +1219,8 @@ export interface KnowledgeDocument {
   text?: string;
   bytes: number;
   updatedAt: string;
+  /** The embeddings service failed, so a search finds the document only by its words. */
+  wordsOnly?: boolean;
 }
 
 export interface KnowledgeHit {

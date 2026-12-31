@@ -382,6 +382,9 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Governance.RecordAudit(p, "knowledge.document.save", d.ID, map[string]any{"sourceId": src.ID, "name": d.Name})
+	if saved, err := s.Knowledge.Get(r.Context(), d.ID); err == nil {
+		d = saved // it says if a search finds only its words
+	}
 	d.Text = ""
 	writeJSON(w, http.StatusOK, d)
 }

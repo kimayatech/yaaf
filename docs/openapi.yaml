@@ -2529,6 +2529,7 @@ components:
         text: { type: string, description: Only when you get one document }
         bytes: { type: integer }
         updatedAt: { type: string, format: date-time }
+        wordsOnly: { type: boolean, description: "The embeddings service failed, so a search finds the document only by its words. Upload it again to repair it" }
     KnowledgeHit:
       type: object
       properties:

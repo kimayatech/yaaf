@@ -203,6 +203,9 @@ func TestEndUsersDontSeeWhereAnAgentLooks(t *testing.T) {
 	if got := e.want(t, 200, "GET", "/v1/runs/run_1", nil, "Authorization", auth); got["id"] != "run_1" || got["repositories"] != nil || got["knowledge"] != nil {
 		t.Errorf("%v", got)
 	}
+	if got := e.want(t, 200, "POST", "/v1/runs/run_1/cancel", nil, "Authorization", auth); got["id"] != "run_1" || got["repositories"] != nil || got["knowledge"] != nil {
+		t.Errorf("%v", got)
+	}
 	if got := e.want(t, 200, "GET", "/v1/runs/run_1", nil); got["repositories"] == nil || got["knowledge"] == nil {
 		t.Errorf("the team: %v", got)
 	}

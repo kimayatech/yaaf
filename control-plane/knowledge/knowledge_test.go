@@ -52,7 +52,8 @@ func TestPassages(t *testing.T) {
 		{"a.md", "# FAQ\n## Gift cards are never refundable\n## Shipping\nThree days.\n### Express\n# End",
 			"[{Only > FAQ > Gift cards are never refundable Gift cards are never refundable} {Only > FAQ > Shipping Three days.} {Only > FAQ > Shipping > Express Express} {Only > End End}]"},
 		{"a.yaml", "# One\n# Two\na: 1\n# Three", "[{Only # One\n# Two\na: 1\n# Three}]"},
-		{"https://example.com/a.b", "# One\nText", "[{Only > One Text}]"},
+		{"https://example.com/a.txt", "# One\nText", "[{Only > One Text}]"},
+		{"Release notes 1.2", "# One\nText", "[{Only > One Text}]"},
 	} {
 		if got := passages(Document{Name: c.name, Title: "Only", Text: c.text}); fmt.Sprint(got) != c.want {
 			t.Errorf("%q: %v", c.text, got)
@@ -249,6 +250,10 @@ func TestMeaning(t *testing.T) {
 		}
 		var data []map[string]any
 		for i := len(texts) - 1; i >= 0; i-- { // in no order
+			if strings.Contains(texts[i].(string), "too long") {
+				w.WriteHeader(400)
+				return
+			}
 			v := make([]float32, mcpproxy.EmbeddingDim)
 			v[2] = 0.1
 			if s := strings.ToLower(texts[i].(string)); strings.Contains(s, "money") || strings.Contains(s, "refund") {
@@ -300,7 +305,23 @@ func TestMeaning(t *testing.T) {
 	}
 	x.down = time.Time{}
 	fails = 2 // and then it answers
+	if got, err := x.Get(ctx, d.ID); err != nil || !got.WordsOnly {
+		t.Errorf("%+v %v", got, err)
+	}
 	if err := x.Put(ctx, d); err != nil || hash() != d.Hash {
 		t.Errorf("%q %v", hash(), err)
+	}
+	if got, err := x.Get(ctx, d.ID); err != nil || got.WordsOnly {
+		t.Errorf("%+v %v", got, err)
+	}
+
+	// A text that the service refuses doesn't stop others.
+	refuse := d
+	refuse.Text = "too long for it"
+	if err := x.Put(ctx, refuse); err != nil || hash() != "" || !x.down.IsZero() {
+		t.Errorf("%q %v %v", hash(), x.down, err)
+	}
+	if err := x.Put(ctx, d); err != nil || hash() != d.Hash {
+		t.Errorf("after another was refused: %q %v", hash(), err)
 	}
 }

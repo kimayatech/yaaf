@@ -39,9 +39,10 @@ func (p *Postgres) embed(ctx context.Context, texts []string) (out [][]float32, 
 	if paused {
 		return nil, errors.New("the embeddings service failed a moment ago")
 	}
+	var status mcpproxy.EmbeddingsStatus
 	for i := 0; ; i++ {
 		out, err = p.Embedder.EmbedAll(ctx, texts)
-		var status mcpproxy.EmbeddingsStatus
+		status = 0
 		if err == nil && len(out[0]) == mcpproxy.EmbeddingDim {
 			return out, nil
 		} else if err == nil {
@@ -56,7 +57,8 @@ func (p *Postgres) embed(ctx context.Context, texts []string) (out [][]float32, 
 		case <-time.After(embedWaits[i]):
 		}
 	}
-	if ctx.Err() == nil {
+	aboutTheText := status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity
+	if ctx.Err() == nil && !aboutTheText {
 		p.mu.Lock()
 		p.down = time.Now().Add(embedPause)
 		p.mu.Unlock()
@@ -139,6 +141,7 @@ func (p *Postgres) Get(ctx context.Context, id string) (d Document, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
+	d.WordsOnly = err == nil && d.Hash == ""
 	return d, err
 }
 
@@ -155,6 +158,7 @@ func (p *Postgres) List(ctx context.Context, source, after string, limit int) ([
 		if err := rows.Scan(&d.ID, &d.TenantID, &d.SourceID, &d.Name, &d.Title, &d.URL, &d.Hash, &d.Bytes, &d.UpdatedAt); err != nil {
 			return nil, err
 		}
+		d.WordsOnly = d.Hash == ""
 		out = append(out, d)
 	}
 	return out, rows.Err()
