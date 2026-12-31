@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -98,17 +99,84 @@ func TestHTMLTextOfHostilePages(t *testing.T) {
 	if _, text, cut, err := htmlText(t.Context(), "<ul><li>"+strings.Repeat("<a href=x>"+strings.Repeat("a", 100)+"</a>", 40_000), &url.URL{Scheme: "https", Host: "example.com", Path: "/" + strings.Repeat("b", 1500) + "/"}); err != nil || !cut || len(text) < 4_000_000 {
 		t.Errorf("many long addresses: %d bytes, cut %v, %v", len(text), cut, err)
 	}
-	// The parser copies all the text so far with each stray tag.
 	defer func(d time.Duration) { maxReading = d }(maxReading)
-	maxReading = 200 * time.Millisecond
-	start = time.Now()
-	if _, _, _, err := htmlText(t.Context(), strings.Repeat("x", 1<<20)+strings.Repeat("x</q>", 300_000), base); !errors.Is(err, errSlow) || time.Since(start) > 5*time.Second {
-		t.Errorf("a slow page: %v after %s", err, time.Since(start))
+	maxReading = 0
+	if _, _, _, err := htmlText(t.Context(), "<p>x", base); !errors.Is(err, errSlow) {
+		t.Errorf("a slow page: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, _, _, err := htmlText(ctx, strings.Repeat("<p>x", 10_000), base); !errors.Is(err, context.Canceled) {
 		t.Errorf("a run that ended: %v", err)
+	}
+}
+
+// Pages that cost a parser with a tree quadratic time or gigabytes.
+func TestHTMLTextIsLinear(t *testing.T) {
+	defer func(d time.Duration) { maxReading = d }(maxReading)
+	maxReading = time.Minute // the race detector is slow
+	base, _ := url.Parse("https://example.com/")
+	var open, attrs strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&open, "<b a%d>", i)
+	}
+	for i := range 300_000 {
+		fmt.Fprintf(&attrs, " a%d", i)
+	}
+	fill := func(s string) string { return strings.Repeat(s, maxBody/4/len(s)) }
+	for name, page := range map[string]string{
+		"stray end tags":       strings.Repeat("x", 1<<20) + strings.Repeat("x</q>", 200_000),
+		"open formatting tags": "<p>" + open.String() + fill("<p>x"),
+		"many attributes":      "<body" + attrs.String() + ">" + strings.Repeat("<body z>", 300_000),
+		"open blocks":          fill("<div>"),
+		"open links":           fill("<a href=x>"),
+		"open lists":           fill("<ul><li>x"),
+		"open tables":          fill("<table><tr><td>x"),
+		"end tags of nothing":  strings.Repeat("<div>", 600) + fill("</i>"),
+		"hidden ones":          fill("<svg>"),
+		"an open comment":      "x<!--" + fill("--!"),
+		"an open title":        "x<title>" + fill("</titl"),
+		"an open script":       "x<script>" + fill("<!--<script"),
+		"characters by name":   fill("&amp;"),
+		"rows without cells":   "<table>" + fill("<tr>x"),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		_, _, _, err := htmlText(t.Context(), page, base)
+		took := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if all := (after.TotalAlloc - before.TotalAlloc) >> 20; err != nil || all > 400 {
+			t.Errorf("%s: %s, %d MB in total, %v", name, took, all, err)
+		}
+		t.Logf("%s: %s, %d MB", name, took, (after.TotalAlloc-before.TotalAlloc)>>20)
+	}
+}
+
+// What browsers do with tags that are missing or in the wrong place.
+func TestHTMLTextOfUntidyPages(t *testing.T) {
+	base, _ := url.Parse("https://example.com/")
+	for page, want := range map[string]string{
+		"<ul><li>a<li>b<ul><li>c</ul><li>d</ul>e":                                    "- a\n- b\n  - c\n- d\n\ne",
+		"<table><tr><td>a<td>b<tr><td>c<table><tr><td>in</table><td>d</table>e":      "| a | b |\n| c | in | | d |\n\ne",
+		"<a href=/x>one<a href=/y>two</a>":                                           "[one](https://example.com/x)[two](https://example.com/y)",
+		"<h1>A<h2>B</h2>c":                                                           "# A\n\n## B\n\nc",
+		"<p>a<p hidden>b<p>c":                                                        "a\n\nc",
+		"<div hidden><div>x</div>y</div>z":                                           "z",
+		"<b><p>x</b>y</p>z":                                                          "xy\n\nz",
+		"<table><tr><td><p>a</div></table></table>b":                                 "| a |\n\nb",
+		"<svg><title>icon</title><path/></svg><svg/>a<title>T</title>":               "a",
+		"<div>a<button>b</button><my-tag>c</my-tag><my-tag hidden>d</my-tag>e</div>": "ace",
+		"<select><option>a</select>b<textarea>c</textarea><script>d</script>":        "b",
+		"<dl><dt>a<dd>b<dt>c</dl>d":                                                  "a\nb\nc\n\nd",
+		"<main>a</main><main>b</main>":                                               "a\n\nb",
+		"<main hidden>a</main>b<main>c</main>":                                       "c",
+		"<ol><li>a<pre>x\n  y</pre></ol><ol><li>b</ol>":                              "1. a\n\n  ```\n  x\n    y\n  ```\n\n1. b",
+		"</p></div></table>a</body></html>b":                                         "ab",
+	} {
+		if _, text, _, err := htmlText(t.Context(), page, base); text != want || err != nil {
+			t.Errorf("%s\n got %q\nwant %q %v", page, text, want, err)
+		}
 	}
 }
 
