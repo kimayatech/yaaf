@@ -16,7 +16,7 @@ func slackRecorder(t *testing.T, hold <-chan struct{}) (*httptest.Server, chan m
 	t.Helper()
 	got := make(chan map[string]any, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
+		body := map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		body["method"] = strings.TrimPrefix(r.URL.Path, "/")
 		if body["method"] == "chat.postMessage" && hold != nil {
@@ -220,8 +220,12 @@ func TestALatePressLeavesTheMessageAlone(t *testing.T) {
 		}
 	}
 
-	// Answered where this instance didn't see it: only the person who pressed is told.
+	// Answered where this instance didn't see it, and the message shows no buttons now (the
+	// recorder's history is empty): only the person who pressed is told.
 	press("run_elsewhere")
+	if m := <-got; m["method"] != "conversations.history" {
+		t.Fatalf("Slack got %v", m)
+	}
 	if m := <-got; m["method"] != "chat.postEphemeral" || m["user"] != "U2" || !strings.Contains(m["text"].(string), "no longer waiting") {
 		t.Fatalf("Slack got %v", m)
 	}
@@ -257,5 +261,50 @@ func TestFollowingARun(t *testing.T) {
 	stop2()
 	if g.Following("run_1") {
 		t.Fatal("still followed")
+	}
+}
+
+// After a restart no instance tracks a message. A press on a request that has ended takes
+// the buttons off it and keeps what it said.
+func TestALatePressAfterARestartClearsTheButtons(t *testing.T) {
+	updates := make(chan map[string]any, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/conversations.history") {
+			if r.URL.Query().Get("latest") != "17.42" || r.URL.Query().Get("channel") != "C0123ABCD" {
+				t.Errorf("history asked for %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"messages":[{"ts":"17.42","blocks":[
+				{"type":"section","text":{"type":"mrkdwn","text":"*Approval needed:* ` + "`crm:delete`" + `"}},
+				{"type":"actions","elements":[{"action_id":"yaaf_approve"},{"action_id":"yaaf_reject"}]}]}]}`))
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		body["method"] = strings.TrimPrefix(r.URL.Path, "/")
+		updates <- body
+		_, _ = w.Write([]byte(`{"ok":true,"ts":"17.42"}`))
+	}))
+	t.Cleanup(srv.Close)
+	g := NewGateway(nil, broker.New(), noRuns{})
+	if _, err := g.ConfigureSlack(SlackConfig{SigningSecret: "s", BotToken: "xoxb", APIBaseURL: srv.URL, ApprovalsChannel: "C0123ABCD"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := g.ConfigsFor(DefaultWorkspace)
+	cfg.workspace = DefaultWorkspace
+	raw, _ := json.Marshal(map[string]any{
+		"type": "block_actions", "user": map[string]any{"id": "U2"},
+		"actions":   []map[string]any{{"action_id": "yaaf_approve", "value": "run_old|call_1"}},
+		"container": map[string]any{"channel_id": "C0123ABCD", "message_ts": "17.42"},
+	})
+	if err := g.dispatchSlackInteractionPayload(cfg, raw); err != nil {
+		t.Fatal(err)
+	}
+	m := <-updates
+	text, _ := m["text"].(string)
+	if m["method"] != "chat.update" || !strings.Contains(text, "*Approval needed:* `crm:delete`") || !strings.Contains(text, "no longer waiting") {
+		t.Fatalf("Slack got %v", m)
+	}
+	if blocks, _ := m["blocks"].([]any); len(blocks) != 1 {
+		t.Fatalf("the buttons are still there: %v", m)
 	}
 }

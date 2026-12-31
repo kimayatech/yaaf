@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -145,6 +147,59 @@ func (g *Gateway) tracksApprovalPost(runID, callID string) bool {
 	defer g.mu.RUnlock()
 	_, ok := g.approvalPosts[runID+"|"+callID]
 	return ok
+}
+
+// slackMessageWithButtons reads a message as it is now. open says that it still has its
+// approval buttons, and text is what its first section says. It needs the app's permission
+// to read the channel's history; without it open is false.
+func (g *Gateway) slackMessageWithButtons(cfg SlackConfig, channel, ts string) (text string, open bool) {
+	if ts == "" {
+		return "", false
+	}
+	q := url.Values{"channel": {channel}, "latest": {ts}, "oldest": {ts}, "inclusive": {"true"}, "limit": {"1"}}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, cfg.APIBaseURL+"/conversations.history?"+q.Encode(), nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.BotToken)
+	resp, err := g.clientFor(cfg.workspace).Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	var out struct {
+		OK       bool `json:"ok"`
+		Messages []struct {
+			TS     string `json:"ts"`
+			Blocks []struct {
+				Type string `json:"type"`
+				Text struct {
+					Text string `json:"text"`
+				} `json:"text"`
+				Elements []struct {
+					ActionID string `json:"action_id"`
+				} `json:"elements"`
+			} `json:"blocks"`
+		} `json:"messages"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, maxChannelBody)).Decode(&out) != nil || !out.OK || len(out.Messages) != 1 || out.Messages[0].TS != ts {
+		return "", false
+	}
+	for _, b := range out.Messages[0].Blocks {
+		switch b.Type {
+		case "section":
+			if text == "" {
+				text = b.Text.Text
+			}
+		case "actions":
+			for _, e := range b.Elements {
+				if e.ActionID == "yaaf_approve" || e.ActionID == "yaaf_reject" {
+					open = true
+				}
+			}
+		}
+	}
+	return text, open && text != ""
 }
 
 // postSlackEphemeral tells one person in a channel something, without changing a message.
