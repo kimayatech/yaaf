@@ -192,6 +192,10 @@ func (r *reader) token(kind html.TokenType, z *html.Tokenizer) {
 				}
 			}
 		}
+		if kind == html.SelfClosingTagToken && r.count[atom.Svg]+r.count[atom.Math] > 0 {
+			z.NextIsNotRawText() // unlike in HTML, <style/> is complete there
+			return
+		}
 		r.start(e, attrs, kind == html.SelfClosingTagToken)
 	case html.EndTagToken:
 		name, _ := z.TagName()
