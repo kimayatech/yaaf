@@ -128,7 +128,7 @@ Gives the agent a folder that lasts as long as the thread, with tools to read, w
 
 Lets the agent run commands in its sandbox, on every harness. It needs a driver that isolates runs: `docker`, `kubernetes` or `gke-gvisor`. See [runtime drivers](../../docs/self-hosting.md#runtime-drivers).
 
-`claude-agent-sdk` uses Claude Code's own shell, `Bash`, and its file tools. The other harnesses get these from yaaf:
+`claude-agent-sdk` uses Claude Code's own shell, `Bash`, and its file tools. A command is stopped after half of the run's `sandboxTimeoutSec`, or 2 minutes if that is shorter. Claude can ask for up to three quarters of it, or 10 minutes if that is shorter. With [`runtime.longRunning`](../../docs/agent-spec.md) a command isn't stopped but goes on in the background, after 2 minutes or the time that Claude asked for. The other harnesses get these from yaaf:
 
 | Tool | What it does |
 | --- | --- |
