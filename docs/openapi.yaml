@@ -290,6 +290,43 @@ paths:
         "409": { description: "The run takes no messages. Send it to the thread instead. Code `run_ended`: the run is over or about to end. Code `not_long_running`: its agent isn't long-running", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "413": { description: "All messages to this run would be longer than 1 MB together. Send this one to the thread once the run has ended", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: "The run can't be reached right now, for example because the server restarts. Send the message again with the same `messageId`, which the answer repeats", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Error" }, { type: object, properties: { messageId: { type: string } } }] } } } }
+  /v1/approvals:
+    get:
+      operationId: listApprovals
+      tags: [Runs]
+      summary: List the tool calls that wait for approval
+      description: |
+        The tool calls of the workspace's running runs that wait for a person,
+        oldest first. The list is of the workspace the request selects, also
+        for the operator, and can be up to 3 seconds old. Needs the developer role, which may also answer them with
+        `POST /v1/runs/{runId}/approvals/{callId}`. Runs of evals are left out,
+        because evals don't wait for approvals.
+      responses:
+        "200":
+          description: What waits
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  approvals:
+                    type: array
+                    items:
+                      type: object
+                      required: [runId, callId, threadId, agentId, toolName, requestedAt]
+                      properties:
+                        runId: { type: string }
+                        callId: { type: string }
+                        threadId: { type: string }
+                        agentId: { type: string }
+                        agentName: { type: string }
+                        endUserId: { type: string }
+                        accountId: { type: string }
+                        toolName: { type: string, description: "The tool as tool rules name it, such as `github:create_issue`" }
+                        args: { type: object }
+                        reason: { type: string, description: The tool rule's reason for asking }
+                        requestedAt: { type: string, format: date-time }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/runs/{runId}/approvals/{callId}:
     parameters:
       - { $ref: "#/components/parameters/runId" }

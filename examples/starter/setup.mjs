@@ -74,7 +74,8 @@ if (!made.ORDERS_TOOLS_SECRET) {
 }
 // One from the shell replaces the saved one, here and in yaaf, so that the app and yaaf agree.
 // It is written down before it is stored, so a run that stops halfway can carry on next time.
-const secret = shellSecret ?? made.ORDERS_TOOLS_SECRET ?? randomBytes(24).toString("base64url");
+// `||`, so a blank value in the shell or in .env gets a new secret too.
+const secret = shellSecret || made.ORDERS_TOOLS_SECRET || randomBytes(24).toString("base64url");
 save({ ORDERS_TOOLS_SECRET: secret });
 
 // 2. A secret that only yaaf and this app know. yaaf sends it with every tool call.

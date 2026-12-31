@@ -25,7 +25,7 @@ What to check before real users reach an agent. The first three parts apply wher
 ## Limits and spend
 
 - **Set runs per minute and per day for each end user,** so one user can't run up your model bill.
-- **Set a monthly budget** for the workspace, and for each [customer account](customer-accounts.md#limits) if your customers are companies.
+- **Set a monthly budget** for the workspace, and for each [customer account](customer-accounts.md#limits) if your customers are companies. The workspace budget doesn't stop the runs of schedules.
 - **Handle 429 and 402 in your app.** Show users when they can try again. [Limits](limits.md) lists every limit and its error.
 - **Plan for deletion.** When a customer or a user leaves, [delete their data](customer-accounts.md#delete-a-customer-or-a-user) with one request.
 

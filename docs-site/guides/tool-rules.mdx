@@ -52,6 +52,8 @@ When a call needs approval, the run pauses and an approval card appears wherever
 
 ![A conversation in Studio, paused on an approval card. It shows the tool, its arguments, and Approve and Reject buttons.](../src/assets/studio-approval.webp)
 
+Developers and admins also see every call that waits on the **Approvals** page in Studio, with a count in the sidebar. That is where to answer a run nobody is watching, such as one a schedule or your backend started. `GET /v1/approvals` returns the same list.
+
 ### Who can approve
 
 An end user can approve calls in their own thread, as can a developer or admin in the workspace. In Slack, anyone who can press the button can. Approval is a confirmation step, not a permission check: if a user must never do something, use `block`.
