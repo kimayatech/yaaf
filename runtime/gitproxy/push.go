@@ -31,7 +31,10 @@ const maxList = 1 << 20
 
 // pushCaps are the ways to push that this proxy understands. A Git server reads them less
 // strictly than one would think, so everything else is refused.
-var pushCaps = []string{"report-status", "report-status-v2", "side-band-64k", "quiet", "atomic", "ofs-delta", "delete-refs", "object-format", "agent", "session-id"}
+var (
+	pushCaps       = []string{"report-status", "report-status-v2", "side-band-64k", "quiet", "atomic", "ofs-delta", "delete-refs"}
+	pushCapsValued = []string{"object-format", "agent", "session-id"} // as name=value
+)
 
 var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -66,11 +69,11 @@ func readPush(body io.Reader) (*push, error) {
 			}
 			p.caps = strings.Split(strings.TrimSpace(caps), " ")
 			for _, c := range p.caps {
-				name, _, _ := strings.Cut(c, "=")
+				name, _, valued := strings.Cut(c, "=")
 				if name == "push-options" {
 					// They come after the list, and are commands to some hosts: GitLab merges with them.
 					p.options = true
-				} else if c != "" && !slices.Contains(pushCaps, name) {
+				} else if c != "" && !(slices.Contains(pushCaps, c) || valued && slices.Contains(pushCapsValued, name)) {
 					return nil, fmt.Errorf("a push can't use %q through yaaf", c)
 				}
 			}

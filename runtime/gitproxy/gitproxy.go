@@ -202,7 +202,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(r.Context())
+	during := r.Context()
+	if call == "/"+receivePack {
+		// A client that leaves doesn't undo its push, and yaaf wants to know what became of it.
+		during = context.WithoutCancel(during)
+	}
+	ctx, cancel := context.WithCancel(during)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, func() {
 		cancel()

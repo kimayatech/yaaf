@@ -252,7 +252,7 @@ func TestWhatASandboxCantReach(t *testing.T) {
 	change := strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " refs/heads/x\x00"
 	for caps, want := range map[string]string{
 		" report-status push-options": "ng refs/heads/x yaaf: push options", " report-status push-options=1": "ng refs/heads/x yaaf: push options", " report-status push-options\x00x": "push", " report-status\tpush-options": "push",
-		" report-status\x00push-options": "push", "report-status new-thing": "new-thing", " quiet": "report", "": "report",
+		" report-status\x00push-options": "push", "report-status new-thing": "new-thing", " report-status side-band-64k=1": "side-band-64k=1", " report-status=1": "report-status=1", " quiet": "report", "": "report",
 	} {
 		req, _ := http.NewRequest(http.MethodPost, l.proxy.URL+Path+strings.TrimPrefix(l.host.URL, "http://")+"/acme/none/git-receive-pack", strings.NewReader(packet(change+caps)+"0000"+packet("merge_request.create")+"0000"))
 		req.Header.Set("Authorization", strings.TrimPrefix(env[2], "GIT_CONFIG_VALUE_0=Authorization: "))
@@ -301,6 +301,52 @@ func TestEndDoesntWaitForAStalledPush(t *testing.T) {
 			t.Errorf("%s: end still waits", what)
 		}
 		out.Close()
+	}
+}
+
+func TestAPushWhoseClientLeavesIsReported(t *testing.T) {
+	l := newLab(t)
+	env, end := l.register(spec.Repository{URL: l.url("acme/shop"), Push: []string{"yaaf/*"}})
+	defer end()
+	work := filepath.Join(t.TempDir(), "shop")
+	l.do(env, "", "clone", "-q", l.url("acme/shop"), work)
+	hook, started := filepath.Join(l.root, "acme/shop/hooks/pre-receive"), filepath.Join(l.root, "started")
+	write(t, hook, "#!/bin/sh\ntouch "+started+"\nsleep 1\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	head := l.git(work, "rev-parse", "HEAD")
+	list := packet(strings.Repeat("0", 40)+" "+head+" refs/heads/yaaf/x\x00 report-status") + "0000"
+	pack, err := exec.Command("sh", "-c", "echo "+head+" | git -C "+work+" pack-objects --revs --stdout -q").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, l.proxy.URL+Path+strings.TrimPrefix(l.host.URL, "http://")+"/acme/shop/git-receive-pack", strings.NewReader(list+string(pack)))
+	req.Header.Set("Authorization", strings.TrimPrefix(env[2], "GIT_CONFIG_VALUE_0=Authorization: "))
+	req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	go func() {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+		}
+		leave()
+	}()
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("the push ended before the client left")
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		l.mu.Lock()
+		n := len(l.pushed)
+		l.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nobody heard of the push")
+		}
 	}
 }
 
