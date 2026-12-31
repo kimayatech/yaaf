@@ -9,7 +9,7 @@
     "build": "tsc -p . && vite build"
   },
   "dependencies": {
-    "@yaaf-ai/react": "0.2.0-alpha.4",
+    "@yaaf-ai/react": "0.2.0-alpha.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

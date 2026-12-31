@@ -1,6 +1,6 @@
 # Changelog: @yaaf-ai/react
 
-## Unreleased
+## 0.2.0-alpha.5
 
 - `YaafClient.setSlackApprovalsChannel(channelId)` chooses the Slack channel that hears
   about tool calls waiting for a person. `ChannelStatus.approvalsChannel` shows it.

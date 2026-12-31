@@ -429,7 +429,7 @@ If you run containers, build the image from that clone instead, such as `docker 
 
 ## Upgrading
 
-- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.4` get only their full version, never `latest`. Pin a version in production.
+- Container tags follow releases (`0.3.0`, `0.3`, `latest`). Prereleases such as `0.2.0-alpha.5` get only their full version, never `latest`. Pin a version in production.
 - Postgres migrations run on start. One of this release replaces an index on `canonical_events`, and new events wait until it is built. If that table has millions of rows, upgrade at a quiet time.
 - Read the release notes for spec changes. For example, MCP server names containing `__` or `:`, or starting with `workspace_` or `memory_`, are now rejected and must be renamed on the agent's next edit.
 
