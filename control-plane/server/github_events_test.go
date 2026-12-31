@@ -168,6 +168,13 @@ func TestGitHubEvents(t *testing.T) {
 		<-started
 	}
 
+	// Under a new name, the app's own events are still its own.
+	h.slug = "acme-robots"
+	e.want(t, 200, "GET", hookPath, nil)
+	if _, out := e.gitHubSends(t, access, secret, "issues", labeled("11", "agent", "acme/shop", "acme-robots[bot]", "Bot")); out["ignored"] != "the app itself caused it" {
+		t.Errorf("after a new name: %v", out)
+	}
+
 	trigger["source"] = "webhook"
 	delete(trigger, "github")
 	e.want(t, 400, "PUT", triggersPath+"/"+id, trigger)

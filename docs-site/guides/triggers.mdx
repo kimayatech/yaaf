@@ -127,7 +127,7 @@ You need [Git access](git-repositories.md) with a GitHub App, and a server that 
 | `checkout` | The agent works in the event's repository, in place of its own ones. So one agent can serve many repositories. |
 | `bots` | Lets events count that other apps caused. |
 
-Events that the app itself caused never start an agent. Otherwise an agent's own label or branch could start it again. GitHub's signature covers no time, so yaaf recognizes a repeated delivery by its content. `repository_dispatch` and `workflow_dispatch` events can be equal, so for those the delivery's id counts too.
+Events that the app itself caused never start an agent. Otherwise an agent's own label or branch could start it again. yaaf knows the app by its name, so if you rename the app on GitHub, open **Events for triggers** once afterwards. GitHub's signature covers no time, so yaaf recognizes a repeated delivery by its content. `repository_dispatch` and `workflow_dispatch` events can be equal, so for those the delivery's id counts too.
 
 In a public repository anyone can open an issue, but only people with access can label one. A label is therefore a safer start than a new issue or a comment.
 

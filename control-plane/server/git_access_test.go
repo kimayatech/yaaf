@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -191,6 +192,7 @@ func TestAgentsAndThreadsWithRepositories(t *testing.T) {
 // gitHub plays GitHub's API and one of its repositories.
 type gitHub struct {
 	hook      map[string]string // where the app sends its events
+	slug      string
 	hookFails bool
 	*httptest.Server
 	mu    sync.Mutex
@@ -224,7 +226,7 @@ func newGitHub(t *testing.T, e *testEnv) (*gitHub, string) {
 		case r.Method == "GET" && r.URL.Path == "/repos/acme/readable/installation":
 			answer(200, map[string]any{"id": 8})
 		case r.Method == "GET" && r.URL.Path == "/app":
-			answer(200, map[string]any{"slug": "acme-agents", "html_url": "https://github.com/apps/acme-agents", "events": []string{"issues"}})
+			answer(200, map[string]any{"slug": cmp.Or(h.slug, "acme-agents"), "html_url": "https://github.com/apps/acme-agents", "events": []string{"issues"}})
 		case r.URL.Path == "/app/hook/config":
 			h.mu.Lock()
 			defer h.mu.Unlock()

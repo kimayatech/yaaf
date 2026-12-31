@@ -171,6 +171,16 @@ func (s *Server) handleGitHubHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	// The app's own events are known by its name, which can change on GitHub.
+	if h != nil && h.Slug != app.Slug {
+		if now, err := s.gitHubHookOf(r.Context(), a); err == nil && now != nil {
+			now.Slug = app.Slug
+			err = s.saveGitHubHook(a, *now)
+			if err != nil {
+				log.Printf("git access %s: saving the app's new name: %v", a.ID, err)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, viewGitHubHook(app, h, s.gitHubEventsURL(a)))
 }
 
@@ -328,7 +338,7 @@ func gitHubSource(a enterprise.GitAccess, h *gitHubHook, event any) (url, ignore
 		return "", "the Git access isn't for " + full
 	}
 	// Else an agent's own comment, label or branch would start it again.
-	if sender, _ := triggers.Text(event, "sender.login"); h != nil && strings.EqualFold(sender, h.Slug+"[bot]") {
+	if sender, _ := triggers.Text(event, "sender.login"); strings.EqualFold(sender, h.Slug+"[bot]") {
 		return "", "the app itself caused it"
 	}
 	return url, ""
@@ -354,6 +364,9 @@ func (s *Server) gitHubWouldIgnore(ctx context.Context, t enterprise.Trigger, ev
 	h, err := s.gitHubHookOf(ctx, a)
 	if err != nil {
 		return "", err
+	}
+	if h == nil {
+		return "events aren't on for its Git access", nil
 	}
 	url, why := gitHubSource(a, h, event)
 	if why != "" {
