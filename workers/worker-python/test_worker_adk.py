@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import http.server
 import inspect
+import io
 import json
 import os
 import subprocess
@@ -253,6 +254,25 @@ class TestADKToolBridge(unittest.TestCase):
                 os.environ.pop("YAAF_ADK_MODE", None)
             else:
                 os.environ["YAAF_ADK_MODE"] = old
+
+    def test_errors_in_a_stream(self):
+        worker = _load_worker()
+        old = worker.urllib.request.urlopen
+        try:
+            for error, final in (
+                ({"code": "insufficient_quota", "message": "You exceeded your quota"}, True),
+                ({"code": 400, "status": "INVALID_ARGUMENT"}, True),
+                ({"code": 503, "status": "UNAVAILABLE"}, False),
+                ({"type": "server_error", "code": None}, False),
+                ("overloaded", False),
+            ):
+                body = b"data: " + json.dumps({"error": error}).encode() + b"\n\n"
+                worker.urllib.request.urlopen = lambda *_, **__: io.BytesIO(body)
+                with self.assertRaises(RuntimeError) as got:
+                    worker.stream_chat_completion("http://model", "key", "m", [], [], _NullEmitter())
+                self.assertEqual(isinstance(got.exception, worker.ModelUnavailable), not final, error)
+        finally:
+            worker.urllib.request.urlopen = old
 
 
 if __name__ == "__main__":
