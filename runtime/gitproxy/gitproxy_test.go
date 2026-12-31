@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -75,6 +76,7 @@ func newLab(t *testing.T) *lab {
 		bare := filepath.Join(l.root, name)
 		l.git("", "init", "-q", "--bare", "-b", "main", bare)
 		l.git(bare, "config", "http.receivepack", "true")
+		l.git(bare, "config", "receive.advertisePushOptions", "true")
 		work := t.TempDir()
 		l.git("", "clone", "-q", bare, work)
 		write(t, filepath.Join(work, "a.txt"), "one\n")
@@ -194,6 +196,7 @@ func TestCloneAndPush(t *testing.T) {
 	l.fails(env, work, only, "push", "origin", ":main")
 	l.fails(env, work, only, "push", "origin", "HEAD:refs/tags/v1")
 	l.fails(env, work, only, "push", "origin", "HEAD:refs/for/main")
+	l.fails(env, work, "push options don't work through yaaf", "push", "-o", "merge_request.create", "origin", "HEAD:yaaf/three")
 	// One that is allowed doesn't take the others along, nor get there itself.
 	l.fails(env, work, "fix-2 (yaaf", "push", "origin", "HEAD:fix-2", "HEAD:main")
 	if out, err := l.try(nil, bare, "rev-parse", "--verify", "fix-2"); err == nil {
@@ -206,7 +209,7 @@ func TestCloneAndPush(t *testing.T) {
 	if len(l.pushed) != 4 || l.pushed[0] != (Update{"yaaf/one/two", head, true}) || l.pushed[1].Created || l.pushed[2].Branch != "fix-1" || l.pushed[3] != (Update{Branch: "fix-1"}) {
 		t.Errorf("pushed: %+v", l.pushed)
 	}
-	if len(l.refused) != 6 || !strings.Contains(l.refused[3], "the tag v1") {
+	if len(l.refused) != 7 || !strings.Contains(l.refused[3], "the tag v1") {
 		t.Errorf("refused: %q", l.refused)
 	}
 	l.fails(env, work, "this Git access has ended", "fetch")
@@ -254,6 +257,33 @@ func TestWhatASandboxCantReach(t *testing.T) {
 	}
 	if len(l.requests) != before {
 		t.Errorf("reached the server: %q", l.requests[before:])
+	}
+}
+
+// A sandbox can be lost while its connection stays open.
+func TestEndDoesntWaitForAStalledPush(t *testing.T) {
+	l := newLab(t)
+	refused := packet(strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " refs/heads/main\x00report-status")
+	for what, sent := range map[string]string{"in the list": "00", "in a refused push": refused + "0000", "in one that is passed on": strings.Replace(refused, "main", "fix1", 1) + "0000PACK"} {
+		env, end := l.register(spec.Repository{URL: l.url("acme/shop"), Push: []string{"fix*"}})
+		in, out := io.Pipe()
+		req, _ := http.NewRequest(http.MethodPost, l.proxy.URL+Path+strings.TrimPrefix(l.host.URL, "http://")+"/acme/shop/git-receive-pack", in)
+		req.Header.Set("Authorization", strings.TrimPrefix(env[2], "GIT_CONFIG_VALUE_0=Authorization: "))
+		go func() {
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		_, _ = io.WriteString(out, sent)
+		time.Sleep(50 * time.Millisecond) // the proxy waits for more
+		done := make(chan struct{})
+		go func() { end(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: end still waits", what)
+		}
+		out.Close()
 	}
 }
 

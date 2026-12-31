@@ -55,6 +55,7 @@ export async function checkOutRepositories(cmd: StartRunCommand, emitter: Worker
       }
       unlock(path.join(dir, ".git"));
       restoreLinks(dir);
+      await repairHead(dir, repo, emitter);
       continue;
     }
     try {
@@ -91,6 +92,37 @@ async function checkGit(): Promise<void> {
   if (ok && version && (Number(version[1]) < 2 || (Number(version[1]) === 2 && Number(version[2]) < 31))) {
     throw new Error(`the agent has repositories, which need git 2.31 or later. Its sandbox's image has ${version[1]}.${version[2]}`);
   }
+}
+
+/**
+ * A checkpoint that was taken during a commit can have the branch without the commit. If the
+ * sandbox was lost right then, this goes back to the last commit that is there. The files stay.
+ */
+export async function repairHead(dir: string, repo: Repository, emitter: WorkerEmitter): Promise<void> {
+  const there = async (id: string) => (await run(["-C", dir, "cat-file", "-e", `${id}^{commit}`])).ok;
+  const head = await run(["-C", dir, "rev-parse", "--verify", "--quiet", "HEAD"]);
+  if (!head.ok || (await there("HEAD"))) return; // without commits, it isn't ok
+  let log: string[] = [];
+  try {
+    log = fs.readFileSync(path.join(dir, ".git", "logs", "HEAD"), "utf8").split("\n").reverse();
+  } catch {
+    // then there is nothing to go back to
+  }
+  let good = "";
+  for (const id of log.flatMap((l) => l.split(" ", 2).reverse())) {
+    if (/^[0-9a-f]{40,64}$/.test(id) && !/^0+$/.test(id) && (await there(id))) {
+      good = id;
+      break;
+    }
+  }
+  const repaired = good !== "" && (await run(["-C", dir, "update-ref", "HEAD", good])).ok && (await run(["-C", dir, "reset", "--quiet"])).ok;
+  emitter.emit("policy.warning", {
+    toolName: "git",
+    action: "warn",
+    reason: repaired
+      ? `The last commit in ${repo.path} was lost with its sandbox. The repository is back at ${good.slice(0, 7)}, and the files are as they were.`
+      : `The last commit in ${repo.path} was lost with its sandbox, and the repository can't be repaired. Clone it again.`,
+  });
 }
 
 async function clone(workspace: string, repo: Repository, dir: string, emitter: WorkerEmitter): Promise<void> {
@@ -146,7 +178,12 @@ export function gitEnv(git: GitSetup, have?: string): Record<string, string> {
     const [, scheme, host, name] = /^(https?):\/\/([^/]+)\/(.+?)(?:\.git)?$/.exec(repo.url) ?? [];
     if (!name) continue;
     const key = `url.${git.url}${host}/${name}.insteadOf`;
-    set(key, `${scheme}://${host}/${name}`);
+    const address = `${scheme}://${host}/${name}`;
+    set(key, address);
+    // Git compares only the begin of an address, and the longest match wins. So this leaves
+    // shop-api and shop.github.io alone when the run has shop.
+    for (const other of ["-", "_", ".", ".gith"]) set(`url.${address}${other}.insteadOf`, address + other);
+    set(`${key.replace(/\.insteadOf$/, "")}.git.insteadOf`, `${address}.git`);
     if (!host.includes(":")) {
       set(key, `git@${host}:${name}`);
       set(key, `ssh://git@${host}/${name}`);

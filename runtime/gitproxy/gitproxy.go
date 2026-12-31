@@ -204,7 +204,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	defer context.AfterFunc(s.ctx, cancel)()
+	defer context.AfterFunc(s.ctx, func() {
+		cancel()
+		// A sandbox that is gone, but whose connection isn't, would hold up the end otherwise.
+		c, now := http.NewResponseController(w), time.Now()
+		_ = c.SetReadDeadline(now)
+		_ = c.SetWriteDeadline(now)
+	})()
 	r = r.WithContext(ctx)
 	if call == "/info/refs" {
 		p.refs(w, r, s, repo, service)
@@ -239,6 +245,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.refuse(repo, fmt.Sprintf("The agent tried to push %s to %s. %s", strings.Join(refused, ", "), repo.URL, may))
 			_, _ = io.CopyN(io.Discard, body, maxDrained)
 			push.answer(w, "yaaf: this agent may only push "+strings.Join(repo.Push, ", "))
+			return
+		}
+		if slices.Contains(push.caps, "push-options") {
+			// They come after the list, and are commands to some hosts: GitLab merges with them.
+			s.refuse(repo, "The agent tried to push to "+repo.URL+" with push options.")
+			_, _ = io.CopyN(io.Discard, body, maxDrained)
+			push.answer(w, "yaaf: push options don't work through yaaf. Push without -o")
 			return
 		}
 		body = io.MultiReader(bytes.NewReader(push.read), body)
