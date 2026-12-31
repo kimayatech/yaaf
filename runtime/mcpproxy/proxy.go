@@ -1,7 +1,6 @@
 package mcpproxy
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -120,6 +119,9 @@ type SessionContext struct {
 	// what it returns when that is over.
 	Waiting func() (over func())
 
+	remoteMu sync.Mutex
+	remotes  map[string]*Remote // by tool server name, address and whether a credential is sent: this run's sessions
+
 	ended context.Context // since RegisterSession: done once the session is unregistered
 	end   context.CancelFunc
 	calls sync.WaitGroup // tool calls in progress
@@ -160,9 +162,12 @@ type Proxy struct {
 	// addresses (unless the operator allows private ones), directly rather
 	// than through an environment proxy, so the check sees the real address.
 	customClient *http.Client
-	server       *http.Server
-	ln           net.Listener
-	addr         string
+	// sessionless remembers the tool servers that answered initialize without a session id,
+	// by workspace and address, so that later runs skip that round trip for a while.
+	sessionless sync.Map
+	server      *http.Server
+	ln          net.Listener
+	addr        string
 	// Egress and Archive, if set before Start, serve sandboxes that have an environment: the
 	// way out, and what its setup made.
 	Egress, Archive, Git http.Handler
@@ -396,6 +401,61 @@ func (p *Proxy) UnregisterSession(token string) {
 	case <-idle:
 	case <-time.After(5 * time.Second):
 	}
+	sc.remoteMu.Lock()
+	remotes := sc.remotes
+	sc.remotes = nil
+	sc.remoteMu.Unlock()
+	for _, r := range remotes {
+		go r.Close() // the run doesn't wait for tool servers to let go
+	}
+}
+
+// sessionlessFor is how long a tool server that had no session is asked without initialize.
+const sessionlessFor = 10 * time.Minute
+
+// remote returns this run's conversation with a tool server, starting one if needed.
+func (p *Proxy) remote(sc *SessionContext, srv spec.MCPServerSpec, withCredential bool) (*Remote, string) {
+	key := sessionTenant(sc) + "\x00" + srv.URL
+	// Two of an agent's servers can have one address and different credentials. Each has
+	// its own session.
+	// Requests with a credential don't go into a session that was started without one: a
+	// server can tie a session to whoever started it, and tools are listed before an end
+	// user has connected their account. The token itself is not part of the key, so a
+	// refreshed token keeps its session.
+	own := srv.Name + "\x00" + srv.URL + "\x00" + strconv.FormatBool(withCredential)
+	sc.remoteMu.Lock()
+	defer sc.remoteMu.Unlock()
+	if r := sc.remotes[own]; r != nil {
+		return r, key
+	}
+	r := &Remote{Client: p.clientFor(sc, srv), URL: srv.URL}
+	if at, ok := p.sessionless.Load(key); ok && time.Since(at.(time.Time)) < sessionlessFor {
+		r.SkipInitialize = true
+	}
+	if sc.remotes == nil {
+		sc.remotes = map[string]*Remote{}
+	}
+	sc.remotes[own] = r
+	return r, key
+}
+
+// remoteRPC sends one request to a tool server within this run's session with it.
+func (p *Proxy) remoteRPC(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken, method string, params any, limit int64) ([]byte, error) {
+	r, key := p.remote(sc, srv, bearerToken != "")
+	raw, _, err := r.Call(ctx, method, params, limit, func(req *http.Request) {
+		if bearerToken != "" {
+			// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
+		}
+		setIdentity(req, sc, srv, bearerToken)
+	})
+	switch id, answered := r.Session(); {
+	case id != "":
+		p.sessionless.Delete(key)
+	case answered:
+		p.sessionless.Store(key, time.Now())
+	}
+	return raw, err
 }
 
 // beginCall returns a context for a tool call that ends with its session as well.
@@ -1201,25 +1261,9 @@ func (p *Proxy) getSecretBroker() SecretBroker {
 }
 
 func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, bearerToken string) ([]mcpTool, error) {
-	body, _ := json.Marshal(jsonRPCReq{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/list", nil, MaxToolListBytes)
 	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", AcceptMCP)
-	if bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-	setIdentity(req, sc, srv, bearerToken)
-	resp, err := p.clientFor(sc, srv).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := ReadRPCResponse(resp, MaxToolListBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read remote tools/list: %w", err)
+		return nil, fmt.Errorf("remote tools/list: %w", err)
 	}
 	var rpcResp struct {
 		Result struct {
@@ -1237,30 +1281,12 @@ func (p *Proxy) fetchRemoteTools(ctx context.Context, sc *SessionContext, srv sp
 }
 
 func (p *Proxy) callRemoteTool(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec, toolName string, args map[string]any, bearerToken string) (map[string]any, error) {
-	params, _ := json.Marshal(map[string]any{
+	raw, err := p.remoteRPC(ctx, sc, srv, bearerToken, "tools/call", map[string]any{
 		"name":      toolName,
 		"arguments": args,
-	})
-	body, _ := json.Marshal(jsonRPCReq{JSONRPC: "2.0", ID: 2, Method: "tools/call", Params: params})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+	}, maxToolResultBytes)
 	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", AcceptMCP)
-	if bearerToken != "" {
-		// Secret is injected ONLY here at the Go Agent Plane boundary, never inside the sandbox.
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-	setIdentity(req, sc, srv, bearerToken)
-	resp, err := p.clientFor(sc, srv).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := ReadRPCResponse(resp, maxToolResultBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read remote tools/call: %w", err)
+		return nil, fmt.Errorf("remote tools/call: %w", err)
 	}
 	var rpcResp struct {
 		Result map[string]any `json:"result"`

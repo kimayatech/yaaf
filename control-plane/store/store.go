@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -612,6 +613,19 @@ func (s *Store) ListRunEvents(threadID, runID string) []protocol.CanonicalEvent 
 	out := make([]protocol.CanonicalEvent, 0)
 	for _, ev := range s.state.Events[threadID] {
 		if ev.RunID == runID {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// ListRunEventsOfTypes returns the events of one run that have one of the given types.
+func (s *Store) ListRunEventsOfTypes(threadID, runID string, types ...string) []protocol.CanonicalEvent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]protocol.CanonicalEvent, 0)
+	for _, ev := range s.state.Events[threadID] {
+		if ev.RunID == runID && slices.Contains(types, ev.Type) {
 			out = append(out, ev)
 		}
 	}
