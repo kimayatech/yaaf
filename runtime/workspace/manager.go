@@ -91,6 +91,11 @@ func (m *Manager) RunStatePath(threadID string) string {
 	return filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID), "run.json")
 }
 
+// AgreedPath is the file that remembers which files a thread's volume has.
+func (m *Manager) AgreedPath(threadID string) string {
+	return filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID)+".volume")
+}
+
 // SyncTree is what a sandbox with a disk of its own gets of a thread and sends back: the
 // workspace files, and the harness's session state and HOME.
 func (m *Manager) SyncTree(threadID, harness string) (tree filesync.Tree, scratch string) {
@@ -364,6 +369,9 @@ func (m *Manager) Delete(ctx context.Context, threadID string) error {
 // DropCopy removes this machine's copy of a thread's files.
 func (m *Manager) DropCopy(threadID string) error {
 	if err := os.RemoveAll(filepath.Join(m.baseDir, "workspaces", sanitizeID(threadID))); err != nil {
+		return err
+	}
+	if err := filesync.ForgetAgreed(m.AgreedPath(threadID)); err != nil {
 		return err
 	}
 	if err := os.Remove(m.snapshotMark(threadID)); err != nil && !errors.Is(err, os.ErrNotExist) {

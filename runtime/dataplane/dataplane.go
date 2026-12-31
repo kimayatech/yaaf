@@ -1,6 +1,7 @@
 package dataplane
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -208,6 +209,18 @@ func New(cfg Config) (*AgentPlane, error) {
 				}
 			}
 		}
+		gke.ThreadVolumeSize = cmp.Or(gke.ThreadVolumeSize, strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_SIZE")))
+		gke.ThreadVolumeClass = cmp.Or(gke.ThreadVolumeClass, strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_CLASS")))
+		if gke.ThreadVolumeSize != "" && !drivers.ValidVolumeSize(gke.ThreadVolumeSize) {
+			return nil, fmt.Errorf("YAAF_THREAD_VOLUME_SIZE is %q. Give a size such as 20Gi", gke.ThreadVolumeSize)
+		}
+		if raw := strings.TrimSpace(os.Getenv("YAAF_THREAD_VOLUME_DAYS")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < drivers.MinThreadVolumeDays {
+				return nil, fmt.Errorf("YAAF_THREAD_VOLUME_DAYS is %q. Give a number of days, %d or more", raw, drivers.MinThreadVolumeDays)
+			}
+			gke.ThreadVolumeDays = n
+		}
 		envImages := map[string]string{
 			spec.HarnessClaudeAgentSDK: os.Getenv("YAAF_SANDBOX_IMAGE_CLAUDE"),
 			spec.HarnessOpenAIAgents:   os.Getenv("YAAF_SANDBOX_IMAGE_OPENAI"),
@@ -376,6 +389,7 @@ func (ap *AgentPlane) WarmPoolStats(harness string) (idle int, claimed int64, re
 }
 
 func (ap *AgentPlane) Close(ctx context.Context) error {
+	ap.StopSetups()
 	ap.envs.close(ctx)
 	if gke, ok := ap.driver.(*drivers.GKEgVisorDriver); ok && gke.WarmPool != nil {
 		gke.WarmPool.Drain(ctx)
@@ -444,7 +458,15 @@ func (ap *AgentPlane) DeleteFiles(ctx context.Context, threadID string) error {
 	if ap.wsMgr == nil {
 		return nil
 	}
-	return ap.wsMgr.Delete(ctx, threadID)
+	if err := ap.wsMgr.Delete(ctx, threadID); err != nil {
+		return err
+	}
+	if v, ok := ap.driver.(interface {
+		DeleteVolume(ctx context.Context, threadID string) error
+	}); ok {
+		return v.DeleteVolume(ctx, threadID)
+	}
+	return nil
 }
 
 // FileCopies lists the threads whose files are on this machine.
@@ -552,7 +574,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 	filesURL := ""
 	if ap.remoteFiles() {
 		tree, scratch := ap.wsMgr.SyncTree(threadID, agent.Runtime.Harness)
-		files = &filesync.Plane{Tree: tree, Scratch: scratch}
+		files = &filesync.Plane{Tree: tree, Scratch: scratch, Agreed: ap.wsMgr.AgreedPath(threadID)}
 		filesHandler = files
 		filesURL = strings.TrimSuffix(ap.mcpProxy.URL(), "/mcp") + mcpproxy.FilesPath
 	}

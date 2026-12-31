@@ -192,6 +192,9 @@ func (ap *AgentPlane) setUpEnvironment(ctx context.Context, t turn, env *spec.Sa
 	e.mu.Unlock()
 	select {
 	case <-s.done:
+		if ctx.Err() != nil {
+			return "", ctx.Err() // both end when the agent plane stops
+		}
 		if s.err != nil {
 			return "", s.err
 		}
@@ -317,11 +320,15 @@ func (ap *AgentPlane) closedPort() (int, error) {
 	return e.closed.Addr().(*net.TCPAddr).Port, nil
 }
 
-// close ends the setups that still run, and waits until their sandboxes are gone.
+// StopSetups ends the setups of sandbox environments that still run. Close waits for them.
+func (ap *AgentPlane) StopSetups() {
+	ap.envs.mu.Lock()
+	defer ap.envs.mu.Unlock()
+	ap.envs.stop()
+}
+
+// close waits until the sandboxes of setups are gone.
 func (e *environments) close(ctx context.Context) {
-	e.mu.Lock()
-	e.stop()
-	e.mu.Unlock()
 	ended := make(chan struct{})
 	go func() { e.running.Wait(); close(ended) }()
 	select {
