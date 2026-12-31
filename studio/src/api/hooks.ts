@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import type {
+  Bundle,
   WaitingApproval,
   AccountLimits,
   AgentRecord,
@@ -69,6 +70,8 @@ export const qk = {
   sso: ["sso"] as const,
   oauthTemplates: ["oauth-templates"] as const,
   mcpGallery: ["mcp-gallery"] as const,
+  bundleTemplates: ["bundle-templates"] as const,
+  bundlePlan: (f: object) => ["bundle-plan", f] as const,
   schedules: (agentId = "") => ["schedules", agentId] as const,
   triggers: (agentId = "") => ["triggers", agentId] as const,
   jobs: ["jobs"] as const,
@@ -852,6 +855,39 @@ export const useMCPGallery = (enabled = true) =>
     staleTime: 10 * 60_000,
     enabled,
   });
+
+export const useBundleTemplates = () =>
+  useQuery({ queryKey: qk.bundleTemplates, queryFn: () => client.listBundleTemplates(), staleTime: 10 * 60_000 });
+
+/** The bundles this workspace has applied. */
+export const useAppliedBundles = () => useQuery({ queryKey: ["bundles", "applied"], queryFn: () => client.listBundles() });
+
+type BundleInput = { bundle: Bundle; answers: Record<string, string>; runtime: { harness: string; model: string } };
+
+/** What applying a bundle would do. Nothing changes. */
+export const useBundlePlan = (input: BundleInput | undefined) =>
+  useQuery({
+    queryKey: qk.bundlePlan(input ?? {}),
+    queryFn: () => client.applyBundle(input!.bundle, { answers: input!.answers, runtime: input!.runtime, dryRun: true }),
+    enabled: Boolean(input),
+    retry: false,
+    staleTime: 0,
+  });
+
+export function useApplyBundle() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: BundleInput) => client.applyBundle(input.bundle, { answers: input.answers, runtime: input.runtime }),
+    onSettled: () => {
+      // An apply that failed half way has still made what came before the failure.
+      void qc.invalidateQueries({ queryKey: ["agents"] });
+      void qc.invalidateQueries({ queryKey: qk.mcpServers });
+      void qc.invalidateQueries({ queryKey: ["schedules"] });
+      void qc.invalidateQueries({ queryKey: ["bundle-plan"] });
+      void qc.invalidateQueries({ queryKey: ["bundles"] });
+    },
+  });
+}
 
 export const useSchedules = (agentId = "") =>
   useQuery({

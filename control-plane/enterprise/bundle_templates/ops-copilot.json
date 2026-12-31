@@ -1,0 +1,150 @@
+{
+  "name": "ops-copilot",
+  "version": "1.0.0",
+  "title": "Operations copilot in Slack",
+  "description": "One agent for your team's Slack channel. It reads GitHub and Linear with the workspace's accounts. A person approves every other tool call, and tools named for deleting are blocked.",
+  "questions": [
+    {
+      "key": "team",
+      "prompt": "Which team is it for?",
+      "required": true
+    }
+  ],
+  "toolServers": [
+    {
+      "name": "github",
+      "gallery": "github"
+    },
+    {
+      "name": "linear",
+      "gallery": "linear"
+    }
+  ],
+  "agents": [
+    {
+      "name": "copilot",
+      "toolServers": [
+        "github",
+        "linear"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{team}} copilot",
+          "description": "Answers the {{team}} team's questions about issues and pull requests."
+        },
+        "instructions": {
+          "system": "You help the {{team}} team in Slack. Answer questions about their issues in Linear and their repositories and pull requests on GitHub. Look things up with your tools before you answer, and link what you found.\n\nKeep answers short: people read them in a channel.\n\nWhen someone asks you to create or change something, say what you are about to do, then do it. A person on the team approves it first."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": true,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {},
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "copilot_github_get",
+              "pattern": "github__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_list",
+              "pattern": "github__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_search",
+              "pattern": "github__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_issue_read",
+              "pattern": "github__issue_read",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_pull_request_read",
+              "pattern": "github__pull_request_read",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_actions_get",
+              "pattern": "github__actions_get",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_actions_list",
+              "pattern": "github__actions_list",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_github_delete",
+              "pattern": "github__delete_*",
+              "action": "block",
+              "reason": "The copilot doesn't use tools named for deleting",
+              "enabled": true
+            },
+            {
+              "id": "copilot_linear_get",
+              "pattern": "linear__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_linear_list",
+              "pattern": "linear__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_linear_search",
+              "pattern": "linear__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "copilot_linear_delete",
+              "pattern": "linear__delete_*",
+              "action": "block",
+              "reason": "The copilot doesn't use tools named for deleting",
+              "enabled": true
+            },
+            {
+              "id": "copilot_memory",
+              "pattern": "memory:*",
+              "action": "allow",
+              "reason": "Its own memory needs no approval",
+              "enabled": true
+            }
+          ]
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    }
+  ]
+}

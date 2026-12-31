@@ -1686,6 +1686,30 @@ paths:
       responses:
         "200": { description: Applied bundles, content: { application/json: { schema: { type: object, properties: { bundles: { type: array, items: { $ref: "#/components/schemas/AppliedBundle" } } } } } } }
         "401": { $ref: "#/components/responses/Error" }
+  /v1/bundle-templates:
+    get:
+      operationId: listBundleTemplates
+      tags: [Workspace]
+      summary: List the bundles that come with yaaf
+      description: The list is the same for every workspace. Apply one with POST /v1/bundles/apply. Their agents name no harness or model, so send runtime with it.
+      responses:
+        "200": { description: Templates, content: { application/json: { schema: { type: object, properties: { templates: { type: array, items: { $ref: "#/components/schemas/Bundle" } } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/setup-assistant:
+    post:
+      operationId: ensureSetupAssistant
+      tags: [Workspace]
+      summary: Make sure the workspace has the agent behind Studio's setup assistant
+      description: Creates the agent on first use, and moves it to the given harness and model. Its only tools are in-app actions, which Studio runs in the browser. Needs the developer role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [harness, model], properties: { harness: { type: string }, model: { type: string } } }
+      responses:
+        "200": { description: The agent, content: { application/json: { schema: { type: object, properties: { agentId: { type: string }, version: { type: integer } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
   /v1/bundles/apply:
     post:
       operationId: applyBundle
@@ -2461,6 +2485,30 @@ components:
         id: { type: string }
         changes: { type: array, items: { type: string }, description: "The fields an update changes, such as instructions.system." }
         detail: { type: string }
+        facts:
+          type: object
+          description: "What to show a person before they agree to a step that creates or updates something, from the bundle with its answers and defaults filled in."
+          properties:
+            url: { type: string, description: A tool server's address }
+            authType: { type: string, description: "A tool server's sign-in: none, end-user-oauth, workspace-oauth or workspace-secret" }
+            provider: { type: string }
+            secretRef: { type: string, description: The workspace secret that is sent to the address }
+            sendIdentity: { type: boolean, description: "Each call also carries the end user's id and account id" }
+            cron: { type: string, description: "A schedule's time, in UTC" }
+            enabled: { type: boolean, description: "Whether a new schedule starts switched on. Left out for an existing one, which keeps its state." }
+            defaultAction: { type: string, description: "An agent's action for a tool call that no rule matches" }
+            allowRules: { type: array, items: { type: string }, description: "The patterns of the agent's rules that let tools run without approval" }
+            ownToolServers:
+              type: array
+              description: "Tool servers written into the agent's own spec, which the catalog doesn't list"
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  url: { type: string }
+                  authType: { type: string }
+                  provider: { type: string }
+                  secretRef: { type: string }
     BundleApplyResult:
       type: object
       properties:

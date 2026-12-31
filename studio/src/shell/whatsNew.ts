@@ -1,7 +1,15 @@
 /** Bump WHATS_NEW_ID when the list changes so the unread dot shows again. */
-export const WHATS_NEW_ID = "2026-12h";
+export const WHATS_NEW_ID = "2026-12i";
 
 export const WHATS_NEW: { title: string; body: string }[] = [
+  {
+    title: "Setup assistant",
+    body: "On New agent, pick Describe what you need and say what your agents are for. The assistant writes them, shows what it would create and asks before it applies anything. It works with your own access and needs a model key.",
+  },
+  {
+    title: "Templates that set up more than one thing",
+    body: "New agent now offers three templates: a support assistant, an operations copilot for Slack and a scheduled reporter. Answer a few questions and Studio creates the agents, their tool servers and schedules, and says which connections are still missing.",
+  },
   {
     title: "Approvals in a Slack channel",
     body: "Under Channels, name a Slack channel for approvals. Runs that weren't started from Slack post their waiting tool calls there, with Approve and Reject buttons.",

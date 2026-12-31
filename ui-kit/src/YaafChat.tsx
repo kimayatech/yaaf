@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useYaafChat, type ChatTurn, type TurnStatus } from "./useYaafChat.js";
+import { useYaafChat, type ActionHandler, type ChatTurn, type TurnStatus } from "./useYaafChat.js";
 import type { CanonicalEvent } from "./client.js";
 import { MarkdownRenderer } from "./components/MarkdownRenderer.js";
 import { ArtifactPanel } from "./components/ArtifactPanel.js";
@@ -39,6 +39,11 @@ export interface YaafChatProps {
    * chat is usually embedded for people who only want the answer.
    */
   showRunDetails?: boolean;
+  /**
+   * In-app actions this page can run, by the name in the agent's spec (tools.appActions).
+   * The agent calls one as a tool and gets what the function returns.
+   */
+  actions?: Record<string, ActionHandler>;
 }
 
 function statusLabel(status: TurnStatus, details: boolean): string {
@@ -97,6 +102,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
   onEventsChange,
   placeholder = agentName ? `Message ${agentName}` : "Write a message",
   showRunDetails = false,
+  actions,
 }) => {
   const {
     client,
@@ -112,7 +118,7 @@ export const YaafChat: React.FC<YaafChatProps> = ({
     sendMessage,
     resolveApproval,
     uploadFile,
-  } = useYaafChat(baseUrl, threadId, turnOverrides, token);
+  } = useYaafChat(baseUrl, threadId, turnOverrides, token, actions);
 
   const [input, setInput] = useState("");
   const [atBottom, setAtBottom] = useState(true);

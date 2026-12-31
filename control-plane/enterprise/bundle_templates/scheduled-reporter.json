@@ -1,0 +1,93 @@
+{
+  "name": "scheduled-reporter",
+  "version": "1.0.0",
+  "title": "Scheduled reporter",
+  "description": "One agent that writes a report from Linear on a schedule. It can only read. The schedule is created switched off, so you can try the agent first.",
+  "questions": [
+    {
+      "key": "team",
+      "prompt": "Which team is the report for?",
+      "required": true
+    },
+    {
+      "key": "report",
+      "prompt": "What should the report cover?",
+      "default": "issues closed last week, issues still open and anything blocked"
+    },
+    {
+      "key": "cron",
+      "prompt": "When should it run? (cron, UTC)",
+      "default": "0 9 * * 1"
+    }
+  ],
+  "toolServers": [
+    {
+      "name": "linear",
+      "gallery": "linear"
+    }
+  ],
+  "agents": [
+    {
+      "name": "reporter",
+      "toolServers": [
+        "linear"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{team}} reporter",
+          "description": "Writes the {{team}} team's report from Linear."
+        },
+        "instructions": {
+          "system": "You write a report for the {{team}} team from their issues in Linear. Read the issues with your tools; never write from memory. Give counts, then the items that need attention, each with its link. If a tool call fails, say which one and stop: don't fill the gap."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {},
+          "defaultAction": "block",
+          "toolRules": [
+            {
+              "id": "reporter_linear_get",
+              "pattern": "linear__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "reporter_linear_list",
+              "pattern": "linear__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "reporter_linear_search",
+              "pattern": "linear__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            }
+          ]
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    }
+  ],
+  "schedules": [
+    {
+      "name": "report",
+      "agent": "reporter",
+      "cron": "{{cron}}",
+      "prompt": "Write the report for the {{team}} team: {{report}}.",
+      "enabled": false
+    }
+  ]
+}
