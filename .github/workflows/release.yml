@@ -74,8 +74,9 @@ jobs:
         run: npm run test:workers
       - name: Check Python workers compile & pass ADK tests
         run: |
-          python -m py_compile workers/worker-python/worker.py workers/worker-antigravity/worker.py
+          python -m py_compile workers/worker-python/worker.py workers/worker-python/longrun.py workers/worker-antigravity/worker.py
           python workers/worker-python/test_worker_adk.py
+          python workers/worker-python/test_longrun.py
       - name: Test the Gemini worker with Google's Antigravity SDK
         run: |
           make antigravity

@@ -315,8 +315,8 @@ func (a *AgentSpec) Validate() error {
 	if strings.TrimSpace(a.Runtime.Model) == "" {
 		return fmt.Errorf("runtime.model is required")
 	}
-	if a.Runtime.LongRunning && a.Runtime.Harness != HarnessClaudeAgentSDK {
-		return fmt.Errorf("runtime.longRunning needs the %s harness", HarnessClaudeAgentSDK)
+	if a.Runtime.LongRunning && (a.Runtime.Harness == HarnessDemo || a.Runtime.Harness == HarnessAntigravitySDK) {
+		return fmt.Errorf("runtime.longRunning doesn't work with the %s harness", a.Runtime.Harness)
 	}
 	a.Runtime.SandboxEnvironment = strings.TrimSpace(a.Runtime.SandboxEnvironment)
 	if a.Runtime.SandboxEnvironment != "" && a.Runtime.Harness == HarnessDemo {

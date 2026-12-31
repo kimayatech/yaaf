@@ -22,15 +22,16 @@ import (
 // haul is one run on a connected cluster with real sandboxes, during which each part is
 // killed once: the sandbox, the control plane and the agent plane.
 type haul struct {
-	driver string // docker or kubernetes
-	model  string
-	env    []string // for both planes, instead of those for the simulators
-	prompt string
-	say    string // to the agent, while it works
-	steps  int    // how many it does, each of which adds the line "batch N" to log
-	want   string // in its reply
-	took   time.Duration
-	kills  [3]time.Duration // after the start
+	driver  string // docker or kubernetes
+	harness string
+	model   string
+	env     []string // for both planes, instead of those for the simulators
+	prompt  string
+	say     string // to the agent, while it works
+	steps   int    // how many it does, each of which adds the line "batch N" to log
+	want    string // in its reply
+	took    time.Duration
+	kills   [3]time.Duration // after the start
 }
 
 func (h haul) run(t *testing.T) {
@@ -56,7 +57,10 @@ func (h haul) run(t *testing.T) {
 			return exec.Command("docker", "exec", cluster+"-control-plane", "pkill", "-KILL", "-f", "^/yaaf/bin/yaaf-sandbox").Run()
 		}
 	}
-	planeEnv = append(planeEnv, "YAAF_SANDBOX_IMAGE_CLAUDE="+os.Getenv("YAAF_SANDBOX_IMAGE_CLAUDE"), "YAAF_CHECKPOINT_INTERVAL=10s")
+	planeEnv = append(planeEnv, "YAAF_CHECKPOINT_INTERVAL=10s")
+	for _, name := range []string{"CLAUDE", "OPENAI", "PI", "PYTHON"} {
+		planeEnv = append(planeEnv, "YAAF_SANDBOX_IMAGE_"+name+"="+os.Getenv("YAAF_SANDBOX_IMAGE_"+name))
+	}
 
 	bin := buildBinary(t, "../control-plane/cmd/yaaf-controlplane")
 	sims := simulators.Start()
@@ -74,7 +78,7 @@ func (h haul) run(t *testing.T) {
 	agent := in.postJSON("/v1/agents", spec.AgentSpec{
 		Metadata:     spec.AgentMetadata{Name: "long-haul"},
 		Instructions: spec.InstructionsSpec{System: "You carry out long batch jobs exactly as asked."},
-		Runtime:      spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: h.model, LongRunning: true, ClusterID: "vpc"},
+		Runtime:      spec.RuntimeSpec{Harness: h.harness, Model: h.model, LongRunning: true, ClusterID: "vpc"},
 		Tools:        spec.ToolsSpec{BuiltIn: spec.BuiltInToolsSpec{Workspace: spec.WorkspacePolicy{Enabled: true, Bash: true}}},
 	}, http.StatusCreated)["id"].(string)
 	thread, run := in.startLong(agent, h.prompt)
@@ -168,7 +172,7 @@ func (in *instance) record(run string) (rec map[string]any) {
 
 // A minute and a half with a simulated model.
 func simulatedHaul(driver string) haul {
-	h := haul{driver: driver, model: "claude-sonnet-4-6", steps: 18, say: "the word is HERON", want: "HERON", took: 85 * time.Second}
+	h := haul{driver: driver, harness: spec.HarnessClaudeAgentSDK, model: "claude-sonnet-4-6", steps: 18, say: "the word is HERON", want: "HERON", took: 85 * time.Second}
 	var steps []string
 	for i := range h.steps {
 		steps = append(steps, fmt.Sprintf("sleep 5; echo batch %d >> log", i+1))
@@ -200,14 +204,22 @@ func TestE2E_LiveLongRun(t *testing.T) {
 	if minutes < 5 {
 		t.Skip("set YAAF_LIVE_LONG_MINUTES to 5 or more")
 	}
-	claude := liveClaude(t)
+	live := map[string]func(*testing.T) liveHarness{
+		"": liveClaude, "claude": liveClaude, "openai": liveOpenAI, "pi": livePi,
+		"python": func(t *testing.T) liveHarness {
+			return liveHarness{harness: spec.HarnessGoogleADK, model: livePi(t).model, env: map[string]string{"GEMINI_API_KEY": livePi(t).env["PI_API_KEY"]}}
+		},
+	}[os.Getenv("YAAF_LIVE_LONG_HARNESS")](t)
 	const pause = 100 // seconds
 	h := haul{
-		driver: os.Getenv("YAAF_LIVE_LONG_DRIVER"), model: claude.model,
+		driver: os.Getenv("YAAF_LIVE_LONG_DRIVER"), harness: live.harness, model: live.model,
 		steps: minutes*60/pause + 1, took: time.Duration(minutes) * time.Minute,
 		say: "One more thing: end your final reply with the word HERON.", want: "HERON",
 		// Later ones win. An empty base URL means the provider's own.
-		env: []string{"ANTHROPIC_API_KEY=" + claude.env["ANTHROPIC_API_KEY"], "ANTHROPIC_BASE_URL="},
+		env: []string{"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "GOOGLE_ADK_BASE_URL="},
+	}
+	for k, v := range live.env {
+		h.env = append(h.env, k+"="+v)
 	}
 	h.kills = [3]time.Duration{h.took / 4, h.took / 2, h.took * 3 / 4}
 	h.prompt = fmt.Sprintf(`Work through batches 1 to %d, in order. Each batch is a separate call of your shell tool with exactly this command, with N replaced by the batch's number:

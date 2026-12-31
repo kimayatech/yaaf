@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import {
+  type AgentInputItem,
   Agent,
   Runner,
   setDefaultOpenAIClient,
@@ -11,8 +12,42 @@ import {
   YaafMCPClient,
   buildSystemPrompt,
   readStartRunCommand,
+  runLong,
   saveNativeState,
 } from "@yaaf-ai/worker-sdk";
+
+type Usage = { inputTokens?: number; outputTokens?: number; inputTokensDetails?: Record<string, unknown>[] } | undefined;
+
+/** Input, output, and how much of the input the prompt cache served and stored. */
+function tokenCounts(usage: Usage): [number, number, number, number] {
+  const cached = (key: string) => (usage?.inputTokensDetails ?? []).reduce((sum, d) => sum + (Number(d[key]) || 0), 0);
+  return [usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, cached("cached_tokens"), cached("cache_write_tokens")];
+}
+
+/** Passes on what the model writes, and returns its answer. */
+async function streamText(
+  result: AsyncIterable<{ type: string; data?: unknown }> & { completed: Promise<void>; finalOutput?: unknown },
+  emitter: WorkerEmitter,
+  onStep: () => void = () => {},
+): Promise<string> {
+  let streamedText = "";
+  for await (const ev of result) {
+    if (ev.type === "run_item_stream_event") onStep();
+    if (ev.type === "raw_model_stream_event") {
+      const data = ev.data as Record<string, unknown>;
+      const inner = data?.type === "model" ? (data.event as Record<string, unknown> | undefined) : undefined;
+      const delta = data?.type === "output_text_delta" ? data.delta : inner?.type === "response.output_text.delta" ? inner.delta : undefined;
+      if (typeof delta === "string") {
+        streamedText += delta;
+        emitter.delta(delta);
+      }
+    }
+  }
+  await result.completed;
+  const finalOut = typeof result.finalOutput === "string" && result.finalOutput.length > 0 ? result.finalOutput : streamedText;
+  if (!streamedText && finalOut) emitter.delta(finalOut);
+  return finalOut;
+}
 
 async function main(): Promise<void> {
   const cmd = await readStartRunCommand();
@@ -32,6 +67,8 @@ async function main(): Promise<void> {
     await mcp.initialize();
     const mcpTools = await mcp.listTools();
 
+    let called = false; // whether the model used a tool
+    let running: (tool: string, args: unknown) => void = () => {};
     // Bridge every MCP proxy tool into native OpenAI Agents SDK FunctionTools.
     const sdkTools = mcpTools.map((t) =>
       tool({
@@ -46,15 +83,52 @@ async function main(): Promise<void> {
           additionalProperties: true,
         } as never,
         execute: async (input: unknown, _ctx, details) => {
+          called = true;
           const callId = details?.toolCall?.callId ?? `call_${Date.now()}`;
           const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
           emitter.toolStarted(callId, t.name, args);
+          running(t.name, args);
           const result = await mcp.callTool(t.name, args);
           emitter.toolResult(callId, t.name, result.text, result.isError);
           return result.text;
         },
       }),
     );
+
+    if (cmd.agent.runtime.longRunning) {
+      const spent: [number, number, number, number] = [0, 0, 0, 0];
+      const count = (usage: Usage): number => {
+        tokenCounts(usage).forEach((n, i) => (spent[i] += n));
+        emitter.usageSoFar(...spent);
+        return usage?.inputTokens ?? 0;
+      };
+      const runner = new Runner();
+      const name = cmd.agent.metadata.name || "yaaf-openai-agent";
+      const model = cmd.agent.runtime.model;
+      await runLong<AgentInputItem>(cmd, emitter, {
+        user: (text) => ({ type: "message", role: "user", content: text }),
+        step: async (system, history, onCall) => {
+          called = false;
+          running = onCall;
+          // The turn ends after the tools, so that yaaf can save it and add what the user sent.
+          const agent = new Agent({
+            name, instructions: system, model, tools: sdkTools,
+            toolUseBehavior: () => ({ isFinalOutput: true, isInterrupted: undefined, finalOutput: "" }),
+          });
+          const result = await runner.run(agent, history, { stream: true, maxTurns: 1 });
+          const text = await streamText(result, emitter);
+          const inputTokens = count(result.state?.usage);
+          return { history: result.history, answer: called ? undefined : text, inputTokens };
+        },
+        ask: async (prompt) => {
+          const result = await runner.run(new Agent({ name, model }), prompt, { maxTurns: 1 });
+          count(result.state?.usage);
+          return String(result.finalOutput ?? "");
+        },
+      });
+      emitter.usage(...spent);
+      return;
+    }
 
     const systemPrompt = buildSystemPrompt(cmd);
     const agent = new Agent({
@@ -71,41 +145,10 @@ async function main(): Promise<void> {
     });
 
     // The run's tokens so far. The SDK adds each model response to state.usage.
-    const tokens = (): [number, number, number, number] => {
-      const usage = streamResult.state?.usage;
-      const cached = (key: string) => (usage?.inputTokensDetails ?? []).reduce((sum, d) => sum + (Number(d[key]) || 0), 0);
-      return [usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, cached("cached_tokens"), cached("cache_write_tokens")];
-    };
+    const tokens = () => tokenCounts(streamResult.state?.usage);
 
-    let streamedText = "";
-    for await (const ev of streamResult) {
-      // After each step, so a run that is stopped still has its tokens counted.
-      if (ev.type === "run_item_stream_event") emitter.usageSoFar(...tokens());
-      if (ev.type === "raw_model_stream_event") {
-        const data = ev.data as Record<string, unknown>;
-        if (data?.type === "output_text_delta" && typeof data.delta === "string") {
-          streamedText += data.delta;
-          emitter.delta(data.delta);
-        } else if (data?.type === "model") {
-          const inner = data.event as Record<string, unknown> | undefined;
-          if (inner?.type === "response.output_text.delta" && typeof inner.delta === "string") {
-            streamedText += inner.delta;
-            emitter.delta(inner.delta);
-          }
-        }
-      }
-    }
-
-    await streamResult.completed;
-
-    const finalOut =
-      typeof streamResult.finalOutput === "string" && streamResult.finalOutput.length > 0
-        ? streamResult.finalOutput
-        : streamedText;
-
-    if (!streamedText && finalOut) {
-      emitter.delta(finalOut);
-    }
+    // After each step, so a run that is stopped still has its tokens counted.
+    const finalOut = await streamText(streamResult, emitter, () => emitter.usageSoFar(...tokens()));
 
     emitter.usage(...tokens());
 

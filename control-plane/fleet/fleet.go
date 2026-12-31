@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1346,7 +1347,8 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		http.Error(w, "the cluster store is unavailable; try again", http.StatusServiceUnavailable)
 		return
 	}
-	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", repositories: q.Get("repositories") == "1", harnesses: q.Get("harnesses") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
+	otherHarnesses, _ := strconv.Atoi(q.Get("harnesses"))
+	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", repositories: q.Get("repositories") == "1", harnesses: otherHarnesses, plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
 	rc := &remoteCluster{info: info, stream: stream, changed: time.Now()}
 	m.mu.Lock()
 	m.clusters[clusterID] = rc

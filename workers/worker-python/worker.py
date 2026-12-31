@@ -26,6 +26,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
+from longrun import run_long
+
 
 class WorkerEmitter:
     def __init__(self, cmd: Dict[str, Any]) -> None:
@@ -99,6 +101,22 @@ class WorkerEmitter:
 
     def failed(self, err: Exception) -> None:
         self.emit("run.failed", {"error": str(err)})
+
+
+class Quiet:
+    """Counts the tokens of an emitter without passing on what the model writes."""
+
+    def __init__(self, emitter: WorkerEmitter) -> None:
+        self.__dict__["emitter"] = emitter
+
+    def delta(self, text: str) -> None:
+        pass
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.emitter, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self.emitter, name, value)
 
 
 class YaafMCPClient:
@@ -284,12 +302,36 @@ def stream_chat_completion(
     return "".join(text_chunks), ordered_calls, in_tokens, out_tokens
 
 
+def run_tools(
+    tool_calls: List[Dict[str, Any]],
+    mcp: YaafMCPClient,
+    emitter: WorkerEmitter,
+    running: Callable[[str, Dict[str, Any]], None] = lambda name, args: None,
+) -> List[Dict[str, Any]]:
+    """Runs what the model asked for. Returns the messages with the results."""
+    results: List[Dict[str, Any]] = []
+    for tc in tool_calls:
+        name = tc["function"]["name"]
+        try:
+            args = json.loads(tc["function"].get("arguments") or "{}")
+        except Exception:
+            args = {}
+        emitter.tool_started(tc["id"], name, args)
+        running(name, args)
+        text, is_err = mcp.call_tool(name, args)
+        emitter.tool_result(tc["id"], name, text, is_err)
+        results.append({"role": "tool", "tool_call_id": tc["id"], "name": name, "content": text})
+    return results
+
+
 def save_native_state(path: Optional[str], state: Dict[str, Any]) -> None:
     if not path:
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    # Never half written: the sandbox can be lost, or its files copied, at any moment.
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
+    os.replace(path + ".tmp", path)
 
 
 def read_start_run() -> Dict[str, Any]:
@@ -562,7 +604,8 @@ def main() -> None:
         mcp.initialize()
         mcp_tools = mcp.list_tools()
 
-        if should_use_google_adk(base_url):
+        # A long-running run needs the loop below, whose history can be saved after each step.
+        if not runtime.get("longRunning") and should_use_google_adk(base_url):
             final_text, total_in, total_out, event_count = asyncio.run(
                 run_with_google_adk(cmd, emitter, mcp, mcp_tools, model, api_key)
             )
@@ -592,6 +635,37 @@ def main() -> None:
             for t in mcp_tools
         ]
 
+        if runtime.get("longRunning"):
+
+            def ask(system: Optional[str], history: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
+                start = [{"role": "system", "content": system}] if system else []
+                text, calls, tin, tout = stream_chat_completion(
+                    base_url, api_key, model, start + history, tools, emitter if tools else Quiet(emitter)
+                )
+                spent[0] += tin
+                spent[1] += tout
+                emitter.usage(spent[0], spent[1], final=False)
+                return text, calls, tin
+
+            def step(system, history, running):
+                text, calls, tin = ask(system, history, openai_tools)
+                if not calls:
+                    return history + [{"role": "assistant", "content": text}], text, tin
+                said = {"role": "assistant", "content": text or None, "tool_calls": calls}
+                return history + [said] + run_tools(calls, mcp, emitter, running), None, tin
+
+            spent = [0, 0]
+            run_long(
+                cmd,
+                emitter,
+                step,
+                lambda prompt: ask(None, [{"role": "user", "content": prompt}], [])[0],
+                build_system_prompt,
+                save_native_state,
+            )
+            emitter.usage(spent[0], spent[1])
+            return
+
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(cmd)},
             {"role": "user", "content": cmd.get("prompt", "")},
@@ -614,25 +688,7 @@ def main() -> None:
                 break
 
             messages.append({"role": "assistant", "content": text or None, "tool_calls": tool_calls})
-            for tc in tool_calls:
-                call_id = tc["id"]
-                fn_name = tc["function"]["name"]
-                raw_args = tc["function"].get("arguments") or "{}"
-                try:
-                    parsed_args = json.loads(raw_args)
-                except Exception:
-                    parsed_args = {}
-                emitter.tool_started(call_id, fn_name, parsed_args)
-                out_text, is_err = mcp.call_tool(fn_name, parsed_args)
-                emitter.tool_result(call_id, fn_name, out_text, is_err)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "name": fn_name,
-                        "content": out_text,
-                    }
-                )
+            messages.extend(run_tools(tool_calls, mcp, emitter))
 
         emitter.usage(total_in, total_out)
         save_native_state(

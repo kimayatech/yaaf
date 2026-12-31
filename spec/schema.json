@@ -277,7 +277,7 @@
         },
         "longRunning": {
           "default": false,
-          "description": "For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. `claude-agent-sdk` only, on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers.",
+          "description": "For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. Not on `antigravity-sdk` and `demo`, and only on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers.",
           "type": "boolean"
         },
         "model": {

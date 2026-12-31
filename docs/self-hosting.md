@@ -208,12 +208,12 @@ On Kubernetes, each pod copies them from the agent plane when it starts, through
 - During a turn, Claude's shell and built-in file tools work on the pod's copy, and yaaf's own file tools (`workspace_read_file` and the like) on the agent plane's. For the other harnesses, yaaf's file tools work on the pod's copy too if the agent has the shell. If both change a file, the newer version keeps the name and the other is saved next to it, as `notes.older.txt`.
 - The sandbox images must have the agent plane's version. With older ones turns run, but nothing is kept and the agent plane logs a warning. If you build your own, start from `deploy/Dockerfile.worker` and keep its entrypoint, `/yaaf/bin/yaaf-sandbox`.
 
-**Long-running agents.** An agent with `runtime.longRunning: true` can work for hours on `process`, `docker`, `gke-gvisor` and `kubernetes`. If its container or pod is lost, the run goes on in a new one with the files and the Claude session that were saved last. It fails when three sandboxes in a row stop before the agent got any further, when no new one starts for 10 minutes, or when it has lost 50. `sandboxTimeoutSec` counts only the time the agent works, and not the time it waits for a person or for your app. Settings on the agent plane:
+**Long-running agents.** An agent with `runtime.longRunning: true` can work for hours on `process`, `docker`, `gke-gvisor` and `kubernetes`, on every harness except `antigravity-sdk` and `demo`. If its container or pod is lost, the run goes on in a new one with the files and the conversation that were saved last. It fails when three sandboxes in a row stop before the agent got any further, when no new one starts for 10 minutes, or when it has lost 50. `sandboxTimeoutSec` counts only the time the agent works, and not the time it waits for a person or for your app. Settings on the agent plane:
 
 - `YAAF_MAX_WORKING_TIME` (default `8h`): the most any run may work, whatever its agent says. The clock stands still while a tool call waits for a person or the app and the agent makes no model calls. A run ends 7 days after it started in any case.
 - `YAAF_CHECKPOINT_INTERVAL` (default `1m`): on Kubernetes, how often a pod sends its changed files to the agent plane while the agent works. What the agent did after the last time is lost with the pod. On `process` and `docker` the files are on the agent plane's disk already.
 
-With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there, at half that rate: every 2 minutes by default. Long-running runs don't use the warm pool. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
+With a shared store (S3 or Postgres), the agent plane also copies a working thread's changed files there, at half that rate: every 2 minutes by default. Long-running runs don't use the warm pool. On `google-adk` they always use yaaf's own loop, and never the `google-adk` package. A schedule or background job counts as done once it has started a long-running run. When another agent delegates to a long-running agent, that run still has at most 2 minutes.
 
 A long-running run also goes on when the control plane stops, is upgraded or crashes. With Postgres and Redis another instance takes it over: at once if its instance shut down, and after `YAAF_INSTANCE_TIMEOUT_SECONDS` if it died. Otherwise the run goes on when the server starts again.
 
@@ -221,6 +221,8 @@ A long-running run also goes on when the control plane stops, is upgraded or cra
 - **On the built-in cluster** the agent works inside the server's own agent plane, so it goes on in a new sandbox. If the machine and its disk are gone, it starts from the last copy in the shared store.
 
 The thread's next message waits until the run has ended, also while no server has it.
+
+When the conversation of a long-running run gets longer than about 120,000 tokens, the model writes a summary that takes its place, together with the user's own messages. Claude Code decides this by itself, and for the other harnesses yaaf does it. It also does so when the model answers that the conversation is too long.
 
 The connected cluster needs an agent plane of this version. Long-running runs on older ones fail with a message that says so.
 
