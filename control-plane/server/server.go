@@ -1746,6 +1746,9 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 		persisted := s.Store.AppendEvent(ev)
 		s.Broker.Publish(persisted)
+		if ev.Type == protocol.EventPullRequestOpened {
+			s.workOpenedPull(persisted)
+		}
 	}
 
 	// Build Portable Handoff Context whenever there is prior canonical history

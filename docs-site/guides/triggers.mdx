@@ -30,6 +30,7 @@ The answer has the trigger's `id`, its address and its `secret`. The secret is s
 | `environment` | `prod` (the default) or `dev`. If the agent has no version there, the run fails. |
 | `endUserId`, `accountId` | The user the runs are for. By default each trigger has a user of its own. |
 | `source`, `github` | For [events from GitHub](#events-from-github). |
+| `work` | Starts a [piece of work](#start-a-piece-of-work) instead of a single run. |
 | `runsPerDay` | The most runs it starts in a day. Default 200. |
 | `enabled` | `false` pauses the trigger. |
 
@@ -130,6 +131,18 @@ You need [Git access](git-repositories.md) with a GitHub App, and a server that 
 Events that the app itself caused never start an agent. Otherwise an agent's own label or branch could start it again. yaaf knows the app by its name, so if you rename the app on GitHub, open **Events for triggers** once afterwards. GitHub's signature covers no time, so yaaf recognizes a repeated delivery by its content. `repository_dispatch` and `workflow_dispatch` events can be equal, so for those the delivery's id counts too.
 
 In a public repository anyone can open an issue, but only people with access can label one. A label is therefore a safer start than a new issue or a comment.
+
+## Start a piece of work
+
+With `work`, the agent leads a [piece of work](work.md), so it can split what the event asks for into tasks for other agents:
+
+```json
+{ "work": { "about": "ticket.id", "title": "ticket.subject", "limits": { "maxCostUsd": 20 } } }
+```
+
+`about` names the field that tells things apart. The first event about a ticket starts a piece of work, and later ones about the same ticket go to its lead agent as messages, also when they come through another trigger of the same agent, environment and user. After someone cancels the work, the next event starts it anew. Without `about`, each event is a piece of work of its own.
+
+For events from GitHub, `about` and `title` default to the issue or pull request. One trigger for `issues.labeled` and one for `issue_comment.created` are enough for people to start work with a label and add to it with comments. A comment on an issue without work starts some, so give the second trigger a condition, such as `issue.labels.name` with the value `agent`.
 
 ## Try it out
 

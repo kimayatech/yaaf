@@ -227,6 +227,9 @@ const backgroundJobRunTimeout = 30 * time.Minute
 // queue only marks the job completed when the run completed, and retries or
 // dead-letters it when the run failed.
 func (s *Server) executeBackgroundJob(ctx context.Context, job *jobs.Job) error {
+	if job.WorkID != "" && job.WorkStep == "" {
+		return s.executeWorkEvent(ctx, job)
+	}
 	if job.WorkID != "" {
 		return s.executeWorkJob(ctx, job)
 	}

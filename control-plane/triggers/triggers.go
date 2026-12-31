@@ -210,6 +210,9 @@ func lookup(event any, path string) (any, bool) {
 
 var placeholder = regexp.MustCompile(`\{\{\s*(.*?)\s*\}\}`)
 
+// IsField reports whether path can name a field of an event.
+func IsField(path string) bool { return fieldPath.MatchString(path) }
+
 // CheckPrompt validates a template. {{issue.title}} stands for a field of the event, and
 // {{.}} for all of it.
 func CheckPrompt(template string) error {
@@ -260,7 +263,10 @@ func plain(text string) bool {
 
 // Render fills a template with an event. Text that could hold instructions is marked as data,
 // and the agent is told what that means.
-func Render(template string, event any) string {
+func Render(template string, event any) string { return RenderUpTo(maxFilled, template, event) }
+
+// RenderUpTo is Render with room for that many bytes of the event.
+func RenderUpTo(most int, template string, event any) string {
 	marked, filled := false, 0
 	prompt := placeholder.ReplaceAllStringFunc(template, func(m string) string {
 		path := placeholder.FindStringSubmatch(m)[1]
@@ -284,7 +290,7 @@ func Render(template string, event any) string {
 			_ = enc.Encode(value)
 			text = strings.TrimSpace(b.String())
 		}
-		if room := max(0, min(maxField, maxFilled-filled)); len(text) > room {
+		if room := max(0, min(maxField, most-filled)); len(text) > room {
 			for room > 0 && !utf8.RuneStart(text[room]) {
 				room--
 			}

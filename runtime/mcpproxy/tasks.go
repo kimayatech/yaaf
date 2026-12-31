@@ -50,7 +50,8 @@ func taskTools(agents []spec.TaskAgent) []mcpTool {
 			Name: StartTaskTool,
 			Description: "Give a part of this work to an agent, which works on it on its own, with its own files. " +
 				"Returns at once, so you can start several tasks that go on at the same time. Don't wait for them: end your turn when you have started all of them. " +
-				"You get another turn with their results when all have ended. The agent sees only the prompt, so put everything in it that the agent needs to know.\nAgents:" + list.String(),
+				"You get another turn with their results when all have ended. " +
+				"In a Git repository, each task gets a branch of its own, the only one that its agent can push. So make one task for each pull request, and leave the branch's name to the agent. The agent sees only the prompt, so put everything in it that the agent needs to know.\nAgents:" + list.String(),
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

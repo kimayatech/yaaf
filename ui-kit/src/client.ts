@@ -1061,6 +1061,8 @@ export interface AgentTrigger {
   enabled: boolean;
   source: "webhook" | "github";
   github?: GitHubTrigger;
+  /** Set if events start pieces of work instead of single runs. */
+  work?: WorkTrigger;
   /** Where a webhook's events go on the server, and the whole address if the server knows its own. */
   path?: string;
   url?: string;
@@ -1091,12 +1093,22 @@ export interface AgentTriggerInput {
   /** `webhook` if unset. */
   source?: "webhook" | "github";
   github?: GitHubTrigger;
+  work?: WorkTrigger;
   environment?: string;
   conditions?: TriggerCondition[];
   endUserId?: string;
   accountId?: string;
   runsPerDay?: number;
   enabled?: boolean;
+}
+
+/** Later events about the same thing go to the same piece of work. */
+export interface WorkTrigger {
+  /** The field of the event that tells things apart, such as `issue.html_url`, which is also the default for GitHub. */
+  about?: string;
+  /** The field with the title. */
+  title?: string;
+  limits?: Partial<WorkLimits>;
 }
 
 export type WorkStatus = "working" | "needs_you" | "ready" | "done" | "cancelled";
@@ -1130,18 +1142,36 @@ export interface Work {
   createdBy?: string;
   /** The lead agent's thread. */
   threadId?: string;
-  /** What the lead agent was asked. Empty in a list. */
-  messages: { id: string; text: string; by?: string; at: string }[];
+  /** What events are about that go to this piece of work, such as an issue's address. */
+  about?: string;
+  triggerId?: string;
+  /** What the lead agent was asked. Empty in a list. `event` is set if a trigger sent it. */
+  messages: { id: string; text: string; by?: string; at: string; event?: string }[];
   tasks: WorkTask[];
   /** The runs, in the order in which they started. Empty in a list. */
   steps: WorkStep[];
   /** What all agents of the work have, in place of their own. */
   repositories?: GitRepository[];
   /** Those that agents of the work opened. `taskId` is unset for the lead agent's. */
-  pullRequests: { url: string; repository: string; title?: string; taskId?: string }[];
+  pullRequests: WorkPullRequest[];
   approvals?: WaitingApproval[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkPullRequest {
+  url: string;
+  repository: string;
+  title?: string;
+  taskId?: string;
+  /** Stays open unless the GitHub App sends its events. */
+  state: "open" | "merged" | "closed";
+  /** How often its failed checks sent the agent back. */
+  rounds?: number;
+  /** The last commit whose checks failed. */
+  failedAt?: string;
+  /** Why the agent isn't sent back any more. */
+  gaveUp?: string;
 }
 
 export interface WorkTask {
@@ -2057,10 +2087,11 @@ export class YaafClient {
     return this.json(`/v1/triggers/${encodeURIComponent(id)}/test`, "POST", event);
   }
 
-  async listWork(filter: { agentId?: string; status?: WorkStatus; limit?: number } = {}): Promise<Work[]> {
+  async listWork(filter: { agentId?: string; status?: WorkStatus; closed?: boolean; limit?: number } = {}): Promise<Work[]> {
     const q = new URLSearchParams();
     if (filter.agentId) q.set("agentId", filter.agentId);
     if (filter.status) q.set("status", filter.status);
+    if (filter.closed !== undefined) q.set("closed", String(filter.closed));
     if (filter.limit) q.set("limit", String(filter.limit));
     const data = await this.json<{ work: Work[] }>(`/v1/work${q.size ? `?${q}` : ""}`);
     return data.work ?? [];

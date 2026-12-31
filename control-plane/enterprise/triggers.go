@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kimayatech/yaaf/control-plane/triggers"
+	"github.com/kimayatech/yaaf/control-plane/work"
 )
 
 const (
@@ -43,6 +44,8 @@ type Trigger struct {
 	// Prompt is a template over the event, and Conditions say which events count.
 	Prompt     string               `json:"prompt"`
 	Conditions []triggers.Condition `json:"conditions,omitempty"`
+	// Work has events start pieces of work instead of single runs.
+	Work *WorkTrigger `json:"work,omitempty"`
 	// The runs are for this user, or for one of the trigger's own.
 	EndUserID  string    `json:"endUserId"`
 	AccountID  string    `json:"accountId,omitempty"`
@@ -52,6 +55,32 @@ type Trigger struct {
 	CreatedBy  string    `json:"createdBy,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// WorkTrigger has the agent lead a piece of work. Later events about the same thing go to the
+// same piece of work.
+type WorkTrigger struct {
+	// About and Title are fields of the event. About is what tells things apart, such as the
+	// address of an issue. Without it, each event is a piece of work of its own. For GitHub's
+	// events both default to the issue or pull request.
+	About  string      `json:"about,omitempty"`
+	Title  string      `json:"title,omitempty"`
+	Limits work.Limits `json:"limits"`
+}
+
+// Subject returns what an event is about, and a title for it.
+func (t Trigger) Subject(event any) (about, title string) {
+	for _, path := range []string{t.Work.About, "issue.html_url", "pull_request.html_url"} {
+		if about, _ = triggers.Text(event, path); about != "" || t.Source != TriggerGitHub || t.Work.About != "" {
+			break
+		}
+	}
+	for _, path := range []string{t.Work.Title, "issue.title", "pull_request.title"} {
+		if title, _ = triggers.Text(event, path); title != "" || t.Source != TriggerGitHub || t.Work.Title != "" {
+			break
+		}
+	}
+	return about, title
 }
 
 // GitHubTrigger says which events of a GitHub App count.
@@ -150,6 +179,16 @@ func (t *Trigger) Validate() error {
 		}
 	case t.Source != TriggerWebhook:
 		return fmt.Errorf("source must be %q or %q", TriggerWebhook, TriggerGitHub)
+	}
+	if t.Work != nil {
+		for name, path := range map[string]string{"about": t.Work.About, "title": t.Work.Title} {
+			if path != "" && !triggers.IsField(path) {
+				return fmt.Errorf("work.%s must name a field of the event, such as issue.title", name)
+			}
+		}
+		if err := t.Work.Limits.Check(); err != nil {
+			return fmt.Errorf("work.%w", err)
+		}
 	}
 	if err := triggers.CheckPrompt(t.Prompt); err != nil {
 		return err

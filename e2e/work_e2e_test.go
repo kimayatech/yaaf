@@ -1,16 +1,20 @@
 package e2e_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/kimayatech/yaaf/control-plane/triggers"
 	"github.com/kimayatech/yaaf/control-plane/work"
 	"github.com/kimayatech/yaaf/e2e/simulators"
 	"github.com/kimayatech/yaaf/spec"
@@ -209,6 +213,74 @@ func TestE2E_WorkOnAConnectedCluster(t *testing.T) {
 		step := r.Step(task.ID + "-1")
 		if run := in.record(step.RunID); task.Status != work.Completed || (want != "" && run["clusterId"] != want) {
 			t.Errorf("%+v ran as %v", task, run)
+		}
+	}
+}
+
+// Events about one ticket arrive at two servers at once. They go to one piece of work.
+func TestE2E_EventsOnSeveralInstancesMakeOnePieceOfWork(t *testing.T) {
+	pgURL, redisAddr := os.Getenv("YAAF_TEST_DATABASE_URL"), os.Getenv("YAAF_TEST_REDIS_ADDR")
+	if pgURL == "" || redisAddr == "" {
+		t.Skip("set YAAF_TEST_DATABASE_URL (Postgres with pgvector) and YAAF_TEST_REDIS_ADDR")
+	}
+	bin := buildBinary(t, "../control-plane/cmd/yaaf-controlplane")
+	sims := simulators.Start()
+	defer sims.Close()
+	env := longEnv(sims, "YAAF_DATABASE_URL="+testDatabase(t, pgURL), "YAAF_REDIS_ADDR="+redisAddr)
+	a, b := startInstance(t, bin, freeAddr(t), sims, env...), startInstance(t, bin, freeAddr(t), sims, env...)
+	lead := a.workAgent("lead", spec.HarnessOpenAIAgents, "gpt-5.4-mini", "")
+	trigger := a.postJSON("/v1/triggers", map[string]any{"agentId": lead, "name": "tickets", "environment": "dev", "prompt": "Ticket {{ticket.id}}, part {{part}}",
+		"work": map[string]any{"about": "ticket.id", "title": "ticket.subject"}}, http.StatusCreated)
+	const events = 6
+	var wg sync.WaitGroup
+	for i := range events {
+		wg.Go(func() {
+			in := []*instance{a, b}[i%2]
+			body := fmt.Appendf(nil, `{"ticket":{"id":7,"subject":"The export is empty"},"part":%d}`, i)
+			id, now := fmt.Sprint("msg_", i), time.Now()
+			signature, err := triggers.Sign(trigger["secret"].(string), id, now, body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			for range 2 { // the sender repeats each
+				req, _ := http.NewRequest(http.MethodPost, in.cpSrv.URL+"/v1/triggers/"+trigger["id"].(string)+"/events", bytes.NewReader(body))
+				req.Header.Set("webhook-id", id)
+				req.Header.Set("webhook-timestamp", strconv.FormatInt(now.Unix(), 10))
+				req.Header.Set("webhook-signature", signature)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				resp.Body.Close()
+				if resp.StatusCode/100 != 2 {
+					t.Errorf("event %d: %d", i, resp.StatusCode)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		_, _, raw := doJSONWithHeaders(t, http.MethodGet, b.cpSrv.URL+"/v1/work", nil, nil)
+		var all struct{ Work []work.Record }
+		if err := json.Unmarshal(raw, &all); err != nil {
+			t.Fatal(err)
+		}
+		if len(all.Work) > 1 {
+			t.Fatalf("%d pieces of work: %s", len(all.Work), raw)
+		}
+		if len(all.Work) == 1 && isReady(all.Work[0]) {
+			r := a.work(all.Work[0].ID)
+			if len(r.Messages) == events && !slices.ContainsFunc(r.Messages, func(m work.Message) bool { return m.Step == "" }) {
+				if r.Title != "The export is empty" || r.About != "7" {
+					t.Errorf("%+v", r)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s", raw)
 		}
 	}
 }

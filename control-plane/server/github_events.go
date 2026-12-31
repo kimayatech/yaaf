@@ -329,7 +329,15 @@ func (s *Server) handleGitHubEvent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error()+". In the app's settings, the webhook's content type must be application/json")
 		return
 	}
-	out, err := s.gitHubEvent(a, h, r.Header.Get("X-GitHub-Event"), r.Header.Get("X-GitHub-Delivery"), body, event)
+	name := r.Header.Get("X-GitHub-Event")
+	workID, err := s.workHearsGitHub(r.Context(), a, name, body)
+	if err != nil {
+		log.Printf("github events: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "try again")
+		return
+	}
+	out, err := s.gitHubEvent(a, h, name, r.Header.Get("X-GitHub-Delivery"), body, event)
+	out.Work = workID
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "try again")
 		return
@@ -400,6 +408,8 @@ type gitHubEventAnswer struct {
 	// Ignored is why the event is for no trigger at all.
 	Ignored  string                                `json:"ignored,omitempty"`
 	Triggers map[string]enterprise.TriggerDelivery `json:"triggers,omitempty"`
+	// Work is the piece of work that the event says something about.
+	Work string `json:"work,omitempty"`
 }
 
 func (s *Server) gitHubEvent(a enterprise.GitAccess, h *gitHubHook, name, delivery string, body []byte, event any) (gitHubEventAnswer, error) {

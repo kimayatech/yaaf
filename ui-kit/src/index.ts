@@ -73,6 +73,7 @@ export type {
   WorkStatus,
   WorkStep,
   WorkTask,
+  WorkTrigger,
   BackgroundJob,
   ThreadRecord,
   ToolPolicyAction,

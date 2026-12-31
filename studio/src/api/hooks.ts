@@ -7,6 +7,9 @@ import type {
   AgentRecord,
   AgentSpec,
   AgentTriggerInput,
+  Work,
+  WorkInput,
+  WorkLimits,
   ChannelRoute,
   DeployClusterRequest,
   MCPServerRecord,
@@ -75,6 +78,7 @@ export const qk = {
   schedules: (agentId = "") => ["schedules", agentId] as const,
   triggers: (agentId = "") => ["triggers", agentId] as const,
   jobs: ["jobs"] as const,
+  work: (id = "") => ["work", id] as const,
 };
 
 export const activeSpecOf = (rec: AgentRecord): AgentSpec =>
@@ -955,6 +959,47 @@ export function useDeleteTrigger() {
 
 export const useTestTrigger = () =>
   useMutation({ mutationFn: ({ id, event }: { id: string; event: unknown }) => client.testTrigger(id, event) });
+
+/** How many pieces of work the board shows at most, the newest first. */
+export const WORK_SHOWN = { open: 500, closed: 50 };
+/** The workspace's pieces of work, without their messages and runs. */
+export function useWorkList() {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: qk.work(),
+    queryFn: async () => {
+      const last = qc.getQueryData<{ open: Work[]; closed: Work[]; closedAt: number }>(qk.work());
+      const open = await client.listWork({ closed: false, limit: WORK_SHOWN.open });
+      const has = (list: Work[], w: Work) => list.some((o) => o.id === w.id);
+      // Closed work rarely changes, so it is read again after a minute, or if some was closed or goes on.
+      const same = last && Date.now() - last.closedAt < 60_000 && last.open.every((w) => has(open, w)) && !last.closed.some((w) => has(open, w));
+      if (same) return { ...last, open };
+      const closed = await client.listWork({ closed: true, limit: WORK_SHOWN.closed });
+      return { open: open.filter((w) => !has(closed, w)), closed, closedAt: Date.now() };
+    },
+    select: (d) => [...d.open, ...d.closed],
+    refetchInterval: 5_000,
+  });
+}
+export const useWork = (id: string) =>
+  useQuery({
+    queryKey: qk.work(id),
+    queryFn: () => client.getWork(id),
+    refetchInterval: (q) => (q.state.data?.status === "done" || q.state.data?.status === "cancelled" ? 15_000 : 3_000),
+  });
+export function useStartWork() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (w: WorkInput) => client.startWork(w), onSuccess: () => inv(["work"], ["audit"]) });
+}
+export type WorkChange = { message: string } | { close: "done" | "cancel" } | { limits: Partial<WorkLimits> };
+export function useChangeWork(id: string) {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (c: WorkChange) =>
+      "message" in c ? client.sendWorkMessage(id, c.message) : "limits" in c ? client.setWorkLimits(id, c.limits) : c.close === "done" ? client.finishWork(id) : client.cancelWork(id),
+    onSettled: () => inv(["work"], ["audit"]),
+  });
+}
 
 export const useJobs = () =>
   useQuery({

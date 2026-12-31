@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/control-plane/store"
+	"github.com/kimayatech/yaaf/control-plane/triggers"
 	"github.com/kimayatech/yaaf/control-plane/work"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
@@ -106,6 +109,17 @@ func (s *Server) viewWork(brief bool, all ...work.Record) []workView {
 		if len(v.Approvals) > 0 && r.Status == work.StatusWorking {
 			v.Status, v.Reason = work.StatusNeedsYou, "A tool call waits for approval."
 		}
+		v.AwaitsPulls, v.Unfinished, v.ByPulls = "", "", false
+		v.PullRequests = slices.Clone(r.PullRequests)
+		for i := range v.PullRequests {
+			// Its agent gets the failure, and the rest is only for the record.
+			p := &v.PullRequests[i]
+			p.Failed, p.Suites, p.RoundAt, p.Replaced = "", nil, "", ""
+		}
+		v.Steps = slices.Clone(r.Steps)
+		for i := range v.Steps {
+			v.Steps[i].Feedback = ""
+		}
 		if brief {
 			v.Messages, v.Steps, v.Approvals = []work.Message{}, []work.Step{}, nil
 			v.Tasks = slices.Clone(r.Tasks)
@@ -133,14 +147,23 @@ func (s *Server) handleWorkList(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	all, err := s.Governance.Work(tenant)
+	if c := q.Get("closed"); c != "" && c != "true" && c != "false" {
+		writeErr(w, http.StatusBadRequest, "closed must be true or false")
+		return
+	}
+	list := s.Governance.Work
+	if q.Get("closed") == "false" {
+		list = s.Governance.UnfinishedWork
+	}
+	all, err := list(tenant)
 	if err != nil {
 		s.workError(w, err)
 		return
 	}
 	views := s.viewWork(true, all...)
 	views = slices.DeleteFunc(views, func(v workView) bool {
-		return (q.Get("agentId") != "" && v.AgentID != q.Get("agentId")) || (q.Get("status") != "" && v.Status != q.Get("status"))
+		closed := v.Closed != ""
+		return (q.Get("closed") != "" && q.Get("closed") != strconv.FormatBool(closed)) || (q.Get("agentId") != "" && v.AgentID != q.Get("agentId")) || (q.Get("status") != "" && v.Status != q.Get("status"))
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"work": views[:min(limit, len(views))]})
 }
@@ -626,7 +649,7 @@ func (s *Server) resultsOf(run RunRecord) (checks []work.Check, prs []work.PullR
 	for _, ev := range s.Store.ListRunEventsOfTypes(run.ThreadID, run.ID, protocol.EventCheckCompleted, protocol.EventPullRequestOpened) {
 		text := func(name string) string { v, _ := ev.Payload[name].(string); return noNUL(v) }
 		if ev.Type == protocol.EventPullRequestOpened {
-			prs = append(prs, work.PullRequest{URL: text("url"), Repository: text("repository"), Title: text("title")})
+			prs = append(prs, pullOf(ev))
 			continue
 		}
 		c := work.Check{Name: text("name"), Output: text("output")}
@@ -645,6 +668,121 @@ func (s *Server) resultsOf(run RunRecord) (checks []work.Check, prs []work.PullR
 
 // workJobTime is how long a job may take to start its run, which goes on without it.
 const workJobTime = 3 * time.Minute
+
+/* ---- Events ---- */
+
+// eventWorkID is the same for all events about one thing that go to one agent, whichever
+// trigger they came by.
+func eventWorkID(t enterprise.Trigger, job jobs.Job) string {
+	about := job.WorkAbout
+	if about == "" {
+		about = job.ID
+	}
+	user := t.EndUserID
+	if user == "trigger:"+t.ID {
+		user = ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{t.TenantID, t.AgentID, t.Environment, t.AccountID, user, about}, "\x00")))
+	return "work_" + hex.EncodeToString(sum[:8])
+}
+
+// workEventPrompt fits in a message to a lead agent.
+func workEventPrompt(t enterprise.Trigger, event any) string {
+	return triggers.RenderUpTo(max(0, work.MaxPrompt-len(t.Prompt)-4<<10), t.Prompt, event)
+}
+
+// executeWorkEvent passes a trigger's event to the piece of work that it is about, or starts
+// one. Another one takes the place of work that was cancelled or can have no more messages.
+func (s *Server) executeWorkEvent(_ context.Context, job *jobs.Job) error {
+	t, err := s.Governance.TriggerByID(job.TriggerID)
+	if errors.Is(err, enterprise.ErrNotFound) || err == nil && t.Work == nil {
+		return errors.New("the trigger was deleted, or doesn't start work any more")
+	} else if err != nil {
+		return err
+	}
+	agent, ok := s.Store.GetAgent(job.AgentID)
+	if !ok {
+		return fmt.Errorf("agent %q not found", job.AgentID)
+	}
+	sp, err := workAgentSpec(agent, job.Environment)
+	if err != nil {
+		return err
+	}
+	user := store.EndUser{AccountID: job.AccountID, ID: job.EndUserID}
+	if gone, err := s.userGone(job.TenantID, user, job.CreatedAt); err != nil {
+		return err
+	} else if gone {
+		return errUserDeleted
+	}
+	if err := s.budgetError(job.TenantID); err != nil {
+		return err
+	}
+	hear := func(r *work.Record) error {
+		if slices.ContainsFunc(r.Messages, func(m work.Message) bool { return m.Event == job.ID }) {
+			return enterprise.ErrUnchanged // a try before got this far
+		}
+		return r.Hear(job.ID, job.Prompt, time.Now().UTC())
+	}
+	tryLater := time.Since(job.CreatedAt) < 24*time.Hour
+	const most = 100 // about the same thing
+	for n := range most {
+		id := job.WorkID
+		if n > 0 {
+			id += "-" + strconv.Itoa(n)
+		}
+		rec, err := s.Governance.WorkByID(id)
+		if errors.Is(err, enterprise.ErrNotFound) {
+			var made *work.Record
+			made, err = work.New(work.Record{
+				ID: id, TenantID: job.TenantID, AgentID: job.AgentID, Environment: job.Environment, Title: titleFor(job),
+				EndUserID: job.EndUserID, AccountID: job.AccountID, About: job.WorkAbout, TriggerID: job.TriggerID,
+				Repositories: jobRepositories(sp, job.Repository), Limits: t.Work.Limits,
+			}, job.Prompt, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			made.Messages[0].Event = job.ID
+			if err = s.Governance.NewWork(made); err == nil {
+				s.startSteps(*made)
+				return nil
+			}
+			if errors.Is(err, enterprise.ErrConflict) && tryLater {
+				return jobs.ErrLater // the workspace has too much work going on
+			}
+			if errors.Is(err, enterprise.ErrExists) { // another event was faster
+				rec, err = s.Governance.WorkByID(id)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		mine := slices.ContainsFunc(rec.Messages, func(m work.Message) bool { return m.Event == job.ID })
+		if rec.Closed == work.StatusCancelled && !mine {
+			continue
+		}
+		_, err = s.changeWork(id, hear)
+		if errors.Is(err, work.ErrLong) {
+			continue // the next one goes on
+		}
+		if errors.Is(err, work.ErrFull) && tryLater {
+			return jobs.ErrLater
+		}
+		return err
+	}
+	return fmt.Errorf("there are %d pieces of work about %s already", most, job.WorkAbout)
+}
+
+// titleFor shortens what an event says to a title.
+func titleFor(job *jobs.Job) string {
+	title := strings.Join(strings.Fields(job.WorkTitle), " ")
+	if title == "" {
+		title = job.WorkAbout
+	}
+	if r := []rune(title); len(r) > 150 {
+		title = string(r[:150]) + "…"
+	}
+	return title
+}
 
 // workSweep is how often watchWork looks.
 const workSweep = 15 * time.Second

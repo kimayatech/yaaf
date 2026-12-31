@@ -2,6 +2,7 @@ package work
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -449,5 +450,276 @@ func TestAFailedTaskIsntForgotten(t *testing.T) {
 		if want := map[bool]string{true: StatusReady, false: StatusNeedsYou}[c.replaces]; r.Status != want {
 			t.Errorf("%s: %s %q", name, r.Status, r.Reason)
 		}
+	}
+}
+
+func TestPullRequests(t *testing.T) {
+	const url = "https://github.com/acme/shop/pull/7"
+	begin := func(r *Record, step string) {
+		t.Helper()
+		if !r.Begin(step, "run_"+step, "thr", 0, now) {
+			t.Fatalf("%s can't begin", step)
+		}
+	}
+	opened := func(l Limits) (*Record, string) {
+		r := newRecord(t, l)
+		r.TenantID = "acme"
+		begin(r, "lead-1")
+		a := start(t, r, "lead-1", "a").ID
+		r.End("lead-1", done("Started a"), now)
+		begin(r, a+"-1")
+		if !r.Opened(a+"-1", PullRequest{URL: url}, now) || r.Opened(a+"-1", PullRequest{URL: url}, now) || r.AwaitsPulls != "acme" {
+			t.Fatalf("%+v", r)
+		}
+		return r, a
+	}
+	finish := func(r *Record, a string) {
+		r.End(a+"-1", Outcome{Status: Completed, Text: "ok", PullRequests: []PullRequest{{URL: url}}}, now)
+		begin(r, "lead-2")
+		r.End("lead-2", done("All open"), now)
+	}
+
+	// A failure waits for the agent to end, unless it pushes something newer first.
+	r, a := opened(Limits{MaxRounds: 1})
+	if !r.PullFailed(url, "c1", 1, "Tests: 1 failed", now) || r.PullFailed(url, "c1", 1, "Tests: 1 failed", now) || len(r.Steps) != 2 {
+		t.Fatalf("%+v", r.Steps)
+	}
+	if !r.PullChanged(url, "c1", "c2", now) || r.PullFailed("https://github.com/acme/shop/pull/8", "c2", 1, "x", now) {
+		t.Error("a newer commit")
+	}
+	finish(r, a)
+	if r.Status != StatusReady || len(r.PullRequests) != 1 {
+		t.Fatalf("%s %+v", r.Status, r.PullRequests)
+	}
+	r.PullFailed(url, "c2", 1, "Tests: 2 failed", now)
+	if r.Status != StatusWorking || r.Task(a).Status != Running || !strings.Contains(r.Prompt(a+"-2"), "2 failed") || !strings.Contains(r.Prompt(a+"-2"), url) {
+		t.Fatalf("%+v", r)
+	}
+	// A run that never began passes the report on.
+	r.End(a+"-2", Outcome{Status: Failed, CutOff: true, NotBegun: true}, now)
+	if !strings.Contains(r.Prompt(a+"-3"), "2 failed") {
+		t.Errorf("after a restart: %s", r.Prompt(a+"-3"))
+	}
+	begin(r, a+"-3")
+	r.End(a+"-3", done("fixed"), now)
+	begin(r, "lead-3")
+	r.End("lead-3", done("Fixed"), now)
+	r.PullFailed(url, "c3", 1, "Tests: 3 failed", now)
+	if task := r.Task(a); task.Status != Failed || !strings.Contains(task.Error, "still fail after 1 more turn") || len(run(t, r)) != 1 {
+		t.Errorf("the lead isn't told: %+v", r)
+	}
+
+	// Merged while the lead works: done when that ends, and nothing is sent back any more.
+	r.PullIs(url, PullMerged, now)
+	if r.Closed != "" || r.PullFailed(url, "c4", 1, "x", now) {
+		t.Errorf("%+v", r)
+	}
+	r.End("lead-4", done("ok"), now)
+	if r.Status != StatusDone || r.AwaitsPulls != "" {
+		t.Errorf("%s %s %+v", r.Status, r.Reason, r.Steps)
+	}
+
+	// The cost limit holds it until there is more.
+	r, a = opened(Limits{MaxCostUSD: 1})
+	finish(r, a)
+	r.AddCost("lead-1", 2)
+	r.PullFailed(url, "c1", 1, "Tests: 1 failed", now)
+	if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "cost limit") {
+		t.Errorf("%s %s", r.Status, r.Reason)
+	}
+	if err := r.SetLimits(Limits{MaxCostUSD: 5}, now); err != nil || len(run(t, r)) != 1 {
+		t.Errorf("%v %+v", err, r)
+	}
+
+	// The lead's own pull request needs a person after its rounds.
+	r = newRecord(t, Limits{MaxRounds: 1})
+	begin(r, "lead-1")
+	r.End("lead-1", Outcome{Status: Completed, PullRequests: []PullRequest{{URL: url}}}, now)
+	r.PullFailed(url, "c1", 1, "x", now)
+	begin(r, "lead-2")
+	r.End("lead-2", done("fixed"), now)
+	r.PullFailed(url, "c2", 1, "x", now)
+	if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "still fail") {
+		t.Errorf("%s %s", r.Status, r.Reason)
+	}
+	_ = r.Say("Look again", "me", now)
+	begin(r, "lead-3")
+	r.PullFailed(url, "c3", 1, "x", now)
+	_ = r.Say("Leave the last test out", "me", now)
+	r.End("lead-3", done(""), now)
+	if r.Prompt("lead-4") != "Leave the last test out" {
+		t.Errorf("a message in between waits: %s %s", r.Status, r.Reason)
+	}
+	begin(r, "lead-4")
+	r.End("lead-4", done(""), now)
+	r.PullIs(url, PullMerged, now) // which is what a person did about it
+	if r.Status != StatusDone {
+		t.Errorf("%s %s", r.Status, r.Reason)
+	}
+}
+
+func TestFailuresOfAPullRequest(t *testing.T) {
+	const url = "https://github.com/acme/shop/pull/7"
+	// opened has the lead agent open a pull request, and go on working or not.
+	opened := func(l Limits, working bool) *Record {
+		r := newRecord(t, l)
+		run(t, r)
+		r.Opened("lead-1", PullRequest{URL: url}, now)
+		if !working {
+			r.End("lead-1", done("Opened"), now)
+		}
+		return r
+	}
+
+	// Each suite of a commit counts, and all of them are one round.
+	r := opened(Limits{MaxRounds: 1}, false)
+	r.PullFailed(url, "c1", 1, "Lint failed", now)
+	run(t, r)
+	if !r.PullFailed(url, "c1", 2, "Tests failed", now) || !r.PullFailed(url, "c1", 3, "Docs failed", now) || r.PullFailed(url, "c1", 2, "Tests failed", now) {
+		t.Error("a suite is lost, or counts twice")
+	}
+	r.End("lead-2", done("Lint is right"), now)
+	if p := r.Prompt("lead-3"); !strings.Contains(p, "Tests failed") || !strings.Contains(p, "Docs failed") || strings.Contains(p, "Lint") || r.PullRequests[0].Rounds != 1 {
+		t.Errorf("%q %+v", p, r.PullRequests)
+	}
+	run(t, r)
+	r.PullChanged(url, "c1", "c2", now)
+	if r.PullFailed(url, "c1", 4, "Late", now) {
+		t.Error("a failure of an old commit")
+	}
+	r.End("lead-3", done("All right"), now)
+	r.PullFailed(url, "c2", 5, "Tests failed", now)
+	if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "still fail after 1 more turn") || r.PullFailed(url, "c2", 6, "Lint failed", now) {
+		t.Errorf("%s %q", r.Status, r.Reason)
+	}
+
+	// Someone stops the agent while a failure waits for it.
+	r = opened(Limits{}, true)
+	r.PullFailed(url, "c1", 1, "Lint failed", now)
+	r.End("lead-1", Outcome{Status: StatusCancelled}, now)
+	if r.Status != StatusNeedsYou || !strings.Contains(r.Reason, "stopped the lead agent") || len(r.Steps) != 1 {
+		t.Errorf("a stopped agent starts again: %s %q", r.Status, r.Reason)
+	}
+
+	// Closed and opened again.
+	r = opened(Limits{}, false)
+	r.PullIs(url, PullClosed, now)
+	if r.Status != StatusDone {
+		t.Fatalf("%s", r.Status)
+	}
+	r.PullIs(url, PullOpen, now)
+	r.PullFailed(url, "c1", 1, "Lint failed", now)
+	if r.Status != StatusWorking {
+		t.Errorf("opened again: %s", r.Status)
+	}
+	r = opened(Limits{}, false)
+	_ = r.Close(StatusDone, now)
+	r.PullIs(url, PullClosed, now)
+	r.PullIs(url, PullOpen, now)
+	if r.Status != StatusDone {
+		t.Errorf("a person closed the work: %s", r.Status)
+	}
+}
+
+func TestTooManyMessages(t *testing.T) {
+	r := newRecord(t, Limits{})
+	run(t, r)
+	for range maxInbox {
+		if err := r.Say("more", "me", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Say("more", "me", now); !errors.Is(err, ErrFull) || errors.Is(err, ErrLong) || !errors.Is(err, ErrRefused) {
+		t.Errorf("%v", err)
+	}
+	r.End("lead-1", done(""), now)
+	for len(r.Messages) < maxKept {
+		run(t, r)
+		_ = r.Say("more", "me", now)
+		r.End(r.Steps[len(r.Steps)-1].ID, done(""), now)
+	}
+	run(t, r)
+	if err := r.Say("more", "me", now); !errors.Is(err, ErrLong) || errors.Is(err, ErrFull) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestAFailedTaskIsFixedAfterGitHubsChecks(t *testing.T) {
+	const url = "https://github.com/acme/shop/pull/7"
+	r := newRecord(t, Limits{MaxRounds: 1})
+	run(t, r)
+	a, err := r.StartTask("lead-1", "a", "agt_1", "CSV", "Write the CSV export", now)
+	b, err2 := r.StartTask("lead-1", "b", "agt_1", "PDF", "Write the PDF export", now)
+	if err != nil || err2 != nil {
+		t.Fatal(err, err2)
+	}
+	aID, bID := a.ID, b.ID
+	run(t, r)
+	r.End("lead-1", done("Two tasks"), now)
+	for _, st := range r.Steps {
+		if st.TaskID == aID {
+			r.Opened(st.ID, PullRequest{URL: url}, now)
+		}
+	}
+	for _, st := range slices.Clone(r.Steps) {
+		if st.Status == Running {
+			r.End(st.ID, Outcome{Status: Failed, Error: "broken"}, now)
+		}
+	}
+	run(t, r)
+	r.End(r.Steps[len(r.Steps)-1].ID, done("I leave it"), now)
+	if r.Status != StatusNeedsYou || !strings.HasPrefix(r.Reason, "2 tasks failed") {
+		t.Fatalf("%s %q", r.Status, r.Reason)
+	}
+
+	// The lead agent hears how the task ends, and the other failed task still counts.
+	r.PullFailed(url, "c1", 1, "Lint failed", now)
+	run(t, r)
+	r.End(r.Steps[len(r.Steps)-1].ID, done("Fixed"), now)
+	lead := r.Steps[len(r.Steps)-1]
+	if r.Task(aID).Status != Completed || lead.TaskID != "" || lead.Status != Running || !strings.Contains(r.Prompt(lead.ID), "Fixed") {
+		t.Fatalf("%+v %+v", r.Tasks, lead)
+	}
+	run(t, r)
+	r.End(lead.ID, done("Good"), now)
+	if r.Status != StatusNeedsYou || !strings.HasPrefix(r.Reason, "1 task failed") || r.Task(bID).Status != Failed {
+		t.Errorf("%s %q", r.Status, r.Reason)
+	}
+
+	// It gives up, someone allows more rounds, and a newer commit fails.
+	r.PullFailed(url, "c2", 2, "Lint failed", now)
+	if r.Pull(url).GaveUp == "" {
+		t.Fatalf("%+v", r.PullRequests)
+	}
+	r.Limits.MaxRounds = 2
+	r.PullFailed(url, "c3", 3, "Lint failed", now)
+	if r.Pull(url).GaveUp != "" || r.Task(aID).Status != Running {
+		t.Errorf("%+v %+v", r.PullRequests, r.Tasks)
+	}
+}
+
+func TestAMergeAfterTheWorkWasDone(t *testing.T) {
+	const url = "https://github.com/acme/shop/pull/7"
+	r := newRecord(t, Limits{})
+	r.TenantID = "ws_1"
+	run(t, r)
+	r.Opened("lead-1", PullRequest{URL: url}, now)
+	r.End("lead-1", done("Opened"), now)
+	if r.Unfinished != r.TenantID {
+		t.Error("open work isn't listed")
+	}
+	if err := r.Close(StatusDone, now); err != nil {
+		t.Fatal(err)
+	}
+	if r.AwaitsPulls == "" || r.Unfinished != "" || r.PullFailed(url, "c1", 1, "Lint failed", now) || !r.PullIs(url, PullMerged, now) || r.AwaitsPulls != "" {
+		t.Errorf("%+v", r)
+	}
+	if err := r.Say("One more thing", "me", now); err != nil {
+		t.Fatal(err)
+	}
+	run(t, r)
+	r.End(r.Steps[len(r.Steps)-1].ID, done("Did it"), now)
+	if r.Status != StatusDone {
+		t.Errorf("%s", r.Status)
 	}
 }

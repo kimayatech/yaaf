@@ -144,6 +144,7 @@ func (s *Server) readTrigger(w http.ResponseWriter, r *http.Request, t *enterpri
 		EndUserID   string                    `json:"endUserId"`
 		AccountID   string                    `json:"accountId"`
 		RunsPerDay  int                       `json:"runsPerDay"`
+		Work        *enterprise.WorkTrigger   `json:"work"`
 		Enabled     *bool                     `json:"enabled"`
 	}{AgentID: t.AgentID, EndUserID: t.EndUserID, AccountID: t.AccountID}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
@@ -166,6 +167,7 @@ func (s *Server) readTrigger(w http.ResponseWriter, r *http.Request, t *enterpri
 	}
 	t.AgentID, t.Name, t.Environment, t.Prompt, t.Conditions = in.AgentID, in.Name, in.Environment, in.Prompt, in.Conditions
 	t.EndUserID, t.AccountID, t.RunsPerDay, t.Enabled = in.EndUserID, in.AccountID, in.RunsPerDay, in.Enabled == nil || *in.Enabled
+	t.Work = in.Work
 	was, before := t.Source, t.GitHub
 	t.Source, t.GitHub = in.Source, in.GitHub
 	if in.Source == "" {
@@ -348,6 +350,10 @@ func (s *Server) handleTriggerTest(w http.ResponseWriter, r *http.Request) {
 	if !t.Enabled {
 		out["starts"], out["reason"] = false, triggerPaused
 	}
+	if t.Work != nil {
+		out["prompt"] = workEventPrompt(t, event)
+		out["about"], out["title"] = t.Subject(event)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -466,10 +472,16 @@ func (s *Server) fireTrigger(t enterprise.Trigger, delivery string, event any, r
 	if !ok {
 		return enterprise.TriggerDelivery{Status: "refused", Reason: "the trigger started as many runs as it may"}, wait, nil
 	}
-	_, created, err := s.Jobs.EnqueueOnce(jobs.Job{
+	job := jobs.Job{
 		ID: id, TenantID: t.TenantID, AgentID: t.AgentID, EndUserID: t.EndUserID, AccountID: t.AccountID,
 		Environment: t.Environment, Prompt: triggers.Render(t.Prompt, event), TriggerID: t.ID, Repository: repository,
-	})
+	}
+	if t.Work != nil {
+		job.WorkAbout, job.WorkTitle = t.Subject(event)
+		job.WorkID = eventWorkID(t, job)
+		job.Prompt = workEventPrompt(t, event)
+	}
+	_, created, err := s.Jobs.EnqueueOnce(job)
 	if err != nil {
 		giveBack()
 		log.Printf("triggers: %s: %v", t.ID, err)
