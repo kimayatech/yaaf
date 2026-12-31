@@ -24,5 +24,8 @@
     "test:browser": "npm --workspace=@yaaf-ai/e2e-browser run test",
     "build:examples": "npm --workspace=@yaaf-ai/example-embed-quickstart run build && npm --workspace=@yaaf-ai/example-embed-vue run build",
     "test:client": "npm --workspace=@yaaf-ai/client run test && npm --workspace=@yaaf-ai/client run size"
+  },
+  "overrides": {
+    "tar": "^8.2.3"
   }
 }
