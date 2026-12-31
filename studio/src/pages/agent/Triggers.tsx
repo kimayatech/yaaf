@@ -27,15 +27,15 @@ const inputOf = (t: AgentTrigger): AgentTriggerInput => ({
   enabled: t.enabled,
 });
 
-const showConditions = (cs?: TriggerCondition[]) => (cs ?? []).map((c) => `${c.field} = ${c.values.join(", ")}`).join("\n");
+const showConditions = (cs?: TriggerCondition[]) => (cs ?? []).map((c) => `${c.field} = ${c.values.map((v) => (v.includes(",") ? `"${v}"` : v)).join(", ")}`).join("\n");
 
-/** Reads one condition per line, such as `issue.state = open, reopened`. */
+/** Reads one condition per line, such as `issue.state = open, "needs triage, urgent"`. */
 function readConditions(text: string): TriggerCondition[] | string {
   const out: TriggerCondition[] = [];
   for (const line of text.split("\n").map((l) => l.trim())) {
     if (!line) continue;
     const at = line.indexOf("=");
-    const values = line.slice(at + 1).split(",").map((v) => v.trim()).filter(Boolean);
+    const values = (line.slice(at + 1).match(/\s*"[^"]*"\s*(?=,|$)|[^,]+/g) ?? []).map((v) => v.trim().replace(/^"(.*,.*)"$/, "$1")).filter(Boolean);
     if (at < 1 || values.length === 0) return `Write “${line}” as field = value.`;
     out.push({ field: line.slice(0, at).trim(), values });
   }
@@ -129,7 +129,8 @@ export const TriggersSection: React.FC<{ agentId: string; inProd: boolean }> = (
         prompt: draft.prompt,
         environment: draft.environment,
         runsPerDay,
-        conditions,
+        // As they were, if nobody changed them: the text can't show every value.
+        conditions: old && draft.conditions === showConditions(old.conditions) ? old.conditions : conditions,
         source: draft.source,
         github: github
           ? { gitAccessId: draft.gitAccessId, events: words(draft.events), repositories: words(draft.repositories), checkout: draft.checkout, bots: draft.bots }

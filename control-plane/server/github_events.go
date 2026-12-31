@@ -31,14 +31,17 @@ func (s *Server) gitHubEventRoutes() {
 	s.mux.HandleFunc("POST "+gitHubEventsPath+"{id}", s.handleGitHubEvent)
 }
 
+const maxEarlierSecrets = 8
+
 // gitHubHook is what yaaf set on a GitHub App so that its events arrive. The vault has it.
 type gitHubHook struct {
 	AppID  string `json:"appId"`
 	Slug   string `json:"slug"`
 	URL    string `json:"url"`
 	Secret string `json:"secret"`
-	// Previous still counts while GitHub may not have the new secret yet.
-	Previous string `json:"previous,omitempty"`
+	// Earlier secrets still count while GitHub may not have the new one: first the last that
+	// GitHub is known to have, then those that it didn't confirm.
+	Earlier []string `json:"earlier,omitempty"`
 }
 
 func gitHubHookName(a enterprise.GitAccess) string {
@@ -207,7 +210,10 @@ func (s *Server) handleGitHubHookSet(w http.ResponseWriter, r *http.Request) {
 	_, _ = rand.Read(b)
 	h := gitHubHook{AppID: a.AppID, Slug: app.Slug, URL: url, Secret: hex.EncodeToString(b)}
 	if old != nil {
-		h.Previous = old.Secret
+		h.Earlier = append(slices.Clone(old.Earlier), old.Secret)
+		if len(h.Earlier) > maxEarlierSecrets {
+			h.Earlier = slices.Delete(h.Earlier, 1, 2)
+		}
 	}
 	if err := s.saveGitHubHook(a, h); err != nil {
 		s.gitAccessError(w, err)
@@ -223,11 +229,11 @@ func (s *Server) handleGitHubHookSet(w http.ResponseWriter, r *http.Request) {
 		err = fmt.Errorf("GitHub answered %d: %s", status, msg)
 	}
 	if err != nil {
-		// GitHub may have taken it before the error. So both secrets count until the next try.
+		// GitHub may have taken it before the error. So all of them count until a try succeeds.
 		writeErr(w, http.StatusBadGateway, "could not set the address on the app: "+err.Error())
 		return
 	}
-	h.Previous = ""
+	h.Earlier = nil
 	if err := s.saveGitHubHook(a, h); err != nil {
 		s.gitAccessError(w, err)
 		return
@@ -270,10 +276,7 @@ func signedByGitHub(h *gitHubHook, header string, body []byte) bool {
 	if err != nil || !strings.HasPrefix(header, "sha256=") {
 		return false
 	}
-	return slices.ContainsFunc([]string{h.Secret, h.Previous}, func(secret string) bool {
-		if secret == "" {
-			return false
-		}
+	return slices.ContainsFunc(append([]string{h.Secret}, h.Earlier...), func(secret string) bool {
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write(body)
 		return hmac.Equal(got, mac.Sum(nil))
@@ -305,12 +308,68 @@ func (s *Server) handleGitHubEvent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error()+". In the app's settings, the webhook's content type must be application/json")
 		return
 	}
-	out, err := s.gitHubEvent(a, h, r.Header.Get("X-GitHub-Event"), body, event)
+	out, err := s.gitHubEvent(a, h, r.Header.Get("X-GitHub-Event"), r.Header.Get("X-GitHub-Delivery"), body, event)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "try again")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, out)
+}
+
+// gitHubSource returns the address of the repository that an event is about, or why the event is
+// for no trigger at all.
+func gitHubSource(a enterprise.GitAccess, h *gitHubHook, event any) (url, ignored string) {
+	full, _ := triggers.Text(event, "repository.full_name")
+	if full == "" {
+		return "", "it has no repository"
+	}
+	url = "https://" + gitHost(a) + "/" + full
+	if !a.Covers(url) {
+		return "", "the Git access isn't for " + full
+	}
+	// Else an agent's own comment, label or branch would start it again.
+	if sender, _ := triggers.Text(event, "sender.login"); h != nil && strings.EqualFold(sender, h.Slug+"[bot]") {
+		return "", "the app itself caused it"
+	}
+	return url, ""
+}
+
+const causedByBot = "a bot caused it"
+
+func byBot(event any) bool {
+	kind, _ := triggers.Text(event, "sender.type")
+	return kind == "Bot"
+}
+
+// gitHubWouldIgnore says why an example of an event doesn't count for a trigger, or "". The
+// event's name isn't in it, so any that the trigger is for will do.
+func (s *Server) gitHubWouldIgnore(ctx context.Context, t enterprise.Trigger, event any) (string, error) {
+	a, err := s.Governance.GitAccessByID(t.TenantID, t.GitHub.GitAccessID)
+	if errors.Is(err, enterprise.ErrNotFound) {
+		return "its Git access is gone", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	h, err := s.gitHubHookOf(ctx, a)
+	if err != nil {
+		return "", err
+	}
+	url, why := gitHubSource(a, h, event)
+	if why != "" {
+		return why, nil
+	}
+	action, _ := triggers.Text(event, "action")
+	for _, name := range t.GitHub.Events {
+		name, _, _ = strings.Cut(name, ".")
+		if why = t.GitHub.Unmet(name, action, url); why == "" {
+			break
+		}
+	}
+	if why == "" && byBot(event) && !t.GitHub.Bots {
+		why = causedByBot
+	}
+	return why, nil
 }
 
 type gitHubEventAnswer struct {
@@ -319,22 +378,12 @@ type gitHubEventAnswer struct {
 	Triggers map[string]enterprise.TriggerDelivery `json:"triggers,omitempty"`
 }
 
-func (s *Server) gitHubEvent(a enterprise.GitAccess, h *gitHubHook, name string, body []byte, event any) (gitHubEventAnswer, error) {
+func (s *Server) gitHubEvent(a enterprise.GitAccess, h *gitHubHook, name, delivery string, body []byte, event any) (gitHubEventAnswer, error) {
 	none := func(why string) (gitHubEventAnswer, error) { return gitHubEventAnswer{Ignored: why}, nil }
 	action, _ := triggers.Text(event, "action")
-	full, _ := triggers.Text(event, "repository.full_name")
-	sender, _ := triggers.Text(event, "sender.login")
-	kind, _ := triggers.Text(event, "sender.type")
-	if full == "" {
-		return none("it has no repository")
-	}
-	url := "https://" + gitHost(a) + "/" + full
-	if !a.Covers(url) {
-		return none("the Git access isn't for " + full)
-	}
-	// Else an agent's own comment, label or branch would start it again.
-	if strings.EqualFold(sender, h.Slug+"[bot]") {
-		return none("the app itself caused it")
+	url, why := gitHubSource(a, h, event)
+	if why != "" {
+		return none(why)
 	}
 	all, err := s.Governance.Triggers(func(t enterprise.Trigger) bool {
 		return t.TenantID == a.TenantID && t.GitHub != nil && t.GitHub.GitAccessID == a.ID && t.GitHub.Unmet(name, action, url) == ""
@@ -345,12 +394,18 @@ func (s *Server) gitHubEvent(a enterprise.GitAccess, h *gitHubHook, name string,
 	}
 	// GitHub signs neither a time nor the delivery's id. So the event itself says whether it
 	// came before.
-	sum := sha256.Sum256(body)
+	id := body
+	if name == "repository_dispatch" || name == "workflow_dispatch" {
+		// Two of these can be the same to the letter, as nothing in them says when. So the
+		// delivery's id has to tell them apart, although GitHub doesn't sign it.
+		id = append(append(slices.Clone(body), '\n'), delivery...)
+	}
+	sum := sha256.Sum256(id)
 	out := gitHubEventAnswer{Triggers: map[string]enterprise.TriggerDelivery{}}
 	var failed error
 	for _, t := range all {
-		if kind == "Bot" && !t.GitHub.Bots {
-			d := enterprise.TriggerDelivery{Status: "ignored", Reason: "a bot caused it"}
+		if byBot(event) && !t.GitHub.Bots {
+			d := enterprise.TriggerDelivery{Status: "ignored", Reason: causedByBot}
 			s.rememberDelivery(t, d)
 			out.Triggers[t.ID] = d
 			continue

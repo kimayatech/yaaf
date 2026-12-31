@@ -24,7 +24,7 @@ test("a trigger starts the agent on a signed event", async ({ page, request }) =
     await dialog.getByLabel("Only when").fill("ticket.priority");
     await expect(dialog).toContainText("as field = value");
     await expect(page.getByTestId("save-trigger-btn")).toBeDisabled();
-    await dialog.getByLabel("Only when").fill("ticket.priority = high, urgent");
+    await dialog.getByLabel("Only when").fill('ticket.priority = high, "needs care, now"');
     await dialog.getByLabel("Environment").selectOption("dev");
     await page.getByTestId("save-trigger-btn").click();
 
@@ -58,10 +58,12 @@ test("a trigger starts the agent on a signed event", async ({ page, request }) =
 
     // Editing keeps the secret, and pausing stops the runs.
     await section.getByRole("button", { name: "Edit trigger New tickets" }).click();
-    await expect(dialog.getByLabel("Only when")).toHaveValue("ticket.priority = high, urgent");
+    await expect(dialog.getByLabel("Only when")).toHaveValue('ticket.priority = high, "needs care, now"');
     await dialog.getByLabel("Name").fill("Tickets");
     await page.getByTestId("save-trigger-btn").click();
     await expect(dialog).toBeHidden();
+    const { triggers } = await (await request.get(`/v1/triggers?agentId=${agent.id}`)).json();
+    expect(triggers[0].conditions).toEqual([{ field: "ticket.priority", values: ["high", "needs care, now"] }]);
     await section.getByRole("switch", { name: "Toggle trigger Tickets" }).click();
     await expect(section).toContainText("Paused");
     expect(await (await send(request, url, secret, "msg_2", { ticket: { id: 8, priority: "high" } })).json()).toMatchObject({ status: "ignored" });

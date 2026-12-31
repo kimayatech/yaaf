@@ -1429,7 +1429,7 @@ paths:
                 required: [starts]
                 properties:
                   starts: { type: boolean }
-                  reason: { type: string, description: Why the event is ignored }
+                  reason: { type: string, description: Why the event would start nothing }
                   prompt: { type: string }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }

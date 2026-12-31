@@ -127,19 +127,19 @@ You need [Git access](git-repositories.md) with a GitHub App, and a server that 
 | `checkout` | The agent works in the event's repository, in place of its own ones. So one agent can serve many repositories. |
 | `bots` | Lets events count that other apps caused. |
 
-Events that the app itself caused never start an agent. Otherwise an agent's own label or branch could start it again. GitHub's signature covers no time, so yaaf recognizes a repeated delivery by its content.
+Events that the app itself caused never start an agent. Otherwise an agent's own label or branch could start it again. GitHub's signature covers no time, so yaaf recognizes a repeated delivery by its content. `repository_dispatch` and `workflow_dispatch` events can be equal, so for those the delivery's id counts too.
 
 In a public repository anyone can open an issue, but only people with access can label one. A label is therefore a safer start than a new issue or a comment.
 
 ## Try it out
 
-`POST /v1/triggers/{id}/test` with an example event shows whether it would start the agent, and with which prompt. Nothing starts, and the event needs no signature. In Studio, choose the flask next to the trigger.
+`POST /v1/triggers/{id}/test` with an example event shows whether it would start the agent, and with which prompt. Nothing starts, and the event needs no signature. For a trigger on GitHub events, the check covers the repository, the action and who caused the event. GitHub sends the event's name separately, so yaaf assumes one that the trigger is for. In Studio, choose the flask next to the trigger.
 
 Studio also shows what became of the last event. If the signatures don't match, check that the sender signs the exact bytes it sends.
 
 ## Events are not instructions
 
-Anyone who can open a ticket decides what its text says, and that text can try to give the agent orders. yaaf puts text from an event between `<event-data>` tags and tells the agent that it is data. That lowers the risk and doesn't remove it. Give an agent that reads text from strangers only the tools it needs, and use [approvals](tool-rules.mdx#approvals) for calls that change something.
+Anyone who can open a ticket decides what its text says, and that text can try to give the agent orders. yaaf puts text from an event between `<event-data>` tags and tells the agent that it is data. Only short values without spaces, such as numbers, dates, `open` or `acme/shop`, go into the prompt as they are. That lowers the risk and doesn't remove it. Give an agent that reads text from strangers only the tools it needs, and use [approvals](tool-rules.mdx#approvals) for calls that change something.
 
 ## Change the secret
 

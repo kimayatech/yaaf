@@ -301,6 +301,8 @@ func (s *Server) handleTriggerSecret(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
+const triggerPaused = "the trigger is paused"
+
 // handleTriggerTest says what an event would do, and starts nothing.
 func (s *Server) handleTriggerTest(w http.ResponseWriter, r *http.Request) {
 	t, _, ok := s.triggerFor(w, r, enterprise.RoleViewer)
@@ -316,11 +318,25 @@ func (s *Server) handleTriggerTest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if why := triggers.Unmet(t.Conditions, event); why != "" {
+	why := ""
+	if t.GitHub != nil {
+		if why, err = s.gitHubWouldIgnore(r.Context(), t, event); err != nil {
+			s.triggerError(w, err)
+			return
+		}
+	}
+	if why == "" {
+		why = triggers.Unmet(t.Conditions, event)
+	}
+	if why != "" {
 		writeJSON(w, http.StatusOK, map[string]any{"starts": false, "reason": why})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"starts": true, "prompt": triggers.Render(t.Prompt, event)})
+	out := map[string]any{"starts": true, "prompt": triggers.Render(t.Prompt, event)}
+	if !t.Enabled {
+		out["starts"], out["reason"] = false, triggerPaused
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func readEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
@@ -418,7 +434,7 @@ func (s *Server) fireTrigger(t enterprise.Trigger, delivery string, event any, r
 		}
 	}()
 	if !t.Enabled {
-		return enterprise.TriggerDelivery{Status: "ignored", Reason: "the trigger is paused"}, 0, nil
+		return enterprise.TriggerDelivery{Status: "ignored", Reason: triggerPaused}, 0, nil
 	}
 	if why := triggers.Unmet(t.Conditions, event); why != "" {
 		return enterprise.TriggerDelivery{Status: "ignored", Reason: why}, 0, nil

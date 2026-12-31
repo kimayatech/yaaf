@@ -17,13 +17,16 @@ import (
 )
 
 // gitHubSends delivers an event the way GitHub does.
-func (e *testEnv) gitHubSends(t *testing.T, access, secret, name, event string) (int, map[string]any) {
+func (e *testEnv) gitHubSends(t *testing.T, access, secret, name, event string, delivery ...string) (int, map[string]any) {
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(event))
 	req, _ := http.NewRequest("POST", e.ts.URL+gitHubEventsPath+access, strings.NewReader(event))
 	req.Header.Set("X-GitHub-Event", name)
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	if len(delivery) > 0 {
+		req.Header.Set("X-GitHub-Delivery", delivery[0])
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +77,7 @@ func TestGitHubEvents(t *testing.T) {
 	if out := e.want(t, 502, "POST", hookPath, nil); !strings.Contains(out["error"].(string), "tick Active") {
 		t.Errorf("without a webhook: %v", out)
 	}
+	e.want(t, 502, "POST", hookPath, nil) // and once more: GitHub's secret is now two tries old
 	h.hookFails = false
 	made := e.want(t, 201, "POST", triggersPath, trigger)
 	id := made["id"].(string)
@@ -128,6 +132,41 @@ func TestGitHubEvents(t *testing.T) {
 		t.Errorf("a bot that counts: %v", out)
 	}
 	<-started
+
+	// Trying an event out goes by the same rules.
+	e.want(t, 200, "PUT", triggersPath+"/"+id, func() map[string]any {
+		trigger["github"].(map[string]any)["bots"] = false
+		return trigger
+	}())
+	for why, event := range map[string]string{
+		"": labeled("8", "agent", "acme/shop", "ann", "User"), "the Git access isn't for stranger/x": labeled("8", "agent", "stranger/x", "ann", "User"),
+		"it isn't for github.com/acme/other": labeled("8", "agent", "acme/other", "ann", "User"), "a bot caused it": labeled("8", "agent", "acme/shop", "other[bot]", "Bot"),
+		"it isn't for issues.opened": strings.Replace(labeled("8", "agent", "acme/shop", "ann", "User"), "labeled", "opened", 1),
+	} {
+		out := e.want(t, 200, "POST", triggersPath+"/"+id+"/test", json.RawMessage(event))
+		if reason, _ := out["reason"].(string); reason != why || out["starts"] != (why == "") {
+			t.Errorf("trying it, %q: %v", why, out)
+		}
+	}
+	trigger["enabled"] = false
+	e.want(t, 200, "PUT", triggersPath+"/"+id, trigger)
+	if out := e.want(t, 200, "POST", triggersPath+"/"+id+"/test", json.RawMessage(labeled("8", "agent", "acme/shop", "ann", "User"))); out["starts"] != false || out["prompt"] != "Work on issue 8" {
+		t.Errorf("trying it while it is paused: %v", out)
+	}
+
+	// The same dispatch twice is two events, and one that GitHub sends again is not.
+	trigger["enabled"], trigger["conditions"] = true, []any{}
+	trigger["github"].(map[string]any)["events"] = []string{"repository_dispatch", "issues"}
+	e.want(t, 200, "PUT", triggersPath+"/"+id, trigger)
+	dispatch := `{"action":"deploy","repository":{"full_name":"acme/shop"},"sender":{"login":"ann","type":"User"}}`
+	for _, c := range [][3]string{{"repository_dispatch", "d1", "started"}, {"repository_dispatch", "d1", "duplicate"}, {"repository_dispatch", "d2", "started"}, {"issues", "d3", "started"}, {"issues", "d4", "duplicate"}} {
+		if _, out := e.gitHubSends(t, access, secret, c[0], dispatch, c[1]); status(out) != c[2] {
+			t.Errorf("%v: %v", c, out)
+		}
+	}
+	for range 3 {
+		<-started
+	}
 
 	trigger["source"] = "webhook"
 	delete(trigger, "github")
