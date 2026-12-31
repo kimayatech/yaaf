@@ -1440,6 +1440,12 @@ func (s *Server) RunTenant(runID string) string {
 	return rec.TenantID
 }
 
+// RunOver implements channels.RunStarter.
+func (s *Server) RunOver(runID string) bool {
+	rec, ok := s.getRun(runID)
+	return !ok || rec.Status != "running"
+}
+
 // StartThreadRun implements channels.RunStarter so Slack/Teams launch runs cleanly.
 func (s *Server) StartThreadRun(threadID, prompt string) (string, error) {
 	tr, ok := s.Store.GetThread(threadID)
