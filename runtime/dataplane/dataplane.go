@@ -121,6 +121,7 @@ type AgentPlane struct {
 	// cluster rather than the one the operator shares with customers.
 	tenantDriver bool
 	shared       *sharing
+	envs         *environments
 
 	reachMu    sync.Mutex
 	reachCache map[string]reachEntry
@@ -152,6 +153,11 @@ func New(cfg Config) (*AgentPlane, error) {
 		proxy.SetDelegationBroker(cfg.DelegationBroker)
 	}
 	listenHost := proxyListenHost(cfg)
+	envs, err := newEnvironments(cfg.DataDir, listenHost)
+	if err != nil {
+		return nil, err
+	}
+	proxy.Egress, proxy.Archive = envs.egress, envs
 	llmPort, mcpPort, err := proxyPorts(cfg)
 	if err != nil {
 		return nil, err
@@ -243,6 +249,7 @@ func New(cfg Config) (*AgentPlane, error) {
 		providerEnv:   cfg.ProviderEnv,
 		modelResolver: cfg.ModelProviderResolver,
 		shared:        &sharing{tokens: map[string]string{}},
+		envs:          envs,
 
 		workerProxyURL:        cfg.HyperscalerCfg.WorkerProxyURL,
 		allowPrivateOverrides: cfg.AllowPrivateProviderOverrides || envTrue("YAAF_ALLOW_PRIVATE_PROVIDER_URLS"),
@@ -372,6 +379,10 @@ func (ap *AgentPlane) Close(ctx context.Context) error {
 	if gke, ok := ap.driver.(*drivers.GKEgVisorDriver); ok && gke.WarmPool != nil {
 		gke.WarmPool.Drain(ctx)
 	}
+	if d, ok := ap.driver.(interface{ Close() }); ok {
+		d.Close()
+	}
+	ap.envs.close()
 	var firstErr error
 	if ap.llmProxy != nil {
 		if err := ap.llmProxy.Close(ctx); err != nil && firstErr == nil {
@@ -474,13 +485,26 @@ func (ap *AgentPlane) RunTurn(
 	if err := ap.preflight(ctx, agent); err != nil {
 		return err
 	}
+	env, envResult := environmentOf(ctx), ""
+	if env != nil {
+		own := *env // the check changes it
+		env = &own
+		if err := ap.checkEnvironment(agent, env); err != nil {
+			return err
+		}
+		// Before the run's time begins to count.
+		var err error
+		if envResult, err = ap.setUpEnvironment(ctx, turn{runID: runID, threadID: threadID, agent: agent, onEvent: onEvent}, env); err != nil {
+			return err
+		}
+	}
 
 	wsDir, nativeStatePath, err := ap.wsMgr.Prepare(threadID, agent.Runtime.Harness, agent.Instructions.Skills)
 	if err != nil {
 		return err
 	}
 
-	t := turn{runID: runID, threadID: threadID, endUserID: endUserID, agent: agent, prompt: prompt, handoff: handoff, onEvent: onEvent, wsDir: wsDir, nativeStatePath: nativeStatePath}
+	t := turn{runID: runID, threadID: threadID, endUserID: endUserID, agent: agent, prompt: prompt, handoff: handoff, onEvent: onEvent, wsDir: wsDir, nativeStatePath: nativeStatePath, env: env, envResult: envResult}
 	if agent.Runtime.LongRunning {
 		return ap.runLong(ctx, t)
 	}
@@ -506,7 +530,9 @@ type turn struct {
 	handoff                    *protocol.HandoffContext
 	onEvent                    func(protocol.CanonicalEvent)
 	wsDir, nativeStatePath     string
-	long                       *longRun // nil for a normal turn
+	long                       *longRun                 // nil for a normal turn
+	env                        *spec.SandboxEnvironment // nil for the driver's own sandbox
+	envResult                  string                   // see setUpEnvironment
 }
 
 // ended says how the worker of a sandbox ended.
@@ -524,7 +550,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 	var files *filesync.Plane
 	var filesHandler http.Handler // nil, not a nil *Plane
 	filesURL := ""
-	if r, ok := ap.driver.(interface{ RemoteFiles() bool }); ok && r.RemoteFiles() {
+	if ap.remoteFiles() {
 		tree, scratch := ap.wsMgr.SyncTree(threadID, agent.Runtime.Harness)
 		files = &filesync.Plane{Tree: tree, Scratch: scratch}
 		filesHandler = files
@@ -656,6 +682,11 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		}
 	}
 
+	setup, endSetup, err := ap.sandboxSetup(t)
+	if err != nil {
+		return endedEarly, err
+	}
+	defer endSetup()
 	startCmd := protocol.StartRunCommand{
 		RunID:             runID,
 		ThreadID:          threadID,
@@ -671,6 +702,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 		ProviderEnv:       env,
 		FilesURL:          filesURL,
 		MessagesURL:       messagesURL,
+		Environment:       setup,
 	}
 	if t.long != nil {
 		startCmd.CheckpointSec = int(checkpointEvery() / time.Second)
@@ -679,7 +711,7 @@ func (ap *AgentPlane) runSandbox(ctx context.Context, t turn) (ended, error) {
 
 	var completedEvent *protocol.CanonicalEvent
 	how := endedEarly
-	err := ap.driver.ExecuteTurn(ctx, startCmd, func(ev protocol.CanonicalEvent) {
+	err = ap.driver.ExecuteTurn(ctx, startCmd, func(ev protocol.CanonicalEvent) {
 		if t.long != nil {
 			t.long.heard()
 		}
