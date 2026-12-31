@@ -691,11 +691,7 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		tools = append(tools, appActionTools(sc.Agent)...)
 	}
 
-	pulls, err := p.listGitHubTools(ctx, sc)
-	if err != nil {
-		return nil, err
-	}
-	tools = append(tools, pulls...)
+	tools = append(tools, p.listGitHubTools(ctx, sc)...)
 
 	// Discover tools from each configured external MCP server.
 	for _, srv := range sc.Agent.Tools.MCPServers {

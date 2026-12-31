@@ -105,7 +105,7 @@ None of them merges or approves a pull request, or writes to a branch. With a Gi
 
 Your [tool rules](tool-rules.mdx) apply. For example, a rule that asks for approval of `github:create_pull_request` lets a person look first. The run's trace has the address of each pull request that the agent opened, in the event [`repository.pull_request_opened`](../../docs/events.md).
 
-An agent that has a tool server of its own named `github` gets that one's tools, not these. A repository that is read-only for an agent has no pull request tools.
+An agent that has a tool server of its own named `github` gets that one's tools, not these. If an agent's repository is set to read only, it has no pull request tools there. A run can't use these tools for two repositories with the same owner and name on different hosts.
 
 For a GitHub Enterprise Server, run GitHub's tool server yourself and [give the agent plane its address](../../docs/self-hosting.md#git-repositories).
 

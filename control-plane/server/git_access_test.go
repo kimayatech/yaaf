@@ -454,6 +454,16 @@ func TestGitAccessWhileTheStoreFails(t *testing.T) {
 	if tok, err := get(); tok != "secret-token" {
 		t.Error(tok, err)
 	}
+	// Without a copy of the old one there is nothing to put back, and the answer says so.
+	e.srv.Vault.SetCipher(awayCipher{vault.NewVersionedLocalCipher("v1", "k")})
+	if err := e.srv.Vault.StoreWorkspaceSecret(gitAccessSecretName(defaultTenant, path[len(gitPath)+1:]), "secret-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	answer := e.want(t, 500, "PUT", path, map[string]any{"kind": "token", "repositories": []string{"git.test/acme/*"}, "token": "for-the-new-host"})
+	if msg, _ := answer["error"].(string); !strings.Contains(msg, "Enter the credential again") {
+		t.Error(answer)
+	}
+	e.srv.Vault.SetCipher(nil)
 	// A cluster asks again after this, and not after a refusal.
 	p.lists = true
 	if _, err := get(); !errors.Is(err, fleet.ErrMayPass) {
@@ -524,3 +534,8 @@ func TestARefusedGitHubAddressStaysRefused(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// awayCipher is a key service that doesn't answer when a secret is opened.
+type awayCipher struct{ vault.EnvelopeCipher }
+
+func (awayCipher) Decrypt([]byte) ([]byte, error) { return nil, errors.New("the key service is away") }

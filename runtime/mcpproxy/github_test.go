@@ -16,7 +16,12 @@ import (
 
 func TestGitHubToolsAreKeptToTheRunsRepositories(t *testing.T) {
 	var calls []string // with the token they came with
+	refused := ""
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refused != "" && r.Header.Get("Authorization") == refused {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		var msg struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
@@ -82,6 +87,17 @@ func TestGitHubToolsAreKeptToTheRunsRepositories(t *testing.T) {
 		t.Errorf("%+v", events)
 	}
 
+	// A token that was replaced is asked for again, once.
+	refused = "Bearer token-shop"
+	call("pull_request_read", "acme", "shop")
+	if out := call("pull_request_read", "acme", "docs"); asked != 3 || strings.Contains(out, "isError") {
+		t.Error(asked, out)
+	}
+	if out := call("pull_request_read", "acme", "shop"); asked != 4 || !strings.Contains(out, "refused the workspace's credential") {
+		t.Error(asked, out)
+	}
+	refused = ""
+
 	// The agent's tool rules hold here too.
 	sc.Agent.Policies.ToolRules = []spec.ToolPolicyRule{{Pattern: "github:create_*", Action: spec.PolicyActionBlock}}
 	if out := call("create_pull_request", "acme", "shop"); !strings.Contains(out, "blocked by policy") {
@@ -91,5 +107,43 @@ func TestGitHubToolsAreKeptToTheRunsRepositories(t *testing.T) {
 	sc.Agent.Tools.MCPServers = []spec.MCPServerSpec{{Name: "github", URL: github.URL}}
 	if len(gitHubRepositories(sc)) != 0 {
 		t.Error("two servers with one name")
+	}
+}
+
+// A credential that doesn't work for pull requests takes away nothing else.
+func TestToolsWithoutGitHubsCredential(t *testing.T) {
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"create_pull_request"}]}}`)
+	}))
+	defer github.Close()
+	repo := func(name, token string) *GitHubRepository {
+		return &GitHubRepository{Repository: name, Name: "acme/" + name, Server: github.URL, Token: func(context.Context) (string, time.Time, error) {
+			return token, time.Now().Add(time.Hour), nil
+		}}
+	}
+	p := New(nil, nil, nil)
+	list := func(repos ...*GitHubRepository) string {
+		sc := &SessionContext{RunID: "r", GitHub: repos}
+		sc.Agent.Tools.BuiltIn.Workspace.Enabled = true
+		tools, err := p.listTools(t.Context(), sc)
+		if err != nil {
+			t.Error(err)
+		}
+		var names []string
+		for _, tool := range tools {
+			names = append(names, tool.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	plain := list()
+	if plain == "" {
+		t.Fatal("this needs a tool of yaaf's")
+	}
+	if got := list(repo("a", "")); got != plain {
+		t.Error(got)
+	}
+	if got := list(repo("a", ""), repo("b", "good")); got != plain+" github__create_pull_request" {
+		t.Error(got)
 	}
 }

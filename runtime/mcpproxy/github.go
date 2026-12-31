@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -50,10 +52,46 @@ func (r *GitHubRepository) credential(ctx context.Context) (string, error) {
 		err = errors.New("the workspace has no Git access for it")
 	}
 	if err != nil {
-		return "", fmt.Errorf("pull requests of %s: %w", r.Name, err)
+		return "", fmt.Errorf("%w of %s: %w", errNoToken, r.Name, err)
 	}
 	r.token, r.until = token, until
 	return token, nil
+}
+
+var errNoToken = errors.New("no credential for the pull requests")
+
+// errTokenRefused is GitHub's 401. The request didn't run.
+var errTokenRefused = errors.New("GitHub refused the workspace's credential")
+
+type refuseUnauthorized struct{ next http.RoundTripper }
+
+func (t refuseUnauthorized) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		return nil, errTokenRefused
+	}
+	return resp, err
+}
+
+// withGitHub calls do with a repository's tool server and token, and once more with a new
+// token if GitHub refuses the first. It can have been replaced during the run.
+func (p *Proxy) withGitHub(ctx context.Context, sc *SessionContext, r *GitHubRepository, do func(srv spec.MCPServerSpec, token string) error) error {
+	srv := p.gitHubServer(sc, r)
+	for again := false; ; again = true {
+		token, err := r.credential(ctx)
+		if err != nil {
+			return err
+		}
+		if err = do(srv, token); again || !errors.Is(err, errTokenRefused) {
+			return err
+		}
+		r.mu.Lock()
+		if r.token == token {
+			r.token = ""
+		}
+		r.mu.Unlock()
+	}
 }
 
 // gitHubServer returns the tool server for a repository, after its session with the run
@@ -68,7 +106,12 @@ func (p *Proxy) gitHubServer(sc *SessionContext, r *GitHubRepository) spec.MCPSe
 			sc.remotes = map[string]*Remote{}
 		}
 		// The address is GitHub's or the operator's, never one from an agent.
-		sc.remotes[own] = &Remote{Client: p.httpClient, URL: srv.URL}
+		client := *p.httpClient
+		if client.Transport == nil {
+			client.Transport = http.DefaultTransport
+		}
+		client.Transport = refuseUnauthorized{client.Transport}
+		sc.remotes[own] = &Remote{Client: &client, URL: srv.URL}
 	}
 	return srv
 }
@@ -82,27 +125,28 @@ func gitHubRepositories(sc *SessionContext) []*GitHubRepository {
 	return sc.GitHub
 }
 
-func (p *Proxy) listGitHubTools(ctx context.Context, sc *SessionContext) ([]mcpTool, error) {
-	repos := gitHubRepositories(sc)
-	if len(repos) == 0 {
-		return nil, nil
-	}
-	token, err := repos[0].credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	all, err := p.fetchRemoteTools(ctx, sc, p.gitHubServer(sc, repos[0]), token)
-	if err != nil {
-		return nil, fmt.Errorf("discover GitHub's tools for pull requests: %w", err)
-	}
-	var tools []mcpTool
-	for _, t := range all {
-		if slices.Contains(gitHubTools, t.Name) {
-			t.Name = GitHubServer + "__" + t.Name
-			tools = append(tools, t)
+// listGitHubTools asks for one repository after another until one works. An agent whose
+// credentials don't work for pull requests keeps its other tools.
+func (p *Proxy) listGitHubTools(ctx context.Context, sc *SessionContext) (tools []mcpTool) {
+	for _, r := range gitHubRepositories(sc) {
+		var all []mcpTool
+		err := p.withGitHub(ctx, sc, r, func(srv spec.MCPServerSpec, token string) (err error) {
+			all, err = p.fetchRemoteTools(ctx, sc, srv, token)
+			return err
+		})
+		if err != nil {
+			log.Printf("run %s: GitHub's tools for pull requests of %s: %v", sc.RunID, r.Repository, err)
+			continue
 		}
+		for _, t := range all {
+			if slices.Contains(gitHubTools, t.Name) {
+				t.Name = GitHubServer + "__" + t.Name
+				tools = append(tools, t)
+			}
+		}
+		return tools
 	}
-	return tools, nil
+	return nil
 }
 
 func (p *Proxy) callGitHubTool(ctx context.Context, sc *SessionContext, tool string, args map[string]any) (map[string]any, error) {
@@ -121,11 +165,14 @@ func (p *Proxy) callGitHubTool(ctx context.Context, sc *SessionContext, tool str
 		return mcpTextResult(fmt.Sprintf("You can't work with pull requests of %s/%s, only with those of %s.", owner, name, strings.Join(names, ", ")), true), nil
 	}
 	repo := repos[i]
-	token, err := repo.credential(ctx)
-	if err != nil {
+	var out map[string]any
+	err := p.withGitHub(ctx, sc, repo, func(srv spec.MCPServerSpec, token string) (err error) {
+		out, err = p.callRemoteTool(ctx, sc, srv, tool, args, token)
+		return err
+	})
+	if errors.Is(err, errNoToken) || errors.Is(err, errTokenRefused) {
 		return mcpTextResult(err.Error(), true), nil
 	}
-	out, err := p.callRemoteTool(ctx, sc, p.gitHubServer(sc, repo), tool, args, token)
 	if err == nil && tool == "create_pull_request" && sc.Emit != nil {
 		if url := createdPullRequest(out); url != "" {
 			sc.Emit(protocol.CanonicalEvent{

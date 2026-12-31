@@ -155,13 +155,14 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 		s.gitAccessError(w, err)
 		return
 	}
-	before := ""
+	before, unread := "", false
 	if secret != "" {
 		if old.ID != "" {
 			var err error
 			if before, _, err = s.Vault.GetWorkspaceSecretStrict(r.Context(), gitAccessSecretName(a.TenantID, a.ID)); err != nil {
 				// The new one may be the repair for this.
 				log.Printf("git access %s: reading the credential that is being replaced: %v", a.ID, err)
+				unread = !errors.Is(err, vault.ErrWrongKey)
 			}
 		}
 		if err := s.Vault.StoreWorkspaceSecret(gitAccessSecretName(a.TenantID, a.ID), secret, ""); err != nil {
@@ -181,7 +182,13 @@ func (s *Server) handleGitAccessSave(w http.ResponseWriter, r *http.Request) {
 			if e := s.Vault.StoreWorkspaceSecret(name, before, ""); e != nil {
 				log.Printf("git access %s: putting its credential back: %v", a.ID, e)
 				s.Vault.DeleteWorkspaceSecret(name)
+				unread = true
 			}
+		}
+		if unread {
+			log.Printf("git access: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not save the Git access, and its old credential is gone. Enter the credential again")
+			return
 		}
 		s.gitAccessError(w, err)
 		return

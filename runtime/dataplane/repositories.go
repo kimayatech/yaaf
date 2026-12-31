@@ -46,16 +46,27 @@ func (ap *AgentPlane) checkRepositories(agent spec.AgentSpec, repos []spec.Repos
 	if agent.Runtime.Harness != spec.HarnessClaudeAgentSDK {
 		return fmt.Errorf("the agent has repositories, which need the %s harness", spec.HarnessClaudeAgentSDK)
 	}
+	hosts := map[string]string{}
 	for _, r := range repos {
-		if _, _, err := gitHubServerFor(r); r.PullRequests && err != nil {
+		if !r.PullRequests {
+			continue
+		}
+		_, name, err := gitHubServerFor(r)
+		if err != nil {
 			return err
 		}
+		// GitHub's tools take the owner and the name only.
+		if other := hosts[strings.ToLower(name)]; other != "" {
+			return fmt.Errorf("agents can't work with pull requests of both %s and %s, which have the same name. Turn pull requests off in the Git access of one", other, r.URL)
+		}
+		hosts[strings.ToLower(name)] = r.URL
 	}
 	return ap.git.Check(repos)
 }
 
-// GitHubMCPURLEnv is the address of GitHub's tool server for repositories on a GitHub
-// Enterprise Server. GitHub runs it for github.com and ghe.com only.
+// GitHubMCPURLEnv has the addresses of GitHub's tool server for GitHub Enterprise Servers,
+// such as github.acme.com=https://mcp.acme.com, separated by commas. A server only gets the
+// credentials for its host. GitHub runs one for github.com and ghe.com only.
 const GitHubMCPURLEnv = "YAAF_GITHUB_MCP_URL"
 
 // gitHubServerFor returns the tool server for a repository's pull requests, and the
@@ -65,15 +76,18 @@ func gitHubServerFor(r spec.Repository) (server, name string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	switch own := os.Getenv(GitHubMCPURLEnv); {
+	switch {
 	case host == "github.com":
 		return "https://api.githubcopilot.com/mcp/", name, nil
 	case strings.HasSuffix(host, ".ghe.com"):
 		return "https://copilot-api." + host + "/mcp", name, nil
-	case own != "":
-		return own, name, nil
 	}
-	return "", "", fmt.Errorf("agents can't work with pull requests of %s: the agent plane needs %s, the address of GitHub's tool server for that host. Or turn pull requests off in the workspace's Git access", r.URL, GitHubMCPURLEnv)
+	for _, pair := range strings.Split(os.Getenv(GitHubMCPURLEnv), ",") {
+		if h, server, ok := strings.Cut(strings.TrimSpace(pair), "="); ok && strings.EqualFold(h, host) {
+			return server, name, nil
+		}
+	}
+	return "", "", fmt.Errorf("agents can't work with pull requests of %[1]s: the agent plane needs %[2]s=%[3]s=<address>, with the address of GitHub's tool server for that host. Or turn pull requests off in the workspace's Git access", r.URL, GitHubMCPURLEnv, host)
 }
 
 // gitHubRepositories are the ones whose pull requests the agent gets tools for.
@@ -131,7 +145,8 @@ func (ap *AgentPlane) gitSetup(t turn) (setup *protocol.GitSetup, end func()) {
 }
 
 // aboutRepositories tells the agent what it has, after its own instructions.
-func aboutRepositories(system string, repos []spec.Repository) string {
+func aboutRepositories(agent spec.AgentSpec, repos []spec.Repository) string {
+	system := agent.Instructions.System
 	if len(repos) == 0 {
 		return system
 	}
@@ -140,6 +155,7 @@ func aboutRepositories(system string, repos []spec.Repository) string {
 		b.WriteString(system + "\n\n")
 	}
 	b.WriteString("These Git repositories are checked out in your workspace. Git is signed in to them already.\n")
+	ownGitHub := slices.ContainsFunc(agent.Tools.MCPServers, func(s spec.MCPServerSpec) bool { return s.Name == mcpproxy.GitHubServer })
 	for _, r := range repos {
 		fmt.Fprintf(&b, "- %s, in the folder %s. ", r.URL, r.Path)
 		if len(r.Push) == 0 {
@@ -147,8 +163,10 @@ func aboutRepositories(system string, repos []spec.Repository) string {
 		} else {
 			fmt.Fprintf(&b, "You can push only to branches that match: %s. Create such a branch for your changes. Pushes to others are refused.\n", strings.Join(r.Push, ", "))
 		}
-		if r.PullRequests {
-			if _, name, err := gitHubServerFor(r); err == nil {
+		if r.PullRequests && !ownGitHub {
+			if _, name, err := gitHubServerFor(r); err == nil && len(r.Push) == 0 {
+				fmt.Fprintf(&b, "  The github__ tools read its pull requests and comment on them, with %s.\n", ownerAndRepo(name))
+			} else if err == nil {
 				fmt.Fprintf(&b, "  To open a pull request in it, push your branch and use the tool github__create_pull_request with %s. The other github__ tools read, change and answer its pull requests.\n", ownerAndRepo(name))
 			}
 		}
