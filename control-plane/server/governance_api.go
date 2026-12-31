@@ -472,7 +472,11 @@ func (s *Server) handleToolGovernanceSimulate(w http.ResponseWriter, r *http.Req
 	// Evaluate exactly as a run does: workspace governance applied to the
 	// spec, then the MCP proxy's check.
 	effective := s.applyWorkspaceGovernanceForTenant(tenant, req.AgentID, agentSpec)
-	decision := spec.EvaluateToolCall([]string{req.ToolName}, map[string]any{"command": req.Command}, effective, effective.Policies.DefaultAction)
+	names := []string{req.ToolName}
+	if strings.TrimSpace(req.ToolName) == "Bash" {
+		names = append(names, "workspace_bash") // Claude Code's shell has both names
+	}
+	decision := spec.EvaluateToolCall(names, map[string]any{"command": req.Command}, effective, effective.Policies.DefaultAction)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"toolName":          req.ToolName,
 		"canonicalToolName": spec.CanonicalToolName(req.ToolName),

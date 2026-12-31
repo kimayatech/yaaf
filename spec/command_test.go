@@ -25,7 +25,7 @@ func TestShellCommands(t *testing.T) {
 		"cat <<'EOF'\n$(git pull)\nEOF\nls":                 "cat; ls",
 		"sh <<-EOF\n\tgit push\n\tEOF\nls":                  "sh; git push; ls",
 		"cat <<EOF | sh\ngit push\nEOF":                     "cat; sh; git push",
-		"echo $((1 + $(git push)))":                         "git push; echo $((1 + $(git push)))",
+		"echo $((1 + $(git push)))":                         "git push; 1 + $(git push); echo $((1 + $(git push)))",
 		"ls 2>&1 >/dev/null":                                "ls",
 		"echo 'git push":                                    "echo git push",
 		"":                                                  "",
@@ -64,6 +64,8 @@ func TestCommandRules(t *testing.T) {
 	}
 
 	check("some are blocked", with(shell("block", "git push"), shell("approve", "npm publish*"), shell("block", "rm -rf *")), "allow", map[string]string{
+		"sudo --user root git push": "block", "timeout --signal KILL 5 git push": "block", "time -p git push": "block", "time { git push; }": "block",
+		"function f { git push; }; f": "block", "env -S 'git push'": "block", "((1<<2))\ngit push": "block", `x $'\'' ; git push #'`: "block", "x $((git push); (true))": "block",
 		"git push": "block", "git push --force": "block", "git pull": "allow", "git pushy": "allow", "ls": "allow",
 		"cd x && /usr/bin/git push": "block", "git -C dir --no-pager push": "block", "sudo -u root git push": "block",
 		"FOO=1 git push": "block", "timeout 5 git push": "block", "env A=b nice -n 5 git push": "block", "ls | xargs -n 1 git push": "block",
@@ -73,6 +75,22 @@ func TestCommandRules(t *testing.T) {
 		"git status": "allow", "git status -s && ls": "allow", "git status; rm x": "approve", "make": "warn", "make && ls": "warn",
 		"ls $(rm x)": "approve", "ls > file": "approve", "ls 2>/dev/null": "allow", "PATH=. ls": "approve", "./ls": "approve", "sudo ls": "approve",
 		"": "approve", "$(echo ls)": "approve", "ls 'x": "approve", `"ls x"`: "approve",
+	})
+	// Lines that a shell reads in another way than they look.
+	for _, line := range []string{
+		`git status $'\'' ; touch x #'`, "git status $\\\n'\\'' ; touch x #'", "git status $((touch x); (true))", "git status; ((1<<2))\ntouch x",
+		"(git status) > x", "{ git status; } > x", "for i in 1 2; do git status; done > x", "git status; > x", "git status >&2x", "git status >&2<(ls)", "git status >\\",
+		"git status ${ touch x; }", "git status ${| touch x; }", `git status "${y:-"'"}" ; touch x ; ls '"'`, "function git { touch x; }; git status",
+		"git() { touch x; }; git status", "git status $(ls # it's\n) ; touch x #'", "git status `ls`", "git status <<E\nE\ntouch x", "git status $(ls",
+		"git status \\\n; touch x", "git status & touch x", "ls | touch x", "ls <(touch x)", `ls "$(touch x)"`, "case a in a) touch x;; esac",
+	} {
+		d := EvaluateToolCall([]string{"workspace_bash"}, map[string]any{"command": line}, with(shell("approve", ""), shell("allow", "git status"), shell("allow", "ls")), "allow")
+		if d.Action != "approve" {
+			t.Errorf("%q: %s", line, d.Action)
+		}
+	}
+	check("still allowed", with(shell("approve", ""), shell("allow", "git status"), shell("allow", "ls"), shell("allow", "grep")), "allow", map[string]string{
+		"git status -s | grep 'x$'": "allow", `grep "x$" "$HOME/${USER}"`: "allow", "(ls; ls) 2>&1": "allow", "ls $(git status)": "allow", "if git status; then ls; fi": "allow", "grep x <<<y": "allow",
 	})
 	check("nothing else at all", with(shell("allow", "ls")), "block", map[string]string{"ls": "allow", "rm x": "block"})
 	check("an agent can't loosen the workspace", with(workspace(shell("approve", "")), workspace(shell("allow", "ls")), shell("allow", "rm"), shell("block", "ls -R")), "allow", map[string]string{

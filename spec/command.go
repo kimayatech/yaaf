@@ -2,6 +2,7 @@ package spec
 
 import (
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -46,14 +47,36 @@ const maxNesting = 8
 func shellCommands(line string) []shellCommand {
 	p := &shellParser{}
 	p.read(line, 0)
+	if p.unsure {
+		for i := range p.found {
+			p.found[i].plain = false
+		}
+	}
 	return p.found
 }
 
-type shellParser struct{ found []shellCommand }
+type shellParser struct {
+	found []shellCommand
+	// unsure is set by what a shell may read in another way than this does. A command could
+	// hide there, so nothing in the line counts as plain.
+	unsure bool
+}
+
+// simpleVariable is a use of a variable that has no text of its own in it, whose quotes
+// follow rules of their own.
+var simpleVariable = regexp.MustCompile(`^\$\{[A-Za-z0-9_@*#?!-]+\}`)
+
+// check looks at the start of a text that isn't in single quotes.
+func (p *shellParser) check(text string) {
+	if strings.HasPrefix(text, "${") && !simpleVariable.MatchString(text) {
+		p.unsure = true
+	}
+}
 
 // read adds the commands of a text.
 func (p *shellParser) read(text string, depth int) {
 	if depth > maxNesting {
+		p.unsure = true
 		p.found = append(p.found, shellCommand{forms: []string{text}})
 		return
 	}
@@ -69,6 +92,7 @@ func (p *shellParser) read(text string, depth int) {
 	shell := false // whether a command of this line is a shell, which can run its heredoc
 	target := ""   // what the next word is for: "file", "heredoc" or "heredoc-"
 	wordQuoted := false
+	dollar := false // whether a $ stands right before, which changes what a quote means
 
 	endWord := func() {
 		if !inWord {
@@ -92,9 +116,15 @@ func (p *shellParser) read(text string, depth int) {
 	}
 	endCommand := func() {
 		endWord()
+		if target != "" {
+			plain = false // a redirect without a name
+		}
 		if len(words) > 0 {
 			shell = shell || isShell(words[0])
-			p.add(words, plain, depth)
+		}
+		if !p.add(words, plain, depth) && !plain {
+			// The redirect of a group or a loop, or one alone.
+			p.found = append(p.found, shellCommand{forms: []string{""}})
 		}
 		words, plain, target = nil, true, ""
 	}
@@ -102,9 +132,26 @@ func (p *shellParser) read(text string, depth int) {
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		rest := text[i:]
+		p.check(rest)
+		afterDollar := dollar
+		if !strings.HasPrefix(rest, "\\\n") {
+			dollar = c == '$' && !afterDollar // $$ is a variable
+		}
 		switch {
+		case c == '\'' && afterDollar:
+			// $'...', which has escapes.
+			p.unsure = true
+			inWord, wordQuoted = true, true
+			for i++; i < len(text) && text[i] != '\''; i++ {
+				if text[i] == '\\' && i+1 < len(text) {
+					i++
+				}
+				word.WriteByte(text[i])
+			}
 		case c == '\\':
-			if i+1 < len(text) {
+			if i+1 == len(text) {
+				p.unsure = true
+			} else {
 				i++
 				if text[i] != '\n' {
 					word.WriteByte(text[i])
@@ -116,7 +163,7 @@ func (p *shellParser) read(text string, depth int) {
 			end := strings.IndexByte(rest[1:], '\'')
 			if end < 0 {
 				word.WriteString(rest[1:])
-				i, plain = len(text), false
+				i, p.unsure = len(text), true
 				break
 			}
 			word.WriteString(rest[1 : 1+end])
@@ -127,7 +174,7 @@ func (p *shellParser) read(text string, depth int) {
 			word.WriteString(body)
 			i += n + 1
 			if i >= len(text) {
-				plain = false
+				p.unsure = true
 			}
 		case c == '`' || strings.HasPrefix(rest, "$("):
 			n := p.substitution(rest, depth)
@@ -135,7 +182,7 @@ func (p *shellParser) read(text string, depth int) {
 			inWord = true
 			i += n - 1
 		case strings.HasPrefix(rest, "<(") || strings.HasPrefix(rest, ">("):
-			n := closing(rest[1:]) + 1
+			n := p.closing(rest[1:]) + 1
 			p.read(strings.TrimSuffix(rest[2:min(n, len(rest))], ")"), depth+1)
 			word.WriteString(rest[:min(n, len(rest))])
 			inWord = true
@@ -156,8 +203,10 @@ func (p *shellParser) read(text string, depth int) {
 			case strings.HasPrefix(rest, "<<<"):
 				target, i = "input", i+2
 			case strings.HasPrefix(rest, "<<-"):
+				p.unsure = true
 				target, i = "heredoc-", i+2
 			case strings.HasPrefix(rest, "<<"):
+				p.unsure = true
 				target, i = "heredoc", i+1
 			case strings.HasPrefix(rest, "<&"):
 				target, i = "input", i+1
@@ -180,7 +229,7 @@ func (p *shellParser) read(text string, depth int) {
 				i++
 			} else if strings.HasPrefix(after, "&") {
 				i++
-				if end := strings.TrimLeft(after[1:], "0123456789-"); len(end) < len(after)-1 {
+				if end := strings.TrimLeft(after[1:], "0123456789-"); len(end) < len(after)-1 && (end == "" || strings.ContainsRune(" \t\n;&|)", rune(end[0]))) {
 					i += len(after) - 1 - len(end) // >&2, which is no file
 					target = ""
 				}
@@ -200,6 +249,13 @@ func (p *shellParser) read(text string, depth int) {
 				}
 			}
 			heredocs, shell = nil, false
+		case strings.HasPrefix(strings.ReplaceAll(rest, "\\\n", ""), "(("):
+			// Arithmetic, or a group in a group.
+			p.unsure = true
+			endCommand()
+			n := p.closing(rest)
+			p.read(strings.TrimSuffix(rest[1:n], ")"), depth+1)
+			i += n - 1
 		case c == ';' || c == '&' || c == '|' || c == '(' || c == ')':
 			endCommand()
 		default:
@@ -215,6 +271,7 @@ func (p *shellParser) read(text string, depth int) {
 func (p *shellParser) quoted(text string, depth int) (int, string) {
 	var b strings.Builder
 	for i := 0; i < len(text); i++ {
+		p.check(text[i:])
 		switch c := text[i]; {
 		case c == '"':
 			return i, b.String()
@@ -241,6 +298,7 @@ func (p *shellParser) quoted(text string, depth int) (int, string) {
 // the length.
 func (p *shellParser) substitution(text string, depth int) int {
 	if text[0] == '`' {
+		p.unsure = true
 		for i := 1; i < len(text); i++ {
 			if text[i] == '\\' {
 				i++
@@ -252,17 +310,20 @@ func (p *shellParser) substitution(text string, depth int) int {
 		p.read(text[1:], depth+1)
 		return len(text)
 	}
-	n := closing(text[1:]) + 1
-	if sum := text[:min(n, len(text))]; strings.HasPrefix(sum, "$((") && strings.HasSuffix(sum, "))") {
-		p.quoted(sum[3:len(sum)-2], depth) // arithmetic
-		return n
-	}
+	n := p.closing(text[1:]) + 1
 	p.read(strings.TrimSuffix(text[2:min(n, len(text))], ")"), depth+1)
 	return n
 }
 
 // closing returns the length of what is in parentheses, with which text starts.
-func closing(text string) int {
+func (p *shellParser) closing(text string) (n int) {
+	defer func() {
+		// These can have a parenthesis or a quote that isn't one. The parts are read all the
+		// same, for the rules that stop a command.
+		for _, s := range []string{"#", "<<", "$'", "`", "case", "((", "\\\n"} {
+			p.unsure = p.unsure || strings.Contains(text[:n], s)
+		}
+	}()
 	open := 0
 	for i := 0; i < len(text); i++ {
 		switch text[i] {
@@ -279,7 +340,7 @@ func closing(text string) int {
 				if text[i] == '\\' {
 					i++
 				} else if strings.HasPrefix(text[i:], "$(") {
-					i += closing(text[i+1:])
+					i += p.closing(text[i+1:])
 				}
 			}
 		case '(':
@@ -290,6 +351,7 @@ func closing(text string) int {
 			}
 		}
 	}
+	p.unsure = true
 	return len(text)
 }
 
@@ -315,19 +377,27 @@ func heredocBody(text, end string, tabs bool) (string, int) {
 // keywords come before a command and aren't one.
 var keywords = map[string]bool{
 	"if": true, "then": true, "elif": true, "else": true, "while": true, "until": true,
-	"do": true, "!": true, "{": true, "time": true, "coproc": true,
+	"do": true, "!": true, "{": true, "coproc": true,
 }
 
 // notCommands start or end something that runs nothing itself.
 var notCommands = map[string]bool{
-	"for": true, "select": true, "case": true, "function": true, "fi": true, "done": true, "esac": true, "}": true, ";;": true,
+	"for": true, "select": true, "case": true, "fi": true, "done": true, "esac": true, "}": true, ";;": true,
 }
 
 // wrappers run the command that follows, after options. With the options that take a value.
 var wrappers = map[string]string{
-	"sudo": "-u -g -h -p -C -D -R -T -U", "doas": "-u -C", "env": "-u -C -S", "command": "", "builtin": "", "exec": "-a", "nohup": "",
-	"nice": "-n", "ionice": "-c -n -p", "timeout": "-k -s", "time": "-f -o", "stdbuf": "-i -o -e", "setsid": "", "busybox": "", "chroot": "",
-	"xargs": "-a -d -E -I -L -n -P -s", "watch": "-n",
+	"sudo":    "-u -g -h -p -C -D -R -T -U -r -t --user --group --host --prompt --close-from --chdir --chroot --command-timeout --other-user --role --type",
+	"doas":    "-u -C",
+	"env":     "-u -C --unset --chdir",
+	"command": "", "builtin": "", "exec": "-a", "nohup": "", "setsid": "", "busybox": "", "chroot": "",
+	"nice":    "-n --adjustment",
+	"ionice":  "-c -n -p --class --classdata --pid",
+	"timeout": "-k -s --kill-after --signal",
+	"time":    "-f -o --format --output",
+	"stdbuf":  "-i -o -e --input --output --error",
+	"xargs":   "-a -d -E -I -L -n -P -s --arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var",
+	"watch":   "-n --interval",
 }
 
 func isShell(word string) bool {
@@ -345,13 +415,27 @@ func isAssignment(word string) bool {
 	return ok && name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+") == ""
 }
 
-// add notes the command that words are, and the commands that it runs.
-func (p *shellParser) add(words []string, plain bool, depth int) {
-	for len(words) > 0 && keywords[words[0]] {
-		words = words[1:]
+// withoutKeywords returns the command after "if", "{" and the like.
+func withoutKeywords(words []string) []string {
+	for len(words) > 0 {
+		switch {
+		case keywords[words[0]]:
+			words = words[1:]
+		case words[0] == "function": // and its name
+			words = words[min(2, len(words)):]
+		default:
+			return words
+		}
 	}
+	return nil
+}
+
+// add notes the command that words are, and the commands that it runs. It returns false if
+// they are none.
+func (p *shellParser) add(words []string, plain bool, depth int) bool {
+	words = withoutKeywords(words)
 	if len(words) == 0 || notCommands[words[0]] {
-		return
+		return false
 	}
 	c := shellCommand{forms: []string{strings.Join(words, " ")}, plain: plain && !isAssignment(words[0]) && !strings.ContainsAny(words[0], " \t\n$`")}
 	also := func(words []string) {
@@ -374,7 +458,16 @@ func (p *shellParser) add(words []string, plain bool, depth int) {
 		if !wraps {
 			break
 		}
-		inner = afterOptions(inner[1:], options)
+		if name == "env" {
+			for i, w := range inner {
+				if w == "-S" || w == "--split-string" {
+					p.read(strings.Join(inner[i+1:], " "), depth+1)
+				} else if s, ok := strings.CutPrefix(w, "--split-string="); ok {
+					p.read(s, depth+1)
+				}
+			}
+		}
+		inner = withoutKeywords(afterOptions(inner[1:], options))
 		if name == "timeout" || name == "chroot" {
 			inner = inner[min(1, len(inner)):] // how long, or where
 		}
@@ -402,6 +495,7 @@ func (p *shellParser) add(words []string, plain bool, depth int) {
 		}
 	}
 	p.found = append(p.found, c)
+	return true
 }
 
 // afterOptions leaves out the options at the start. Those in withValue take the next word too.
