@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `MCPServerSpec.auth.type` can be `"workspace-oauth"`: the server is called with one
+  account that an admin connected for the whole workspace.
+- `YaafClient.listWorkspaceConnections()`, `connectWorkspaceAccount(provider, scopes?)`
+  and `disconnectWorkspaceAccount(provider)`. New type `WorkspaceConnection`.
 - `YaafClient.listApprovals()` lists the tool calls that wait for a person in the
   workspace, as `WaitingApproval[]`.
 - `<YaafChat>` and the widget show a **Stop** button while the agent works. It ends

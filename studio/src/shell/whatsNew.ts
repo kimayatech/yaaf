@@ -1,7 +1,11 @@
 /** Bump WHATS_NEW_ID when the list changes so the unread dot shows again. */
-export const WHATS_NEW_ID = "2026-12b";
+export const WHATS_NEW_ID = "2026-12c";
 
 export const WHATS_NEW: { title: string; body: string }[] = [
+  {
+    title: "One account for the whole workspace",
+    body: "Under Integrations, an admin can connect a workspace account at an OAuth provider. Tool servers set to use it are called with that account, and end users aren't asked to sign in.",
+  },
   {
     title: "Approvals in one place",
     body: "The Approvals page lists every tool call that waits for a person, also from schedules and background runs. The sidebar shows how many wait.",

@@ -214,9 +214,9 @@ func (g *Governance) UpsertMCPServerForTenant(tenantID string, rec MCPServerReco
 	}
 	switch rec.Auth.Type {
 	case "none", "workspace-secret":
-	case "end-user-oauth":
+	case "end-user-oauth", "workspace-oauth":
 		if strings.TrimSpace(rec.Auth.Provider) == "" {
-			return MCPServerRecord{}, fmt.Errorf("auth.provider is required for end-user-oauth")
+			return MCPServerRecord{}, fmt.Errorf("auth.provider is required for %s", rec.Auth.Type)
 		}
 	default:
 		return MCPServerRecord{}, fmt.Errorf("invalid auth.type %q", rec.Auth.Type)

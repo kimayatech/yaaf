@@ -2,6 +2,8 @@
 
 Some tools should act as the person in the conversation: their inbox, their repositories, their calendar. With `end-user-oauth`, each user connects their own account the first time an agent needs it.
 
+For a tool that should act as your company for everyone, connect [one account for the whole workspace](tools.md#one-account-for-the-whole-workspace) instead.
+
 ## What the user sees
 
 1. The agent calls a tool that needs the user's account.

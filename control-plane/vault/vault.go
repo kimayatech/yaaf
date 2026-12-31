@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 )
 
 // EnvelopeCipher abstracts symmetric / Cloud KMS envelope encryption at rest.
@@ -743,6 +745,35 @@ func (v *Vault) GetAccessToken(ctx context.Context, endUserID, provider string) 
 		}
 	}
 	return "", false, ctx.Err()
+}
+
+// ErrNotConnected is a workspace that has no connected account at a provider, or whose
+// connection has ended: an admin has to connect it (again).
+var ErrNotConnected = errors.New("the workspace's account is not connected")
+
+// ConnectionAccessToken returns an access token of the account that an admin connected
+// for a workspace at an OAuth provider, and when it expires (zero if the provider didn't
+// say). A token close to its expiry is refreshed first. The error is ErrNotConnected when
+// there is nothing to use.
+func (v *Vault) ConnectionAccessToken(ctx context.Context, tenant, provider string) (string, time.Time, error) {
+	owner := mcpproxy.WorkspaceConnection(tenant)
+	tok, ok, err := v.GetAccessToken(ctx, owner, provider)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !ok {
+		return "", time.Time{}, ErrNotConnected
+	}
+	var rec TokenRecord
+	if enc, found, err := v.connection(ctx, owner, provider); err == nil && found {
+		if plain, err := v.decrypt(enc.Ciphertext); err == nil {
+			_ = json.Unmarshal(plain, &rec)
+		}
+	}
+	if rec.AccessToken != tok {
+		return tok, time.Time{}, nil // replaced meanwhile: its expiry isn't this token's
+	}
+	return tok, rec.ExpiresAt, nil
 }
 
 // issuedBy reports whether prov is the app that issued the token. Tokens stored before

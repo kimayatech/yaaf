@@ -682,8 +682,8 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 	// Discover tools from each configured external MCP server.
 	for _, srv := range sc.Agent.Tools.MCPServers {
 		var bearer string
-		if srv.Auth.Type == "workspace-secret" {
-			tok, err := p.resolveWorkspaceSecret(ctx, sessionTenant(sc), srv.Auth.SecretRef)
+		if srv.Auth.Type == "workspace-secret" || srv.Auth.Type == "workspace-oauth" {
+			tok, err := p.workspaceCredential(ctx, sc, srv)
 			if errors.Is(err, errReservedSecretRef) {
 				// Never send a platform credential to an MCP server, not even to list tools.
 				return nil, fmt.Errorf("discover mcp %s: %w", srv.Name, err)
@@ -1109,8 +1109,8 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 			}
 		}
 		bearerToken = tok
-	} else if target.Auth.Type == "workspace-secret" {
-		tok, err := p.resolveWorkspaceSecret(ctx, sessionTenant(sc), target.Auth.SecretRef)
+	} else if target.Auth.Type == "workspace-secret" || target.Auth.Type == "workspace-oauth" {
+		tok, err := p.workspaceCredential(ctx, sc, *target)
 		if err != nil {
 			return mcpTextResult(err.Error(), true), nil
 		}
@@ -1141,7 +1141,9 @@ func sessionTenant(sc *SessionContext) string {
 // others become "tenant:<tenant>:user:<id>". A user of a customer account is always
 // "tenant:<tenant>:account:<account>:user:<id>". An empty id stays empty.
 func ScopedEndUser(tenant, account, endUserID string) string {
-	if endUserID == "" {
+	// No end user is in the account that holds the workspace's own connections, whatever
+	// a request says.
+	if endUserID == "" || account == workspaceAccount {
 		return ""
 	}
 	if tenant == "" {
@@ -1164,6 +1166,22 @@ func AccountScope(tenant, account string) string {
 		tenant = "default"
 	}
 	return "tenant:" + tenant + ":account:" + account + ":"
+}
+
+// workspaceAccount is not a valid account id (those start with a letter or digit), so no
+// end user's scoped id can be WorkspaceConnection's.
+const workspaceAccount = "_workspace"
+
+// WorkspaceConnection is who a workspace's own connections belong to in the auth broker:
+// the accounts that an admin connected for the whole workspace, as opposed to an end user's.
+func WorkspaceConnection(tenant string) string {
+	return AccountScope(tenant, workspaceAccount) + "user:workspace"
+}
+
+// IsWorkspaceConnection reports whether a scoped id is some workspace's WorkspaceConnection.
+func IsWorkspaceConnection(scoped string) bool {
+	tenant, account, _, ok := SplitScopedEndUser(scoped)
+	return ok && account == workspaceAccount && scoped == WorkspaceConnection(tenant)
 }
 
 // SplitScopedEndUser undoes ScopedEndUser. ok is false for a malformed value.
@@ -1218,6 +1236,36 @@ func setIdentity(req *http.Request, sc *SessionContext, srv spec.MCPServerSpec, 
 	if sc.AccountID != "" {
 		req.Header.Set(AccountHeader, url.PathEscape(sc.AccountID))
 	}
+}
+
+// errNotConnected is a workspace-oauth server whose account nobody has connected yet.
+var errNotConnected = errors.New("not connected")
+
+// workspaceCredential returns what yaaf sends to a server on the workspace's behalf: a
+// secret from the vault, or the token of the account that an admin connected. It is ""
+// for the other kinds of auth.
+func (p *Proxy) workspaceCredential(ctx context.Context, sc *SessionContext, srv spec.MCPServerSpec) (string, error) {
+	switch srv.Auth.Type {
+	case "workspace-secret":
+		return p.resolveWorkspaceSecret(ctx, sessionTenant(sc), srv.Auth.SecretRef)
+	case "workspace-oauth":
+		if p.authBroker == nil {
+			return "", errors.New("OAuth auth broker not configured")
+		}
+		// Like a vault secret, the workspace's account goes only to servers an admin set up.
+		if strings.TrimSpace(srv.ID) == "" {
+			return "", fmt.Errorf("MCP server %s is not in the workspace catalog, so it can't use the workspace's %s account", srv.Name, srv.Auth.Provider)
+		}
+		tok, ok, err := p.authBroker.GetAccessToken(ctx, WorkspaceConnection(sessionTenant(sc)), srv.Auth.Provider)
+		if err != nil {
+			return "", fmt.Errorf("the workspace's %s account: %w", srv.Auth.Provider, err)
+		}
+		if !ok {
+			return "", fmt.Errorf("the workspace's %s account is %w: an admin connects it in Studio under Integrations", srv.Auth.Provider, errNotConnected)
+		}
+		return tok, nil
+	}
+	return "", nil
 }
 
 // resolveWorkspaceSecret looks up the bearer token for a workspace-secret MCP

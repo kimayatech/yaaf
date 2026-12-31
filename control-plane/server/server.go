@@ -444,6 +444,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/oauth/providers", s.handleOAuthProviders)
 	s.mux.HandleFunc("/v1/oauth/providers/", s.handleOAuthProviderByName)
 	s.mux.HandleFunc("/v1/oauth/templates", s.handleOAuthTemplates)
+	s.mux.HandleFunc("/v1/connections", s.handleConnections)
+	s.mux.HandleFunc("/v1/connections/", s.handleConnection)
 	s.mux.HandleFunc("/v1/oauth/start", s.handleOAuthStart)
 	s.mux.HandleFunc("/v1/oauth/callback", s.handleOAuthCallback)
 	s.mux.HandleFunc("/v1/oauth/workspaces/{workspace}/callback", s.handleOAuthCallback)
@@ -2374,24 +2376,10 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, _, endUserID, _ := mcpproxy.SplitScopedEndUser(scopedUser)
 	// Unlike %q, json.Marshal escapes <, so a provider's name can't end the script.
 	jsProvider, _ := json.Marshal(provider)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = fmt.Fprintf(w, `<!doctype html>
-<html>
-<head><title>Connected to %s</title></head>
-<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
-  <h2>Connected %s</h2>
-  <p>Account linked for <code>%s</code>. You can return to the chat—your agent has resumed automatically.</p>
-  <script>
-    if (window.opener) {
-      window.opener.postMessage({ type: 'yaaf:oauth_complete', provider: %s }, '*');
-      setTimeout(() => window.close(), 300);
-    }
-  </script>
-</body>
-</html>`, html.EscapeString(provider), html.EscapeString(provider), html.EscapeString(endUserID), jsProvider)
+	_, _ = fmt.Fprint(w, connectedPage(provider, scopedUser, jsProvider))
 }
 
 // handleUser serves DELETE /v1/users/{id}, GET /v1/users/{id}/connections and

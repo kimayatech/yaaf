@@ -30,11 +30,28 @@ To share a server between agents, an admin adds it to the catalog under **Integr
 | --- | --- |
 | `none` | Nothing |
 | `end-user-oauth` | The end user's own token. The first call asks them to [connect their account](user-accounts.md). |
+| `workspace-oauth` | The token of one account that an admin connected for the whole workspace. Catalog servers only. |
 | `workspace-secret` | A secret from the vault. Catalog servers only. |
 
 With `workspace-secret`, `"sendIdentity": true` also tells the server [who the call is for](customer-accounts.md#tell-your-tool-servers-who-is-asking).
 
 The credential is added by yaaf's proxy after the call leaves the worker. The model and the harness never see it.
+
+### One account for the whole workspace
+
+Some tools should act as your company, not as the person in the conversation: a shared GitHub organization, a support inbox, a CRM. With `workspace-oauth`, an admin signs in once and every call to the server uses that account.
+
+1. Register the OAuth app under **Integrations > OAuth providers**, if it isn't there yet.
+2. On the provider's card, choose **Connect** in the workspace account row and sign in.
+3. Add the server to the catalog with **Workspace account** as its authentication, and pick the provider.
+
+```json
+{ "name": "github", "url": "https://api.githubcopilot.com/mcp/", "auth": { "type": "workspace-oauth", "provider": "github" } }
+```
+
+yaaf refreshes the token when it is about to expire. End users are never asked to sign in. If nobody has connected the account, or the provider has ended the connection, the tool call fails with a message that says an admin has to connect it.
+
+Only admins can connect or disconnect the account. `GET /v1/connections` lists the providers and which ones are connected, `POST /v1/connections/{provider}/connect` returns the address to sign in at, and `DELETE /v1/connections/{provider}` disconnects.
 
 ### Expose fewer tools
 

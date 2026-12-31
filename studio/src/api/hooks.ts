@@ -473,6 +473,27 @@ export function useRevokeOrgSCIMToken(orgId: string) {
   return useMutation({ mutationFn: () => client.revokeOrgSCIMToken(orgId), onSuccess: () => inv(["sso"], ["audit"]) });
 }
 
+/** The workspace's own accounts at its OAuth providers. */
+export const useWorkspaceConnections = () =>
+  useQuery({ queryKey: ["workspace-connections"], queryFn: () => client.listWorkspaceConnections() });
+
+/** Starts the sign-in for the workspace's account and gives the address to open. */
+export function useConnectWorkspaceAccount() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (provider: string) => client.connectWorkspaceAccount(provider),
+    onSuccess: () => inv(["audit"]),
+  });
+}
+
+export function useDisconnectWorkspaceAccount() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (provider: string) => client.disconnectWorkspaceAccount(provider),
+    onSuccess: () => inv(["workspace-connections"], ["audit"]),
+  });
+}
+
 export function useDisconnectProvider() {
   const inv = useInvalidate();
   return useMutation({
