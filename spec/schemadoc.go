@@ -76,6 +76,7 @@ var fieldDocs = map[string]fieldDoc{
 	"tools.mcpServers.blockedTools":       {Desc: "These of the server's tools are never exposed."},
 	"tools.builtIn":                       {Desc: "yaaf's built-in tools."},
 	"tools.builtIn.memory":                {Desc: "Long-term memory per end user (`memory_store`, `memory_search`)."},
+	"tools.builtIn.knowledge":             {Desc: "The ids of the [collections of documents](../docs-site/guides/knowledge.md) that the agent can search, with the tools `search_knowledge` and `read_document`."},
 	"tools.builtIn.webFetch":              {Desc: "Reading web pages, with the tool `web_fetch`. yaaf fetches the page and gives the agent its text."},
 	"tools.builtIn.webFetch.enabled":      {Desc: "Give the agent the tool.", Default: false},
 	"tools.builtIn.webFetch.allowedHosts": {Desc: "The hosts it can read from, such as `docs.example.com`, `*.example.com` or `example.com:8443`. Empty means any public host. If the agent has a sandbox environment, that one's network rules apply too."},

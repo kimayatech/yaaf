@@ -183,10 +183,21 @@ type BuiltInToolsSpec struct {
 	Workspace      WorkspacePolicy `json:"workspace"`
 	DelegateAgents []string        `json:"delegateAgents,omitempty"` // opt-in allowlist of agent IDs this agent may delegate to
 	WebFetch       WebFetchPolicy  `json:"webFetch,omitzero"`
+	// Knowledge names the collections of documents that the agent can search.
+	Knowledge []string `json:"knowledge,omitempty"`
+	// Collections describes them to the agent. The control plane sets it for each run.
+	Collections []KnowledgeCollection `json:"collections,omitempty" yaaf:"internal"`
 	// TaskAgents are those that the lead agent of a piece of work can give tasks to. The
 	// control plane sets them for each run; what an agent's own spec says has no effect.
 	TaskAgents []TaskAgent `json:"taskAgents,omitempty" yaaf:"internal"`
 }
+
+type KnowledgeCollection struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+const maxCollections = 20 // of one agent
 
 type TaskAgent struct {
 	ID          string `json:"id"`
@@ -432,6 +443,14 @@ func (a *AgentSpec) Validate() error {
 	}
 	if err := validateHosts(a.Tools.BuiltIn.WebFetch.AllowedHosts); err != nil {
 		return fmt.Errorf("tools.builtIn.webFetch.allowedHosts: %w", err)
+	}
+	if len(a.Tools.BuiltIn.Knowledge) > maxCollections {
+		return fmt.Errorf("tools.builtIn.knowledge can name at most %d collections", maxCollections)
+	}
+	for i, id := range a.Tools.BuiltIn.Knowledge {
+		if strings.TrimSpace(id) == "" || slices.Contains(a.Tools.BuiltIn.Knowledge[:i], id) {
+			return errors.New("tools.builtIn.knowledge needs the id of each collection, once")
+		}
 	}
 	if err := validateAppActions(a.Tools); err != nil {
 		return err

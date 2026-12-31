@@ -25,6 +25,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/knowledge"
 	"github.com/kimayatech/yaaf/control-plane/models"
 	"github.com/kimayatech/yaaf/control-plane/persist"
 	"github.com/kimayatech/yaaf/control-plane/server"
@@ -32,6 +33,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/runtime/dataplane"
 	"github.com/kimayatech/yaaf/runtime/drivers"
+	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 	"github.com/kimayatech/yaaf/runtime/workspace"
 )
 
@@ -206,6 +208,12 @@ func main() {
 	}
 	srv := server.New(repo, v, br, dp, os.Getenv("YAAF_JWT_SECRET"))
 	srv.Fleet.SetRepoRoot(absRepo)
+	if pgDB != nil {
+		embedder, _ := mcpproxy.DefaultEmbedder().(*mcpproxy.OpenAIEmbedder)
+		srv.Knowledge = &knowledge.Postgres{DB: pgDB, Embedder: embedder}
+	} else if srv.Knowledge, err = knowledge.NewLocal(filepath.Join(absData, "knowledge")); err != nil {
+		log.Fatalf("read the documents: %v", err)
+	}
 	if err := srv.Fleet.AttachTokenStore(v); err != nil {
 		log.Printf("WARNING: could not load BYOC cluster join tokens: %v", err)
 	}

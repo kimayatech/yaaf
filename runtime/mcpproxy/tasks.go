@@ -13,12 +13,13 @@ const (
 	StartTaskTool = "start_task"
 	ListTasksTool = "list_tasks"
 
-	// WorkCallPrefix starts the call id of every task tool, which tells it from an approval
+	// WorkCallPrefix starts the call id of every tool that the control plane answers, which tells it from an approval
 	// on the way to the control plane.
 	WorkCallPrefix = "wrk_"
 )
 
-// WorkBroker does what the lead agent of a piece of work asks for. A call that is repeated
+// WorkBroker answers the tools of the control plane: those of the lead agent of a piece of
+// work, and those that search documents. A call that is repeated
 // with the same id has the same effect as one.
 type WorkBroker interface {
 	WorkTool(ctx context.Context, runID, callID, tool string, args map[string]any) (protocol.ActionResult, error)
@@ -71,8 +72,15 @@ func taskTools(agents []spec.TaskAgent) []mcpTool {
 }
 
 func (p *Proxy) callTaskTool(ctx context.Context, sc *SessionContext, tool string, args map[string]any) (map[string]any, error) {
-	if p.workBroker == nil || len(sc.Agent.Tools.BuiltIn.TaskAgents) == 0 {
+	if len(sc.Agent.Tools.BuiltIn.TaskAgents) == 0 {
 		return mcpTextResult("This run isn't the lead agent of a piece of work, so it can't start tasks", true), nil
+	}
+	return p.askControlPlane(ctx, sc, tool, args)
+}
+
+func (p *Proxy) askControlPlane(ctx context.Context, sc *SessionContext, tool string, args map[string]any) (map[string]any, error) {
+	if p.workBroker == nil {
+		return mcpTextResult(tool+" is not available here", true), nil
 	}
 	res, err := p.workBroker.WorkTool(ctx, sc.RunID, randomID("wrk"), tool, args)
 	if ctx.Err() != nil {

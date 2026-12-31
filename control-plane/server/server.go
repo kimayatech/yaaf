@@ -29,6 +29,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
+	"github.com/kimayatech/yaaf/control-plane/knowledge"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/protocol"
@@ -52,21 +53,25 @@ type RunRecord struct {
 	AccountID   string `json:"accountId,omitempty"` // the end user's customer account
 	// WorkID is the piece of work that the run is for, and WorkStep its step there. The run
 	// of an agent that a step's agent asked for help is a WorkHelper.
-	WorkID       string  `json:"workId,omitempty"`
-	WorkStep     string  `json:"workStep,omitempty"`
-	WorkHelper   bool    `json:"workHelper,omitempty"`
-	Harness      string  `json:"harness"`
-	Model        string  `json:"model"`
-	ClusterID    string  `json:"clusterId,omitempty"`
-	Prompt       string  `json:"prompt,omitempty"`
-	Status       string  `json:"status"` // running | completed | failed
-	FinalText    string  `json:"finalText,omitempty"`
-	Error        string  `json:"error,omitempty"`
-	WebhookURL   string  `json:"webhookUrl,omitempty"`
-	InputTokens  int64   `json:"inputTokens"`
-	OutputTokens int64   `json:"outputTokens"`
-	CostUSD      float64 `json:"costUsd"`
-	DurationMs   int64   `json:"durationMs"`
+	WorkID     string `json:"workId,omitempty"`
+	WorkStep   string `json:"workStep,omitempty"`
+	WorkHelper bool   `json:"workHelper,omitempty"`
+	// Knowledge names the collections that the run can search. Repositories are those it
+	// works in, noted if it can search.
+	Knowledge    []string `json:"knowledge,omitempty"`
+	Repositories []string `json:"repositories,omitempty"`
+	Harness      string   `json:"harness"`
+	Model        string   `json:"model"`
+	ClusterID    string   `json:"clusterId,omitempty"`
+	Prompt       string   `json:"prompt,omitempty"`
+	Status       string   `json:"status"` // running | completed | failed
+	FinalText    string   `json:"finalText,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	WebhookURL   string   `json:"webhookUrl,omitempty"`
+	InputTokens  int64    `json:"inputTokens"`
+	OutputTokens int64    `json:"outputTokens"`
+	CostUSD      float64  `json:"costUsd"`
+	DurationMs   int64    `json:"durationMs"`
 	// IsEval marks runs started by an eval. It is set only by the eval
 	// runner, never from a request, so an end-user id cannot fake it.
 	IsEval bool `json:"isEval,omitempty"`
@@ -94,12 +99,14 @@ type Server struct {
 	Channels         *channels.Gateway
 	Fleet            *fleet.Manager
 	Governance       *enterprise.Governance
-	announced        announced
-	Jobs             *jobs.Queue
-	Scheduler        *jobs.Scheduler
-	JWTSecret        []byte
-	OIDC             *enterprise.OIDCClient
-	SAML             *enterprise.SAMLProvider
+	// Knowledge has the documents that agents search.
+	Knowledge knowledge.Index
+	announced announced
+	Jobs      *jobs.Queue
+	Scheduler *jobs.Scheduler
+	JWTSecret []byte
+	OIDC      *enterprise.OIDCClient
+	SAML      *enterprise.SAMLProvider
 	// OrgOIDC and OrgSAML sign people in through the identity providers that
 	// organizations set up themselves. They reach only public https addresses.
 	OrgOIDC *enterprise.OIDCClient
@@ -224,10 +231,12 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 	if dp != nil {
 		fl.RegisterEmbeddedLocal(dp.DriverName())
 	}
+	local, _ := knowledge.NewLocal("") // without a folder it can't fail
 	s := &Server{
 		channelsApplied: map[string]string{},
 
 		Store:      st,
+		Knowledge:  local,
 		Vault:      v,
 		Broker:     br,
 		DataPlane:  dp,
@@ -500,6 +509,7 @@ func (s *Server) routes() {
 	s.gitAccessRoutes()
 	s.triggerRoutes()
 	s.workRoutes()
+	s.knowledgeRoutes()
 	s.mux.HandleFunc("/v1/trace-export", s.handleTraceExport)
 	s.mux.HandleFunc("/v1/trace-export/test", s.handleTraceExportTest)
 	s.mux.HandleFunc("/v1/jobs", s.handleJobs)
@@ -1593,6 +1603,7 @@ func (s *Server) launchRunCtx(ctx context.Context, threadID string, agentSpec sp
 	r.LongRunning = agentSpec.Runtime.LongRunning
 	s.noteWork(ctx, &r, &agentSpec)
 	r.StaffApprovals = agentSpec.StaffApprovals()
+	s.noteKnowledge(&r, &agentSpec)
 	rec := &r
 	s.putRun(rec)
 
@@ -2050,6 +2061,14 @@ func (s *Server) executeRun(ctx context.Context, runID, threadID string, agentSp
 		}
 		if len(repos) > 0 {
 			ctx = dataplane.WithRepositories(ctx, repos)
+			if len(agentSpec.Tools.BuiltIn.Collections) > 0 {
+				s.updateRun(runID, func(r *RunRecord) {
+					r.Repositories = nil
+					for _, repo := range repos {
+						r.Repositories = append(r.Repositories, repo.URL)
+					}
+				})
+			}
 			if onBuiltIn {
 				s.gitRuns.Store(runID, gitRun{runTenantID, repos})
 				defer s.gitRuns.Delete(runID)
@@ -2316,6 +2335,9 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		rec, ok := s.authorizeRun(w, r, parts[0], enterprise.RoleViewer)
 		if !ok {
 			return
+		}
+		if endUserToken(r, false) != "" { // where an agent looks is for the team
+			rec.Knowledge, rec.Repositories = nil, nil
 		}
 		writeJSON(w, http.StatusOK, rec)
 		return

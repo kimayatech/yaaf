@@ -41,6 +41,7 @@ tags:
   - name: Schedules & Jobs
   - name: Triggers
   - name: Work
+  - name: Knowledge
   - name: Security
   - name: Workspace
   - name: Organizations
@@ -1459,6 +1460,145 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/knowledge:
+    get:
+      operationId: listCollections
+      tags: [Knowledge]
+      summary: List the collections of documents, and how much of the workspace's space they use
+      responses:
+        "200": { description: Collections, content: { application/json: { schema: { type: object, properties: { collections: { type: array, items: { $ref: "#/components/schemas/Collection" } }, usage: { type: object, properties: { documents: { type: integer }, maxDocuments: { type: integer }, bytes: { type: integer }, maxBytes: { type: integer } } } } } } } }
+    post:
+      operationId: createCollection
+      tags: [Knowledge]
+      summary: Create a collection
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CollectionInput" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Collection" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/knowledge/{collectionId}:
+    parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getCollection
+      tags: [Knowledge]
+      summary: Get a collection with its sources
+      responses:
+        "200": { description: The collection, content: { application/json: { schema: { $ref: "#/components/schemas/Collection" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateCollection
+      tags: [Knowledge]
+      summary: Change the name or the description
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CollectionInput" } } } }
+      responses:
+        "200": { description: The collection, content: { application/json: { schema: { $ref: "#/components/schemas/Collection" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCollection
+      tags: [Knowledge]
+      summary: Delete a collection with all its documents
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/knowledge/{collectionId}/search:
+    parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: searchCollection
+      tags: [Knowledge]
+      summary: Try a search, as a run for this account and in these repositories would see it
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, maxLength: 1000 }
+                accountId: { type: string }
+                repositories: { type: array, items: { type: string }, description: Addresses such as https://github.com/acme/shop }
+      responses:
+        "200": { description: The passages that fit best, content: { application/json: { schema: { type: object, properties: { hits: { type: array, items: { $ref: "#/components/schemas/KnowledgeHit" } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/knowledge/{collectionId}/sources:
+    parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: createKnowledgeSource
+      tags: [Knowledge]
+      summary: Add a source to a collection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+                kind: { type: string, enum: [files], default: files }
+                accountId: { type: string, description: The only customer account whose runs see the source }
+                repository: { type: string, description: "Only runs in such a repository see the source: an address such as github.com/acme/shop, or github.com/acme/*" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/KnowledgeSource" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/knowledge/{collectionId}/sources/{sourceId}:
+    parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }, { name: sourceId, in: path, required: true, schema: { type: string } }]
+    delete:
+      operationId: deleteKnowledgeSource
+      tags: [Knowledge]
+      summary: Delete a source with its documents
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/knowledge/{collectionId}/sources/{sourceId}/documents:
+    parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }, { name: sourceId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: listDocuments
+      tags: [Knowledge]
+      summary: List a source's documents by name, without their texts
+      parameters:
+        - { name: after, in: query, description: The `next` of the page before, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200": { description: Documents, content: { application/json: { schema: { type: object, properties: { documents: { type: array, items: { $ref: "#/components/schemas/KnowledgeDocument" } }, next: { type: string, description: Set if there are more } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putDocument
+      tags: [Knowledge]
+      summary: Upload a document, in place of the one with its name
+      parameters:
+        - { name: name, in: query, required: true, description: "Its name in the source, such as guides/returns.md", schema: { type: string, maxLength: 500 } }
+        - { name: title, in: query, description: By default the first heading, schema: { type: string } }
+        - { name: url, in: query, description: Where people can read it, schema: { type: string } }
+      requestBody: { required: true, description: "A text file in UTF-8, or HTML. 10 MB at most", content: { "*/*": { schema: { type: string, format: binary } } } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/KnowledgeDocument" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+  /v1/knowledge/{collectionId}/sources/{sourceId}/documents/{documentId}:
+    parameters: [{ name: collectionId, in: path, required: true, schema: { type: string } }, { name: sourceId, in: path, required: true, schema: { type: string } }, { name: documentId, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getDocument
+      tags: [Knowledge]
+      summary: Get a document with its text
+      responses:
+        "200": { description: The document, content: { application/json: { schema: { $ref: "#/components/schemas/KnowledgeDocument" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDocument
+      tags: [Knowledge]
+      summary: Delete a document
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/work:
     get:
       operationId: listWork
@@ -2020,6 +2160,8 @@ components:
         workAbout: { type: string, description: What the event is about }
         workTitle: { type: string }
         workHelper: { type: boolean, description: An agent of the work asked this one for help }
+        knowledge: { type: array, items: { type: string }, description: The collections of documents that the run can search }
+        repositories: { type: array, items: { type: string }, description: Those it works in. Only for runs that can search documents }
         harness: { type: string }
         model: { type: string }
         status: { type: string, enum: [running, completed, failed, cancelled] }
@@ -2310,6 +2452,57 @@ components:
         maxParallel: { type: integer, minimum: 1, maximum: 20, default: 5, description: Tasks that go on at the same time }
         maxCostUsd: { type: number, minimum: 0, description: No other run starts once the ended ones cost that much. 0 is no limit }
         maxRounds: { type: integer, minimum: 1, maximum: 10, default: 3, description: How often an agent goes on because its checks failed }
+    CollectionInput:
+      type: object
+      properties:
+        name: { type: string, maxLength: 100 }
+        description: { type: string, maxLength: 500, description: What is in it. Agents see this }
+    Collection:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        name: { type: string }
+        description: { type: string }
+        createdBy: { type: string }
+        sources: { type: array, description: Left out in a list, items: { $ref: "#/components/schemas/KnowledgeSource" } }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    KnowledgeSource:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        collectionId: { type: string }
+        kind: { type: string, enum: [files] }
+        name: { type: string }
+        accountId: { type: string, description: The only customer account whose runs see it }
+        repository: { type: string, description: Only runs in such a repository see it }
+        documents: { type: integer, description: How many it has }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    KnowledgeDocument:
+      type: object
+      properties:
+        id: { type: string }
+        tenantId: { type: string }
+        sourceId: { type: string }
+        name: { type: string }
+        title: { type: string }
+        url: { type: string }
+        text: { type: string, description: Only when you get one document }
+        bytes: { type: integer }
+        updatedAt: { type: string, format: date-time }
+    KnowledgeHit:
+      type: object
+      properties:
+        documentId: { type: string }
+        sourceId: { type: string }
+        name: { type: string }
+        title: { type: string }
+        url: { type: string }
+        heading: { type: string, description: The document's title and the headings above the passage }
+        text: { type: string }
     Work:
       type: object
       properties:
