@@ -403,29 +403,38 @@ func (s *Scheduler) List(tenantID, agentID string) []Schedule {
 	return out
 }
 
-func (s *Scheduler) SetEnabled(id string, enabled bool) (Schedule, bool) {
+// SetEnabled switches a schedule on or off. It returns false if there is no such schedule,
+// and an error, with nothing changed, if the store can't save it: a change that is only in
+// this instance's memory is undone by the next read from the store.
+func (s *Scheduler) SetEnabled(id string, enabled bool) (Schedule, bool, error) {
 	s.mu.Lock()
 	sc, ok := s.schedules[id]
 	if !ok {
 		s.mu.Unlock()
-		return Schedule{}, false
-	}
-	sc.Enabled = enabled
-	if enabled {
-		if parsed, err := ParseCron(sc.CronExpr); err == nil {
-			sc.NextRunAt = parsed.Next(s.now().UTC())
-		}
+		return Schedule{}, false, nil
 	}
 	cp := *sc
-	p := s.persist
-	s.mu.Unlock()
-	if p != nil {
-		if b, err := json.Marshal(cp); err == nil {
-			_ = p.SaveState(StateSchedule, cp.ID, b)
+	cp.Enabled = enabled
+	if enabled {
+		if parsed, err := ParseCron(cp.CronExpr); err == nil {
+			cp.NextRunAt = parsed.Next(s.now().UTC())
 		}
 	}
+	if s.persist != nil {
+		// Under the lock, so that a Tick can't save the old state back in between.
+		b, err := json.Marshal(cp)
+		if err == nil {
+			err = s.persist.SaveState(StateSchedule, cp.ID, b)
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return Schedule{}, true, fmt.Errorf("saving the schedule: %w", err)
+		}
+	}
+	*sc = cp
+	s.mu.Unlock()
 	s.tellNext()
-	return cp, true
+	return cp, true, nil
 }
 
 func (s *Scheduler) Delete(id string) error {

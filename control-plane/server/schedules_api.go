@@ -186,7 +186,16 @@ func (s *Server) handleScheduleByID(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
-		updated, _ := s.Scheduler.SetEnabled(id, req.Enabled)
+		updated, found, err := s.Scheduler.SetEnabled(id, req.Enabled)
+		if err != nil {
+			log.Printf("changing schedule %s: %v", id, err)
+			writeErr(w, http.StatusInternalServerError, "couldn't save the schedule; try again")
+			return
+		}
+		if !found { // deleted since it was looked up
+			writeErr(w, http.StatusNotFound, "schedule not found")
+			return
+		}
 		s.Governance.RecordAudit(p, "schedule.update", id, map[string]any{"enabled": req.Enabled})
 		writeJSON(w, http.StatusOK, updated)
 	case http.MethodDelete:
