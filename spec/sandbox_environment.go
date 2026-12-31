@@ -108,6 +108,18 @@ func splitHostPattern(pattern string) (host string, port int, err error) {
 	return host, port, nil
 }
 
+func validateHosts(patterns []string) error {
+	if len(patterns) > maxEnvHosts {
+		return fmt.Errorf("there can be at most %d entries", maxEnvHosts)
+	}
+	for _, h := range patterns {
+		if _, _, err := splitHostPattern(h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const (
 	maxSetupScript = 64 << 10
 	maxEnvPackages = 100
@@ -145,15 +157,11 @@ func (e *SandboxEnvironment) Validate() error {
 		return fmt.Errorf("resources.diskGb must be between 1 and 4096")
 	case e.Network.Access != NetworkLimited && e.Network.Access != NetworkOpen:
 		return fmt.Errorf("network.access %q must be %q or %q", e.Network.Access, NetworkLimited, NetworkOpen)
-	case len(e.Network.AllowedHosts) > maxEnvHosts:
-		return fmt.Errorf("network.allowedHosts can have at most %d entries", maxEnvHosts)
 	case len(e.Packages.NPM)+len(e.Packages.Pip) > maxEnvPackages:
 		return fmt.Errorf("packages can have at most %d entries", maxEnvPackages)
 	}
-	for _, h := range e.Network.AllowedHosts {
-		if _, _, err := splitHostPattern(h); err != nil {
-			return fmt.Errorf("network.allowedHosts: %w", err)
-		}
+	if err := validateHosts(e.Network.AllowedHosts); err != nil {
+		return fmt.Errorf("network.allowedHosts: %w", err)
 	}
 	for _, p := range e.Packages.NPM {
 		if !npmPackage.MatchString(p) {

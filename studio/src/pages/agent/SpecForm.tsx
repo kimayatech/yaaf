@@ -21,6 +21,7 @@ import {
   Input,
   Select,
   SwitchRow,
+  Textarea,
   cn,
 } from "../../ui";
 import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../../lib/format";
@@ -51,6 +52,8 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
     fn(next);
     onChange(next);
   };
+  const setWebHosts = (hosts: string[]) =>
+    set((d) => void (d.tools.builtIn.webFetch = { enabled: true, allowedHosts: hosts.length > 0 ? hosts : undefined }));
   const delegatableAgents = useMemo(
     () => (allAgents.data ?? []).filter((a) => !a.archived && a.id !== spec.metadata.id),
     [allAgents.data, spec.metadata.id],
@@ -295,6 +298,32 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
                 disabled={ro}
                 onCheckedChange={(v) => set((d) => void (d.tools.builtIn.workspace.bash = v))}
               />
+            </div>
+          )}
+          <SwitchRow
+            id="tool-web"
+            label="Web pages"
+            description="Let the agent read pages at addresses it is given or finds."
+            checked={!!spec.tools.builtIn?.webFetch?.enabled}
+            disabled={ro}
+            onCheckedChange={(v) => set((d) => void (d.tools.builtIn.webFetch = { ...d.tools.builtIn.webFetch, enabled: v }))}
+          />
+          {spec.tools.builtIn?.webFetch?.enabled && (
+            <div className="animate-reveal py-3">
+              <Field
+                label="Allowed hosts"
+                htmlFor="web-hosts"
+                hint="One per line, such as docs.example.com or *.example.com. Leave it empty for any public site. The rules of the agent's sandbox environment apply too."
+              >
+                <Textarea
+                  id="web-hosts"
+                  className="font-mono"
+                  value={(spec.tools.builtIn.webFetch.allowedHosts ?? []).join("\n")}
+                  readOnly={ro}
+                  onChange={(e) => setWebHosts(e.target.value ? e.target.value.split("\n") : [])}
+                  onBlur={() => !ro && setWebHosts((spec.tools.builtIn.webFetch?.allowedHosts ?? []).map((h) => h.trim()).filter(Boolean))}
+                />
+              </Field>
             </div>
           )}
           <McpServers

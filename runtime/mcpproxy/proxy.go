@@ -23,6 +23,7 @@ import (
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/netguard"
 	"github.com/kimayatech/yaaf/runtime/sandboxtools"
+	"github.com/kimayatech/yaaf/runtime/webfetch"
 	"github.com/kimayatech/yaaf/runtime/workspace"
 	"github.com/kimayatech/yaaf/spec"
 )
@@ -118,6 +119,8 @@ type SessionContext struct {
 	Box *sandboxtools.Box
 	// Files, if set, exchanges the thread's files with a sandbox that has a disk of its own.
 	Files http.Handler
+	// Network, if set, is what the run's sandbox environment lets the agent reach.
+	Network *spec.SandboxNetwork
 	// GitHub names the repositories whose pull requests the agent can work with.
 	GitHub []*GitHubRepository
 	// Messages, if set, gives a long-running run the messages sent to it meanwhile.
@@ -178,6 +181,8 @@ type Proxy struct {
 	// Egress and Archive, if set before Start, serve sandboxes that have an environment: the
 	// way out, and what its setup made.
 	Egress, Archive, Git http.Handler
+	// Web, if set, is the way to the pages that agents read.
+	Web *egress.Proxy
 }
 
 func New(memory MemoryStore, auth AuthBroker, approval ApprovalBroker) *Proxy {
@@ -644,6 +649,10 @@ func (p *Proxy) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (p *Proxy) readsWeb(sc *SessionContext) bool {
+	return sc.Agent.Tools.BuiltIn.WebFetch.Enabled && p.Web != nil
+}
+
 func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, error) {
 	tools := make([]mcpTool, 0)
 
@@ -672,6 +681,10 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 				},
 			},
 		)
+	}
+
+	if p.readsWeb(sc) {
+		tools = append(tools, mcpTool{Name: webfetch.ToolName, Description: webfetch.Description, InputSchema: webfetch.InputSchema})
 	}
 
 	if sc.Box != nil {
@@ -952,6 +965,17 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 	if sc.Box != nil && sandboxtools.Has(name) {
 		text, failed := sc.Box.Call(ctx, name, args)
 		return sandboxtools.Result(text, failed), nil
+	}
+
+	if name == webfetch.ToolName {
+		if !p.readsWeb(sc) {
+			return mcpTextResult("Reading web pages is not enabled for this agent", true), nil
+		}
+		network := spec.SandboxNetwork{Access: spec.NetworkOpen}
+		if sc.Network != nil {
+			network = *sc.Network
+		}
+		return mcpTextResult(webfetch.Fetch(ctx, p.Web.Transport(network, sc.Agent.Tools.BuiltIn.WebFetch.Network()), args)), nil
 	}
 
 	// 2. Built-in Memory and Workspace tools, only when the agent enables them.

@@ -162,6 +162,7 @@ export interface AgentSpec {
         bash?: boolean;
       };
       delegateAgents?: string[];
+      webFetch?: { enabled: boolean; allowedHosts?: string[] };
     };
   };
   policies: {

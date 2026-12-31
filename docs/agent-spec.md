@@ -125,6 +125,9 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `tools.builtIn.workspace.persistence` | string |  | How long files live. Today the workspace is always kept per thread. One of `none`, `thread`, `user`. *Reserved.* |
 | `tools.builtIn.workspace.bash` | boolean |  | Also allow shell commands. Needs a sandboxing driver (`docker`, `gke-gvisor`); on the `process` driver it is off unless `YAAF_ALLOW_PROCESS_BASH=1`. Rules call the tool `workspace:bash`, on `claude-agent-sdk` also `Bash`. |
 | `tools.builtIn.delegateAgents` | string[] |  | Ids of the agents in the same workspace that this agent may call with the built-in `delegate_to_agent` MCP tool. It can't call any others. |
+| `tools.builtIn.webFetch` | object |  | Reading web pages, with the tool `web_fetch`. yaaf fetches the page and gives the agent its text. |
+| `tools.builtIn.webFetch.enabled` | boolean |  | Give the agent the tool. Default `false`. |
+| `tools.builtIn.webFetch.allowedHosts` | string[] |  | The hosts it can read from, such as `docs.example.com`, `*.example.com` or `example.com:8443`. Empty means any public host. If the agent has a sandbox environment, that one's network rules apply too. |
 | `tools.appActions` | object[] |  | Functions of the app the agent is embedded in, such as opening a record. The agent calls them as `app__name` tools, and the app runs them through [`@yaaf-ai/client`](../clients/js/README.md). They're offered only in turns sent by an app that handles them, so never in Slack, Teams, schedules or evals. Tool rules apply to them as `app:name`. |
 | `tools.appActions.name` | string | yes | Action name. Letters, digits, `-` and `_`, starting with a letter; at most 48 characters, without `__`. |
 | `tools.appActions.description` | string | yes | What the action does and when to use it, for the model. |

@@ -236,7 +236,7 @@ read -r cmd
 url=$(echo "$cmd" | sed 's/.*"mcpProxyUrl":"\([^"]*\)".*/\1/')
 call() { curl -s --noproxy '*' -H 'Authorization: Bearer tok' -d '{"id":1,"method":"tools/call","params":{"name":"'$1'","arguments":'"$2"'}}' "$url" >&2; }
 call workspace_write_file '{"path":"made.txt","content":"x"}'
-call workspace_bash '{"command":"echo key:$SOME_API_KEY > key.txt; (while :; do date > ticks.txt; sleep 0.05; done) &"}'
+call workspace_bash '{"command":"echo key:$SOME_API_KEY > key.txt; (while :; do date > ticks.txt; sleep 0.05; done) & until [ -f ticks.txt ]; do sleep 0.02; done"}'
 `+done)
 	if code != 0 || !strings.Contains(out, `"type":"artifact.created"`) || !strings.Contains(out, `"name":"made.txt"`) {
 		t.Fatalf("exit %d, output %q", code, out)

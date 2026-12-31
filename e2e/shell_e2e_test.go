@@ -150,6 +150,7 @@ func (l *shellLab) prompt(prompt string) (results []string, events []protocol.Ca
 			id, _ := ev.Payload["callId"].(string)
 			tool, _ := ev.Payload["toolName"].(string)
 			args, _ := ev.Payload["args"].(map[string]any)
+			l.broker.Publish(ev) // as the server does: the call waits from here on, however fast the answer is
 			go func() {
 				ok, edited := l.answer(tool, args)
 				_ = l.broker.ResolveApprovalWithEdits(run, id, ok, "said the test", edited)

@@ -181,6 +181,22 @@ type BuiltInToolsSpec struct {
 	Memory         bool            `json:"memory"`
 	Workspace      WorkspacePolicy `json:"workspace"`
 	DelegateAgents []string        `json:"delegateAgents,omitempty"` // opt-in allowlist of agent IDs this agent may delegate to
+	WebFetch       WebFetchPolicy  `json:"webFetch,omitzero"`
+}
+
+// WebFetchPolicy lets an agent read web pages. The network rules of its sandbox environment
+// apply too, if it has one.
+type WebFetchPolicy struct {
+	Enabled      bool     `json:"enabled"`
+	AllowedHosts []string `json:"allowedHosts,omitempty"` // as in SandboxNetwork. Empty means any
+}
+
+// Network returns AllowedHosts as rules.
+func (w WebFetchPolicy) Network() SandboxNetwork {
+	if len(w.AllowedHosts) == 0 {
+		return SandboxNetwork{Access: NetworkOpen}
+	}
+	return SandboxNetwork{Access: NetworkLimited, AllowedHosts: w.AllowedHosts}
 }
 
 type WorkspacePolicy struct {
@@ -345,6 +361,9 @@ func (a *AgentSpec) Validate() error {
 		if err := srv.Auth.CheckIdentity(); err != nil {
 			return fmt.Errorf("mcpServers[%s]: %w", srv.Name, err)
 		}
+	}
+	if err := validateHosts(a.Tools.BuiltIn.WebFetch.AllowedHosts); err != nil {
+		return fmt.Errorf("tools.builtIn.webFetch.allowedHosts: %w", err)
 	}
 	if err := validateAppActions(a.Tools); err != nil {
 		return err
