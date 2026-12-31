@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kimayatech/yaaf/e2e"
 	"github.com/kimayatech/yaaf/e2e/simulators"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/spec"
@@ -35,6 +36,11 @@ type haul struct {
 }
 
 func (h haul) run(t *testing.T) {
+	if h.driver == "docker" {
+		if err := e2e.BuildSandboxBin(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var planeEnv []string
 	killSandbox := func(run string) error { return exec.Command("docker", "kill", "yaaf-run-"+run).Run() }
 	if h.driver == "kubernetes" {
