@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -306,6 +307,60 @@ func TestALatePressAfterARestartClearsTheButtons(t *testing.T) {
 	}
 	if blocks, _ := m["blocks"].([]any); len(blocks) != 1 {
 		t.Fatalf("the buttons are still there: %v", m)
+	}
+}
+
+func init() { latePressWait = 50 * time.Millisecond }
+
+// Two people press at almost the same moment and reach two instances. The second
+// instance tracks nothing, and the first shows the outcome a moment later. The
+// second waits before it reads the message, so it finds the outcome and leaves it.
+func TestALatePressWaitsForAnOutcomeOnItsWay(t *testing.T) {
+	var answered atomic.Bool
+	calls := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/")
+		if method == "conversations.history" {
+			if answered.Load() {
+				_, _ = w.Write([]byte(`{"ok":true,"messages":[{"ts":"17.42","blocks":[
+					{"type":"section","text":{"type":"mrkdwn","text":"Approved by <@U1>"}}]}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"ok":true,"messages":[{"ts":"17.42","blocks":[
+					{"type":"section","text":{"type":"mrkdwn","text":"*Approval needed:*"}},
+					{"type":"actions","elements":[{"action_id":"yaaf_approve"}]}]}]}`))
+			}
+			return
+		}
+		calls <- method
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	g := NewGateway(nil, broker.New(), noRuns{})
+	if _, err := g.ConfigureSlack(SlackConfig{SigningSecret: "s", BotToken: "xoxb", APIBaseURL: srv.URL, ApprovalsChannel: "C0123ABCD"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := g.ConfigsFor(DefaultWorkspace)
+	cfg.workspace = DefaultWorkspace
+	raw, _ := json.Marshal(map[string]any{
+		"type": "block_actions", "user": map[string]any{"id": "U2"},
+		"actions":   []map[string]any{{"action_id": "yaaf_approve", "value": "run_old|call_1"}},
+		"container": map[string]any{"channel_id": "C0123ABCD", "message_ts": "17.42"},
+	})
+	start := time.Now()
+	if err := g.dispatchSlackInteractionPayload(cfg, raw); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 40*time.Millisecond {
+		t.Errorf("the press was answered after %s; Slack must not wait for the check", time.Since(start))
+	}
+	answered.Store(true) // the other instance shows the outcome during the wait
+	select {
+	case method := <-calls:
+		if method != "chat.postEphemeral" {
+			t.Fatalf("Slack got %s; the outcome must stay as it is", method)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the person who pressed was told nothing")
 	}
 }
 

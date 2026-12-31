@@ -960,16 +960,10 @@ func (g *Gateway) dispatchSlackInteractionPayload(cfg *SlackConfig, raw []byte) 
 					case g.tracksApprovalPost(parts[0], parts[1]):
 						// ApprovalAnswered is about to show the outcome.
 					default:
-						const gone = "This request is no longer waiting for an answer."
-						// No instance tracks the message, for example after a restart. If it
-						// still shows its buttons now, they go and the note is added below
-						// what it said. The message is read first, because the press can be
-						// older than an outcome another instance has just shown.
-						if text, open := g.slackMessageWithButtons(*cfg, payload.Container.ChannelID, payload.Container.MessageTS); open {
-							g.setSlackMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, text+"\n_"+gone+"_")
-						} else {
-							g.postSlackEphemeral(*cfg, payload.Container.ChannelID, payload.User.ID, gone)
-						}
+						// No instance tracks the message, for example after a restart.
+						// Slack wants its answer to the press within 3 seconds, so the
+						// rest happens after this returns.
+						go g.closeStaleApprovalMessage(*cfg, payload.Container.ChannelID, payload.Container.MessageTS, payload.User.ID)
 					}
 				}
 			}

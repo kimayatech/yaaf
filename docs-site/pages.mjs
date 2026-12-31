@@ -13,6 +13,7 @@ export const PAGES = [
   { source: "docs-site/guides/git-repositories.md", slug: "guides/git-repositories", description: "Let an agent clone your repositories, run their tests and push branches, without giving it the credential." },
   { source: "docs-site/guides/user-accounts.md", slug: "guides/user-accounts", description: "Let an agent act with each end user's own OAuth account." },
   { source: "docs-site/guides/evals.md", slug: "guides/evals", description: "Compare versions, harnesses and models on a test set before you promote." },
+  { source: "docs-site/guides/bundles.md", slug: "guides/bundles", description: "Describe agents, tool servers and schedules in one document and apply it to a workspace in one call." },
 
   { source: "docs-site/guides/your-api.mdx", slug: "guides/your-api", description: "A tutorial: an agent that reads and changes a signed-in user's data through your own API." },
   { source: "docs-site/guides/embed.mdx", slug: "guides/embed", description: "Add an agent chat to your product with React, a script tag or your own interface." },

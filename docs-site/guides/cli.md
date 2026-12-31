@@ -91,6 +91,24 @@ Runs an [eval](evals.md) and exits with an error if a target does badly.
 | `-name` | none | A name for the eval |
 | `-timeout` | `30m` | How long to wait |
 
+### yaaf apply
+
+```bash
+yaaf apply ./support-desk -answer company=Acme
+```
+
+Creates or updates everything a [bundle](bundles.md) describes: its agents, tool servers and schedules. It takes a folder that holds `bundle.json`, or one JSON file. The command lists what it would change and asks before it changes anything. Agents land in dev; `yaaf promote` publishes them.
+
+| Flag | Meaning |
+| --- | --- |
+| `-answer key=value` | An answer to one of the bundle's questions. Repeat it for more. |
+| `-answers file.json` | A JSON file of answers, by question key |
+| `-harness`, `-model` | The harness and model for agents whose spec names neither. Give both. |
+| `-dry-run` | Show what would change and stop |
+| `-yes` | Apply without asking. Needed when the command doesn't run in a terminal. |
+
+In a terminal, the command asks the questions you didn't answer with a flag. When the workspace has applied the bundle before, the answers from that apply are used again unless you give others.
+
 ## Clusters
 
 A [cluster](../../docs/self-hosting.md#byoc-clusters) runs agents in your own cloud. These commands need an admin's API key.

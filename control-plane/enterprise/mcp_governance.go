@@ -184,12 +184,10 @@ func (g *Governance) UpsertMCPServer(rec MCPServerRecord) (MCPServerRecord, erro
 	return g.UpsertMCPServerForTenant(rec.TenantID, rec)
 }
 
-func (g *Governance) UpsertMCPServerForTenant(tenantID string, rec MCPServerRecord) (MCPServerRecord, error) {
-	t := strings.TrimSpace(tenantID)
-	if t == "" {
-		t = "default"
-	}
-	rec.TenantID = t
+// CheckMCPServer applies the catalog's rules for a tool server and fills in its
+// defaults. The catalog runs it on every save; a caller can run it to learn beforehand
+// whether a save would be refused.
+func CheckMCPServer(rec MCPServerRecord) (MCPServerRecord, error) {
 	rec.Name = strings.TrimSpace(rec.Name)
 	rec.URL = strings.TrimSpace(rec.URL)
 	if err := spec.ValidMCPServerName(rec.Name); err != nil {
@@ -222,6 +220,21 @@ func (g *Governance) UpsertMCPServerForTenant(tenantID string, rec MCPServerReco
 		return MCPServerRecord{}, fmt.Errorf("invalid auth.type %q", rec.Auth.Type)
 	}
 	if err := rec.Auth.CheckIdentity(); err != nil {
+		return MCPServerRecord{}, err
+	}
+	return rec, nil
+}
+
+func (g *Governance) UpsertMCPServerForTenant(tenantID string, rec MCPServerRecord) (MCPServerRecord, error) {
+	t := strings.TrimSpace(tenantID)
+	if t == "" {
+		t = "default"
+	}
+	rec.TenantID = t
+	rec.Name = strings.TrimSpace(rec.Name)
+	rec.URL = strings.TrimSpace(rec.URL)
+	rec, err := CheckMCPServer(rec)
+	if err != nil {
 		return MCPServerRecord{}, err
 	}
 
