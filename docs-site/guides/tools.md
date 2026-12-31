@@ -143,6 +143,18 @@ The model gets at most 30,000 characters of a command's output: the start and th
 
 [Tool rules](tool-rules.mdx#rules-for-the-shell) apply to these tools too, and can ask a person before a command runs.
 
+### Web pages
+
+```json
+{ "tools": { "builtIn": { "webFetch": { "enabled": true, "allowedHosts": ["docs.example.com", "*.example.org"] } } } }
+```
+
+Adds `web_fetch`, which reads a page at an address and gives the agent its text, with headings, links, tables and code. Long pages come in parts of 40,000 characters. It also reads JSON, Markdown and other text, but no PDFs or images. It doesn't run a page's JavaScript or sign in anywhere, and it doesn't search the web.
+
+yaaf fetches the page, not the sandbox, so this works on every harness and every driver. Without `allowedHosts` the agent can read any public site. If it has a [sandbox environment](sandbox-environments.md), that one's network rules apply as well. Private addresses can't be reached, unless your operator allows them and the environment names the host.
+
+A page can contain text that tries to give the agent instructions. And an agent that can read any site can also send data to it, as part of the address. If an agent works with data that must not leave, set `allowedHosts`, or use a [tool rule](tool-rules.mdx) for `web_fetch` that asks a person first.
+
 ### Other agents
 
 ```json
