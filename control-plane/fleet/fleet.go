@@ -1346,7 +1346,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		http.Error(w, "the cluster store is unavailable; try again", http.StatusServiceUnavailable)
 		return
 	}
-	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", repositories: q.Get("repositories") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
+	stream := &clusterStream{id: randHex(8), connectedAt: now, accounts: q.Get("accounts") == "1", long: q.Get("long") == "1", environments: q.Get("environments") == "1", repositories: q.Get("repositories") == "1", harnesses: q.Get("harnesses") == "1", plane: q.Get("plane"), cmds: make(chan streamCommand), gone: make(chan struct{})}
 	rc := &remoteCluster{info: info, stream: stream, changed: time.Now()}
 	m.mu.Lock()
 	m.clusters[clusterID] = rc
@@ -1357,7 +1357,7 @@ func (m *Manager) HandleClusterStream(w http.ResponseWriter, r *http.Request, cl
 		if peers == nil || unannounce != nil {
 			return
 		}
-		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Environments: stream.environments, Repositories: stream.repositories, Plane: stream.plane})
+		b, _ := json.Marshal(streamInfo{Instance: peers.ID, ConnectedAt: now, Accounts: stream.accounts, Long: stream.long, Environments: stream.environments, Repositories: stream.repositories, Harnesses: stream.harnesses, Plane: stream.plane})
 		var err error
 		if unannounce, err = peers.Announce(r.Context(), streamList, clusterID+"|"+stream.id, string(b)); err != nil {
 			unannounce = nil // tried again on the next heartbeat

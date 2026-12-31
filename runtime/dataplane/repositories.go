@@ -43,9 +43,6 @@ func (ap *AgentPlane) checkRepositories(agent spec.AgentSpec, repos []spec.Repos
 	if !ap.SupportsRepositories() {
 		return fmt.Errorf("the agent has repositories, which need the docker, kubernetes or gke-gvisor driver. This agent plane uses %s", ap.driver.Name())
 	}
-	if agent.Runtime.Harness != spec.HarnessClaudeAgentSDK {
-		return fmt.Errorf("the agent has repositories, which need the %s harness", spec.HarnessClaudeAgentSDK)
-	}
 	hosts := map[string]string{}
 	for _, r := range repos {
 		if !r.PullRequests || mcpproxy.HasOwnGitHub(agent) {

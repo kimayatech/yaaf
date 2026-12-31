@@ -207,6 +207,9 @@ func TestE2E_SlackChannel_SignedWebhook_ConnectAuth_HITLApproval(t *testing.T) {
 	select {
 	case msg := <-postCh:
 		blocks := msg["blocks"].([]any)
+		if shown := fmt.Sprint(blocks[0]); !strings.Contains(shown, "Investigate latency spike") {
+			t.Errorf("Slack doesn't show what is approved: %s", shown)
+		}
 		elements := blocks[1].(map[string]any)["elements"].([]any)
 		approveVal = elements[0].(map[string]any)["value"].(string)
 	case <-time.After(15 * time.Second):
@@ -304,6 +307,9 @@ func TestE2E_TeamsChannel_AdaptiveCardHITLApproval(t *testing.T) {
 	case act := <-teamsOutCh:
 		atts := act["attachments"].([]any)
 		card := atts[0].(map[string]any)["content"].(map[string]any)
+		if shown := fmt.Sprint(card["body"]); !strings.Contains(shown, "Investigate latency spike") {
+			t.Errorf("Teams doesn't show what is approved: %s", shown)
+		}
 		actions := card["actions"].([]any)
 		submitData = actions[0].(map[string]any)["data"].(map[string]any)
 	case <-time.After(15 * time.Second):

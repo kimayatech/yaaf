@@ -5,7 +5,6 @@ import Anthropic from "@anthropic-ai/sdk";
 import { query, type HookInput, type McpHttpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import {
   WorkerEmitter,
-  checkOutRepositories,
   YaafMCPClient,
   buildSystemPrompt,
   loadNativeState,
@@ -444,10 +443,8 @@ async function runWithAnthropicMessagesSDK(cmd: StartRunCommand, emitter: Worker
 async function main(): Promise<void> {
   const cmd = await readStartRunCommand();
   const emitter = new WorkerEmitter(cmd);
-  let leaveRepositories = () => {};
 
   try {
-    leaveRepositories = await checkOutRepositories(cmd, emitter);
     const baseURL = cmd.agent.runtime.providerBaseUrl || process.env.ANTHROPIC_BASE_URL;
     const mode = process.env.YAAF_CLAUDE_MODE;
     if (mode === "messages" || (mode !== "agent-sdk" && isLocalEndpoint(baseURL))) {
@@ -460,13 +457,11 @@ async function main(): Promise<void> {
       // Claude Code was killed, for example because memory ran out. That isn't how the run
       // ends: it goes on in another sandbox.
       console.error(err);
-      leaveRepositories();
       process.exit(3);
     }
     emitter.failed(err);
     process.exitCode = 1;
   }
-  leaveRepositories();
   if (cmd.agent.runtime.longRunning) process.stdin.destroy(); // see LongRun
 }
 

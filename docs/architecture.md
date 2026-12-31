@@ -121,7 +121,7 @@ type RuntimeDriver interface {
 
 An agent can name a sandbox environment (`runtime.sandboxEnvironment`), which sets the image, the packages and the size of its container or pod. That sandbox has no route out except yaaf's proxies, and the agent plane lets it reach the hosts that the environment allows.
 
-An agent or a thread can have [Git repositories](../docs-site/guides/git-repositories.md). The worker clones them into the workspace through a Git proxy on the agent plane. The proxy adds the credential from the workspace's Git access and refuses pushes to branches that the agent may not write.
+An agent or a thread can have [Git repositories](../docs-site/guides/git-repositories.md). `yaaf-sandbox`, which starts the worker, clones them into the workspace through a Git proxy on the agent plane. The proxy adds the credential from the workspace's Git access and refuses pushes to branches that the agent may not write.
 
 ## Storage
 

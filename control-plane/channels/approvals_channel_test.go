@@ -363,3 +363,34 @@ func TestALatePressWaitsForAnOutcomeOnItsWay(t *testing.T) {
 		t.Fatal("the person who pressed was told nothing")
 	}
 }
+
+func TestApprovalsShowTheWholeCall(t *testing.T) {
+	command := map[string]any{"command": "echo `rm -rf .` <x &\n```\u202e\r", "timeoutSec": 5}
+	const tick = "\u200b`\u200b"
+	if got, want := slackArgs("workspace_bash", command), "\n```echo "+tick+"rm -rf ."+tick+" &lt;x &amp;\n"+tick+tick+tick+"\\u{202e}\\u{d}```"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := slackArgs("crm__run", command); !strings.Contains(got, `"timeoutSec":5`) || !strings.Contains(got, "rm -rf") {
+		t.Errorf("another tool: %q", got)
+	}
+	long := map[string]any{"command": strings.Repeat("&", 5000) + "rm"}
+	if got := slackArgs("Bash", long); len(got) > 2900 || !strings.Contains(got, "cut off") {
+		t.Errorf("%d bytes: %q", len(got), got)
+	}
+	for n := range 7 {
+		got := slackArgs("Bash", map[string]any{"command": strings.Repeat("`", n) + "x" + strings.Repeat("`", n)})
+		if strings.Count(got, "``") != 2 {
+			t.Errorf("%d backquotes end the block: %q", n, got)
+		}
+	}
+	if got := slackArgs("Bash", map[string]any{"command": strings.Repeat("`", 5000)}); len(got) > 2900 {
+		t.Errorf("%d bytes", len(got))
+	}
+	if got := slackArgs("Bash", nil); got != "" {
+		t.Errorf("without arguments: %q", got)
+	}
+	card, _ := json.Marshal(teamsArgs("Bash", long))
+	if blocks := teamsArgs("Bash", map[string]any{"command": "ls [a](b)"}); len(blocks) != 1 || !strings.Contains(string(card), "cut off") {
+		t.Errorf("%v\n%s", blocks, card)
+	}
+}

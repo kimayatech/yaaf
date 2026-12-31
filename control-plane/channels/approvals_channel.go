@@ -241,14 +241,7 @@ func (g *Gateway) AnnounceApproval(ws string, n ApprovalNotice) {
 	if n.AgentName != "" {
 		what += " for agent " + slackCode(n.AgentName)
 	}
-	text := "*Approval needed:* " + what
-	if len(n.Args) > 0 {
-		var args bytes.Buffer
-		enc := json.NewEncoder(&args)
-		enc.SetEscapeHTML(false) // slackText does that, the way Slack wants it
-		_ = enc.Encode(n.Args)
-		text += "\n```" + slackText(strings.ReplaceAll(shortenTo(strings.TrimSpace(args.String()), 600), "`", "'")) + "```"
-	}
+	text := "*Approval needed:* " + what + slackArgs(n.ToolName, n.Args)
 	if n.InboxURL != "" {
 		text += "\n<" + n.InboxURL + "|Open in Studio>"
 	}

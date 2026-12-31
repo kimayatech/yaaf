@@ -90,8 +90,8 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `runtime.providerBaseUrl` | string |  | Send this agent's model calls to another OpenAI- or Anthropic-compatible endpoint. If it differs from the workspace's configured URL, calls go out without the workspace key. |
 | `runtime.clusterId` | string |  | Run on a connected BYOC cluster instead of the control plane's embedded agent plane. |
 | `runtime.longRunning` | boolean |  | For work that takes minutes to hours. The run gets a new sandbox and goes on if its sandbox stops, and `sandboxTimeoutSec` counts only the time it works, not the time it waits for a person. `claude-agent-sdk` only, on the `process`, `docker`, `gke-gvisor` and `kubernetes` drivers. Default `false`. |
-| `runtime.sandboxEnvironment` | string |  | Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers. |
-| `runtime.repositories` | object[] |  | Git repositories that yaaf checks out in the agent's workspace, at most 10. `claude-agent-sdk` only, on the `docker`, `gke-gvisor` and `kubernetes` drivers. |
+| `runtime.sandboxEnvironment` | string |  | Id or name of one of the workspace's sandbox environments. It sets the image, packages, size and network of the machine the agent works in. Every harness but `demo`, on the `docker`, `gke-gvisor` and `kubernetes` drivers. One with its own image doesn't work with `google-adk` and `antigravity-sdk`. |
+| `runtime.repositories` | object[] |  | Git repositories that yaaf checks out in the agent's workspace, at most 10. Every harness but `demo`, on the `docker`, `gke-gvisor` and `kubernetes` drivers. |
 | `runtime.repositories.url` | string | yes | The repository's address, such as `https://github.com/acme/shop`. |
 | `runtime.repositories.branch` | string |  | Branch to check out. If unset, the repository's default branch. |
 | `runtime.repositories.depth` | integer |  | How many commits of history to fetch. 0 means all. |

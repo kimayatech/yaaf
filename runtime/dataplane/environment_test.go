@@ -37,11 +37,23 @@ func TestSandboxEnvironmentIsRefusedWhereItCannotBe(t *testing.T) {
 		t.Errorf("on the process driver: %v", err)
 	}
 	ap.driver = &setupDriver{}
-	agent := spec.AgentSpec{Runtime: spec.RuntimeSpec{Harness: spec.HarnessPi}}
-	if err := ap.checkEnvironment(agent, &spec.SandboxEnvironment{Name: "e"}); err == nil || !strings.Contains(err.Error(), spec.HarnessClaudeAgentSDK) {
-		t.Errorf("with another harness: %v", err)
+	agent := spec.AgentSpec{Runtime: spec.RuntimeSpec{Harness: spec.HarnessGoogleADK}}
+	if err := ap.checkEnvironment(agent, &spec.SandboxEnvironment{Name: "e"}); err != nil {
+		t.Error(err)
 	}
-	agent.Runtime.Harness = spec.HarnessClaudeAgentSDK
+	image := &spec.SandboxEnvironment{Name: "e", Image: "debian:12"}
+	if err := ap.checkEnvironment(agent, image); err == nil || !strings.Contains(err.Error(), "yaaf's own image") {
+		t.Errorf("another image for a Python worker: %v", err)
+	}
+	agent.Runtime.Harness = spec.HarnessPi
+	if err := ap.checkEnvironment(agent, image); err != nil {
+		t.Error(err)
+	}
+	// What was installed for one interpreter is of no use to the other.
+	node, python := setupKey("t", spec.HarnessPi, image), setupKey("t", spec.HarnessGoogleADK, image)
+	if node == python || node != setupKey("t", spec.HarnessClaudeAgentSDK, image) || python != setupKey("t", spec.HarnessAntigravitySDK, image) {
+		t.Error("the setups of Node and of Python workers")
+	}
 	big := &spec.SandboxEnvironment{Name: "e", Resources: spec.SandboxResources{CPU: 9}}
 	if err := ap.checkEnvironment(agent, big); err == nil || !strings.Contains(err.Error(), "YAAF_SANDBOX_MAX_CPU") {
 		t.Errorf("too large: %v", err)

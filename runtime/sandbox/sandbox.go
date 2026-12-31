@@ -4,6 +4,7 @@ package sandbox
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,6 +53,12 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	out := &events{to: stdout, hold: cmd.StartRun.FilesURL != ""}
 	s := &session{cmd: *cmd.StartRun, out: out, volume: os.Getenv(protocol.ThreadVolumeVar)}
+
+	// Before the environment adds its folders to the PATH: a Python there isn't the worker's.
+	if path, err := lookPath(worker[0], cmp.Or(os.Getenv(protocol.WorkerPathVar), os.Getenv("PATH"))); err == nil {
+		worker = append([]string{path}, worker[1:]...)
+	}
+	_ = os.Unsetenv(protocol.WorkerPathVar)
 
 	endTools := func() {}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -112,12 +120,21 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if s.cmd.Git != nil {
+		if err := s.checkOutRepositories(ctx); err != nil {
+			if ctx.Err() == nil {
+				s.emit(protocol.EventRunFailed, map[string]any{"error": err.Error()})
+			}
+			return 1
+		}
+		if text := s.repositoryInstructions(ctx); text != "" {
+			system := &cmd.StartRun.Agent.Instructions.System
+			*system = strings.TrimSpace(strings.TrimSpace(*system) + "\n\n" + text)
+		}
+		cmd.StartRun.Git = nil // done, and the worker has no use for it
+	}
 	if s.cmd.SandboxTools {
 		closeTools, err := s.serveTools(&cmd)
-		if err == nil {
-			line, err = json.Marshal(cmd)
-			line = append(line, '\n')
-		}
 		if err != nil {
 			s.emit(protocol.EventRunFailed, map[string]any{"error": "could not start the sandbox's tools: " + err.Error()})
 			return 1
@@ -125,10 +142,24 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer closeTools()
 		endTools = closeTools
 	}
+	if s.cmd.Git != nil || s.cmd.SandboxTools {
+		if line, err = json.Marshal(cmd); err != nil {
+			fmt.Fprintf(stderr, "yaaf-sandbox: %v\n", err)
+			return 1
+		}
+		line = append(line, '\n')
+	}
 
 	proc := exec.CommandContext(ctx, worker[0], worker[1:]...)
 	proc.Cancel = func() error { return proc.Process.Signal(syscall.SIGTERM) }
 	proc.WaitDelay = 5 * time.Second
+	if strings.HasSuffix(worker[len(worker)-1], ".py") {
+		// The environment's packages are for the agent. Among the worker's own they could
+		// replace those that it needs.
+		proc.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+			return strings.HasPrefix(kv, "PYTHONPATH=") || strings.HasPrefix(kv, "PYTHONUSERBASE=")
+		})
+	}
 	if long {
 		in, err := proc.StdinPipe() // stays open as long as this process lives
 		if err != nil {
@@ -161,6 +192,7 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	endTools() // before the files are saved
 	endBackground()
 	running.Wait()
+	s.saveLinks() // not while a checkpoint does
 	if errors.Is(werr, exec.ErrWaitDelay) {
 		werr = nil
 	}
@@ -187,6 +219,19 @@ func Run(worker []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "yaaf-sandbox: worker: %v\n", werr)
 	return 1
+}
+
+// lookPath finds a program in the folders of path.
+func lookPath(name, path string) (string, error) {
+	if strings.Contains(name, "/") {
+		return name, nil
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if at, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return at, nil
+		}
+	}
+	return "", exec.ErrNotFound
 }
 
 // serveTools starts the tools that run in this sandbox and has cmd point the worker to them.
@@ -287,6 +332,7 @@ func (s *session) checkpoints(ctx context.Context, every time.Duration, stderr i
 			return
 		case <-time.After(every):
 		}
+		s.saveLinks()
 		if err := s.saveFiles(ctx); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "yaaf-sandbox: save the thread's files meanwhile: %v\n", err)
 			if !told {

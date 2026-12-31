@@ -2,10 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import type { ToolPolicyRule } from "./policy.js";
-import type { GitSetup } from "./repositories.js";
 
 export * from "./policy.js";
-export * from "./repositories.js";
 
 export interface SkillRef {
   name: string;
@@ -109,8 +107,6 @@ export interface StartRunCommand {
   restarted?: boolean;
   /** How often a long-running run's files are saved meanwhile. */
   checkpointSec?: number;
-  /** Set for a run with Git repositories. */
-  git?: GitSetup;
 }
 
 export interface WorkerCommand {

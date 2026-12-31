@@ -1022,6 +1022,7 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 			case protocol.EventApprovalRequired:
 				callID, _ := ev.Payload["callId"].(string)
 				toolName, _ := ev.Payload["toolName"].(string)
+				args, _ := ev.Payload["args"].(map[string]any)
 				val := runID + "|" + callID
 				g.postSlackMessage(cfg, channel, threadTS,
 					fmt.Sprintf("Approval required for %s", toolName),
@@ -1030,7 +1031,7 @@ func (g *Gateway) relayRunToSlack(cfg SlackConfig, channel, threadTS, runID stri
 							"type": "section",
 							"text": map[string]any{
 								"type": "mrkdwn",
-								"text": fmt.Sprintf("*Approval Required:* Tool `%s` wants to execute.", toolName),
+								"text": "*Approval needed:* " + slackCode(toolName) + slackArgs(toolName, args),
 							},
 						},
 						{
@@ -1325,6 +1326,7 @@ func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, ch <-chan 
 			case protocol.EventApprovalRequired:
 				callID, _ := ev.Payload["callId"].(string)
 				toolName, _ := ev.Payload["toolName"].(string)
+				args, _ := ev.Payload["args"].(map[string]any)
 				g.postTeamsActivity(to, map[string]any{
 					"type": "message",
 					"text": "Approval required for " + toolName,
@@ -1334,7 +1336,7 @@ func (g *Gateway) relayRunToTeams(to teamsConversation, runID string, ch <-chan 
 							"content": map[string]any{
 								"type":    "AdaptiveCard",
 								"version": "1.4",
-								"body":    []map[string]any{{"type": "TextBlock", "text": "Approval required: " + toolName, "weight": "Bolder"}},
+								"body":    append([]map[string]any{{"type": "TextBlock", "text": "Approval required: " + toolName, "weight": "Bolder"}}, teamsArgs(toolName, args)...),
 								"actions": []map[string]any{
 									{"type": "Action.Submit", "title": "Approve", "data": map[string]any{"yaafAction": "approve", "runId": runID, "callId": callID}},
 									{"type": "Action.Submit", "title": "Reject", "data": map[string]any{"yaafAction": "reject", "runId": runID, "callId": callID}},
