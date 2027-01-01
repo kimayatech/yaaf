@@ -155,8 +155,8 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		if did("coder") && did("reviewer") && len(r.PullRequests) > 0 && r.Status != work.StatusWorking {
 			break
 		}
-		// The planner gave up: nothing runs and there is no pull request.
-		stuck := r.Status == work.StatusReady && len(r.PullRequests) == 0 && len(r.Tasks) > 0
+		// Nothing runs and there is no pull request: the planner gave up, or a run failed.
+		stuck := r.Status != work.StatusWorking && len(r.PullRequests) == 0
 		if stuck || time.Now().After(deadline) {
 			b, _ := json.MarshalIndent(r, "", " ")
 			t.Fatalf("the factory didn't get to a reviewed pull request: %s", b)
