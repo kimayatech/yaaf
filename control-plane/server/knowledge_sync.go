@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -73,7 +74,7 @@ func (s *Server) handleSourceRefresh(w http.ResponseWriter, r *http.Request) {
 	y, err := s.Governance.ChangeSync(src.ID, func(y *knowledge.Sync) error {
 		y.Next = time.Now().UTC()
 		if !y.RepairAt.IsZero() || y.Skipped > 0 {
-			y.RepairAt = y.Next // also if there is no new commit
+			y.RepairAt, y.SlowAt = y.Next, time.Time{} // also if there is no new commit
 		}
 		return nil
 	})
@@ -213,7 +214,8 @@ func (s *Server) syncSource(ctx context.Context, src knowledge.Source, y knowled
 				res.RepairAt = res.RepairAt.Add(repairEvery)
 			}
 		} else {
-			res.RepairAt, res.Repairs, res.Slow, res.Unfinished = time.Time{}, 0, nil, false
+			res.RepairAt, res.Repairs, res.Unfinished = time.Time{}, 0, false
+			res.Slow, res.SlowAt = nil, time.Time{}
 		}
 	}
 	res.Error = ""
@@ -362,8 +364,8 @@ func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResul
 	last := r.Commit
 	if !r.RepairAt.IsZero() && !time.Now().Before(r.RepairAt) {
 		last = ""
-		if !r.Unfinished {
-			r.Slow = nil // the server may have been slow, not the files
+		if !r.Unfinished && time.Since(r.SlowAt) >= repairEvery {
+			r.Slow, r.SlowAt = nil, time.Now().UTC() // the server may have been slow, not the files
 		}
 	}
 	// later keeps the text from before, which is better than none.
@@ -383,12 +385,16 @@ func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResul
 				return nil
 			}
 		}
-		if hash != "" && slices.Contains(r.Slow, hash) {
+		// One that was too slow gets a second try, but after the files that had none.
+		before := r.Slow[hash]
+		if before > 1 || before == 1 && r.Unfinished {
 			later(file, filetext.TooSlow)
 			return nil
 		}
-		if hash != "" && r.slow >= slowFiles && len(r.Slow) < slowMax {
-			r.untried = true
+		if hash != "" && r.slow >= slowFiles {
+			if before == 0 && len(r.Slow) < slowMax { // else it is for the next repair
+				r.untried = true
+			}
 			later(file, errors.New("other files took too long, so this one has to wait for the next time"))
 			return nil
 		}
@@ -397,8 +403,14 @@ func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResul
 			return ctx.Err()
 		}
 		if errors.Is(err, filetext.TooSlow) {
-			if r.slow++; len(r.Slow) < slowMax {
-				r.Slow = append(slices.Clip(r.Slow), hash)
+			if r.slow++; before > 0 || len(r.Slow) < slowMax {
+				if r.Slow = maps.Clone(r.Slow); r.Slow == nil {
+					r.Slow = map[string]int{}
+				}
+				r.Slow[hash]++
+			}
+			if r.SlowAt.IsZero() {
+				r.SlowAt = time.Now().UTC()
 			}
 		}
 		if err != nil && readLater(err) {

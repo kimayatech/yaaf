@@ -317,7 +317,7 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	e.want(t, 204, "DELETE", files, nil)
 
 	// Files that take too long don't keep the others out, however many they are. Each is tried
-	// once, and once more at the repair.
+	// at most twice a day.
 	tried := filepath.Join(t.TempDir(), "tried")
 	slow := filepath.Join(t.TempDir(), "slow")
 	// Files with WAIT in them fail, as if they took too long. This program reads the others.
@@ -344,28 +344,39 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	}
 	host.commit(many)
 	files = c + "/sources/" + e.want(t, 201, "POST", c+"/sources", map[string]any{"name": "Slow", "kind": "git", "git": map[string]any{"url": host.url, "folder": "slow", "files": []string{"*.docx", "*.md"}}})["id"].(string)
-	// The repair tries them in turns too, and then it waits for a day.
 	for i, want := range []struct {
 		tried int
 		names string
-	}{{3, "slow/z.md"}, {6, "slow/z.md"}, {7, "slow/z.docx slow/z.md"}, {10, "slow/z.docx slow/z.md"}, {13, "slow/z.docx slow/z.md"}, {14, "slow/z.docx slow/z.md"}, {14, "slow/z.docx slow/z.md"}} {
+	}{{3, "slow/z.md"}, {6, "slow/z.md"}, {7, "slow/z.docx slow/z.md"}, {10, "slow/z.docx slow/z.md"}, {10, "slow/z.docx slow/z.md"}} {
 		if y := due(files); y["error"] != nil || count() != want.tried || e.names(t, files) != want.names {
 			t.Errorf("sync %d: %d tried, %q, %v", i, count(), e.names(t, files), y)
 		}
 	}
-	// A new commit doesn't try them again at once, and the next sync makes up for a failure.
-	e.srv.Files = &filetext.Reader{Program: "false"}
-	host.commit(map[string]string{"slow/new.docx": stored("New")})
-	due(files)
-	if count() != 14 {
-		t.Errorf("%d tried", count())
-	}
-	e.srv.Files = &filetext.Reader{Program: slow, MaxText: knowledge.MaxText}
-	for range 3 {
+	// Commits don't change that.
+	for i := range 6 {
+		host.commit(map[string]string{"slow/new.docx": stored(fmt.Sprint("New ", i))})
 		due(files)
 	}
-	if got := e.names(t, files); got != "slow/new.docx slow/z.docx slow/z.md" {
-		t.Errorf("%q", got)
+	if got := e.names(t, files); count() != 14 || got != "slow/new.docx slow/z.docx slow/z.md" {
+		t.Errorf("%d tried, %q", count(), got)
+	}
+	e.want(t, 202, "POST", files+"/refresh", nil)
+	if due(files); count() != 17 {
+		t.Errorf("refreshed: %d tried", count())
+	}
+	// Nor does a list that is full.
+	id = files[strings.LastIndex(files, "/")+1:]
+	if _, err := e.srv.Governance.ChangeSync(id, func(y *knowledge.Sync) error {
+		y.Commit, y.Unfinished, y.Slow = "", false, map[string]int{}
+		for i := range slowMax {
+			y.Slow[fmt.Sprint(i)] = 2
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if y := due(files); count() != 20 || y["error"] != nil {
+		t.Errorf("a full list: %d tried, %v", count(), y)
 	}
 	e.srv.Files = reader
 	e.want(t, 204, "DELETE", files, nil)
