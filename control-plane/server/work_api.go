@@ -903,7 +903,7 @@ func (s *Server) WorkTool(ctx context.Context, runID, callID, tool string, args 
 	}
 	var task work.Task
 	rec, err = s.changeWork(rec.ID, func(r *work.Record) (err error) {
-		task, err = r.StartTask(run.WorkStep, callID, id, text("title"), text("prompt"), time.Now().UTC())
+		task, err = r.StartTaskAfter(run.WorkStep, callID, id, text("title"), text("prompt"), strings.TrimSpace(text("after")), time.Now().UTC())
 		return err
 	})
 	if errors.Is(err, enterprise.ErrConflict) || errors.Is(err, enterprise.ErrNotFound) {

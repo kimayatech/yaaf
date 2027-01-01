@@ -58,6 +58,10 @@ func (s *Server) gitHubToken(ctx context.Context, a enterprise.GitAccess, key st
 					permissions[extra] = "read"
 				}
 			}
+			// GitHub takes a comment on an issue that is no pull request only with this one.
+			if granted["issues"] == "write" {
+				permissions["issues"] = "write"
+			}
 		} else if len(repo.Push) > 0 {
 			permissions["contents"], needs = "write", "Contents (write)"
 		}

@@ -1292,6 +1292,15 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 		}
 	}
 
+	// Every agent gets GitHub's tools for pull requests, and only the coder can push.
+	for name, id := range ids {
+		rec, _ := e.srv.Store.GetAgent(id)
+		repos, err := e.srv.withPushBranches(defaultTenant, rec.ActiveSpec().Runtime.Repositories)
+		if err != nil || len(repos) != 1 || !repos[0].PullRequests || (len(repos[0].Push) > 0) != (name == "coder") {
+			t.Errorf("%s works in %+v (%v)", name, repos, err)
+		}
+	}
+
 	// The triggers come switched off: an event starts nothing until someone turns them on.
 	labelled := `{"action":"labeled","issue":{"number":7,"title":"Export is empty","body":"No rows.","html_url":"https://github.com/acme/shop/issues/7"},"label":{"name":"agent"},"repository":{"full_name":"acme/shop"},"sender":{"login":"ann","type":"User"}}`
 	e.gitHubSends(t, access, h.hook["secret"], "issues", labelled, "d1")

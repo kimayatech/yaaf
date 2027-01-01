@@ -312,8 +312,14 @@ func TestSoftwareFactoryTemplate(t *testing.T) {
 			t.Errorf("%s lets its own user answer approvals", a.Name)
 		}
 		repos := sp.Runtime.Repositories
-		if len(repos) != 1 || repos[0].URL != "https://github.com/acme/shop" || repos[0].ReadOnly == (a.Name == "coder") {
+		// Only the coder can push. The others still get the tools for pull requests,
+		// which a read-only repository has only when it asks for them.
+		if len(repos) != 1 || repos[0].URL != "https://github.com/acme/shop" || repos[0].ReadOnly == (a.Name == "coder") || repos[0].PullRequests == (a.Name == "coder") {
 			t.Errorf("%s works in %+v", a.Name, repos)
+		}
+		// Without the shell setting an agent has no file tools at all.
+		if w := sp.Tools.BuiltIn.Workspace; !w.Enabled || !w.Bash {
+			t.Errorf("%s has no workspace tools: %+v", a.Name, w)
 		}
 	}
 	if d := filled.Agents[0].Delegates; filled.Agents[0].Name != "planner" || !slices.Equal(d, []string{"coder", "reviewer"}) {
@@ -325,6 +331,22 @@ func TestSoftwareFactoryTemplate(t *testing.T) {
 	for _, c := range []struct{ agent, tool, want string }{
 		// A person reads the plan before anything is built.
 		{"planner", "start_task", "approve"},
+		// Nobody watches these runs, so what an agent needs must not wait for a person,
+		// and what it must not do is refused at once.
+		{"planner", "workspace_read_file", "allow"},
+		{"planner", "Grep", "allow"},
+		{"planner", "workspace_bash", "block"},
+		{"planner", "Write", "block"},
+		{"coder", "Bash", "allow"},
+		{"coder", "Edit", "allow"},
+		{"reviewer", "workspace_bash", "allow"},
+		{"triage", "Read", "allow"},
+		{"triage", "Glob", "allow"},
+		{"triage", "Bash", "block"},
+		{"triage", "workspace_write_file", "block"},
+		{"triage", "Edit", "block"},
+		{"release", "workspace_search_files", "allow"},
+		{"release", "workspace_bash", "block"},
 		{"planner", "list_tasks", "allow"},
 		{"planner", "github__add_issue_comment", "allow"},
 		{"planner", "github__create_pull_request", "approve"},
@@ -338,7 +360,12 @@ func TestSoftwareFactoryTemplate(t *testing.T) {
 		{"release", "github__create_pull_request", "approve"},
 	} {
 		a := agents[c.agent]
-		if got := spec.EvaluateToolCall([]string{c.tool}, nil, a, a.Policies.DefaultAction).Action; got != c.want {
+		// Claude's own tools are checked under yaaf's names for them too, as its worker does.
+		names := append([]string{c.tool}, map[string][]string{
+			"Read": {"workspace_read_file"}, "Write": {"workspace_write_file"}, "Edit": {"workspace_write_file", "workspace_edit_file"},
+			"Glob": {"workspace_list_files"}, "Grep": {"workspace_read_file", "workspace_search_files"}, "Bash": {"workspace_bash"},
+		}[c.tool]...)
+		if got := spec.EvaluateToolCall(names, nil, a, a.Policies.DefaultAction).Action; got != c.want {
 			t.Errorf("%s: %s is %s, want %s", c.agent, c.tool, got, c.want)
 		}
 	}

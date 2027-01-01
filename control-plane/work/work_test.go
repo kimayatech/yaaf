@@ -723,3 +723,42 @@ func TestAMergeAfterTheWorkWasDone(t *testing.T) {
 		t.Errorf("%s", r.Status)
 	}
 }
+
+func TestATaskGoesOnFromAnEarlierOne(t *testing.T) {
+	r := newRecord(t, Limits{})
+	run(t, r)
+	first := start(t, r, "lead-1", "a")
+	other, _ := r.StartTask("lead-1", "call-o", "agt_other", "o", "Review", now)
+	// Not before the earlier one has ended.
+	if _, err := r.StartTaskAfter("lead-1", "call-b", "agt_worker", "b", "Fix the review's points", first.ID, now); !errors.Is(err, ErrRefused) {
+		t.Fatalf("from a task that still runs: %v", err)
+	}
+	run(t, r)
+	r.Task(first.ID).Branch = "yaaf/w-a"
+	r.End("lead-1", done("Two tasks"), now)
+	for _, st := range slices.Clone(r.Steps) {
+		if st.TaskID != "" && st.Status == Running {
+			r.End(st.ID, done("Done"), now)
+		}
+	}
+	lead := run(t, r)[0]
+	for name, bad := range map[string][2]string{"another agent's": {"agt_worker", other.ID}, "unknown": {"agt_worker", "task_none"}} {
+		if _, err := r.StartTaskAfter(lead, "call-x", bad[0], "x", "x", bad[1], now); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s task: %v", name, err)
+		}
+	}
+	tasks := len(r.Tasks)
+	second, err := r.StartTaskAfter(lead, "call-b", "agt_worker", "b", "Fix the review's points", first.ID, now)
+	if err != nil || second.ThreadID != r.Task(first.ID).ThreadID || second.Branch != "yaaf/w-a" || second.After != first.ID || len(r.Tasks) != tasks+1 {
+		t.Fatalf("the task that goes on: %+v %v", second, err)
+	}
+	if again, err := r.StartTaskAfter(lead, "call-b", "agt_worker", "b", "Fix the review's points", first.ID, now); err != nil || again.ID != second.ID || len(r.Tasks) != tasks+1 {
+		t.Errorf("a repeated call: %+v %v", again, err)
+	}
+	// Two can't work in one thread at a time.
+	if _, err := r.StartTaskAfter(lead, "call-c", "agt_worker", "c", "More", first.ID, now); !errors.Is(err, ErrRefused) {
+		t.Errorf("a second task from the same one: %v", err)
+	}
+	// Its run keeps the thread.
+	run(t, r)
+}

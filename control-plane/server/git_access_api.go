@@ -357,7 +357,8 @@ func (s *Server) withPushBranches(tenant string, repos []spec.Repository) ([]spe
 		if err != nil {
 			return nil, repositoriesRefused(err.Error())
 		}
-		repos[i].PullRequests = access.PullRequests && !repos[i].ReadOnly
+		// One that the agent may only read gets the tools for pull requests if it asks for them.
+		repos[i].PullRequests = access.PullRequests && (!repos[i].ReadOnly || repos[i].PullRequests)
 		repos[i].Push, repos[i].ReadOnly = push, false
 	}
 	return repos, nil

@@ -155,6 +155,9 @@ type Task struct {
 	ThreadID string `json:"threadId,omitempty"`
 	Result   string `json:"result,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// After is an earlier task of the same agent that this one goes on from, in its thread
+	// and on its branch.
+	After string `json:"after,omitempty"`
 	// StartedBy is the step that asked for it, and ToldIn the one that got its result.
 	StartedBy string `json:"startedBy"`
 	ToldIn    string `json:"toldIn,omitempty"`
@@ -402,6 +405,39 @@ func (r *Record) StartTask(step, callID, agentID, title, prompt string, now time
 	r.Tasks = append(r.Tasks, Task{ID: id, AgentID: agentID, Title: title, Prompt: prompt, Status: Queued, StartedBy: step, CreatedAt: now})
 	r.next(now)
 	return *r.Task(id), nil
+}
+
+// StartTaskAfter is StartTask for a task that goes on where an earlier one of the same agent
+// ended: in its thread, with its files, and on its branch. after is that task's id, or "".
+func (r *Record) StartTaskAfter(step, callID, agentID, title, prompt, after string, now time.Time) (Task, error) {
+	if after == "" {
+		return r.StartTask(step, callID, agentID, title, prompt, now)
+	}
+	if t := r.Task(taskID(r.ID, callID)); t != nil {
+		return *t, nil
+	}
+	earlier := r.Task(after)
+	switch {
+	case earlier == nil:
+		return Task{}, refuse("this work has no task %q to go on from", after)
+	case earlier.AgentID != agentID:
+		return Task{}, refuse("task %s was another agent's; a task can only go on from one of the same agent", after)
+	case !earlier.ended() || earlier.ThreadID == "":
+		return Task{}, refuse("task %s hasn't ended yet, or never started", after)
+	}
+	for _, t := range r.Tasks {
+		if t.ThreadID == earlier.ThreadID && !t.ended() {
+			return Task{}, refuse("task %s already goes on from there and hasn't ended", t.ID)
+		}
+	}
+	thread, branch := earlier.ThreadID, earlier.Branch
+	task, err := r.StartTask(step, callID, agentID, title, prompt, now)
+	if err != nil {
+		return Task{}, err
+	}
+	t := r.Task(task.ID)
+	t.After, t.ThreadID, t.Branch = after, thread, branch
+	return *t, nil
 }
 
 const startedNoOther = ", and the lead agent started no other."

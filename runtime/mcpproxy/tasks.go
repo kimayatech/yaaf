@@ -52,13 +52,14 @@ func taskTools(agents []spec.TaskAgent) []mcpTool {
 			Description: "Give a part of this work to an agent, which works on it on its own, with its own files. " +
 				"Returns at once, so you can start several tasks that go on at the same time. Don't wait for them: end your turn when you have started all of them. " +
 				"You get another turn with their results when all have ended. " +
-				"In a Git repository, each task gets a branch of its own, the only one that its agent can push. So make one task for each pull request, and leave the branch's name to the agent. The agent sees only the prompt, so put everything in it that the agent needs to know.\nAgents:" + list.String(),
+				"In a Git repository, each task gets a branch of its own, the only one that its agent can push. So make one task for each pull request, and leave the branch's name to the agent. To have an agent change what it did in an earlier task, name that task in after: the new task goes on in the same thread, with the same files and branch, so the agent can push more commits to its pull request. A new task sees only the prompt, so put everything in it that the agent needs to know.\nAgents:" + list.String(),
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"agentId": map[string]any{"type": "string", "enum": ids, "description": "The agent that does the task"},
 					"title":   map[string]any{"type": "string", "description": "A few words that say what the task is"},
 					"prompt":  map[string]any{"type": "string", "description": "What the agent has to do, and how to tell that it is done"},
+					"after":   map[string]any{"type": "string", "description": "Optional: the id of an ended task of the same agent to go on from, in its thread and on its branch"},
 				},
 				"required": []string{"agentId", "title", "prompt"},
 			},

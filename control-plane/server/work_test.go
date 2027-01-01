@@ -584,3 +584,46 @@ func TestEventsAboutOneThingGoToOnePieceOfWork(t *testing.T) {
 		t.Errorf("after a day: %v", err)
 	}
 }
+
+// A task that names an earlier one in "after" runs in that task's thread, so its agent has
+// the same files, history and branch.
+func TestATaskGoesOnInTheEarlierTasksThread(t *testing.T) {
+	e, d := heldEnv(t)
+	d.say = "done"
+	close(d.finish)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	helper := e.tenantAgent("agt_helper", defaultTenant)
+	rec, err := e.srv.Store.CreateAgent(spec.AgentSpec{
+		Metadata: spec.AgentMetadata{ID: "agt_lead", Name: "lead", Labels: map[string]string{"tenantId": defaultTenant}},
+		Runtime:  spec.RuntimeSpec{Harness: spec.HarnessClaudeAgentSDK, Model: "claude-sonnet-4-6"},
+		Tools:    spec.ToolsSpec{BuiltIn: spec.BuiltInToolsSpec{DelegateAgents: []string{helper.Metadata.ID}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	threads := make(chan string, 10)
+	var work string
+	d.during = func(ctx context.Context, cmd protocol.StartRunCommand) {
+		switch {
+		case cmd.Prompt == "Build it":
+			if got := startTask(t, e, cmd.RunID, "wrk_1", map[string]any{"agentId": helper.Metadata.ID, "title": "build", "prompt": "Do the change"}); strings.HasPrefix(got, "error") {
+				t.Error(got)
+			}
+		case strings.HasPrefix(cmd.Prompt, "Do "):
+			threads <- cmd.ThreadID
+		case len(e.getWork(t, work).Tasks) == 1:
+			first := e.getWork(t, work).Tasks[0].ID
+			if got := startTask(t, e, cmd.RunID, "wrk_2", map[string]any{"agentId": helper.Metadata.ID, "title": "fix", "prompt": "Do the review's points", "after": first}); strings.HasPrefix(got, "error") {
+				t.Error(got)
+			}
+		}
+	}
+	work = e.want(t, http.StatusCreated, http.MethodPost, "/v1/work", map[string]any{"agentId": rec.ActiveSpec().Metadata.ID, "prompt": "Build it"})["id"].(string)
+	v := e.waitWork(t, work, "ready")
+	if len(v.Tasks) != 2 || v.Tasks[1].After != v.Tasks[0].ID || v.Tasks[1].ThreadID != v.Tasks[0].ThreadID || v.Tasks[1].Status != "completed" {
+		t.Fatalf("tasks: %+v", v.Tasks)
+	}
+	if a, b := <-threads, <-threads; a != b || a != v.Tasks[0].ThreadID {
+		t.Errorf("the two runs were in threads %s and %s", a, b)
+	}
+}

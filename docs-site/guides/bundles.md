@@ -24,21 +24,21 @@ The templates' agents name no harness or model. You choose them when you apply o
 
 | Agent | Does | Starts on |
 | --- | --- | --- |
-| `planner` | Reads the issue and the code, posts a plan on the issue, and leads the [piece of work](work.md): it gives the plan to the coder and the pull request to the reviewer, three rounds at most | An issue gets the label you chose |
+| `planner` | Reads the issue and the code, posts a plan on the issue, and leads the [piece of work](work.md): it gives the plan to the coder and the pull request to the reviewer, three rounds at most. It reads files and has no shell | An issue gets the label you chose |
 | `coder` | Writes the change on its own branch, runs your test command as a [check](work.md#check-the-results) and opens the pull request | A task from the planner |
 | `reviewer` | Reviews the pull request against the plan and comments on it | A task from the planner |
-| `triage` | Comments on a new issue: what kind it is, how urgent it looks, what is missing | An issue is opened |
+| `triage` | Comments on a new issue: what kind it is, how urgent it looks, what is missing. It reads files and has no shell | An issue is opened |
 | `release` | Writes a release note as a comment on the pull request | A pull request is merged |
 
-Before you set it up, the workspace needs [Git access](git-repositories.md) with a GitHub App for the repository that may push `yaaf/*`, has pull requests turned on and [receives events](triggers.mdx#events-from-github). Tick the events Issues and Pull requests in the app's settings on GitHub. The template asks for the repository, the id of that Git access, your test command and the label. The setup is refused, with nothing created, if the Git access is missing or receives no events. The agents need a harness with a shell and an agent plane that can run [repositories](git-repositories.md#what-you-need).
+Before you set it up, the workspace needs [Git access](git-repositories.md) with a GitHub App for the repository that may push `yaaf/*`, has pull requests turned on and [receives events](triggers.mdx#events-from-github). In the app's settings on GitHub, tick the events Issues and Pull requests, and set the repository permission **Issues** to **Read and write**: the planner and the triage agent comment on issues, which GitHub allows only with that permission. The template asks for the repository, the id of that Git access, your test command and the label. The setup is refused, with nothing created, if the Git access is missing or receives no events. The agents need a harness with a shell and an agent plane that can run [repositories](git-repositories.md#what-you-need).
 
 What a person still does:
 
-- **Approve the plan.** The planner's `start_task` waits for [your team](tool-rules.mdx#who-can-approve). The plan is on the issue and in the call. Reject it with a reason, and the planner changes the plan and asks again. The planner's run lasts 30 minutes at most, so if nobody answers in that time the work shows as needing you. Send it a message on the **Work** page to go on.
-- **Merge.** No agent has a tool that merges, and the template doesn't add one.
+- **Approve each task.** The planner's `start_task` waits for [your team](tool-rules.mdx#who-can-approve): first the coder's task with the plan, then each review and each round of changes. The plan is on the issue and in the call. Reject it with a reason, and the planner changes the plan and asks again. To approve only the plan, change the rule in the planner's **Tool rules** after the setup. The planner's run lasts 30 minutes at most, so if nobody answers in that time the work shows as needing you. Send it a message on the **Work** page to go on.
+- **Merge.** No agent has a tool that merges, and the template doesn't add one. Only the coder can push, and only its task's branch. When the reviewer asks for changes, the coder goes on in the same files and pushes to the same pull request.
 - **Switch the triggers on.** All three are created switched off and use the agents' `dev` versions. Turn them on under each agent's **Deploy** tab when you have read the agents' instructions.
 
-Each piece of work stops starting new runs once it has cost 25 US dollars, and has eight tasks at most. Change `work.limits` in the trigger to move that. In a public repository anyone can open an issue, so the triage agent reads text from strangers. It can read the repository and comment, and nothing else.
+Each piece of work stops starting new runs once it has cost 25 US dollars, and has eight tasks at most. Change `work.limits` in the trigger to move that. In a public repository anyone can open an issue, so the triage agent reads text from strangers. It can read the repository's files and comment, and nothing else: its rules block the shell and every change to a file.
 
 ## Describe what you need
 
