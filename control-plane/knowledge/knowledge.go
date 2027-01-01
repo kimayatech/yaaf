@@ -146,13 +146,13 @@ type Sync struct {
 	Skipped int `json:"skipped,omitempty"`
 	// RepairAt is when to read the same commit again, because documents lack a part. Repairs
 	// counts the times that this didn't help.
-	RepairAt   time.Time `json:"repairAt,omitzero"`
-	Repairs    int       `json:"repairs,omitempty"`
+	RepairAt time.Time `json:"repairAt,omitzero"`
+	Repairs  int       `json:"repairs,omitempty"`
 	// Slow has the hashes of files that took too long to read. They are left out until a repair.
 	// Unfinished says that files weren't tried yet, because such files used up the time.
 	Slow       []string `json:"slow,omitempty"`
 	Unfinished bool     `json:"unfinished,omitempty"`
-	SkippedWhy []string  `json:"skippedWhy,omitempty"`
+	SkippedWhy []string `json:"skippedWhy,omitempty"`
 }
 
 type Source struct {
