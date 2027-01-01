@@ -1202,7 +1202,7 @@ func (a *bundleApply) applyTriggers() error {
 		}
 		if !ok {
 			if a.dry {
-				a.step("trigger", bt.Name, "create", "", "")
+				a.step("trigger", bt.Name, "create", "", a.unpublishedFor(bt.Agent, want))
 				continue
 			}
 			code, raw := a.s.inner(a.r, http.MethodPost, "/v1/triggers", body)
@@ -1218,9 +1218,9 @@ func (a *bundleApply) applyTriggers() error {
 			if err := a.recordProgress(); err != nil {
 				return err
 			}
-			detail := ""
+			detail := a.unpublishedFor(bt.Agent, want)
 			if made.Source == enterprise.TriggerWebhook {
-				detail = "its address is on the agent's Deploy tab; make a new secret there to sign what you send"
+				detail = strings.TrimPrefix(detail+"; its address is on the agent's Deploy tab; make a new secret there to sign what you send", "; ")
 			}
 			a.step("trigger", bt.Name, "create", made.ID, detail)
 			continue
@@ -1249,13 +1249,10 @@ func (a *bundleApply) applyTriggers() error {
 		// The trigger keeps its environment when it gets another agent. One that the
 		// new agent has no version in starts nothing until someone publishes it there.
 		if old.AgentID != want.AgentID {
-			rec, exists := a.s.Store.GetAgent(want.AgentID)
-			if _, published := rec.SpecFor(want.Environment); !exists || !published {
-				note := fmt.Sprintf("its runs use %s, where agent %s has no version yet: publish it there, or the trigger's events start nothing", want.Environment, bt.Agent)
-				if kept != "" {
-					note = kept + "; " + note
-				}
+			if note := a.unpublishedFor(bt.Agent, want); kept == "" {
 				kept = note
+			} else if note != "" {
+				kept += "; " + note
 			}
 		}
 		a.triggers[bt.Name] = old.ID
@@ -1274,6 +1271,19 @@ func (a *bundleApply) applyTriggers() error {
 		a.step("trigger", bt.Name, "update", old.ID, kept, changes...)
 	}
 	return nil
+}
+
+// unpublishedFor says, for a step's detail, that a trigger's agent has no version in the
+// environment its runs use. An apply always leaves the bundle's agents with one in dev.
+func (a *bundleApply) unpublishedFor(agent string, want enterprise.Trigger) string {
+	if want.Environment == "dev" {
+		return ""
+	}
+	rec, exists := a.s.Store.GetAgent(want.AgentID)
+	if _, published := rec.SpecFor(want.Environment); exists && published {
+		return ""
+	}
+	return fmt.Sprintf("its runs use %s, where agent %s has no version yet: publish it there, or the trigger's events start nothing", want.Environment, agent)
 }
 
 func sameGitHubTrigger(a, b *enterprise.GitHubTrigger) bool {

@@ -24,7 +24,8 @@ type Repository struct {
 	Push     []string `json:"push,omitzero"`
 	ReadOnly bool     `json:"readOnly,omitempty"`
 	// PullRequests is set in a run, from the workspace's Git access: the agent gets GitHub's
-	// tools for pull requests. In an agent and a thread it means nothing.
+	// tools for pull requests. In an agent and a thread it counts only with ReadOnly: the
+	// agent can't push, and still gets those tools, to read pull requests and comment.
 	PullRequests bool `json:"pullRequests,omitempty"`
 }
 

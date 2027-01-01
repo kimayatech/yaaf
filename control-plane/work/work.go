@@ -155,6 +155,9 @@ type Task struct {
 	ThreadID string `json:"threadId,omitempty"`
 	Result   string `json:"result,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// After is an earlier task of the same agent that this one goes on from, in its thread
+	// and on its branch.
+	After string `json:"after,omitempty"`
 	// StartedBy is the step that asked for it, and ToldIn the one that got its result.
 	StartedBy string `json:"startedBy"`
 	ToldIn    string `json:"toldIn,omitempty"`
@@ -402,6 +405,39 @@ func (r *Record) StartTask(step, callID, agentID, title, prompt string, now time
 	r.Tasks = append(r.Tasks, Task{ID: id, AgentID: agentID, Title: title, Prompt: prompt, Status: Queued, StartedBy: step, CreatedAt: now})
 	r.next(now)
 	return *r.Task(id), nil
+}
+
+// StartTaskAfter is StartTask for a task that goes on where an earlier one of the same agent
+// ended: in its thread, with its files, and on its branch. after is that task's id, or "".
+func (r *Record) StartTaskAfter(step, callID, agentID, title, prompt, after string, now time.Time) (Task, error) {
+	if after == "" {
+		return r.StartTask(step, callID, agentID, title, prompt, now)
+	}
+	if t := r.Task(taskID(r.ID, callID)); t != nil {
+		return *t, nil
+	}
+	earlier := r.Task(after)
+	switch {
+	case earlier == nil:
+		return Task{}, refuse("this work has no task %q to go on from", after)
+	case earlier.AgentID != agentID:
+		return Task{}, refuse("task %s was another agent's; a task can only go on from one of the same agent", after)
+	case !earlier.ended() || earlier.ThreadID == "":
+		return Task{}, refuse("task %s hasn't ended yet, or never started", after)
+	}
+	for _, t := range r.Tasks {
+		if t.ThreadID == earlier.ThreadID && !t.ended() {
+			return Task{}, refuse("task %s already goes on from there and hasn't ended", t.ID)
+		}
+	}
+	thread, branch := earlier.ThreadID, earlier.Branch
+	task, err := r.StartTask(step, callID, agentID, title, prompt, now)
+	if err != nil {
+		return Task{}, err
+	}
+	t := r.Task(task.ID)
+	t.After, t.ThreadID, t.Branch = after, thread, branch
+	return *t, nil
 }
 
 const startedNoOther = ", and the lead agent started no other."
@@ -662,6 +698,11 @@ func (r *Record) PullFailed(url, commit string, suite int64, report string, now 
 	return true
 }
 
+// sharesThread reports whether another task works in t's thread and is as is says.
+func (r *Record) sharesThread(t *Task, is func(Task) bool) bool {
+	return t.ThreadID != "" && slices.ContainsFunc(r.Tasks, func(o Task) bool { return o.ID != t.ID && o.ThreadID == t.ThreadID && is(o) })
+}
+
 // stopped reports whether someone stopped the last run of a task's agent, or of the lead agent
 // for "".
 func (r *Record) stopped(task string) bool {
@@ -690,6 +731,11 @@ func (r *Record) sendBack(now time.Time) (held bool) {
 		}
 		t := r.Task(p.TaskID)
 		if p.Failed == "" || busy || r.Closed != "" || (t != nil && (!t.ended() || working >= r.Limits.MaxParallel)) {
+			continue
+		}
+		// A task that goes on from this one works in the same thread and on the same
+		// branch. The failure waits until it has ended.
+		if t != nil && r.sharesThread(t, func(o Task) bool { return !o.ended() }) {
 			continue
 		}
 		if r.stopped(p.TaskID) {
@@ -832,6 +878,11 @@ func (r *Record) next(now time.Time) {
 	for i := range r.Tasks {
 		t := &r.Tasks[i]
 		if t.Status != Queued {
+			continue
+		}
+		// One that goes on from another waits while that one's agent is back at work.
+		if r.sharesThread(t, func(o Task) bool { return o.Status == Running }) {
+			queued++
 			continue
 		}
 		if r.Closed == "" && !atCost && working < r.Limits.MaxParallel {

@@ -25,7 +25,7 @@ The answer has the `id` of the work. This needs a developer or admin key.
 
 In such a run, the lead agent has two more tools:
 
-- `start_task` gives a task to an agent and returns at once. The agent sees only the prompt of the task, so the lead agent has to put everything into it that the other one needs to know.
+- `start_task` gives a task to an agent and returns at once. The agent sees only the prompt of the task, so the lead agent has to put everything into it that the other one needs to know. With `after`, the task [goes on from an earlier one](#work-in-repositories).
 - `list_tasks` shows the tasks with their status and results.
 
 It can give tasks to itself and to the agents in its [`tools.builtIn.delegateAgents`](../../docs/agent-spec.md). If its `policies.allowedTools` isn't empty, the two tools have to be in that list. In a repository, each task gets its own branch, so it opens at most one pull request. Agents that work on a task can't start others. In `prod`, all of them run their `prod` version, and an agent without one is left out.
@@ -38,7 +38,9 @@ If the server restarts during a run, the agent is started again in the same thre
 
 Agents work in the [repositories](git-repositories.md) of their own spec. `repositories` in the request replaces those for all agents of the work. An agent that one of them asks for help with `delegate_to_agent` gets the same repositories and branch, if its own spec has repositories.
 
-Each task gets its own branch in each repository, and its agent can push no other one. The name comes from the first pattern with a `*` in the branches that the agent may push: from `yaaf/*`, a task gets a branch such as `yaaf/3f9c2ab1-7d10e4b5`. If no pattern has a `*`, tasks share the branches that you named. The lead agent can push all branches that its repositories allow.
+To have an agent change what it did in an earlier task, the lead agent names that task in `after` when it starts the new one. The new task goes on in the earlier task's thread, with its files and on its branch, so the agent can push more commits to the same pull request. The earlier task has to be the same agent's and has to have ended.
+
+Each other task gets its own branch in each repository, and its agent can push no other one. The name comes from the first pattern with a `*` in the branches that the agent may push: from `yaaf/*`, a task gets a branch such as `yaaf/3f9c2ab1-7d10e4b5`. If no pattern has a `*`, tasks share the branches that you named. The lead agent can push all branches that its repositories allow.
 
 `branch` of a task shows its branch, and `pullRequests` of the work shows the pull requests that agents opened. Their `state` changes from `open` only if the GitHub App [sends its events](#fix-what-fails-on-github).
 

@@ -97,8 +97,8 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `runtime.repositories.depth` | integer |  | How many commits of history to fetch. 0 means all. |
 | `runtime.repositories.path` | string |  | Folder in the workspace. If unset, the repository's name. |
 | `runtime.repositories.push` | string[] |  | Branches that the agent may push, such as `yaaf/*`. If unset, those that the workspace's Git access allows. An empty list means none. Others can't be named here. |
-| `runtime.repositories.readOnly` | boolean |  | The agent can't push to the repository, or work with its pull requests. Default `false`. |
-| `runtime.repositories.pullRequests` | boolean |  | Set by the control plane in a run, from the workspace's Git access. Values in a stored spec are ignored. |
+| `runtime.repositories.readOnly` | boolean |  | The agent can't push to the repository, or work with its pull requests unless `pullRequests` is set. Default `false`. |
+| `runtime.repositories.pullRequests` | boolean |  | With `readOnly`: the agent can't push, and still gets GitHub's tools for pull requests, if the workspace's Git access allows them. Without `readOnly` the Git access decides, and the control plane sets this in a run. |
 | `runtime.fallback` | object |  | A second harness and model to use when the first fails. *Reserved.* |
 | `runtime.fallback.harness` | string | yes | Fallback harness. One of `claude-agent-sdk`, `openai-agents-sdk`, `pi`, `antigravity-sdk`, `google-adk`, `demo`. |
 | `runtime.fallback.model` | string | yes | Fallback model. |
