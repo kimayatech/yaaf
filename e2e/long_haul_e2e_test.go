@@ -149,8 +149,11 @@ func (h haul) run(t *testing.T) {
 	if text := finalTextOf(evs); !strings.Contains(text, h.want) {
 		t.Errorf("the message was ignored: %q", text)
 	}
-	peak, shortened := contextOf(evs)
-	t.Logf("the largest model call had %d tokens, and the context was shortened %d times", peak, shortened)
+	peak, shortened, lost, sizes := contextOf(evs)
+	t.Logf("the largest model call had %d tokens, and the context was shortened %d times. All in thousands, with | for a kill:%s", peak, shortened, sizes)
+	if lost > 0 {
+		t.Errorf("the conversation was lost in %d kills", lost)
+	}
 	if h.fills && shortened == 0 {
 		t.Error("it all fitted into the model's context, so this tested nothing new: run it for longer")
 	}
@@ -174,47 +177,58 @@ func (h haul) run(t *testing.T) {
 	t.Logf("%d batches, %d of them done twice", h.steps, again)
 }
 
-// contextOf returns the size of a run's largest model call, and how often the calls after a large
-// one stayed under half of it. A single small call can be one that the harness makes on the side.
-// After a kill it counts anew, since a harness that lost its session starts small too.
-func contextOf(evs []protocol.CanonicalEvent) (peak, shortened int) {
-	top, small := 0, 0
+// contextOf reads a run's model calls: the size of the largest, how often the context was
+// shortened, and how often it was lost in a kill. Either way the next three calls stay under half
+// of a large one, since a single small call can be one that the harness makes on the side.
+func contextOf(evs []protocol.CanonicalEvent) (peak, shortened, lost int, sizes string) {
+	top, small, killed := 0, 0, false
 	for _, ev := range evs {
 		if ev.Type == protocol.EventRunResumed {
-			top, small = 0, 0
+			killed = small == 0 // else it had become small before
+			sizes += " |"
 		}
 		size, _ := ev.Payload["inputTokens"].(float64)
 		if ev.Type != protocol.EventUsageMetrics || size == 0 {
 			continue
 		}
+		sizes += fmt.Sprintf(" %.0f", size/1000)
 		if peak = max(peak, int(size)); int(size) >= top/2 {
-			top, small = max(top, int(size)), 0
+			top, small, killed = max(top, int(size)), 0, false
 		} else if small++; small == 3 && top > 50_000 {
-			top, small, shortened = int(size), 0, shortened+1
+			if killed {
+				lost++
+			} else {
+				shortened++
+			}
+			top, small, killed = int(size), 0, false
 		}
 	}
-	return peak, shortened
+	return peak, shortened, lost, sizes
 }
 
 func TestContextOf(t *testing.T) {
 	for name, tc := range map[string]struct {
-		sizes           []int
-		peak, shortened int
+		sizes                 []int // 0 is a kill
+		peak, shortened, lost int
 	}{
-		"grows":        {[]int{10_000, 60_000, 100_000, 150_000}, 150_000, 0},
-		"a small call": {[]int{60_000, 100_000, 900, 150_000}, 150_000, 0},
-		"shortened":    {[]int{60_000, 160_000, 20_000, 40_000, 60_000, 150_000, 20_000, 30_000, 40_000}, 160_000, 2},
-		"killed":       {[]int{60_000, 160_000, 0, 15_000, 30_000, 45_000, 60_000}, 160_000, 0}, // at 0
+		"grows":               {[]int{10_000, 60_000, 100_000, 150_000}, 150_000, 0, 0},
+		"a small call":        {[]int{60_000, 100_000, 900, 150_000}, 150_000, 0, 0},
+		"shortened":           {[]int{60_000, 160_000, 20_000, 40_000, 60_000, 150_000, 20_000, 30_000, 40_000}, 160_000, 2, 0},
+		"killed":              {[]int{60_000, 160_000, 0, 170_000, 180_000, 190_000}, 190_000, 0, 0},
+		"lost":                {[]int{60_000, 160_000, 0, 15_000, 30_000, 45_000, 60_000}, 160_000, 0, 1},
+		"shortened, killed":   {[]int{60_000, 160_000, 20_000, 0, 30_000, 40_000, 60_000}, 160_000, 1, 0},
+		"killed, a side call": {[]int{60_000, 160_000, 0, 900, 170_000, 20_000, 30_000, 40_000}, 170_000, 1, 0},
 	} {
 		var evs []protocol.CanonicalEvent
 		for _, n := range tc.sizes {
+			ev := protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(n)}}
 			if n == 0 {
-				evs = append(evs, protocol.CanonicalEvent{Type: protocol.EventRunResumed})
+				ev = protocol.CanonicalEvent{Type: protocol.EventRunResumed}
 			}
-			evs = append(evs, protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(n)}})
+			evs = append(evs, ev)
 		}
-		if peak, n := contextOf(evs); peak != tc.peak || n != tc.shortened {
-			t.Errorf("%s: %d, %d times", name, peak, n)
+		if peak, n, lost, sizes := contextOf(evs); peak != tc.peak || n != tc.shortened || lost != tc.lost {
+			t.Errorf("%s: %d, %d times, lost %d times:%s", name, peak, n, lost, sizes)
 		}
 	}
 }
@@ -256,7 +270,7 @@ func TestE2E_LongHaulOnKubernetes(t *testing.T) {
 
 // The same with a real model, for as many minutes as YAAF_LIVE_LONG_MINUTES says, on the
 // driver that YAAF_LIVE_LONG_DRIVER names. With YAAF_LIVE_LONG_FILL=1 the commands print so much
-// that 20 minutes of them don't fit into a context of 200,000 tokens, nor an hour into a million.
+// that 20 minutes of them don't fit into a context of 200,000 tokens.
 func TestE2E_LiveLongRun(t *testing.T) {
 	requireLive(t)
 	minutes, _ := strconv.Atoi(os.Getenv("YAAF_LIVE_LONG_MINUTES"))
@@ -272,8 +286,8 @@ func TestE2E_LiveLongRun(t *testing.T) {
 	fills := os.Getenv("YAAF_LIVE_LONG_FILL") == "1"
 	pause, output := 100, "" // seconds, and what a batch prints before its line
 	if fills {
-		// That was about 6,500 tokens for Claude. Once they are more than the model holds, the
-		// harness has to make room, and the agent still has to know its orders.
+		// Once they are more than the model holds, the harness has to make room, and the agent
+		// still has to know its orders.
 		pause, output = 20, "head -c 20000 /dev/urandom | base64 -w 100; "
 	}
 	h := haul{
