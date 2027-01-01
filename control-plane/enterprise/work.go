@@ -25,13 +25,13 @@ func (g *Governance) NewWork(r *work.Record) error {
 	if !ok {
 		return errors.New("this store can't save work safely")
 	}
-	mine, err := g.Work(r.TenantID)
+	all, err := g.OpenWork()
 	if err != nil {
 		return err
 	}
 	open := 0
-	for _, w := range mine {
-		if w.Open != "" {
+	for _, w := range all {
+		if w.TenantID == r.TenantID {
 			open++
 		}
 	}

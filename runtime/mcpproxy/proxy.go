@@ -684,6 +684,9 @@ func (p *Proxy) listTools(ctx context.Context, sc *SessionContext) ([]mcpTool, e
 		)
 	}
 
+	if p.workBroker != nil {
+		tools = append(tools, knowledgeTools(sc.Agent.Tools.BuiltIn.Collections)...)
+	}
 	if p.readsWeb(sc) {
 		tools = append(tools, mcpTool{Name: webfetch.ToolName, Description: webfetch.Description, InputSchema: webfetch.InputSchema})
 	}
@@ -1028,6 +1031,12 @@ func (p *Proxy) callTool(ctx context.Context, sc *SessionContext, name string, a
 
 	case StartTaskTool, ListTasksTool:
 		return p.callTaskTool(ctx, sc, name, args)
+
+	case SearchKnowledgeTool, ReadDocumentTool:
+		if len(sc.Agent.Tools.BuiltIn.Collections) == 0 {
+			return mcpTextResult("This agent has no documents to search", true), nil
+		}
+		return p.askControlPlane(ctx, sc, name, args)
 
 	case "delegate_to_agent":
 		targetID, _ := args["targetAgentId"].(string)

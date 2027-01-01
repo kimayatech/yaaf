@@ -256,29 +256,40 @@ func (s *Server) handleGitHubHookSet(w http.ResponseWriter, r *http.Request) {
 // allowGitHubTrigger checks what a trigger for GitHub's events needs, and answers the request
 // if something is missing.
 func (s *Server) allowGitHubTrigger(w http.ResponseWriter, r *http.Request, t enterprise.Trigger, rec store.AgentRecord) bool {
-	a, err := s.Governance.GitAccessByID(t.TenantID, t.GitHub.GitAccessID)
-	if err != nil {
-		s.gitAccessError(w, err)
-		return false
-	}
-	h, err := s.gitHubHookOf(r.Context(), a)
-	if err != nil {
-		s.gitAccessError(w, err)
-		return false
-	}
-	if h == nil {
-		writeErr(w, http.StatusConflict, "this Git access doesn't receive events yet. An admin can turn them on")
-		return false
-	}
 	sp := rec.ActiveSpec()
 	if in, ok := rec.SpecFor(t.Environment); ok {
 		sp = in
 	}
-	if t.GitHub.Checkout && sp.Runtime.Harness == spec.HarnessDemo {
-		writeErr(w, http.StatusBadRequest, "agents with the "+spec.HarnessDemo+" harness can't work in repositories")
+	code, msg, err := s.gitHubTriggerProblem(r.Context(), t, sp.Runtime.Harness)
+	if err != nil {
+		s.gitAccessError(w, err)
+		return false
+	}
+	if msg != "" {
+		writeErr(w, code, msg)
 		return false
 	}
 	return true
+}
+
+// gitHubTriggerProblem says why a trigger can't take events of GitHub for an agent with
+// that harness, or "". err is for a Git access that is missing or can't be read.
+func (s *Server) gitHubTriggerProblem(ctx context.Context, t enterprise.Trigger, harness string) (code int, msg string, err error) {
+	a, err := s.Governance.GitAccessByID(t.TenantID, t.GitHub.GitAccessID)
+	if err != nil {
+		return 0, "", err
+	}
+	h, err := s.gitHubHookOf(ctx, a)
+	if err != nil {
+		return 0, "", err
+	}
+	if h == nil {
+		return http.StatusConflict, "this Git access doesn't receive events yet. An admin can turn them on", nil
+	}
+	if t.GitHub.Checkout && harness == spec.HarnessDemo {
+		return http.StatusBadRequest, "agents with the " + spec.HarnessDemo + " harness can't work in repositories", nil
+	}
+	return 0, "", nil
 }
 
 func signedByGitHub(h *gitHubHook, header string, body []byte) bool {

@@ -12,7 +12,7 @@ import { ReadOnlyNotice } from "../components/app/common";
 import { ProviderSetupNotice, useHarnessOptions } from "../components/app/ProviderSetup";
 
 const STEP_VERB: Record<string, string> = { create: "Create", update: "Update", unchanged: "Keep", delete: "Delete" };
-const STEP_KIND: Record<string, string> = { toolServer: "tool server", agent: "agent", schedule: "schedule", access: "access", evals: "eval cases" };
+const STEP_KIND: Record<string, string> = { toolServer: "tool server", agent: "agent", schedule: "schedule", trigger: "trigger", access: "access", evals: "eval cases" };
 
 const needText = (n: NonNullable<BundleApplyResult["needs"]>[number]) =>
   n.kind === "oauthApp"
@@ -241,6 +241,13 @@ const TemplateForm: React.FC<{ template: Bundle }> = ({ template }) => {
                 <li key={`s-${s.name}`}>
                   Schedule <span className="font-medium text-fg">{s.name}</span> for {s.agent}
                   {s.enabled === false ? ", switched off" : ""}
+                </li>
+              ))}
+              {(template.triggers ?? []).map((t) => (
+                <li key={`g-${t.name}`}>
+                  Trigger <span className="font-medium text-fg">{t.name}</span>, which starts {t.agent} on{" "}
+                  {t.source === "github" ? "events from GitHub" : "a signed webhook"}
+                  {t.enabled === false ? ", switched off" : ""}
                 </li>
               ))}
             </ul>

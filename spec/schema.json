@@ -424,6 +424,13 @@
               },
               "type": "array"
             },
+            "knowledge": {
+              "description": "The ids of the [collections of documents](../docs-site/guides/knowledge.md) that the agent can search, with the tools `search_knowledge` and `read_document`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "memory": {
               "description": "Long-term memory per end user (`memory_store`, `memory_search`).",
               "type": "boolean"
