@@ -102,6 +102,9 @@ jobs:
     name: Agent in a GitHub repository (live)
     if: github.repository == 'kimayatech/yaaf' && inputs.github_repository
     runs-on: ubuntu-latest
+    # Each run registers its own webhook secret with the app, which ends the events of the last.
+    concurrency:
+      group: live-github-app
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
