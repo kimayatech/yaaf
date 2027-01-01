@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kimayatech/yaaf/control-plane/triggers"
 	"maps"
 	"regexp"
 	"slices"
@@ -31,6 +32,7 @@ type Bundle struct {
 	ToolServers []BundleToolServer `json:"toolServers,omitempty"`
 	Agents      []BundleAgent      `json:"agents"`
 	Schedules   []BundleSchedule   `json:"schedules,omitempty"`
+	Triggers    []BundleTrigger    `json:"triggers,omitempty"`
 	Evals       []BundleEval       `json:"evals,omitempty"`
 }
 
@@ -69,6 +71,47 @@ type BundleSchedule struct {
 	Enabled *bool  `json:"enabled,omitempty"`
 }
 
+// BundleTrigger starts an agent of the bundle when an event arrives: a signed webhook, or
+// an event of a GitHub App the workspace has given access to. In its prompt, {{key}} is an
+// answer if the bundle asks that question, and a field of the event otherwise.
+type BundleTrigger struct {
+	Name   string         `json:"name"`
+	Agent  string         `json:"agent"`
+	Source string         `json:"source,omitempty"`
+	GitHub *GitHubTrigger `json:"github,omitempty"`
+	Prompt string         `json:"prompt"`
+	// Conditions say which events count.
+	Conditions []triggers.Condition `json:"conditions,omitempty"`
+	// Work has events start pieces of work instead of single runs.
+	Work *WorkTrigger `json:"work,omitempty"`
+	// Environment is the agent's environment the runs use. A bundle's agents land in
+	// dev, so that is the default.
+	Environment string `json:"environment,omitempty"`
+	RunsPerDay  int    `json:"runsPerDay,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+}
+
+// Trigger returns the trigger this part describes, checked and with its defaults, for the
+// agent with that id.
+func (bt BundleTrigger) Trigger(tenant, agentID string) (Trigger, error) {
+	t := Trigger{
+		TenantID: tenant, AgentID: agentID, Name: bt.Name, Source: bt.Source, GitHub: bt.GitHub, Prompt: bt.Prompt,
+		Conditions: bt.Conditions, Work: bt.Work, Environment: bt.Environment, RunsPerDay: bt.RunsPerDay, Enabled: bt.Enabled == nil || *bt.Enabled,
+	}
+	if t.Environment == "" {
+		t.Environment = "dev"
+	}
+	return t, t.Validate()
+}
+
+// TriggerLimit is the most triggers a workspace can have, given the limit set for it.
+func TriggerLimit(limit int) int {
+	if limit <= 0 || limit > maxTriggers {
+		return maxTriggers
+	}
+	return limit
+}
+
 type BundleEval struct {
 	Name  string     `json:"name"`
 	Agent string     `json:"agent"`
@@ -100,8 +143,8 @@ func (b Bundle) Validate() error {
 	if len(b.Agents) == 0 || len(b.Agents) > maxBundleAgents {
 		return fmt.Errorf("agents: give 1 to %d", maxBundleAgents)
 	}
-	if len(b.Questions) > maxBundleQuestions || len(b.ToolServers) > maxBundleParts || len(b.Schedules) > maxBundleParts || len(b.Evals) > maxBundleParts {
-		return fmt.Errorf("a bundle has at most %d questions and %d tool servers, schedules and evals each", maxBundleQuestions, maxBundleParts)
+	if len(b.Questions) > maxBundleQuestions || len(b.ToolServers) > maxBundleParts || len(b.Schedules) > maxBundleParts || len(b.Triggers) > maxBundleParts || len(b.Evals) > maxBundleParts {
+		return fmt.Errorf("a bundle has at most %d questions and %d tool servers, schedules, triggers and evals each", maxBundleQuestions, maxBundleParts)
 	}
 	seen := map[string]bool{}
 	for i, q := range b.Questions {
@@ -159,6 +202,13 @@ func (b Bundle) Validate() error {
 		names[sc.Name] = true
 	}
 	names = map[string]bool{}
+	for i, tr := range b.Triggers {
+		if strings.TrimSpace(tr.Name) == "" || names[tr.Name] || !agents[tr.Agent] || strings.TrimSpace(tr.Prompt) == "" {
+			return fmt.Errorf("triggers[%d]: give a name of its own, an agent of the bundle and a prompt", i)
+		}
+		names[tr.Name] = true
+	}
+	names = map[string]bool{}
 	for i, ev := range b.Evals {
 		if strings.TrimSpace(ev.Name) == "" || names[ev.Name] || !agents[ev.Agent] || len(ev.Cases) == 0 {
 			return fmt.Errorf("evals[%d]: give a name of its own, an agent of the bundle and at least one case", i)
@@ -207,6 +257,9 @@ func (b Bundle) Fill(answers map[string]string) (Bundle, error) {
 	if err := json.Unmarshal(raw, &tree); err != nil {
 		return Bundle{}, err
 	}
+	// A trigger's prompt is a template over the event as well: what isn't an answer there
+	// is a field of the event, and stays.
+	eventText := regexp.MustCompile(`^/triggers/\d+/prompt$`)
 	var unknown []string
 	var fill func(v any, path string) any
 	fill = func(v any, path string) any {
@@ -218,6 +271,9 @@ func (b Bundle) Fill(answers map[string]string) (Bundle, error) {
 			return bundleBlank.ReplaceAllStringFunc(x, func(m string) string {
 				key := bundleBlank.FindStringSubmatch(m)[1]
 				val, ok := values[key]
+				if !ok && eventText.MatchString(path) {
+					return m
+				}
 				if !ok {
 					if !slices.Contains(unknown, key) {
 						unknown = append(unknown, key)
@@ -260,6 +316,7 @@ type AppliedBundle struct {
 	Answers   map[string]string       `json:"answers,omitempty"`
 	Agents    map[string]AppliedAgent `json:"agents"`              // by the agent's name in the bundle
 	Schedules map[string]string       `json:"schedules,omitempty"` // schedule ids, by name in the bundle
+	Triggers  map[string]string       `json:"triggers,omitempty"`  // trigger ids, by name in the bundle
 	// Evals are kept as the bundle gave them, with their answers filled in, to run on demand.
 	Evals []BundleEval `json:"evals,omitempty"`
 	// Incomplete says the last apply stopped halfway. Version is then still the last one

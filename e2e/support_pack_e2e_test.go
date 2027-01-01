@@ -144,3 +144,48 @@ func TestE2E_CustomerSupportTemplate(t *testing.T) {
 		t.Fatalf("the front desk after a late approval: %q", final)
 	}
 }
+
+// Nobody on the team answers. The helper's time runs out before that of the agent that
+// handed over, which hears of it and can still answer its user.
+func TestE2E_HelperWaitsForAnApprovalNobodyGives(t *testing.T) {
+	env := setupTestEnv(t)
+	agent := func(name, action string, seconds int) map[string]any {
+		return map[string]any{
+			"metadata":     map[string]any{"name": name},
+			"instructions": map[string]any{"system": "You help."},
+			"runtime":      map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"},
+			"policies": map[string]any{
+				"defaultAction": action, "approvals": map[string]any{"approvers": "staff"},
+				"budgets": map[string]any{"sandboxTimeoutSec": seconds},
+			},
+		}
+	}
+	applied := env.postJSON("/v1/bundles/apply", map[string]any{"bundle": map[string]any{
+		"name": "desk", "version": "1.0.0",
+		"toolServers": []map[string]any{{"name": "orders", "url": env.sims.NotebookMCPURL()}},
+		"agents": []map[string]any{
+			{"name": "lead", "spec": agent("Lead", "allow", 60), "delegates": []string{"helper"}},
+			{"name": "helper", "spec": agent("Helper", "approve", 4), "toolServers": []string{"orders"}},
+		},
+	}}, http.StatusOK)
+	ids := map[string]string{}
+	for _, raw := range applied["steps"].([]any) {
+		if s := raw.(map[string]any); s["kind"] == "agent" {
+			ids[s["name"].(string)], _ = s["id"].(string)
+		}
+	}
+	env.server.HelperTimeout = time.Second
+	threadID := env.postJSON("/v1/threads", map[string]any{"agentId": ids["lead"], "endUserId": "dana"}, http.StatusCreated)["id"].(string)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream := env.openSSE(ctx, threadID, 0)
+	inner, _ := json.Marshal(map[string]any{"targetAgentId": ids["helper"], "prompt": `call tool: orders__add_note {"text":"cancel order 42"}`})
+	run := env.postJSON("/v1/threads/"+threadID+"/messages", map[string]any{"content": "call tool: delegate_to_agent " + string(inner)}, http.StatusAccepted)
+	events := waitForRunCompletion(t, stream, run["runId"].(string), nil)
+	if final := finalTextOf(events); strings.Contains(final, "notes in notebook-") {
+		t.Fatalf("the change went through without an approval: %q", final)
+	}
+	if last := events[len(events)-1]; last.Type != protocol.EventRunCompleted {
+		t.Fatalf("the lead's run ended as %s, not with an answer: %v", last.Type, last.Payload)
+	}
+}

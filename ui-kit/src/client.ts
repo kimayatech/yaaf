@@ -892,7 +892,7 @@ export interface OAuthProviderTemplate {
 }
 
 /** A tool server yaaf knows the address and sign-in of. */
-/** A whole setup in one document: agents, the tool servers they use, schedules and evals. */
+/** A whole setup in one document: agents, the tool servers they use, schedules, triggers and evals. */
 export interface Bundle {
   name: string;
   version: string;
@@ -902,12 +902,30 @@ export interface Bundle {
   toolServers?: { name: string; gallery?: string; url?: string; auth?: Record<string, unknown>; description?: string }[];
   agents: { name: string; spec: Record<string, unknown>; toolServers?: string[]; delegates?: string[] }[];
   schedules?: { name: string; agent: string; cron: string; prompt: string; enabled?: boolean }[];
+  /**
+   * Start an agent on a signed webhook or on events of a GitHub App. In `prompt`, `{{key}}`
+   * is an answer if the bundle asks that question, and a field of the event otherwise.
+   */
+  triggers?: {
+    name: string;
+    agent: string;
+    source?: "webhook" | "github";
+    github?: { gitAccessId: string; events: string[]; repositories?: string[]; checkout?: boolean; bots?: boolean };
+    prompt: string;
+    conditions?: { field: string; values: string[] }[];
+    /** Start a piece of work for each event instead of a single run. */
+    work?: { about?: string; title?: string; limits?: Record<string, number> };
+    /** For a new trigger, dev if left out. An existing trigger keeps its environment unless this names one. */
+    environment?: string;
+    runsPerDay?: number;
+    enabled?: boolean;
+  }[];
   evals?: { name: string; agent: string; cases: Record<string, unknown>[] }[];
 }
 
 export interface BundleStep {
   /** `access` lets an agent use a tool server; `evals` are the eval cases kept with the bundle. */
-  kind: "toolServer" | "agent" | "schedule" | "access" | "evals";
+  kind: "toolServer" | "agent" | "schedule" | "trigger" | "access" | "evals";
   name: string;
   action: "create" | "update" | "unchanged" | "delete";
   id?: string;
@@ -929,9 +947,23 @@ export interface BundleStepFacts {
   secretRef?: string;
   /** Each call also carries the end user's id and account id. */
   sendIdentity?: boolean;
-  /** A schedule's time, in UTC. `enabled` is there for a new schedule only. */
+  /** A schedule's time, in UTC. `enabled` is there for a new schedule or trigger only. */
   cron?: string;
   enabled?: boolean;
+  /** What starts a trigger's runs, and for GitHub which events and repositories count. */
+  source?: string;
+  events?: string[];
+  repositories?: string[];
+  /** The agent works in the event's repository. */
+  checkout?: boolean;
+  /** The most runs a trigger starts in a day. */
+  runsPerDay?: number;
+  /** An event starts a piece of work instead of a single run. */
+  work?: boolean;
+  /** The agent's environment a trigger's runs use. Left out when an existing trigger keeps its own. */
+  environment?: string;
+  /** Events that other apps caused count too. */
+  bots?: boolean;
   /** An agent's action for a tool call that no rule matches. */
   defaultAction?: string;
   /** The patterns of the agent's rules that let tools run without approval. */
@@ -963,6 +995,7 @@ export interface AppliedBundle {
   answers?: Record<string, string>;
   agents: Record<string, { id: string; version: number }>;
   schedules: Record<string, string>;
+  triggers?: Record<string, string>;
   /**
    * The last apply stopped halfway. `version` is then the last one that finished, or
    * empty if none has, and `attempted` is the version that apply was writing.
