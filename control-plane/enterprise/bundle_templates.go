@@ -12,7 +12,7 @@ import (
 var bundleTemplateFiles embed.FS
 
 // bundleTemplateOrder is the order the templates are offered in.
-var bundleTemplateOrder = []string{"support-assistant", "customer-support", "software-factory", "ops-copilot", "scheduled-reporter"}
+var bundleTemplateOrder = []string{"support-assistant", "customer-support", "hr-ops", "software-factory", "ops-copilot", "scheduled-reporter"}
 
 // BundleTemplates are the bundles that come with yaaf: starting points a workspace applies
 // as they are and then changes. Their agents name no harness or model; whoever applies one

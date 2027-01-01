@@ -264,7 +264,7 @@ func TestApplyBundleTemplates(t *testing.T) {
 	e := tenantEnv(t)
 	resp, out := e.do(http.MethodGet, "/v1/bundle-templates", "acme-dev", nil)
 	templates, _ := out["templates"].([]any)
-	if resp.StatusCode != http.StatusOK || len(templates) != 5 {
+	if resp.StatusCode != http.StatusOK || len(templates) != 6 {
 		t.Fatalf("templates: %d %v", resp.StatusCode, out)
 	}
 	runtime := map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}
@@ -305,12 +305,12 @@ func TestApplyBundleTemplates(t *testing.T) {
 	if all := scheds["schedules"].([]any); len(all) != 1 || all[0].(map[string]any)["enabled"] != false || all[0].(map[string]any)["cronExpr"] != "0 9 * * 1" {
 		t.Errorf("schedules: %v", scheds)
 	}
-	// GitHub, Linear and Stripe from the list of known servers, and the support desk's own.
-	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 4 {
+	// GitHub, Linear and Stripe from the list of known servers, and the two desks' own.
+	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 5 {
 		t.Errorf("catalog: %v", catalog)
 	}
-	// The support desk's front desk hands over to its three agents, and the team answers
-	// the approvals of all four.
+	// Each desk's first agent hands over to its three others, and the team answers the
+	// approvals of all eight.
 	_, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil)
 	desk := 0
 	for _, raw := range list["agents"].([]any) {
@@ -324,15 +324,20 @@ func TestApplyBundleTemplates(t *testing.T) {
 		if approvals, _ := policies["approvals"].(map[string]any); approvals["approvers"] != "staff" {
 			t.Errorf("%s: approvals are %v", name, policies["approvals"])
 		}
-		if name == "Acme front desk" {
+		if name == "Acme front desk" || name == "Acme policy desk" {
 			d, _ := sp["tools"].(map[string]any)["builtIn"].(map[string]any)["delegateAgents"].([]any)
 			if len(d) != 3 {
-				t.Errorf("the front desk hands over to %v", d)
+				t.Errorf("%s hands over to %v", name, d)
 			}
 		}
 	}
-	if desk != 4 {
-		t.Errorf("%d support desk agents, want 4", desk)
+	// The HR desk's trigger for a signed offer is there, switched off.
+	_, trig := e.do(http.MethodGet, "/v1/triggers", "acme-admin", nil)
+	if all, _ := trig["triggers"].([]any); len(all) != 1 || all[0].(map[string]any)["name"] != "signed-offer" || all[0].(map[string]any)["enabled"] != false {
+		t.Errorf("triggers: %v", trig)
+	}
+	if desk != 8 {
+		t.Errorf("%d agents of the two desks, want 8", desk)
 	}
 }
 
