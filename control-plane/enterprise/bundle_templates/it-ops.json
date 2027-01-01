@@ -11,7 +11,7 @@
     },
     {
       "key": "directory_url",
-      "prompt": "Where is the tool server (MCP) of your directory, the system that holds accounts, groups and licences? An https address. Each call carries the id of the person who asked in the header X-Yaaf-End-User-Id. The weekly review runs on a schedule and sends scheduler: and the schedule's id instead, so the server has to answer that id for the whole directory",
+      "prompt": "Where is the tool server (MCP) of your directory, the system that holds accounts, groups and licences? An https address. Each call carries the id of the person who asked in the header X-Yaaf-End-User-Id. In Slack the id is slack: and the person's Slack user ID, so the server has to know those ids too. The weekly review runs on a schedule and sends scheduler: and the schedule's id instead, so the server has to answer that id for the whole directory",
       "required": true
     },
     {

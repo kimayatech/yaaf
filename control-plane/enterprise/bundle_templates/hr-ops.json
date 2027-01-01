@@ -11,7 +11,7 @@
     },
     {
       "key": "hr_url",
-      "prompt": "Where is the tool server (MCP) of your HR system? An https address. Each call carries the employee's id in the header X-Yaaf-End-User-Id, and the server must answer for that employee only. A run that the signed-offer trigger starts sends trigger: and the trigger's id instead",
+      "prompt": "Where is the tool server (MCP) of your HR system? An https address. Each call carries the employee's id in the header X-Yaaf-End-User-Id, and the server must answer an employee for their own record only. It has to let your HR staff, and the trigger's id below, reach a new hire's record. A run that the signed-offer trigger starts sends trigger: and the trigger's id instead",
       "required": true
     },
     {
@@ -78,8 +78,7 @@
           }
         },
         "channels": {
-          "web": true,
-          "slack": true
+          "web": true
         }
       }
     },
@@ -168,8 +167,7 @@
           }
         },
         "channels": {
-          "web": true,
-          "slack": true
+          "web": true
         }
       }
     },
@@ -258,8 +256,7 @@
           }
         },
         "channels": {
-          "web": true,
-          "slack": true
+          "web": true
         }
       }
     },
@@ -348,8 +345,7 @@
           }
         },
         "channels": {
-          "web": true,
-          "slack": true
+          "web": true
         }
       }
     }
