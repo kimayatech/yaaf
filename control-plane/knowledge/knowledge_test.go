@@ -71,10 +71,13 @@ func TestNewDocument(t *testing.T) {
 	if err != nil || d.Title != "Money back" || strings.Contains(d.Text, "\x00") || d.ID != DocumentID("src_1", "guides/refunds.md") {
 		t.Errorf("%+v %v", d, err)
 	}
+	if d, _ := NewDocument(src, "a.pdf", "T\x00i\xfft\nle", "", "Text", time.Now()); d.Title != "T it le" {
+		t.Errorf("%q", d.Title)
+	}
 	if d, _ := NewDocument(src, "guides/refunds.txt", "", "", "Text", time.Now()); d.Title != "refunds.txt" {
 		t.Errorf("%q", d.Title)
 	}
-	for _, c := range [][2]string{{"", "x"}, {"a\nb", "x"}, {"a", " "}, {"a", strings.Repeat("a", MaxText+1)}} {
+	for _, c := range [][2]string{{"", "x"}, {"a\nb", "x"}, {"caf\xe9.md", "x"}, {"a", " "}, {"a", strings.Repeat("a", MaxText+1)}} {
 		if _, err := NewDocument(src, c[0], "", "", c[1], time.Now()); err == nil {
 			t.Errorf("%.20q %.20q is fine", c[0], c[1])
 		}
@@ -130,6 +133,14 @@ func TestIndexes(t *testing.T) {
 					t.Fatal(err)
 				}
 				return d
+			}
+			// Postgres refuses such a title.
+			odd, err := NewDocument(Source{ID: "odd", TenantID: "odd"}, "a.pdf", "T\x00i\xfftle", "", "Text", time.Now().UTC())
+			if err == nil {
+				err = x.Put(ctx, odd)
+			}
+			if err != nil {
+				t.Error(err)
 			}
 			find := func(query string, sources ...string) string {
 				t.Helper()

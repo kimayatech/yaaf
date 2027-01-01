@@ -239,9 +239,11 @@ func NewDocument(s Source, name, title, url, text string, now time.Time) (Docume
 	switch {
 	case name == "" || len(name) > 500 || hasControl(name):
 		return Document{}, errors.New("a document needs a name of at most 500 characters, such as guides/refunds.md")
+	case !utf8.ValidString(name):
+		return Document{}, errors.New("the name isn't in UTF-8")
 	case len(text) > MaxText:
 		return Document{}, fmt.Errorf("a document can have at most %d MB of text", MaxText>>20)
-	case len(url) > 2000 || hasControl(url):
+	case len(url) > 2000 || hasControl(url) || !utf8.ValidString(url):
 		return Document{}, errors.New("the address is too long or has control characters")
 	}
 	text = strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
@@ -264,8 +266,9 @@ func NewDocument(s Source, name, title, url, text string, now time.Time) (Docume
 
 func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
 
+// oneLine also drops what Postgres refuses, since titles come out of files.
 func oneLine(s string, most int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(s, ""), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	if utf8.RuneCountInString(s) > most {
 		s = string([]rune(s)[:most]) + "…"
 	}

@@ -137,7 +137,8 @@ func (s *Server) syncDue(ctx context.Context) {
 	}
 	due := func(y knowledge.Sync) bool {
 		now := time.Now()
-		return !y.Next.After(now) && !y.Until.After(now)
+		// An instance that died left Until behind.
+		return (!y.Next.After(now) || !y.Until.IsZero()) && !y.Until.After(now)
 	}
 	all = slices.DeleteFunc(all, func(y knowledge.Sync) bool { return !due(y) })
 	rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })

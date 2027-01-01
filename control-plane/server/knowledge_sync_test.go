@@ -162,6 +162,7 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 		"docs/strange name ü.md": "# Strange\nquokka",
 		"docs/code.go":           "package quokka",
 		"docs/bad.md":            "\xff\xfe\x00",
+		"docs/caf\xe9.md":        "An old name",
 		"docs/empty.md":          " \n",
 		"big.bin":                strings.Repeat("0123456789abcdef", 1<<16) + fmt.Sprint(time.Now()),
 	})
@@ -205,7 +206,7 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 		return e.syncOf(t, source)
 	}
 	y := refresh()
-	if y["error"] != nil || y["branch"] != "main" || y["skipped"] != 1.0 || !strings.Contains(fmt.Sprint(y["skippedWhy"]), "docs/bad.md") {
+	if y["error"] != nil || y["branch"] != "main" || y["skipped"] != 2.0 || !strings.Contains(fmt.Sprint(y["skippedWhy"]), "docs/bad.md") || !strings.Contains(fmt.Sprint(y["skippedWhy"]), "isn't in UTF-8") {
 		t.Errorf("%v", y)
 	}
 	if got := e.names(t, source); got != "docs/deep/page.html docs/refunds.md docs/strange name ü.md" {
@@ -239,7 +240,7 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 		e.srv.syncDue(ctx)
 		return e.syncOf(t, source)
 	}
-	if y := due(source); y["skipped"] != 1.0 || y["error"] != nil {
+	if y := due(source); y["skipped"] != 2.0 || y["error"] != nil {
 		t.Errorf("%v", y)
 	}
 	host.mu.Lock()
@@ -249,7 +250,7 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	host.mu.Unlock()
 
 	// One file changes, one moves and one disappears.
-	host.commit(map[string]string{"docs/refunds.md": "# Refunds\nQuokka money comes back in 90 days.", "docs/bad.md": "", "docs/deep/page.html": "", "docs/moved.md": "# Moved\nA quokka page"})
+	host.commit(map[string]string{"docs/refunds.md": "# Refunds\nQuokka money comes back in 90 days.", "docs/bad.md": "", "docs/caf\xe9.md": "", "docs/deep/page.html": "", "docs/moved.md": "# Moved\nA quokka page"})
 	if y := refresh(); y["skipped"] != nil || y["error"] != nil {
 		t.Errorf("%v", y)
 	}
@@ -586,6 +587,26 @@ func TestKnowledgeSyncIsDoneByOne(t *testing.T) {
 	wg.Wait()
 	if asked != 1 {
 		t.Errorf("asked %d times", asked)
+	}
+
+	// An instance that died in the middle has another one take over, but not before its time.
+	left := func(until time.Time) {
+		t.Helper()
+		all, err := e.srv.Governance.KnowledgeSyncs("")
+		if err != nil || len(all) != 1 {
+			t.Fatal(all, err)
+		}
+		if _, err := e.srv.Governance.ChangeSync(all[0].SourceID, func(y *knowledge.Sync) error { y.Until = until; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		e.srv.syncDue(context.Background())
+		e.srv.syncDue(context.Background())
+	}
+	if left(time.Now().Add(time.Minute)); asked != 1 {
+		t.Errorf("asked %d times while another is at it", asked)
+	}
+	if left(time.Now().Add(-time.Second)); asked != 2 {
+		t.Errorf("asked %d times after another died", asked)
 	}
 }
 
