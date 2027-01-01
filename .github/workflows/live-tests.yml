@@ -23,7 +23,7 @@ on:
         options: [claude, openai, pi, python]
       long_run_fill:
         type: boolean
-        description: With long_run_minutes, have the agent read more than fits into the model's context (20 minutes do), on Docker only. Costs tens of dollars with a large model
+        description: With long_run_minutes, have the agent read more than fits into the model's context, on Docker only. Takes 20 minutes for 200,000 tokens, and an hour and tens of dollars for a million
       github_repository:
         description: Only test an agent that opens a pull request in this repository on GitHub, such as acme/yaaf-test
       github_events:

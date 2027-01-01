@@ -176,9 +176,13 @@ func (h haul) run(t *testing.T) {
 
 // contextOf returns the size of a run's largest model call, and how often the calls after a large
 // one stayed under half of it. A single small call can be one that the harness makes on the side.
+// After a kill it counts anew, since a harness that lost its session starts small too.
 func contextOf(evs []protocol.CanonicalEvent) (peak, shortened int) {
 	top, small := 0, 0
 	for _, ev := range evs {
+		if ev.Type == protocol.EventRunResumed {
+			top, small = 0, 0
+		}
 		size, _ := ev.Payload["inputTokens"].(float64)
 		if ev.Type != protocol.EventUsageMetrics || size == 0 {
 			continue
@@ -200,9 +204,13 @@ func TestContextOf(t *testing.T) {
 		"grows":        {[]int{10_000, 60_000, 100_000, 150_000}, 150_000, 0},
 		"a small call": {[]int{60_000, 100_000, 900, 150_000}, 150_000, 0},
 		"shortened":    {[]int{60_000, 160_000, 20_000, 40_000, 60_000, 150_000, 20_000, 30_000, 40_000}, 160_000, 2},
+		"killed":       {[]int{60_000, 160_000, 0, 15_000, 30_000, 45_000, 60_000}, 160_000, 0}, // at 0
 	} {
 		var evs []protocol.CanonicalEvent
 		for _, n := range tc.sizes {
+			if n == 0 {
+				evs = append(evs, protocol.CanonicalEvent{Type: protocol.EventRunResumed})
+			}
 			evs = append(evs, protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(n)}})
 		}
 		if peak, n := contextOf(evs); peak != tc.peak || n != tc.shortened {
@@ -248,7 +256,7 @@ func TestE2E_LongHaulOnKubernetes(t *testing.T) {
 
 // The same with a real model, for as many minutes as YAAF_LIVE_LONG_MINUTES says, on the
 // driver that YAAF_LIVE_LONG_DRIVER names. With YAAF_LIVE_LONG_FILL=1 the commands print so much
-// that 20 minutes of them don't fit into the model's context.
+// that 20 minutes of them don't fit into a context of 200,000 tokens, nor an hour into a million.
 func TestE2E_LiveLongRun(t *testing.T) {
 	requireLive(t)
 	minutes, _ := strconv.Atoi(os.Getenv("YAAF_LIVE_LONG_MINUTES"))
@@ -264,8 +272,8 @@ func TestE2E_LiveLongRun(t *testing.T) {
 	fills := os.Getenv("YAAF_LIVE_LONG_FILL") == "1"
 	pause, output := 100, "" // seconds, and what a batch prints before its line
 	if fills {
-		// About 19,000 tokens that nothing can shorten. Twenty minutes' worth is more than a model
-		// holds, so the harness has to make room, and the agent still has to know its orders.
+		// That was about 6,500 tokens for Claude. Once they are more than the model holds, the
+		// harness has to make room, and the agent still has to know its orders.
 		pause, output = 20, "head -c 20000 /dev/urandom | base64 -w 100; "
 	}
 	h := haul{
