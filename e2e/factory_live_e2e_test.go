@@ -48,7 +48,12 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		t.Fatal("the server has no software-factory template")
 	}
 	for _, a := range factory["agents"].([]any) {
-		a.(map[string]any)["spec"].(map[string]any)["runtime"] = map[string]any{"harness": "claude-agent-sdk", "model": claude.model, "clusterId": "vpc"}
+		sp := a.(map[string]any)["spec"].(map[string]any)
+		runtime, _ := sp["runtime"].(map[string]any) // which names the agent's repository
+		if runtime == nil {
+			t.Fatalf("%v names no repository", a.(map[string]any)["name"])
+		}
+		runtime["harness"], runtime["model"], runtime["clusterId"] = "claude-agent-sdk", claude.model, "vpc"
 	}
 	name := fmt.Sprintf("factory%d", time.Now().Unix())
 	applied := in.postJSON("/v1/bundles/apply", map[string]any{"bundle": factory, "answers": map[string]string{
@@ -140,7 +145,9 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		if did("coder") && did("reviewer") && len(r.PullRequests) > 0 && r.Status != work.StatusWorking {
 			break
 		}
-		if time.Now().After(deadline) {
+		// The planner gave up: nothing runs and there is no pull request.
+		stuck := r.Status == work.StatusReady && len(r.PullRequests) == 0 && len(r.Tasks) > 0
+		if stuck || time.Now().After(deadline) {
 			b, _ := json.MarshalIndent(r, "", " ")
 			t.Fatalf("the factory didn't get to a reviewed pull request: %s", b)
 		}
