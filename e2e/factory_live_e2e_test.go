@@ -56,9 +56,20 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		runtime["harness"], runtime["model"], runtime["clusterId"] = "claude-agent-sdk", claude.model, "vpc"
 	}
 	name := fmt.Sprintf("factory%d", time.Now().Unix())
+	// The usual task is one file. YAAF_LIVE_GITHUB_FACTORY_TASK=module asks for code with
+	// tests and rules that are easy to get half right, so that the reviewer has work to do.
+	title, body, check, files := "Add "+name+".txt", "Add a file "+name+".txt to the main folder, with the one word hello in it. Nothing else should change.", "test -s "+name+".txt", 1.0
+	if os.Getenv("YAAF_LIVE_GITHUB_FACTORY_TASK") == "module" {
+		title, check, files = "Add a slugify function in "+name+".js", "node --test "+name+".test.js", 2.0
+		body = "Add a module " + name + ".js to the main folder. It exports one function, slugify(text), in CommonJS, with no dependencies.\n\n" +
+			"Rules:\n- lower case;\n- letters with accents lose them (é becomes e, ü becomes u);\n- every run of other characters becomes one hyphen;\n" +
+			"- no hyphen at the start or the end;\n- at most 40 characters, cut at a hyphen where there is one, and never ending in a hyphen;\n" +
+			"- a text with nothing left gives \"untitled\";\n- something that isn't a string throws a TypeError.\n\n" +
+			"Put tests for every rule in " + name + ".test.js, with node:test. Nothing else should change."
+	}
 	applied := in.postJSON("/v1/bundles/apply", map[string]any{"bundle": factory, "answers": map[string]string{
 		"repository": "github.com/" + app.repo, "git_access": access, "label": label,
-		"test_command": "test -s " + name + ".txt",
+		"test_command": check,
 	}}, http.StatusOK)
 	agents, trigger := map[string]string{}, ""
 	for _, raw := range applied["steps"].([]any) {
@@ -82,8 +93,7 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 	}
 	in.putJSON("/v1/triggers/"+trigger, on, http.StatusOK)
 
-	issue := app.api("POST", "/issues", map[string]any{"title": "Add " + name + ".txt",
-		"body": "Add a file " + name + ".txt to the main folder, with the one word hello in it. Nothing else should change."})
+	issue := app.api("POST", "/issues", map[string]any{"title": title, "body": body})
 	number := issue["number"].(float64)
 	defer app.api("PATCH", fmt.Sprintf("/issues/%.0f", number), map[string]any{"state": "closed"})
 	fmt.Printf("::notice::Waiting for a person to put the label %s on issue %.0f\n", label, number)
@@ -164,7 +174,7 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 	}
 	url := r.PullRequests[0].URL
 	got := app.api("GET", "/pulls/"+url[strings.LastIndex(url, "/")+1:], nil)
-	if got["changed_files"] != 1.0 {
+	if got["changed_files"] != files {
 		t.Errorf("%s changes %v files", url, got["changed_files"])
 	}
 	if got["comments"] == 0.0 && got["review_comments"] == 0.0 {
