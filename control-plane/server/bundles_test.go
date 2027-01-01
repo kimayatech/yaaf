@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func bundleBody(version, leadPrompt string) map[string]any {
@@ -1332,7 +1333,7 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 		if j.AgentID != ids["planner"] || j.WorkID == "" || j.WorkAbout != "https://github.com/acme/shop/issues/7" || !strings.Contains(j.WorkTitle, "Export is empty") || j.Environment != "dev" {
 			t.Errorf("the labelled issue started %+v", j)
 		}
-	default:
+	case <-time.After(10 * time.Second): // the queue starts a job in the background
 		t.Fatal("the labelled issue started nothing")
 	}
 
@@ -1346,7 +1347,7 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 		if j.AgentID != ids["triage"] || j.WorkID != "" || !strings.Contains(j.Prompt, "Triage issue") || j.Repository != "" {
 			t.Errorf("the new issue started %+v", j)
 		}
-	default:
+	case <-time.After(10 * time.Second): // the queue starts a job in the background
 		t.Error("the new issue didn't start the triage agent")
 	}
 
@@ -1363,7 +1364,7 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 		if j.AgentID != ids["release"] || !strings.Contains(j.Prompt, "was merged") {
 			t.Errorf("the merged pull request started %+v", j)
 		}
-	default:
+	case <-time.After(10 * time.Second): // the queue starts a job in the background
 		t.Error("the merged pull request started nothing")
 	}
 }
