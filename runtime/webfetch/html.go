@@ -31,6 +31,11 @@ var maxReading = 5 * time.Second
 
 var errSlow = errors.New("the page takes too long to convert to text")
 
+// HTMLText converts a page that came from elsewhere, as Fetch does.
+func HTMLText(ctx context.Context, page []byte, contentType string, base *url.URL) (title, text string, cut bool, err error) {
+	return read(ctx, contentType, page, base)
+}
+
 // htmlText returns a page as Markdown, roughly: headings, lists, links, tables and code. If
 // the page says what its main part is, it returns only that. cut says that there was more.
 //

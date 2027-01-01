@@ -81,16 +81,21 @@ func (d *heldDriver) noStart(t *testing.T, why string) {
 	}
 }
 
-func heldEnv(t *testing.T) (*testEnv, *heldDriver) {
+// lateDir is t.TempDir for what turns finish writing in the background. t.TempDir fails the
+// test on a late write.
+func lateDir(t *testing.T) string {
 	t.Helper()
-	// Turns finish writing in the background, so remove their files best-effort, as in
-	// newTestEnvWithRuns. t.TempDir fails the test on a late write.
 	dir, err := os.MkdirTemp("", "yaaf-server-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	st, err := store.New(filepath.Join(dir, "store"))
+	return dir
+}
+
+func heldEnv(t *testing.T) (*testEnv, *heldDriver) {
+	t.Helper()
+	st, err := store.New(filepath.Join(lateDir(t), "store"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +105,7 @@ func heldEnv(t *testing.T) (*testEnv, *heldDriver) {
 // heldInstance is heldEnv for one of several instances.
 func heldInstance(t *testing.T, st store.Repository, br *broker.Broker, objects workspace.ObjectStore) (*testEnv, *heldDriver) {
 	t.Helper()
-	dp, err := dataplane.New(dataplane.Config{DataDir: t.TempDir(), RepoRoot: "../..", ObjectStore: objects, ProviderEnv: map[string]string{"ANTHROPIC_API_KEY": "k"}})
+	dp, err := dataplane.New(dataplane.Config{DataDir: lateDir(t), RepoRoot: "../..", ObjectStore: objects, ProviderEnv: map[string]string{"ANTHROPIC_API_KEY": "k"}})
 	if err != nil {
 		t.Fatal(err)
 	}

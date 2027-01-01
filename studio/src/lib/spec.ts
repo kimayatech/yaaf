@@ -228,6 +228,7 @@ export function specFieldChanges(a: AgentSpec | undefined, b: AgentSpec | undefi
     ["Fallback", (s) => (s.runtime.fallback ? `${HARNESS_LABEL[s.runtime.fallback.harness] ?? s.runtime.fallback.harness} · ${s.runtime.fallback.model}` : "None")],
     ["Memory", (s) => fmtBool(s.tools.builtIn.memory)],
     ["Web pages", (s) => (s.tools.builtIn.webFetch?.enabled ? `On (${s.tools.builtIn.webFetch.allowedHosts?.join(", ") || "any public site"})` : "Off")],
+    ["Knowledge", (s) => fmtList(s.tools.builtIn.knowledge)],
     ["Workspace files", (s) => (s.tools.builtIn.workspace.enabled ? `On (${s.tools.builtIn.workspace.persistence ?? "thread"}${s.tools.builtIn.workspace.bash ? ", shell" : ""})` : "Off")],
     ["In-app actions", (s) => fmtList((s.tools.appActions ?? []).map((a) => a.name))],
     ["MCP servers", (s) => fmtList((s.tools.mcpServers ?? []).map((m) => `${m.name}${m.auth?.type === "end-user-oauth" ? " (OAuth)" : ""}`))],

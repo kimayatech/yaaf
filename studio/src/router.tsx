@@ -171,6 +171,8 @@ const runsRoute = createRoute({
 const approvalsRoute = createRoute({ getParentRoute: () => shellRoute, path: "/approvals", component: page(() => import("./pages/Approvals"), "ApprovalsPage") });
 const workRoute = createRoute({ getParentRoute: () => shellRoute, path: "/work", component: page(() => import("./pages/Work"), "WorkPage") });
 const workDetailRoute = createRoute({ getParentRoute: () => shellRoute, path: "/work/$workId", component: page(() => import("./pages/WorkDetail"), "WorkDetailPage") });
+const knowledgeRoute = createRoute({ getParentRoute: () => shellRoute, path: "/knowledge", component: page(() => import("./pages/Knowledge"), "KnowledgePage") });
+const collectionRoute = createRoute({ getParentRoute: () => shellRoute, path: "/knowledge/$collectionId", component: page(() => import("./pages/KnowledgeDetail"), "KnowledgeDetailPage") });
 const runRoute = createRoute({ getParentRoute: () => shellRoute, path: "/runs/$runId", component: page(() => import("./pages/RunDetail"), "RunDetailPage") });
 const auditRoute = createRoute({
   getParentRoute: () => shellRoute,
@@ -265,6 +267,8 @@ const routeTree = rootRoute.addChildren([
     threadRoute,
     runsRoute,
     approvalsRoute,
+    knowledgeRoute,
+    collectionRoute,
     workRoute,
     workDetailRoute,
     runRoute,

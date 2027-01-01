@@ -80,6 +80,20 @@ type OpenAIEmbedder struct {
 }
 
 func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	all, err := e.EmbedAll(ctx, []string{text})
+	if err != nil {
+		return nil, err
+	}
+	return all[0], nil
+}
+
+// EmbeddingsStatus is the HTTP status with which the service refused a request.
+type EmbeddingsStatus int
+
+func (s EmbeddingsStatus) Error() string { return fmt.Sprintf("embeddings HTTP %d", int(s)) }
+
+// EmbedAll embeds several texts with one request.
+func (e *OpenAIEmbedder) EmbedAll(ctx context.Context, texts []string) ([][]float32, error) {
 	base := strings.TrimRight(e.BaseURL, "/")
 	if base == "" {
 		base = "https://api.openai.com/v1"
@@ -88,9 +102,13 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	if model == "" {
 		model = "text-embedding-3-small"
 	}
+	var input any = texts
+	if len(texts) == 1 {
+		input = texts[0]
+	}
 	body, _ := json.Marshal(map[string]any{
 		"model": model,
-		"input": text,
+		"input": input,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/embeddings", bytes.NewReader(body))
 	if err != nil {
@@ -110,22 +128,30 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("embeddings HTTP %d", resp.StatusCode)
+		return nil, EmbeddingsStatus(resp.StatusCode)
 	}
 	var out struct {
 		Data []struct {
+			Index     int       `json:"index"`
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
 	}
-	if len(out.Data) == 0 || len(out.Data[0].Embedding) == 0 {
-		return nil, fmt.Errorf("empty embedding response")
+	vecs := make([][]float32, len(texts))
+	for _, d := range out.Data {
+		if d.Index >= 0 && d.Index < len(vecs) && len(d.Embedding) > 0 {
+			normalizeVector(d.Embedding)
+			vecs[d.Index] = d.Embedding
+		}
 	}
-	vec := out.Data[0].Embedding
-	normalizeVector(vec)
-	return vec, nil
+	for _, v := range vecs {
+		if v == nil {
+			return nil, fmt.Errorf("empty embedding response")
+		}
+	}
+	return vecs, nil
 }
 
 // DefaultEmbedder returns an OpenAIEmbedder when YAAF_EMBEDDING_URL or YAAF_EMBEDDING_API_KEY

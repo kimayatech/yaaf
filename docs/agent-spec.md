@@ -128,6 +128,7 @@ This page is generated from `spec/schemadoc.go` (`go run ./spec/cmd/specgen`). D
 | `tools.builtIn.webFetch` | object |  | Reading web pages, with the tool `web_fetch`. yaaf fetches the page and gives the agent its text. |
 | `tools.builtIn.webFetch.enabled` | boolean |  | Give the agent the tool. Default `false`. |
 | `tools.builtIn.webFetch.allowedHosts` | string[] |  | The hosts it can read from, such as `docs.example.com`, `*.example.com` or `example.com:8443`. Empty means any public host. If the agent has a sandbox environment, that one's network rules apply too. |
+| `tools.builtIn.knowledge` | string[] |  | The ids of the [collections of documents](../docs-site/guides/knowledge.md) that the agent can search, with the tools `search_knowledge` and `read_document`. |
 | `tools.appActions` | object[] |  | Functions of the app the agent is embedded in, such as opening a record. The agent calls them as `app__name` tools, and the app runs them through [`@yaaf-ai/client`](../clients/js/README.md). They're offered only in turns sent by an app that handles them, so never in Slack, Teams, schedules or evals. Tool rules apply to them as `app:name`. |
 | `tools.appActions.name` | string | yes | Action name. Letters, digits, `-` and `_`, starting with a letter; at most 48 characters, without `__`. |
 | `tools.appActions.description` | string | yes | What the action does and when to use it, for the model. |
