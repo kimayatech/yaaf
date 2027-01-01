@@ -864,12 +864,15 @@ func (s *Server) checkStep(rec work.Record, st work.Step) {
 
 /* ---- What the lead agent can do ---- */
 
-// WorkTool implements mcpproxy.WorkBroker.
+// WorkTool implements mcpproxy.WorkBroker: the tools that the control plane answers.
 func (s *Server) WorkTool(ctx context.Context, runID, callID, tool string, args map[string]any) (protocol.ActionResult, error) {
 	fail := func(format string, a ...any) (protocol.ActionResult, error) {
 		return protocol.ActionResult{Output: fmt.Sprintf(format, a...), IsError: true}, nil
 	}
 	run, ok := s.getRun(runID)
+	if ok && (tool == mcpproxy.SearchKnowledgeTool || tool == mcpproxy.ReadDocumentTool) {
+		return s.knowledgeTool(ctx, run, tool, args)
+	}
 	if !ok || run.WorkID == "" || run.WorkHelper || run.Status != "running" {
 		return fail("This run isn't the lead agent of a piece of work.")
 	}

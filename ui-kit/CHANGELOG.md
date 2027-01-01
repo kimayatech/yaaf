@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `Bundle.triggers` starts a bundle's agent on a signed webhook or on GitHub events. A plan's
+  steps have the kind `trigger`, and `BundleStepFacts` says what starts it.
 - An agent can leave its approvals to your team: `policies.approvals.approvers: "staff"`.
   `<YaafChat>` with an end-user token then shows that the call waits for the team, without
   Approve and Reject. `<ApprovalCard waitsForTeam>` does the same in your own layout, and
@@ -23,6 +25,10 @@
 - A trigger with the source `github` starts an agent on a GitHub App's events.
   `YaafClient.getGitHubAppEvents()` and `setGitHubAppEvents()` have the app send them.
   New types `GitHubTrigger` and `GitHubAppEvents`.
+- `YaafClient.listCollections()`, `createCollection()`, `createKnowledgeSource()`, `putDocument()`,
+  `searchCollection()` and others manage the documents that agents can search, and
+  `AgentSpec.tools.builtIn.knowledge` names an agent's collections. New types `KnowledgeCollection`,
+  `KnowledgeSource`, `KnowledgeDocument`, `KnowledgeHit` and `KnowledgeUsage`.
 - `YaafClient.startWork()`, `listWork()`, `getWork()`, `setWorkLimits()`, `sendWorkMessage()`,
   `finishWork()` and `cancelWork()` manage work that a lead agent splits into tasks for other
   agents. New types `Work`, `WorkInput`, `WorkLimits`, `WorkStatus`, `WorkStep` and `WorkTask`.

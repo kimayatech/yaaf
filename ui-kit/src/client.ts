@@ -162,6 +162,8 @@ export interface AgentSpec {
         bash?: boolean;
       };
       delegateAgents?: string[];
+      /** Ids of the collections of documents that the agent can search. */
+      knowledge?: string[];
       webFetch?: { enabled: boolean; allowedHosts?: string[] };
     };
   };
@@ -255,6 +257,10 @@ export interface RunRecord {
   workStep?: string;
   /** An agent of the work asked this one for help. */
   workHelper?: boolean;
+  /** The collections of documents that the run can search. */
+  knowledge?: string[];
+  /** Those it works in. Only for runs that can search documents. */
+  repositories?: string[];
   harness: string;
   model: string;
   clusterId?: string;
@@ -886,7 +892,7 @@ export interface OAuthProviderTemplate {
 }
 
 /** A tool server yaaf knows the address and sign-in of. */
-/** A whole setup in one document: agents, the tool servers they use, schedules and evals. */
+/** A whole setup in one document: agents, the tool servers they use, schedules, triggers and evals. */
 export interface Bundle {
   name: string;
   version: string;
@@ -896,12 +902,30 @@ export interface Bundle {
   toolServers?: { name: string; gallery?: string; url?: string; auth?: Record<string, unknown>; description?: string }[];
   agents: { name: string; spec: Record<string, unknown>; toolServers?: string[]; delegates?: string[] }[];
   schedules?: { name: string; agent: string; cron: string; prompt: string; enabled?: boolean }[];
+  /**
+   * Start an agent on a signed webhook or on events of a GitHub App. In `prompt`, `{{key}}`
+   * is an answer if the bundle asks that question, and a field of the event otherwise.
+   */
+  triggers?: {
+    name: string;
+    agent: string;
+    source?: "webhook" | "github";
+    github?: { gitAccessId: string; events: string[]; repositories?: string[]; checkout?: boolean; bots?: boolean };
+    prompt: string;
+    conditions?: { field: string; values: string[] }[];
+    /** Start a piece of work for each event instead of a single run. */
+    work?: { about?: string; title?: string; limits?: Record<string, number> };
+    /** For a new trigger, dev if left out. An existing trigger keeps its environment unless this names one. */
+    environment?: string;
+    runsPerDay?: number;
+    enabled?: boolean;
+  }[];
   evals?: { name: string; agent: string; cases: Record<string, unknown>[] }[];
 }
 
 export interface BundleStep {
   /** `access` lets an agent use a tool server; `evals` are the eval cases kept with the bundle. */
-  kind: "toolServer" | "agent" | "schedule" | "access" | "evals";
+  kind: "toolServer" | "agent" | "schedule" | "trigger" | "access" | "evals";
   name: string;
   action: "create" | "update" | "unchanged" | "delete";
   id?: string;
@@ -923,9 +947,23 @@ export interface BundleStepFacts {
   secretRef?: string;
   /** Each call also carries the end user's id and account id. */
   sendIdentity?: boolean;
-  /** A schedule's time, in UTC. `enabled` is there for a new schedule only. */
+  /** A schedule's time, in UTC. `enabled` is there for a new schedule or trigger only. */
   cron?: string;
   enabled?: boolean;
+  /** What starts a trigger's runs, and for GitHub which events and repositories count. */
+  source?: string;
+  events?: string[];
+  repositories?: string[];
+  /** The agent works in the event's repository. */
+  checkout?: boolean;
+  /** The most runs a trigger starts in a day. */
+  runsPerDay?: number;
+  /** An event starts a piece of work instead of a single run. */
+  work?: boolean;
+  /** The agent's environment a trigger's runs use. Left out when an existing trigger keeps its own. */
+  environment?: string;
+  /** Events that other apps caused count too. */
+  bots?: boolean;
   /** An agent's action for a tool call that no rule matches. */
   defaultAction?: string;
   /** The patterns of the agent's rules that let tools run without approval. */
@@ -957,6 +995,7 @@ export interface AppliedBundle {
   answers?: Record<string, string>;
   agents: Record<string, { id: string; version: number }>;
   schedules: Record<string, string>;
+  triggers?: Record<string, string>;
   /**
    * The last apply stopped halfway. `version` is then the last one that finished, or
    * empty if none has, and `attempted` is the version that apply was writing.
@@ -1134,6 +1173,66 @@ export interface Work {
   updatedAt: string;
 }
 
+/** A group of documents that agents can search. */
+export interface KnowledgeCollection {
+  id: string;
+  tenantId: string;
+  name: string;
+  /** What is in it. Agents see this. */
+  description?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeSource {
+  id: string;
+  tenantId: string;
+  collectionId: string;
+  kind: "files";
+  name: string;
+  /** The only customer account whose runs see it. */
+  accountId?: string;
+  /** Only runs in such a repository see it, such as `github.com/acme/shop` or `github.com/acme/*`. */
+  repository?: string;
+  /** How many documents it has. */
+  documents: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeDocument {
+  id: string;
+  tenantId: string;
+  sourceId: string;
+  /** Unique in its source. */
+  name: string;
+  title: string;
+  url?: string;
+  /** Only when you get one document. */
+  text?: string;
+  bytes: number;
+  updatedAt: string;
+}
+
+export interface KnowledgeHit {
+  documentId: string;
+  sourceId: string;
+  name: string;
+  title: string;
+  url?: string;
+  /** The document's title and the headings above the passage. */
+  heading?: string;
+  text: string;
+}
+
+export interface KnowledgeUsage {
+  documents: number;
+  maxDocuments: number;
+  bytes: number;
+  maxBytes: number;
+}
+
 export interface WorkPullRequest {
   url: string;
   repository: string;
@@ -1262,6 +1361,8 @@ export interface AuthMe {
   role: string;
   authEnforced: boolean;
 }
+
+const sourcePath = (collection: string, source: string) => `/v1/knowledge/${encodeURIComponent(collection)}/sources/${encodeURIComponent(source)}`;
 
 export class YaafClient {
   constructor(
@@ -2084,6 +2185,69 @@ export class YaafClient {
   /** Work that stopped at a limit goes on if there is room again. */
   async setWorkLimits(id: string, limits: Partial<WorkLimits>): Promise<Work> {
     return this.json<Work>(`/v1/work/${encodeURIComponent(id)}`, "PATCH", { limits });
+  }
+
+  async listCollections(): Promise<{ collections: KnowledgeCollection[]; usage: KnowledgeUsage }> {
+    return this.json(`/v1/knowledge`);
+  }
+
+  async getCollection(id: string): Promise<KnowledgeCollection & { sources: KnowledgeSource[] }> {
+    return this.json(`/v1/knowledge/${encodeURIComponent(id)}`);
+  }
+
+  async createCollection(input: { name: string; description?: string }): Promise<KnowledgeCollection & { sources: KnowledgeSource[] }> {
+    return this.json(`/v1/knowledge`, "POST", input);
+  }
+
+  async updateCollection(id: string, input: { name?: string; description?: string }): Promise<KnowledgeCollection & { sources: KnowledgeSource[] }> {
+    return this.json(`/v1/knowledge/${encodeURIComponent(id)}`, "PATCH", input);
+  }
+
+  /** Deletes it with all its documents. */
+  async deleteCollection(id: string): Promise<void> {
+    await this.json<void>(`/v1/knowledge/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** The limits can't be changed later. */
+  async createKnowledgeSource(collection: string, input: { name: string; accountId?: string; repository?: string }): Promise<KnowledgeSource> {
+    return this.json(`/v1/knowledge/${encodeURIComponent(collection)}/sources`, "POST", input);
+  }
+
+  async deleteKnowledgeSource(collection: string, source: string): Promise<void> {
+    await this.json<void>(sourcePath(collection, source), "DELETE");
+  }
+
+  /** Documents by name, without their texts. `next` is set if there are more: pass it as `after`. */
+  async listDocuments(collection: string, source: string, opts: { after?: string; limit?: number } = {}): Promise<{ documents: KnowledgeDocument[]; next?: string }> {
+    const q = new URLSearchParams();
+    if (opts.after) q.set("after", opts.after);
+    if (opts.limit) q.set("limit", String(opts.limit));
+    return this.json(`${sourcePath(collection, source)}/documents${q.size ? `?${q}` : ""}`);
+  }
+
+  async getDocument(collection: string, source: string, id: string): Promise<KnowledgeDocument> {
+    return this.json(`${sourcePath(collection, source)}/documents/${encodeURIComponent(id)}`);
+  }
+
+  /** Uploads a text or HTML file, in place of the document with this name. */
+  async putDocument(collection: string, source: string, doc: { name: string; body: Blob | string; title?: string; url?: string }): Promise<KnowledgeDocument> {
+    const q = new URLSearchParams({ name: doc.name });
+    if (doc.title) q.set("title", doc.title);
+    if (doc.url) q.set("url", doc.url);
+    const type = typeof doc.body === "string" ? "text/plain" : doc.body.type;
+    return this.check<KnowledgeDocument>(
+      await this.fetch(`${sourcePath(collection, source)}/documents?${q}`, { method: "PUT", body: doc.body, headers: { "Content-Type": type || "application/octet-stream" } }),
+    );
+  }
+
+  async deleteDocument(collection: string, source: string, id: string): Promise<void> {
+    await this.json<void>(`${sourcePath(collection, source)}/documents/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  /** What a run for this account and in these repositories would find. */
+  async searchCollection(id: string, input: { query: string; accountId?: string; repositories?: string[] }): Promise<KnowledgeHit[]> {
+    const out = await this.json<{ hits: KnowledgeHit[] }>(`/v1/knowledge/${encodeURIComponent(id)}/search`, "POST", input);
+    return out.hits;
   }
 
   /** Tells the lead agent something, which starts it again if it isn't working. */

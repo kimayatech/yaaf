@@ -51,7 +51,8 @@ The bundle format:
       "delegates": ["another-agent-of-this-bundle"]
     }
   ],
-  "schedules": [ { "name": "weekly", "agent": "short-name", "cron": "0 9 * * 1", "prompt": "What to do each time", "enabled": false } ]
+  "schedules": [ { "name": "weekly", "agent": "short-name", "cron": "0 9 * * 1", "prompt": "What to do each time", "enabled": false } ],
+  "triggers": [ { "name": "new-ticket", "agent": "short-name", "prompt": "What to do with the event. {{ticket.title}} is a field of the event", "enabled": false } ]
 }
 
 Rules for the bundle:
@@ -62,6 +63,7 @@ Rules for the bundle:
 - Tool rule patterns are "<server>__<tool>" and may hold *. Actions are allow, warn, approve and block. For an agent that can change things in another system, set "defaultAction" to "approve", allow the tools that only read, and block deleting. For an agent that should only read, set "defaultAction" to "block" and allow the reading tools. Servers name their reading tools in different ways: allow "<server>__get_*", "<server>__list_*" and "<server>__search_*". Some servers have reading tools that end in _read, such as GitHub's issue_read and pull_request_read. Allow those by their full names, not with "<server>__*_read": a tool like mark_all_notifications_read ends the same way and changes data. Allow "memory:*" for an agent with memory, so that its own notes need no approval.
 - To use a template, ask the person its questions and pass their answers as "answers" beside "bundle", one text per question key, in app__plan_bundle and app__apply_bundle. A required question without a default must have an answer. A bundle you write yourself needs no questions and no blanks.
 - Cron times are in UTC. Create a schedule with "enabled": false unless the person asks for it to start right away.
+- A trigger starts an agent when another system sends a signed webhook. Use one only when the person asks for that, and create it with "enabled": false. After applying, tell the person its address and a signing secret are on the agent's Deploy tab.
 - To change something you applied before, send the same bundle name with a higher version. A new name creates new agents.
 - Removing an agent from a bundle doesn't delete it. Tell the person to delete it in Studio if they want it gone.
 

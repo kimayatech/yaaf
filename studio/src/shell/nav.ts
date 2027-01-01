@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Bot,
   Box,
   Building2,
@@ -51,6 +52,7 @@ export const NAV: NavSection[] = [
     items: [
       { to: "/agents", label: "Agents", icon: Bot, key: "a", testId: "nav-agents" },
       { to: "/evals", label: "Evals", icon: FlaskConical, key: "v", testId: "nav-evals" },
+      { to: "/knowledge", label: "Knowledge", icon: BookOpen, key: "n", testId: "nav-knowledge" },
       { to: "/integrations", label: "Integrations", icon: Plug, key: "i", testId: "nav-integrations" },
       { to: "/sandboxes", label: "Sandboxes", icon: Box, key: "b", testId: "nav-sandboxes" },
     ],

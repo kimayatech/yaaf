@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import type {
   Bundle,
   WaitingApproval,
@@ -78,6 +78,7 @@ export const qk = {
   schedules: (agentId = "") => ["schedules", agentId] as const,
   triggers: (agentId = "") => ["triggers", agentId] as const,
   jobs: ["jobs"] as const,
+  knowledge: (id = "") => ["knowledge", id] as const,
   work: (id = "") => ["work", id] as const,
 };
 
@@ -1000,6 +1001,63 @@ export function useChangeWork(id: string) {
     onSettled: () => inv(["work"], ["audit"]),
   });
 }
+
+export const useCollections = () => useQuery({ queryKey: qk.knowledge(), queryFn: () => client.listCollections() });
+export const useCollection = (id: string) => useQuery({ queryKey: qk.knowledge(id), queryFn: () => client.getCollection(id) });
+export function useSaveCollection() {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: ({ id, ...input }: { id?: string; name: string; description: string }) => (id ? client.updateCollection(id, input) : client.createCollection(input)),
+    onSuccess: () => inv(["knowledge"], ["audit"]),
+  });
+}
+export function useDeleteCollection() {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteCollection(id), onSuccess: () => inv(["knowledge", ""], ["audit"]) });
+}
+export function useCreateSource(collection: string) {
+  const inv = useInvalidate();
+  return useMutation({
+    mutationFn: (input: { name: string; accountId?: string; repository?: string }) => client.createKnowledgeSource(collection, input),
+    onSuccess: () => inv(["knowledge"], ["audit"]),
+  });
+}
+export function useDeleteSource(collection: string) {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteKnowledgeSource(collection, id), onSuccess: () => inv(["knowledge"], ["audit"]) });
+}
+export const useDocuments = (collection: string, source: string) =>
+  useInfiniteQuery({
+    queryKey: ["knowledge", collection, source],
+    queryFn: ({ pageParam }) => client.listDocuments(collection, source, { after: pageParam || undefined, limit: 50 }),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next,
+  });
+export const useDocument = (collection: string, source: string, id: string) =>
+  useQuery({ queryKey: ["knowledge", collection, source, id], queryFn: () => client.getDocument(collection, source, id) });
+/** Uploads files one after the other. A file that is refused doesn't stop the others. */
+export function useUploadDocuments(collection: string, source: string) {
+  const inv = useInvalidate();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (files: File[]) => {
+      const failed: { name: string; error: unknown }[] = [];
+      for (const f of files) await client.putDocument(collection, source, { name: f.name, body: f }).catch((error: unknown) => failed.push({ name: f.name, error }));
+      return failed;
+    },
+    onSettled: async () => {
+      // A list that is still loading for the first time isn't read again, and may be from before.
+      await qc.cancelQueries({ queryKey: ["knowledge", collection] });
+      await inv(["knowledge"], ["audit"]);
+    },
+  });
+}
+export function useDeleteDocument(collection: string, source: string) {
+  const inv = useInvalidate();
+  return useMutation({ mutationFn: (id: string) => client.deleteDocument(collection, source, id), onSuccess: () => inv(["knowledge"], ["audit"]) });
+}
+export const useSearchCollection = (id: string) =>
+  useMutation({ mutationFn: (input: { query: string; accountId?: string; repositories?: string[] }) => client.searchCollection(id, input) });
 
 export const useJobs = () =>
   useQuery({

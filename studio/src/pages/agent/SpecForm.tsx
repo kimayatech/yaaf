@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { AgentSpec, GitRepository, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyRule } from "@yaaf-ai/react";
 import { Plug, Plus, Shield, Trash2, X } from "lucide-react";
-import { activeSpecOf, useAgents, useClusters, useGrantMCPServerAccess, useMCPServers, useSandboxEnvironments, useToolGovernance } from "../../api/hooks";
+import { activeSpecOf, useAgents, useClusters, useCollections, useGrantMCPServerAccess, useMCPServers, useSandboxEnvironments, useToolGovernance } from "../../api/hooks";
 import { useCan } from "../../auth";
 import { PolicyActionBadge, ToolPolicyEditor } from "../../components/app/ToolPolicyEditor";
 import {
@@ -28,6 +28,8 @@ import { HARNESS_DEFAULT_MODEL, HARNESS_LABEL } from "../../lib/format";
 import { HARNESSES, normalizeSpec, repositoryIsReadOnly } from "../../lib/spec";
 import { ProviderSetupNotice, useHarnessOptions } from "../../components/app/ProviderSetup";
 
+const MAX_COLLECTIONS = 20;
+
 interface Props {
   spec: AgentSpec;
   onChange: (s: AgentSpec) => void;
@@ -46,6 +48,7 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
   const mcpCatalog = useMCPServers();
   const wsGov = useToolGovernance();
   const allAgents = useAgents();
+  const collections = useCollections();
   const spec = useMemo(() => normalizeSpec(rawSpec), [rawSpec]);
   const set = (fn: (d: AgentSpec) => void) => {
     const next = structuredClone(spec);
@@ -54,6 +57,9 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
   };
   const setWebHosts = (hosts: string[]) =>
     set((d) => void (d.tools.builtIn.webFetch = { enabled: true, allowedHosts: hosts.length > 0 ? hosts : undefined }));
+  const knowledge = spec.tools.builtIn?.knowledge ?? [];
+  const setKnowledge = (ids: string[]) => set((d) => void (d.tools.builtIn.knowledge = ids.length > 0 ? ids : undefined));
+  const moreCollections = (collections.data?.collections ?? []).filter((c) => !knowledge.includes(c.id));
   const delegatableAgents = useMemo(
     () => (allAgents.data ?? []).filter((a) => !a.archived && a.id !== spec.metadata.id),
     [allAgents.data, spec.metadata.id],
@@ -326,6 +332,49 @@ export const SpecForm: React.FC<Props> = ({ spec: rawSpec, onChange }) => {
               </Field>
             </div>
           )}
+          <div className="flex flex-col gap-2 py-3" data-testid="knowledge-section">
+            <div>
+              <div className="text-[13px] font-medium text-fg">Knowledge</div>
+              <div className="text-xs text-fg-muted">
+                Collections of documents that the agent can search. It sees their names and descriptions.{" "}
+                <Link to="/knowledge" className="text-accent-text hover:underline">
+                  Manage collections
+                </Link>
+              </div>
+            </div>
+            {knowledge.length > 0 && (
+              <ul className="flex flex-col gap-1">
+                {knowledge.map((id) => {
+                  const c = collections.data?.collections.find((c) => c.id === id);
+                  return (
+                    <li key={id} className="flex items-center gap-2 text-[13px]" data-testid="agent-collection">
+                      <Link to="/knowledge/$collectionId" params={{ collectionId: id }} className={cn("truncate text-fg hover:underline", !c && "font-mono text-xs")}>
+                        {c?.name ?? id}
+                      </Link>
+                      {!c && collections.data && <span className="text-xs text-warning">deleted</span>}
+                      {!ro && <IconButton label={`Remove ${c?.name ?? id}`} size="sm" icon={<X />} onClick={() => setKnowledge(knowledge.filter((k) => k !== id))} />}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {!ro && (moreCollections.length > 0 || collections.data?.collections.length === 0) && (
+              <Select
+                aria-label="Add a collection"
+                className="max-w-xs"
+                value=""
+                disabled={moreCollections.length === 0 || knowledge.length >= MAX_COLLECTIONS}
+                onChange={(e) => e.target.value && setKnowledge([...knowledge, e.target.value])}
+              >
+                <option value="">{moreCollections.length === 0 ? "There are no collections yet" : knowledge.length >= MAX_COLLECTIONS ? `An agent can have ${MAX_COLLECTIONS}` : "Add a collection…"}</option>
+                {moreCollections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
           <McpServers
             servers={spec.tools?.mcpServers ?? []}
             catalog={mcpCatalog.data ?? []}
