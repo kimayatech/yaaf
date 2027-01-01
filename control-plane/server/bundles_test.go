@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func bundleBody(version, leadPrompt string) map[string]any {
@@ -264,7 +265,7 @@ func TestApplyBundleTemplates(t *testing.T) {
 	e := tenantEnv(t)
 	resp, out := e.do(http.MethodGet, "/v1/bundle-templates", "acme-dev", nil)
 	templates, _ := out["templates"].([]any)
-	if resp.StatusCode != http.StatusOK || len(templates) != 5 {
+	if resp.StatusCode != http.StatusOK || len(templates) != 8 {
 		t.Fatalf("templates: %d %v", resp.StatusCode, out)
 	}
 	runtime := map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}
@@ -300,17 +301,23 @@ func TestApplyBundleTemplates(t *testing.T) {
 	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != agents {
 		t.Errorf("%d agents, want %d", len(list["agents"].([]any)), agents)
 	}
-	// The reporter's schedule is there and switched off; both templates share one Linear server.
+	// The reporter's schedule and the IT desk's weekly review are there and switched off.
 	_, scheds := e.do(http.MethodGet, "/v1/schedules", "acme-admin", nil)
-	if all := scheds["schedules"].([]any); len(all) != 1 || all[0].(map[string]any)["enabled"] != false || all[0].(map[string]any)["cronExpr"] != "0 9 * * 1" {
+	crons := []string{}
+	for _, raw := range scheds["schedules"].([]any) {
+		if sc := raw.(map[string]any); sc["enabled"] == false {
+			crons = append(crons, sc["cronExpr"].(string))
+		}
+	}
+	if slices.Sort(crons); !slices.Equal(crons, []string{"0 8 * * 1", "0 9 * * 1"}) || len(scheds["schedules"].([]any)) != 2 {
 		t.Errorf("schedules: %v", scheds)
 	}
-	// GitHub, Linear and Stripe from the list of known servers, and the support desk's own.
-	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 4 {
+	// GitHub, Linear and Stripe from the list of known servers, and the desks' own five.
+	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 8 {
 		t.Errorf("catalog: %v", catalog)
 	}
-	// The support desk's front desk hands over to its three agents, and the team answers
-	// the approvals of all four.
+	// Each desk's first agent hands over to its three others, and the team answers the
+	// approvals of all sixteen.
 	_, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil)
 	desk := 0
 	for _, raw := range list["agents"].([]any) {
@@ -324,15 +331,21 @@ func TestApplyBundleTemplates(t *testing.T) {
 		if approvals, _ := policies["approvals"].(map[string]any); approvals["approvers"] != "staff" {
 			t.Errorf("%s: approvals are %v", name, policies["approvals"])
 		}
-		if name == "Acme front desk" {
+		if name == "Acme front desk" || name == "Acme policy desk" {
 			d, _ := sp["tools"].(map[string]any)["builtIn"].(map[string]any)["delegateAgents"].([]any)
 			if len(d) != 3 {
-				t.Errorf("the front desk hands over to %v", d)
+				t.Errorf("%s hands over to %v", name, d)
 			}
 		}
 	}
-	if desk != 4 {
-		t.Errorf("%d support desk agents, want 4", desk)
+	// The HR desk's trigger for a signed offer and the IT desk's for an alert are there,
+	// switched off.
+	_, trig := e.do(http.MethodGet, "/v1/triggers", "acme-admin", nil)
+	if all, _ := trig["triggers"].([]any); len(all) != 2 || all[0].(map[string]any)["enabled"] != false || all[1].(map[string]any)["enabled"] != false {
+		t.Errorf("triggers: %v", trig)
+	}
+	if desk != 16 {
+		t.Errorf("%d agents of the four desks, want 16", desk)
 	}
 }
 
@@ -1307,7 +1320,7 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 	select {
 	case j := <-started:
 		t.Fatalf("a switched-off trigger started %+v", j)
-	default:
+	case <-time.After(5 * time.Second): // a single run is queued just after the answer
 	}
 	for name, id := range triggers {
 		tr := e.want(t, 200, "GET", triggersPath+"/"+id, nil)
@@ -1332,7 +1345,7 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 		if j.AgentID != ids["planner"] || j.WorkID == "" || j.WorkAbout != "https://github.com/acme/shop/issues/7" || !strings.Contains(j.WorkTitle, "Export is empty") || j.Environment != "dev" {
 			t.Errorf("the labelled issue started %+v", j)
 		}
-	default:
+	case <-time.After(5 * time.Second): // a single run is queued just after the answer
 		t.Fatal("the labelled issue started nothing")
 	}
 
@@ -1346,7 +1359,7 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 		if j.AgentID != ids["triage"] || j.WorkID != "" || !strings.Contains(j.Prompt, "Triage issue") || j.Repository != "" {
 			t.Errorf("the new issue started %+v", j)
 		}
-	default:
+	case <-time.After(5 * time.Second): // a single run is queued just after the answer
 		t.Error("the new issue didn't start the triage agent")
 	}
 
@@ -1363,7 +1376,7 @@ func TestApplySoftwareFactoryTemplate(t *testing.T) {
 		if j.AgentID != ids["release"] || !strings.Contains(j.Prompt, "was merged") {
 			t.Errorf("the merged pull request started %+v", j)
 		}
-	default:
+	case <-time.After(5 * time.Second): // a single run is queued just after the answer
 		t.Error("the merged pull request started nothing")
 	}
 }

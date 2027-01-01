@@ -26,6 +26,9 @@ on:
       github_events:
         type: boolean
         description: With github_repository, test that an issue starts an agent. Someone has to put the label yaaf-live on the issue that it opens
+      github_factory:
+        type: boolean
+        description: With github_repository, test the software factory template on it, from an issue to a reviewed pull request. Someone has to put the label yaaf-live on the issue that it opens
       github_work_branch:
         description: With github_repository, test that three agents work in it at once. Their pull requests go to this branch, which needs a check that fails at first
 
@@ -90,6 +93,7 @@ jobs:
   # Needs a GitHub App that is installed on the repository, with Contents and Pull requests
   # (read and write). With github_events also Issues (read and write) and the event Issues, with
   # github_work_branch Checks and Actions (read) and the events Check suite and Pull request.
+  # github_factory needs all of these.
   repository:
     name: Agent in a GitHub repository (live)
     if: github.repository == 'kimayatech/yaaf' && inputs.github_repository
@@ -119,11 +123,12 @@ jobs:
           YAAF_LIVE_GITHUB_APP_KEY: ${{ secrets.LIVE_GITHUB_APP_KEY }}
           YAAF_LIVE_GITHUB_REPOSITORY: ${{ inputs.github_repository }}
           YAAF_LIVE_GITHUB_EVENTS: ${{ inputs.github_events && '1' || '' }}
+          YAAF_LIVE_GITHUB_FACTORY: ${{ inputs.github_factory && '1' || '' }}
           YAAF_LIVE_GITHUB_WORK_BRANCH: ${{ inputs.github_work_branch }}
-          LIVE_TEST: ${{ inputs.github_work_branch && 'TestE2E_LiveWork' || inputs.github_events && 'TestE2E_LiveGitHubEvent' || 'TestE2E_LiveRepository' }}
+          LIVE_TEST: ${{ inputs.github_factory && 'TestE2E_LiveSoftwareFactory' || inputs.github_work_branch && 'TestE2E_LiveWork' || inputs.github_events && 'TestE2E_LiveGitHubEvent' || 'TestE2E_LiveRepository' }}
         run: |
           set -o pipefail
-          go test -v -count=1 -timeout 28m -run "^$LIVE_TEST\$" ./e2e | tee "$RUNNER_TEMP/live.txt"
+          go test -v -count=1 -timeout 38m -run "^$LIVE_TEST\$" ./e2e | tee "$RUNNER_TEMP/live.txt"
           grep -q "^--- PASS: $LIVE_TEST " "$RUNNER_TEMP/live.txt"
   # The sandbox, the control plane and the agent plane are each killed once meanwhile.
   long-run:

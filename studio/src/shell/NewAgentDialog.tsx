@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { AgentSpec, HarnessName, MCPServerRecord, MCPServerSpec, ToolPolicyAction, ToolPolicyRule } from "@yaaf-ai/react";
-import { Bot, Boxes, CalendarClock, GitPullRequest, Headphones, LifeBuoy, MessagesSquare, Plug, Shield, Sparkles } from "lucide-react";
+import { Bot, Boxes, CalendarClock, GitPullRequest, Headphones, LifeBuoy, MessagesSquare, Plug, Server, Shield, Sparkles, Truck, Users } from "lucide-react";
 import { useBundleTemplates, useCreateAgent, useCreateMCPServer, useGrantMCPServerAccess, useMCPServers, useTestMCPServer, useToolGovernance, useWorkspace } from "../api/hooks";
 import { friendlyMessage } from "../lib/errors";
 import { useCan } from "../auth";
@@ -28,6 +28,9 @@ const ASSISTANT = {
 const TEMPLATE_ICONS: Record<string, React.ReactNode> = {
   "support-assistant": <Headphones />,
   "customer-support": <LifeBuoy />,
+  "hr-ops": <Users />,
+  "it-ops": <Server />,
+  "field-ops": <Truck />,
   "software-factory": <GitPullRequest />,
   "ops-copilot": <MessagesSquare />,
   "scheduled-reporter": <CalendarClock />,
