@@ -32,6 +32,8 @@ type haul struct {
 	steps   int    // how many it does, each of which adds the line "batch N" to log
 	want    string // in its reply
 	took    time.Duration
+	slack   time.Duration    // that it may take longer than usual
+	fills   bool             // it needs more than the model's context
 	kills   [3]time.Duration // after the start
 }
 
@@ -123,7 +125,7 @@ func (h haul) run(t *testing.T) {
 	p.start()
 
 	var rec map[string]any
-	for deadline := began.Add(h.took + h.took/2 + 3*time.Minute); ; time.Sleep(2 * time.Second) {
+	for deadline := began.Add(h.took + h.took/2 + 3*time.Minute + h.slack); ; time.Sleep(2 * time.Second) {
 		if rec = in.record(run); rec["status"] != "running" {
 			break
 		} else if time.Now().After(deadline) {
@@ -147,6 +149,14 @@ func (h haul) run(t *testing.T) {
 	if text := finalTextOf(evs); !strings.Contains(text, h.want) {
 		t.Errorf("the message was ignored: %q", text)
 	}
+	peak, shortened, lost, sizes := contextOf(evs)
+	t.Logf("the largest model call had %d tokens, and the context was shortened %d times. All in thousands, with | for a kill:%s", peak, shortened, sizes)
+	if lost > 0 {
+		t.Errorf("the conversation was lost in %d kills", lost)
+	}
+	if h.fills && shortened == 0 {
+		t.Error("it all fitted into the model's context, so this tested nothing new: run it for longer")
+	}
 	done := map[string]int{}
 	log := threadFile(p.dir, thread, "log")
 	for line := range strings.Lines(log) {
@@ -165,6 +175,62 @@ func (h haul) run(t *testing.T) {
 		t.Errorf("%d batches were done again:\n%s", again, log)
 	}
 	t.Logf("%d batches, %d of them done twice", h.steps, again)
+}
+
+// contextOf reads a run's model calls: the size of the largest, how often the context was
+// shortened, and how often it was lost in a kill. Either way the next three calls stay under half
+// of a large one, since a single small call can be one that the harness makes on the side.
+func contextOf(evs []protocol.CanonicalEvent) (peak, shortened, lost int, sizes string) {
+	top, small, killed := 0, 0, false
+	for _, ev := range evs {
+		if ev.Type == protocol.EventRunResumed {
+			killed = small == 0 // else it had become small before
+			sizes += " |"
+		}
+		size, _ := ev.Payload["inputTokens"].(float64)
+		if ev.Type != protocol.EventUsageMetrics || size == 0 {
+			continue
+		}
+		sizes += fmt.Sprintf(" %.0f", size/1000)
+		if peak = max(peak, int(size)); int(size) >= top/2 {
+			top, small, killed = max(top, int(size)), 0, false
+		} else if small++; small == 3 && top > 50_000 {
+			if killed {
+				lost++
+			} else {
+				shortened++
+			}
+			top, small, killed = int(size), 0, false
+		}
+	}
+	return peak, shortened, lost, sizes
+}
+
+func TestContextOf(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sizes                 []int // 0 is a kill
+		peak, shortened, lost int
+	}{
+		"grows":               {[]int{10_000, 60_000, 100_000, 150_000}, 150_000, 0, 0},
+		"a small call":        {[]int{60_000, 100_000, 900, 150_000}, 150_000, 0, 0},
+		"shortened":           {[]int{60_000, 160_000, 20_000, 40_000, 60_000, 150_000, 20_000, 30_000, 40_000}, 160_000, 2, 0},
+		"killed":              {[]int{60_000, 160_000, 0, 170_000, 180_000, 190_000}, 190_000, 0, 0},
+		"lost":                {[]int{60_000, 160_000, 0, 15_000, 30_000, 45_000, 60_000}, 160_000, 0, 1},
+		"shortened, killed":   {[]int{60_000, 160_000, 20_000, 0, 30_000, 40_000, 60_000}, 160_000, 1, 0},
+		"killed, a side call": {[]int{60_000, 160_000, 0, 900, 170_000, 20_000, 30_000, 40_000}, 170_000, 1, 0},
+	} {
+		var evs []protocol.CanonicalEvent
+		for _, n := range tc.sizes {
+			ev := protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(n)}}
+			if n == 0 {
+				ev = protocol.CanonicalEvent{Type: protocol.EventRunResumed}
+			}
+			evs = append(evs, ev)
+		}
+		if peak, n, lost, sizes := contextOf(evs); peak != tc.peak || n != tc.shortened || lost != tc.lost {
+			t.Errorf("%s: %d, %d times, lost %d times:%s", name, peak, n, lost, sizes)
+		}
+	}
 }
 
 func (in *instance) record(run string) (rec map[string]any) {
@@ -203,7 +269,8 @@ func TestE2E_LongHaulOnKubernetes(t *testing.T) {
 }
 
 // The same with a real model, for as many minutes as YAAF_LIVE_LONG_MINUTES says, on the
-// driver that YAAF_LIVE_LONG_DRIVER names.
+// driver that YAAF_LIVE_LONG_DRIVER names. With YAAF_LIVE_LONG_FILL=1 the commands print so much
+// that 20 minutes of them don't fit into a context of 200,000 tokens.
 func TestE2E_LiveLongRun(t *testing.T) {
 	requireLive(t)
 	minutes, _ := strconv.Atoi(os.Getenv("YAAF_LIVE_LONG_MINUTES"))
@@ -216,10 +283,16 @@ func TestE2E_LiveLongRun(t *testing.T) {
 			return liveHarness{harness: spec.HarnessGoogleADK, model: livePi(t).model, env: map[string]string{"GEMINI_API_KEY": livePi(t).env["PI_API_KEY"]}}
 		},
 	}[os.Getenv("YAAF_LIVE_LONG_HARNESS")](t)
-	const pause = 100 // seconds
+	fills := os.Getenv("YAAF_LIVE_LONG_FILL") == "1"
+	pause, output := 100, "" // seconds, and what a batch prints before its line
+	if fills {
+		// Once they are more than the model holds, the harness has to make room, and the agent
+		// still has to know its orders.
+		pause, output = 20, "head -c 20000 /dev/urandom | base64 -w 100; "
+	}
 	h := haul{
 		driver: os.Getenv("YAAF_LIVE_LONG_DRIVER"), harness: live.harness, model: live.model,
-		steps: minutes*60/pause + 1, took: time.Duration(minutes) * time.Minute,
+		steps: minutes*60/pause + 1, took: time.Duration(minutes) * time.Minute, fills: fills,
 		say: "One more thing: end your final reply with the word HERON.", want: "HERON",
 		// Later ones win. An empty base URL means the provider's own.
 		env: []string{"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "GOOGLE_ADK_BASE_URL="},
@@ -227,11 +300,14 @@ func TestE2E_LiveLongRun(t *testing.T) {
 	for k, v := range live.env {
 		h.env = append(h.env, k+"="+v)
 	}
+	if fills { // each model call reads much more
+		h.slack = time.Duration(h.steps) * 10 * time.Second
+	}
 	h.kills = [3]time.Duration{h.took / 4, h.took / 2, h.took * 3 / 4}
 	h.prompt = fmt.Sprintf(`Work through batches 1 to %d, in order. Each batch is a separate call of your shell tool with exactly this command, with N replaced by the batch's number:
 
-sleep %d; echo "batch N" >> log; tail -n 1 log
+sleep %d; %secho "batch N" >> log; tail -n 1 log
 
-Wait for each command to end before you start the next one. Never put several batches into one command, never change the pause, and don't run anything in the background. If a command is interrupted or you aren't sure where you were, look at the end of the file log and go on with the first batch that isn't in it. Don't stop and don't ask questions before batch %d is in the file. Then reply with the number of batches in it.`, h.steps, pause, h.steps)
+Wait for each command to end before you start the next one. Never put several batches into one command, never change the pause, and don't run anything in the background. If a command is interrupted or you aren't sure where you were, look at the end of the file log and go on with the first batch that isn't in it. Don't stop and don't ask questions before batch %d is in the file. Then reply with the number of batches in it.`, h.steps, pause, output, h.steps)
 	h.run(t)
 }
