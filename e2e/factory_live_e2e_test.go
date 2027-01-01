@@ -136,7 +136,7 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		}
 		return false
 	}
-	seen, approved := map[int64]bool{}, 0
+	seen, approved, idle := map[int64]bool{}, 0, 0
 	app.deliveries(seen) // those from before
 	for deadline := time.Now().Add(22 * time.Minute); ; time.Sleep(10 * time.Second) {
 		for _, d := range app.deliveries(seen, "check_suite", "pull_request") {
@@ -155,9 +155,15 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		if did("coder") && did("reviewer") && len(r.PullRequests) > 0 && r.Status != work.StatusWorking {
 			break
 		}
-		// Nothing runs and there is no pull request: the planner gave up, or a run failed.
-		stuck := r.Status != work.StatusWorking && len(r.PullRequests) == 0
-		if stuck || time.Now().After(deadline) {
+		// Nothing runs, nothing waits for the team and there is no pull request, three times
+		// in a row: the planner gave up, or a run failed. A call that waits for approval
+		// also makes the work need someone, so that alone doesn't count.
+		if r.Status != work.StatusWorking && len(r.PullRequests) == 0 && len(waiting.Approvals) == 0 {
+			idle++
+		} else {
+			idle = 0
+		}
+		if idle == 3 || time.Now().After(deadline) {
 			b, _ := json.MarshalIndent(r, "", " ")
 			t.Fatalf("the factory didn't get to a reviewed pull request: %s", b)
 		}
