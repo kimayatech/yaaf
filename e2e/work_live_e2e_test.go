@@ -69,7 +69,9 @@ func TestE2E_LiveWork(t *testing.T) {
 			Policies:     spec.PoliciesSpec{DefaultAction: "allow", Budgets: spec.BudgetPolicy{SandboxTimeoutSec: 600, MaxTurnsPerRun: 40}, Checks: checks},
 		}, http.StatusCreated)["id"].(string)
 	}
-	worker := agent("engineer", "You are a careful engineer. You commit your work, push it, and open one pull request for a task. If a check fails later, you push the fix to the same branch.",
+	worker := agent("engineer", "You are a careful engineer. You commit your work, push it, and open one pull request for a task. If a check fails later, you push the fix to the same branch. "+
+		// Else a good model sees the check coming, and there is no failure to send back.
+		"Don't look at the repository's workflows, and don't wait for GitHub's checks: if one fails, you are told.",
 		[]spec.Check{{Name: "Tests", Command: "node --test"}})
 	lead := agent("lead", "You lead a team. You split work into tasks for the engineer, one for each separate part, and don't write code yourself.", nil, worker)
 
