@@ -32,6 +32,8 @@ type haul struct {
 	steps   int    // how many it does, each of which adds the line "batch N" to log
 	want    string // in its reply
 	took    time.Duration
+	slack   time.Duration    // that it may take longer than usual
+	fills   bool             // it needs more than the model's context
 	kills   [3]time.Duration // after the start
 }
 
@@ -123,7 +125,7 @@ func (h haul) run(t *testing.T) {
 	p.start()
 
 	var rec map[string]any
-	for deadline := began.Add(h.took + h.took/2 + 3*time.Minute); ; time.Sleep(2 * time.Second) {
+	for deadline := began.Add(h.took + h.took/2 + 3*time.Minute + h.slack); ; time.Sleep(2 * time.Second) {
 		if rec = in.record(run); rec["status"] != "running" {
 			break
 		} else if time.Now().After(deadline) {
@@ -147,6 +149,11 @@ func (h haul) run(t *testing.T) {
 	if text := finalTextOf(evs); !strings.Contains(text, h.want) {
 		t.Errorf("the message was ignored: %q", text)
 	}
+	peak, shortened := contextOf(evs)
+	t.Logf("the largest model call had %d tokens, and the context was shortened %d times", peak, shortened)
+	if h.fills && shortened == 0 {
+		t.Error("it all fitted into the model's context, so this tested nothing new: run it for longer")
+	}
 	done := map[string]int{}
 	log := threadFile(p.dir, thread, "log")
 	for line := range strings.Lines(log) {
@@ -165,6 +172,43 @@ func (h haul) run(t *testing.T) {
 		t.Errorf("%d batches were done again:\n%s", again, log)
 	}
 	t.Logf("%d batches, %d of them done twice", h.steps, again)
+}
+
+// contextOf returns the size of a run's largest model call, and how often the calls after a large
+// one stayed under half of it. A single small call can be one that the harness makes on the side.
+func contextOf(evs []protocol.CanonicalEvent) (peak, shortened int) {
+	top, small := 0, 0
+	for _, ev := range evs {
+		size, _ := ev.Payload["inputTokens"].(float64)
+		if ev.Type != protocol.EventUsageMetrics || size == 0 {
+			continue
+		}
+		if peak = max(peak, int(size)); int(size) >= top/2 {
+			top, small = max(top, int(size)), 0
+		} else if small++; small == 3 && top > 50_000 {
+			top, small, shortened = int(size), 0, shortened+1
+		}
+	}
+	return peak, shortened
+}
+
+func TestContextOf(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sizes           []int
+		peak, shortened int
+	}{
+		"grows":        {[]int{10_000, 60_000, 100_000, 150_000}, 150_000, 0},
+		"a small call": {[]int{60_000, 100_000, 900, 150_000}, 150_000, 0},
+		"shortened":    {[]int{60_000, 160_000, 20_000, 40_000, 60_000, 150_000, 20_000, 30_000, 40_000}, 160_000, 2},
+	} {
+		var evs []protocol.CanonicalEvent
+		for _, n := range tc.sizes {
+			evs = append(evs, protocol.CanonicalEvent{Type: protocol.EventUsageMetrics, Payload: map[string]any{"inputTokens": float64(n)}})
+		}
+		if peak, n := contextOf(evs); peak != tc.peak || n != tc.shortened {
+			t.Errorf("%s: %d, %d times", name, peak, n)
+		}
+	}
 }
 
 func (in *instance) record(run string) (rec map[string]any) {
@@ -217,21 +261,25 @@ func TestE2E_LiveLongRun(t *testing.T) {
 			return liveHarness{harness: spec.HarnessGoogleADK, model: livePi(t).model, env: map[string]string{"GEMINI_API_KEY": livePi(t).env["PI_API_KEY"]}}
 		},
 	}[os.Getenv("YAAF_LIVE_LONG_HARNESS")](t)
+	fills := os.Getenv("YAAF_LIVE_LONG_FILL") == "1"
 	pause, output := 100, "" // seconds, and what a batch prints before its line
-	if os.Getenv("YAAF_LIVE_LONG_FILL") == "1" {
+	if fills {
 		// About 19,000 tokens that nothing can shorten. Twenty minutes' worth is more than a model
 		// holds, so the harness has to make room, and the agent still has to know its orders.
 		pause, output = 20, "head -c 20000 /dev/urandom | base64 -w 100; "
 	}
 	h := haul{
 		driver: os.Getenv("YAAF_LIVE_LONG_DRIVER"), harness: live.harness, model: live.model,
-		steps: minutes*60/pause + 1, took: time.Duration(minutes) * time.Minute,
+		steps: minutes*60/pause + 1, took: time.Duration(minutes) * time.Minute, fills: fills,
 		say: "One more thing: end your final reply with the word HERON.", want: "HERON",
 		// Later ones win. An empty base URL means the provider's own.
 		env: []string{"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "GOOGLE_ADK_BASE_URL="},
 	}
 	for k, v := range live.env {
 		h.env = append(h.env, k+"="+v)
+	}
+	if fills { // each model call reads much more
+		h.slack = time.Duration(h.steps) * 10 * time.Second
 	}
 	h.kills = [3]time.Duration{h.took / 4, h.took / 2, h.took * 3 / 4}
 	h.prompt = fmt.Sprintf(`Work through batches 1 to %d, in order. Each batch is a separate call of your shell tool with exactly this command, with N replaced by the batch's number:
