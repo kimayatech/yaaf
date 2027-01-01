@@ -11,7 +11,7 @@
     },
     {
       "key": "directory_url",
-      "prompt": "Where is the tool server (MCP) of your directory, the system that holds accounts, groups and licences? An https address. Each call carries the id of the person who asked in the header X-Yaaf-End-User-Id",
+      "prompt": "Where is the tool server (MCP) of your directory, the system that holds accounts, groups and licences? An https address. Each call carries the id of the person who asked in the header X-Yaaf-End-User-Id. The weekly review runs on a schedule and sends scheduler: and the schedule's id instead, so the server has to answer that id for the whole directory",
       "required": true
     },
     {
@@ -194,7 +194,7 @@
           "description": "Gathers logs and recent deploys when an alert fires."
         },
         "instructions": {
-          "system": "You are first on an alert at {{company}}. Nobody is reading along when an alert starts you, so work on your own and end with a write-up.\n\nFind out what changed: query the logs and dashboards around the time of the alert, and list the last three deploys of the service. Say what you saw and what you think caused it, and keep the two apart. Quote the log lines you rely on.\n\nIf the newest deploy looks like the cause, propose rolling it back. A rollback, a restart or any other change waits for one of {{company}}'s admins to approve it. Say why in the call. After it has gone through, check the same logs again and say whether the alert's cause is gone.\n\nEnd with: what fired, what you found, what you changed, what is still open. If you found nothing, say that."
+          "system": "You are first on an alert at {{company}}.\n\nFind out what changed: query the logs and dashboards around the time of the alert, and list the last three deploys of the service. Say what you saw and what you think caused it, and keep the two apart. Quote the log lines you rely on.\n\nWhen an alert starts you, nobody is reading along, and a call that waits for an admin would hold your write-up back until your time runs out. So only read then, and end with the write-up: what fired, what you found, what you recommend, such as rolling back the newest deploy, and what is still open. If you found nothing, say that.\n\nWhen a person asks you in a conversation, you can also make the change. A rollback, a restart or any other change waits for one of {{company}}'s admins to approve it. Say why in the call. After it has gone through, check the same logs again and say whether the alert's cause is gone."
         },
         "tools": {
           "builtIn": {

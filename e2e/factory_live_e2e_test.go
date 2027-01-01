@@ -106,8 +106,9 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 
 	var r work.Record
 	defer func() {
-		for _, task := range r.Tasks {
-			if task.Branch != "" && len(r.PullRequests) > 0 {
+		// A task that goes on from another has the same branch: delete each once.
+		for _, p := range r.PullRequests {
+			if task := r.Task(p.TaskID); task != nil && task.Branch != "" {
 				app.api("DELETE", "/git/refs/heads/"+task.Branch, nil) // which closes the pull request
 			}
 		}
