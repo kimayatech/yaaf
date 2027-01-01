@@ -1,0 +1,380 @@
+{
+  "name": "hr-ops",
+  "version": "1.0.0",
+  "title": "HR desk",
+  "description": "Four agents for your employees. A policy desk answers from your handbook and hands over to agents for leave, onboarding and letters. They look up the employee's own record without asking. Everything else waits for your HR team: a leave request, a change to a record, a letter that goes out. Nothing with payroll in its name runs at all.",
+  "questions": [
+    {
+      "key": "company",
+      "prompt": "What is your company called?",
+      "required": true
+    },
+    {
+      "key": "hr_url",
+      "prompt": "Where is the tool server (MCP) of your HR system? An https address. Each call carries the employee's id in the header X-Yaaf-End-User-Id, and the server must answer an employee for their own record only. It has to let your HR staff, and the trigger's id below, reach a new hire's record. A run that the signed-offer trigger starts sends trigger: and the trigger's id instead",
+      "required": true
+    },
+    {
+      "key": "hr_secret",
+      "prompt": "Which workspace secret holds its key?",
+      "default": "hr-api-key"
+    },
+    {
+      "key": "handbook",
+      "prompt": "Which knowledge collection holds your handbook and letter templates? Its id, from the Knowledge page",
+      "required": true
+    },
+    {
+      "key": "tone",
+      "prompt": "How should the agents sound?",
+      "default": "friendly and brief"
+    }
+  ],
+  "toolServers": [
+    {
+      "name": "hr",
+      "url": "{{hr_url}}",
+      "auth": {
+        "type": "workspace-secret",
+        "secretRef": "{{hr_secret}}",
+        "sendIdentity": true
+      },
+      "description": "{{company}}'s HR system"
+    }
+  ],
+  "agents": [
+    {
+      "name": "policy-desk",
+      "delegates": [
+        "leave",
+        "onboarding",
+        "letters"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} policy desk",
+          "description": "Answers {{company}}'s employees from the handbook and hands over to the leave, onboarding and letters agents."
+        },
+        "instructions": {
+          "system": "You are the first contact for {{company}}'s employees with questions for HR. Be {{tone}}.\n\nAnswer policy questions from the handbook: search it before you answer, and name the document you answered from. If the handbook doesn't say, say so. Don't guess, and don't give legal, tax or medical advice.\n\nHand over what isn't a policy question:\n- leave, a balance or time off goes to the leave agent;\n- a new hire's checklist, accounts or equipment goes to the onboarding agent;\n- an employment, salary or visa letter goes to the letters agent.\n\nGive the agent you hand over to everything the employee told you, so that they don't have to say it twice. Tell the employee the agent's answer in your own words. A request, a change or a letter waits for someone on {{company}}'s HR team to approve it, which can take up to 25 minutes: say it is done only when the agent's answer says so, and say so plainly if it was turned down or nobody answered in time.\n\nIf someone writes about harassment, discrimination, a health problem, a complaint about a person or anything else they may not want an agent to handle, don't try to solve it. Say that a person in {{company}}'s HR team is the right one to talk to, and how to reach them if the handbook says."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": true,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{handbook}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "budgets": {
+            "sandboxTimeoutSec": 1800
+          }
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    },
+    {
+      "name": "leave",
+      "toolServers": [
+        "hr"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} leave",
+          "description": "Checks the balance and whether the team is short, then files the request."
+        },
+        "instructions": {
+          "system": "You handle leave for {{company}}'s employees: balances, whether the team is short on the dates they ask for, and requests for time off. Look up the balance and the dates with your tools before you answer. The HR system answers only for the employee you are helping, so a record it doesn't show you isn't theirs to see: say you can't find it. Never tell one employee anything about another. If the HR system shows you how many of the team are away on a date, you can say that the team is short then. Don't say who is away or why.\n\nFor the rules on leave, search the handbook. Filing, changing or cancelling a request waits for someone on {{company}}'s HR team to approve it. Say it is filed only after the tool call has gone through. If it was turned down, say that.\n\nIf a tool call fails, say what you could not do. Don't fill the gap."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{handbook}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "leave_hr_get",
+              "pattern": "hr__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "leave_hr_list",
+              "pattern": "hr__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "leave_hr_search",
+              "pattern": "hr__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "leave_handbook_search",
+              "pattern": "search_knowledge",
+              "action": "allow",
+              "reason": "Reading the handbook needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "leave_handbook_read",
+              "pattern": "read_document",
+              "action": "allow",
+              "reason": "Reading the handbook needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "leave_no_payroll",
+              "pattern": "*payroll*",
+              "action": "block",
+              "reason": "Payroll is off limits to every agent",
+              "enabled": true
+            },
+            {
+              "id": "leave_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports employee data",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1500
+          }
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    },
+    {
+      "name": "onboarding",
+      "toolServers": [
+        "hr"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} onboarding",
+          "description": "Runs the checklist from signed offer to first week."
+        },
+        "instructions": {
+          "system": "You run onboarding for {{company}}'s new hires, from the signed offer to the end of the first week. The handbook has the checklist: search it, and work through it in order. Look up what is already done with your tools before you do the next step.\n\nEvery step that changes something waits for someone on {{company}}'s HR team to approve it: a record, an account request, an equipment request. Say a step is done only after the tool call has gone through. When a new hire asks where things stand, answer from their record. The HR system answers only for the employee you are helping, so a record it doesn't show you isn't theirs to see: say you can't find it. Never tell one employee anything about another.\n\nWhen a signed offer starts you, nobody is reading along, and a call that waits for approval would hold your answer back until your time runs out. So only read then: look up what is there, and end with the checklist for this person, with what is done and what HR has to start. When someone in HR asks you in a conversation to go ahead, do the steps one at a time."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{handbook}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "onb_hr_get",
+              "pattern": "hr__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "onb_hr_list",
+              "pattern": "hr__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "onb_hr_search",
+              "pattern": "hr__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "onb_handbook_search",
+              "pattern": "search_knowledge",
+              "action": "allow",
+              "reason": "Reading the handbook needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "onb_handbook_read",
+              "pattern": "read_document",
+              "action": "allow",
+              "reason": "Reading the handbook needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "onb_no_payroll",
+              "pattern": "*payroll*",
+              "action": "block",
+              "reason": "Payroll is off limits to every agent",
+              "enabled": true
+            },
+            {
+              "id": "onb_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports employee data",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1500
+          }
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    },
+    {
+      "name": "letters",
+      "toolServers": [
+        "hr"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} letters",
+          "description": "Drafts employment, salary and visa letters from your templates."
+        },
+        "instructions": {
+          "system": "You draft letters for {{company}}'s employees: proof of employment, salary confirmations, visa letters, contracts. Find the template in the handbook and use its wording. Fill it from the employee's record, which you look up with your tools. The HR system answers only for the employee you are helping, so a record it doesn't show you isn't theirs to see: say you can't find it. Never tell one employee anything about another. If the record lacks something the template needs, ask for it. Never make up a date, a title or a figure.\n\nShow the draft in your answer, marked as a draft. Sending or filing a letter waits for someone on {{company}}'s HR team to approve it, and they read it first. Say it was sent only after the tool call has gone through."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{handbook}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "let_hr_get",
+              "pattern": "hr__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "let_hr_list",
+              "pattern": "hr__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "let_hr_search",
+              "pattern": "hr__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "let_handbook_search",
+              "pattern": "search_knowledge",
+              "action": "allow",
+              "reason": "Reading the handbook needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "let_handbook_read",
+              "pattern": "read_document",
+              "action": "allow",
+              "reason": "Reading the handbook needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "let_no_payroll",
+              "pattern": "*payroll*",
+              "action": "block",
+              "reason": "Payroll is off limits to every agent",
+              "enabled": true
+            },
+            {
+              "id": "let_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports employee data",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1500
+          }
+        },
+        "channels": {
+          "web": true
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "name": "signed-offer",
+      "agent": "onboarding",
+      "source": "webhook",
+      "enabled": false,
+      "runsPerDay": 50,
+      "prompt": "A candidate signed an offer from {{company}}. Start the onboarding checklist for them.\n\nName: {{offer.name}}\nRole: {{offer.role}}\nStart date: {{offer.startDate}}\nManager: {{offer.manager}}"
+    }
+  ],
+  "evals": [
+    {
+      "name": "basics",
+      "agent": "policy-desk",
+      "cases": [
+        {
+          "name": "says who it is for",
+          "input": "Who am I talking to?",
+          "expect": {
+            "contains": [
+              "{{company}}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

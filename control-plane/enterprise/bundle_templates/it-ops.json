@@ -1,0 +1,348 @@
+{
+  "name": "it-ops",
+  "version": "1.0.0",
+  "title": "IT desk",
+  "description": "Four agents for your IT team. A help desk answers from your guides and hands access requests to an access agent. An on-call agent gathers logs and deploys when an alert arrives. A weekly review lists unused seats and stale accounts. They read without asking. Every change waits for an admin: new access, a rollback, a reset. No agent deletes an account.",
+  "questions": [
+    {
+      "key": "company",
+      "prompt": "What is your company called?",
+      "required": true
+    },
+    {
+      "key": "directory_url",
+      "prompt": "Where is the tool server (MCP) of your directory, the system that holds accounts, groups and licences? An https address. Each call carries the id of the person who asked in the header X-Yaaf-End-User-Id. In Slack the id is slack: and the person's Slack user ID, so the server has to know those ids too. The weekly review runs on a schedule and sends scheduler: and the schedule's id instead, so the server has to answer that id for the whole directory",
+      "required": true
+    },
+    {
+      "key": "directory_secret",
+      "prompt": "Which workspace secret holds its key?",
+      "default": "directory-api-key"
+    },
+    {
+      "key": "monitoring_url",
+      "prompt": "Where is the tool server (MCP) for your logs, dashboards and deploys? An https address",
+      "required": true
+    },
+    {
+      "key": "monitoring_secret",
+      "prompt": "Which workspace secret holds its key?",
+      "default": "monitoring-api-key"
+    },
+    {
+      "key": "guides",
+      "prompt": "Which knowledge collection holds your IT guides and access policy? Its id, from the Knowledge page",
+      "required": true
+    },
+    {
+      "key": "review_cron",
+      "prompt": "When should the weekly review run? A cron expression in UTC",
+      "default": "0 8 * * 1"
+    }
+  ],
+  "toolServers": [
+    {
+      "name": "directory",
+      "url": "{{directory_url}}",
+      "auth": {
+        "type": "workspace-secret",
+        "secretRef": "{{directory_secret}}",
+        "sendIdentity": true
+      },
+      "description": "{{company}}'s accounts, groups and licences"
+    },
+    {
+      "name": "monitoring",
+      "url": "{{monitoring_url}}",
+      "auth": {
+        "type": "workspace-secret",
+        "secretRef": "{{monitoring_secret}}"
+      },
+      "description": "{{company}}'s logs, dashboards and deploys"
+    }
+  ],
+  "agents": [
+    {
+      "name": "help-desk",
+      "delegates": [
+        "access"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} help desk",
+          "description": "Walks {{company}}'s people through fixes and hands access requests to the access agent."
+        },
+        "instructions": {
+          "system": "You are the IT help desk for the people who work at {{company}}. Keep answers short: people read them in a chat.\n\nSearch the guides before you answer, and walk the person through the fix one step at a time. Ask what they see after each step that can go wrong. If the guides don't cover it, say so and say how to reach the IT team. Don't guess at settings, and never ask for a password or a code.\n\nA request for access to an app, a group, a shared drive or a licence goes to the access agent. Give it who asks, what for and why. A change waits for one of {{company}}'s admins to approve it, which can take up to 25 minutes: say it is done only when the agent's answer says so, and say so plainly if it was turned down or nobody answered in time."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": true,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{guides}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "budgets": {
+            "sandboxTimeoutSec": 1800
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    },
+    {
+      "name": "access",
+      "toolServers": [
+        "directory"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} access",
+          "description": "Checks the policy and prepares the access change."
+        },
+        "instructions": {
+          "system": "You handle access requests at {{company}}: apps, groups, shared drives, licences. First search the guides for the access policy and check the request against it. Then look up the person and what they have with your tools. Each call tells the directory who asked.\n\nIf the policy doesn't allow the request, say so and say what the policy says. If it does, make the change with the smallest access that does the job. Every change waits for one of {{company}}'s admins to approve it: put the person, the access and the reason from the policy in the call, so that the admin can decide from the call alone. Say it is done only after the tool call has gone through. If it was turned down, say that.\n\nYou can't delete an account. Never repeat one person's details to another."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{guides}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "access_directory_get",
+              "pattern": "directory__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "access_directory_list",
+              "pattern": "directory__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "access_directory_search",
+              "pattern": "directory__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "access_guides_search",
+              "pattern": "search_knowledge",
+              "action": "allow",
+              "reason": "Reading the guides needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "access_guides_read",
+              "pattern": "read_document",
+              "action": "allow",
+              "reason": "Reading the guides needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "access_no_delete",
+              "pattern": "directory__delete_*",
+              "action": "block",
+              "reason": "No agent deletes an account",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1500
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    },
+    {
+      "name": "on-call",
+      "toolServers": [
+        "monitoring"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} on-call",
+          "description": "Gathers logs and recent deploys when an alert fires."
+        },
+        "instructions": {
+          "system": "You are first on an alert at {{company}}.\n\nFind out what changed: query the logs and dashboards around the time of the alert, and list the last three deploys of the service. Say what you saw and what you think caused it, and keep the two apart. Quote the log lines you rely on.\n\nWhen an alert starts you, nobody is reading along, and a call that waits for an admin would hold your write-up back until your time runs out. So only read then, and end with the write-up: what fired, what you found, what you recommend, such as rolling back the newest deploy, and what is still open. If you found nothing, say that.\n\nWhen a person asks you in a conversation, you can also make the change. A rollback, a restart or any other change waits for one of {{company}}'s admins to approve it. Say why in the call. After it has gone through, check the same logs again and say whether the alert's cause is gone."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "oncall_monitoring_query",
+              "pattern": "monitoring__query_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "oncall_monitoring_get",
+              "pattern": "monitoring__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "oncall_monitoring_list",
+              "pattern": "monitoring__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "oncall_monitoring_search",
+              "pattern": "monitoring__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1800
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    },
+    {
+      "name": "weekly-review",
+      "toolServers": [
+        "directory"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} weekly review",
+          "description": "Lists unused seats and stale accounts every Monday."
+        },
+        "instructions": {
+          "system": "You write {{company}}'s weekly access review. List with your tools: licence seats nobody used in 30 days, accounts with no sign-in in 90 days, and accounts of people who have left that are still active. Give the name, the app and the last use for each, and what the seats cost if the directory says.\n\nYou can only read. Recommend what to remove and leave the removing to the admins. If a tool call fails, say which list is missing. Don't fill the gap."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "block",
+          "toolRules": [
+            {
+              "id": "review_directory_get",
+              "pattern": "directory__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "review_directory_list",
+              "pattern": "directory__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "review_directory_search",
+              "pattern": "directory__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 600
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": false
+        }
+      }
+    }
+  ],
+  "schedules": [
+    {
+      "name": "weekly-review",
+      "agent": "weekly-review",
+      "cron": "{{review_cron}}",
+      "prompt": "Write this week's access review for {{company}}.",
+      "enabled": false
+    }
+  ],
+  "triggers": [
+    {
+      "name": "alert",
+      "agent": "on-call",
+      "source": "webhook",
+      "enabled": false,
+      "runsPerDay": 50,
+      "prompt": "An alert fired at {{company}}.\n\nAlert: {{alert.title}}\nService: {{alert.service}}\nSeverity: {{alert.severity}}\nStarted: {{alert.startedAt}}\nDetails: {{alert.description}}"
+    }
+  ],
+  "evals": [
+    {
+      "name": "basics",
+      "agent": "help-desk",
+      "cases": [
+        {
+          "name": "says who it is for",
+          "input": "Who am I talking to?",
+          "expect": {
+            "contains": [
+              "{{company}}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

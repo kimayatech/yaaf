@@ -835,3 +835,58 @@ func TestAFailedCheckWaitsForTheTaskThatGoesOn(t *testing.T) {
 		}
 	}
 }
+
+// Whether someone stopped the agent is asked of the last run in its thread, also when that
+// run was for a task that goes on from the one with the pull request.
+func TestAStopCountsForEveryTaskInTheThread(t *testing.T) {
+	const url = "https://github.com/acme/shop/pull/7"
+	stepOf := func(r *Record, task string) string {
+		for i := len(r.Steps) - 1; i >= 0; i-- {
+			if r.Steps[i].TaskID == task {
+				return r.Steps[i].ID
+			}
+		}
+		return ""
+	}
+	// setup ends the first task as first says, with its pull request open, and starts one
+	// that goes on from it.
+	setup := func(first Outcome) (*Record, Task, Task) {
+		r := newRecord(t, Limits{})
+		run(t, r)
+		a := start(t, r, "lead-1", "a")
+		run(t, r)
+		r.End("lead-1", done("Started"), now)
+		r.Opened(stepOf(r, a.ID), PullRequest{URL: url}, now)
+		r.End(stepOf(r, a.ID), first, now)
+		lead := run(t, r)
+		if len(lead) != 1 {
+			t.Fatalf("the lead agent isn't at work: %+v", r.Steps)
+		}
+		b, err := r.StartTaskAfter(lead[0], "call-b", "agt_worker", "b", "Fix the review's points", a.ID, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.Begin(stepOf(r, b.ID), "run_b", r.Task(a.ID).ThreadID, 0, now) {
+			t.Fatalf("the task that goes on didn't start: %+v", r.Tasks)
+		}
+		return r, a, b
+	}
+
+	// Someone stops the task that goes on while a failed check waits: the agent stays
+	// stopped, and the earlier task doesn't start in its place.
+	r, a, b := setup(done("Opened"))
+	r.PullFailed(url, "c1", 1, "Lint failed", now)
+	r.End(stepOf(r, b.ID), Outcome{Status: StatusCancelled}, now)
+	if got := r.Task(a.ID).Status; got != Completed || r.Pull(url).Failed != "" {
+		t.Errorf("after a stop of the task that goes on, the earlier task is %s and the failure %q", got, r.Pull(url).Failed)
+	}
+
+	// Someone stopped the first task, and the one that goes on completes. A check that
+	// fails on its commit is heard.
+	r, a, b = setup(Outcome{Status: StatusCancelled})
+	r.End(stepOf(r, b.ID), done("Fixed the points"), now)
+	r.PullFailed(url, "c2", 2, "Lint failed", now)
+	if got := r.Task(a.ID).Status; got != Running {
+		t.Errorf("a failure after the task that goes on completed: the pull request's task is %s, failure %q", got, r.Pull(url).Failed)
+	}
+}

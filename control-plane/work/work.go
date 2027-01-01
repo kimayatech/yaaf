@@ -703,11 +703,26 @@ func (r *Record) sharesThread(t *Task, is func(Task) bool) bool {
 	return t.ThreadID != "" && slices.ContainsFunc(r.Tasks, func(o Task) bool { return o.ID != t.ID && o.ThreadID == t.ThreadID && is(o) })
 }
 
+// FirstTask returns the id of the task that a task goes on from, through every "after", or
+// the task's own id. Its branch and thread are named after that one.
+func (r *Record) FirstTask(id string) string {
+	for range r.Tasks {
+		t := r.Task(id)
+		if t == nil || t.After == "" {
+			break
+		}
+		id = t.After
+	}
+	return id
+}
+
 // stopped reports whether someone stopped the last run of a task's agent, or of the lead agent
-// for "".
+// for "". A task that others go on from shares its thread with them, so the last run in that
+// thread counts, whichever of them it was for.
 func (r *Record) stopped(task string) bool {
+	first := r.FirstTask(task)
 	for i := len(r.Steps) - 1; i >= 0; i-- {
-		if r.Steps[i].TaskID == task {
+		if id := r.Steps[i].TaskID; id == task || (id != "" && task != "" && r.FirstTask(id) == first) {
 			return r.Steps[i].Status == StatusCancelled
 		}
 	}

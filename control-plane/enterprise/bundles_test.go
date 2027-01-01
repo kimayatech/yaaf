@@ -101,7 +101,7 @@ func TestBundleTemplates(t *testing.T) {
 	for _, b := range templates {
 		names = append(names, b.Name)
 	}
-	if want := []string{"support-assistant", "customer-support", "software-factory", "ops-copilot", "scheduled-reporter"}; !slices.Equal(names, want) {
+	if want := []string{"support-assistant", "customer-support", "hr-ops", "it-ops", "field-ops", "software-factory", "ops-copilot", "scheduled-reporter"}; !slices.Equal(names, want) {
 		t.Fatalf("templates: %v, want %v", names, want)
 	}
 	for _, b := range templates {
@@ -242,6 +242,169 @@ func TestCustomerSupportTemplate(t *testing.T) {
 		{"bug-desk", "linear__delete_issue", "block"},
 	} {
 		a := agents[c.agent]
+		if got := spec.EvaluateToolCall([]string{c.tool}, nil, a, a.Policies.DefaultAction).Action; got != c.want {
+			t.Errorf("%s: %s is %s, want %s", c.agent, c.tool, got, c.want)
+		}
+	}
+}
+
+// The HR desk template: an employee's own record is read without asking, everything else
+// waits for HR and not for the employee, and payroll is out of reach.
+func TestHROpsTemplate(t *testing.T) {
+	var desk Bundle
+	for _, b := range BundleTemplates() {
+		if b.Name == "hr-ops" {
+			desk = b
+		}
+	}
+	filled, err := desk.Fill(map[string]string{"company": "Acme", "hr_url": "https://hr.acme.example/mcp", "handbook": "kn_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := filled.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if s := filled.ToolServers[0]; s.URL != "https://hr.acme.example/mcp" || s.Auth == nil || s.Auth.SecretRef != "hr-api-key" || !s.Auth.SendIdentity {
+		t.Errorf("the HR system's tool server: %+v", s)
+	}
+	agents := map[string]spec.AgentSpec{}
+	for _, a := range filled.Agents {
+		agents[a.Name] = a.Spec
+		if !a.Spec.StaffApprovals() {
+			t.Errorf("%s lets its own user answer approvals", a.Name)
+		}
+		if k := a.Spec.Tools.BuiltIn.Knowledge; len(k) != 1 || k[0] != "kn_1" {
+			t.Errorf("%s searches %v, not the handbook", a.Name, k)
+		}
+		// The desk outlasts the others, so that it can still answer when nobody in HR did.
+		want := 1500
+		if a.Name == "policy-desk" {
+			want = 1800
+			if len(a.ToolServers) != 0 {
+				t.Errorf("the policy desk reaches %v itself", a.ToolServers)
+			}
+		}
+		if a.Spec.Policies.Budgets.SandboxTimeoutSec != want {
+			t.Errorf("%s gives HR %d seconds", a.Name, a.Spec.Policies.Budgets.SandboxTimeoutSec)
+		}
+	}
+	if d := filled.Agents[0].Delegates; filled.Agents[0].Name != "policy-desk" || len(d) != 3 {
+		t.Errorf("the policy desk hands over to %v", d)
+	}
+	for _, c := range []struct{ agent, tool, want string }{
+		{"policy-desk", "search_knowledge", "allow"},
+		{"policy-desk", "delegate_to_agent", "allow"},
+		{"leave", "hr__get_leave_balance", "allow"},
+		{"leave", "hr__list_team_absences", "allow"},
+		{"leave", "search_knowledge", "allow"},
+		{"leave", "read_document", "allow"},
+		{"leave", "hr__create_leave_request", "approve"},
+		{"leave", "hr__update_employee", "approve"},
+		{"leave", "hr__get_payroll", "block"},
+		{"leave", "payroll__get_payslip", "block"},
+		{"onboarding", "hr__get_checklist", "allow"},
+		{"onboarding", "hr__request_laptop", "approve"},
+		{"onboarding", "hr__export_employees", "block"},
+		{"letters", "hr__search_employees", "allow"},
+		{"letters", "hr__send_letter", "approve"},
+		{"letters", "hr__update_payroll_record", "block"},
+	} {
+		a := agents[c.agent]
+		if got := spec.EvaluateToolCall([]string{c.tool}, nil, a, a.Policies.DefaultAction).Action; got != c.want {
+			t.Errorf("%s: %s is %s, want %s", c.agent, c.tool, got, c.want)
+		}
+	}
+	// The event that starts onboarding is made switched off, and its fields stay for the event.
+	if len(filled.Triggers) != 1 {
+		t.Fatalf("triggers: %+v", filled.Triggers)
+	}
+	tr := filled.Triggers[0]
+	if tr.Agent != "onboarding" || tr.Source != "webhook" || tr.Enabled == nil || *tr.Enabled || !strings.Contains(tr.Prompt, "{{offer.name}}") || !strings.Contains(tr.Prompt, "Acme") {
+		t.Errorf("the signed-offer trigger: %+v", tr)
+	}
+}
+
+// The IT desk and the field service desk: reading runs, changes wait for the team, and the
+// calls that only people make are blocked.
+func TestOpsDeskTemplates(t *testing.T) {
+	agents := map[string]spec.AgentSpec{}
+	filled := map[string]Bundle{}
+	for _, b := range BundleTemplates() {
+		if b.Name != "it-ops" && b.Name != "field-ops" {
+			continue
+		}
+		answers := map[string]string{"company": "Acme", "directory_url": "https://directory.acme.example/mcp", "monitoring_url": "https://monitoring.acme.example/mcp", "guides": "kn_guides"}
+		if b.Name == "field-ops" {
+			answers = map[string]string{"company": "Acme", "jobs_url": "https://jobs.acme.example/mcp", "manuals": "kn_manuals"}
+		}
+		f, err := b.Fill(answers)
+		if err == nil {
+			err = f.Validate()
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", b.Name, err)
+		}
+		filled[b.Name] = f
+		for _, a := range f.Agents {
+			agents[a.Name] = a.Spec
+			if !a.Spec.StaffApprovals() {
+				t.Errorf("%s lets its own user answer approvals", a.Name)
+			}
+			if len(a.Delegates) > 0 && a.Spec.Policies.Budgets.SandboxTimeoutSec != 1800 {
+				t.Errorf("%s hands over and has %d seconds", a.Name, a.Spec.Policies.Budgets.SandboxTimeoutSec)
+			}
+		}
+	}
+	it, field := filled["it-ops"], filled["field-ops"]
+	// The directory and the job system hear who asked. The monitoring server doesn't need to.
+	if s := it.ToolServers; len(s) != 2 || !s[0].Auth.SendIdentity || s[1].Auth.SendIdentity || s[1].Auth.SecretRef != "monitoring-api-key" {
+		t.Errorf("the IT desk's tool servers: %+v", s)
+	}
+	if s := field.ToolServers; len(s) != 1 || !s[0].Auth.SendIdentity || s[0].Auth.SecretRef != "jobs-api-key" {
+		t.Errorf("the field desk's tool servers: %+v", s)
+	}
+	if s := it.Schedules; len(s) != 1 || s[0].Agent != "weekly-review" || s[0].Cron != "0 8 * * 1" || s[0].Enabled == nil || *s[0].Enabled {
+		t.Errorf("the weekly review's schedule: %+v", s)
+	}
+	if tr := it.Triggers; len(tr) != 1 || tr[0].Agent != "on-call" || tr[0].Enabled == nil || *tr[0].Enabled || !strings.Contains(tr[0].Prompt, "{{alert.title}}") {
+		t.Errorf("the alert trigger: %+v", tr)
+	}
+	for _, c := range []struct{ agent, tool, want string }{
+		{"help-desk", "search_knowledge", "allow"},
+		{"help-desk", "delegate_to_agent", "allow"},
+		{"access", "directory__get_user", "allow"},
+		{"access", "search_knowledge", "allow"},
+		{"access", "directory__grant_access", "approve"},
+		{"access", "directory__reset_password", "approve"},
+		{"access", "directory__delete_user", "block"},
+		{"on-call", "monitoring__query_logs", "allow"},
+		{"on-call", "monitoring__list_deploys", "allow"},
+		{"on-call", "monitoring__rollback", "approve"},
+		{"on-call", "monitoring__restart_service", "approve"},
+		{"weekly-review", "directory__list_seats", "allow"},
+		{"weekly-review", "directory__revoke_seat", "block"},
+		{"weekly-review", "directory__delete_user", "block"},
+
+		{"job-guide", "jobs__find_jobs", "allow"},
+		{"job-guide", "read_document", "allow"},
+		{"job-guide", "delegate_to_agent", "allow"},
+		{"job-guide", "memory:store", "allow"},
+		{"job-guide", "jobs__update_job", "approve"},
+		{"dispatcher", "delegate_to_agent", "allow"},
+		{"dispatcher", "jobs__find_crews", "allow"},
+		{"dispatcher", "jobs__reassign", "approve"},
+		{"dispatcher", "jobs__cancel_job", "block"},
+		{"parts", "jobs__get_stock", "allow"},
+		{"parts", "jobs__order_part", "approve"},
+		{"parts", "jobs__cancel_order", "block"},
+		{"job-report", "jobs__get_job", "allow"},
+		{"job-report", "jobs__file_report", "approve"},
+		{"job-report", "jobs__export_customers", "block"},
+	} {
+		a, ok := agents[c.agent]
+		if !ok {
+			t.Fatalf("no agent %s", c.agent)
+		}
 		if got := spec.EvaluateToolCall([]string{c.tool}, nil, a, a.Policies.DefaultAction).Action; got != c.want {
 			t.Errorf("%s: %s is %s, want %s", c.agent, c.tool, got, c.want)
 		}
