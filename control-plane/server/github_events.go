@@ -330,6 +330,11 @@ func (s *Server) handleGitHubEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.Header.Get("X-GitHub-Event")
+	if err := s.knowledgeHearsPush(a, name, event); err != nil {
+		log.Printf("github events: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "try again")
+		return
+	}
 	workID, err := s.workHearsGitHub(r.Context(), a, name, body)
 	if err != nil {
 		log.Printf("github events: %v", err)

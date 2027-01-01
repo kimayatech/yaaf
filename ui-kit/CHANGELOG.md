@@ -29,6 +29,9 @@
   `searchCollection()` and others manage the documents that agents can search, and
   `AgentSpec.tools.builtIn.knowledge` names an agent's collections. New types `KnowledgeCollection`,
   `KnowledgeSource`, `KnowledgeDocument`, `KnowledgeHit` and `KnowledgeUsage`.
+- A knowledge source can take its documents from a Git repository or web pages.
+  `YaafClient.refreshKnowledgeSource()` looks for changes now. New types `KnowledgeSourceInput`,
+  `KnowledgeGitOrigin` and `KnowledgeSync`.
 - `YaafClient.startWork()`, `listWork()`, `getWork()`, `setWorkLimits()`, `sendWorkMessage()`,
   `finishWork()` and `cancelWork()` manage work that a lead agent splits into tasks for other
   agents. New types `Work`, `WorkInput`, `WorkLimits`, `WorkStatus`, `WorkStep` and `WorkTask`.

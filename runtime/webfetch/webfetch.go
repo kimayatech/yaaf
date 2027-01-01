@@ -50,20 +50,25 @@ func Fetch(ctx context.Context, rt http.RoundTripper, args map[string]any) (text
 	offset, _ := args["offset"].(float64)
 	text, err := fetch(ctx, rt, strings.TrimSpace(address), max(0, int(min(offset, maxBody))))
 	if err != nil {
-		var uerr *url.Error // names the method, which is of no interest
-		if errors.As(err, &uerr) {
-			err = uerr.Err
-		}
-		var lookup *net.DNSError // names the DNS server
-		if errors.As(err, &lookup) {
-			err = fmt.Errorf("there is no host %s", lookup.Name)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = errors.New("the server took too long to answer")
-		}
-		return "Could not read the page: " + err.Error(), true
+		return "Could not read the page: " + Explain(err).Error(), true
 	}
 	return text, false
+}
+
+// Explain leaves out of an error of Get what is of no interest to its reader.
+func Explain(err error) error {
+	var uerr *url.Error // names the method, which is of no interest
+	if errors.As(err, &uerr) {
+		err = uerr.Err
+	}
+	var lookup *net.DNSError // names the DNS server
+	if errors.As(err, &lookup) {
+		err = fmt.Errorf("there is no host %s", lookup.Name)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = errors.New("the server took too long to answer")
+	}
+	return err
 }
 
 func check(u *url.URL) error {
@@ -76,19 +81,41 @@ func check(u *url.URL) error {
 	return nil
 }
 
-func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int) (string, error) {
+// Page is a web page as text.
+type Page struct {
+	URL   string // where it was, after redirects
+	Title string
+	Text  string
+	Cut   bool // the page goes on
+}
+
+// Refused is the error for an answer with a status of 400 or more.
+type Refused struct {
+	Status int
+	Text   string
+}
+
+func (e *Refused) Error() string { return e.Text }
+
+// CheckAddress says what is wrong with a page's address.
+func CheckAddress(address string) error {
 	u, err := url.Parse(address)
 	if err != nil {
-		return "", errors.New("that isn't an address")
+		return errors.New("that isn't an address")
 	}
-	if err := check(u); err != nil {
-		return "", err
+	return check(u)
+}
+
+// Get reads a page through rt, which decides what may be reached, also after a redirect.
+func Get(ctx context.Context, rt http.RoundTripper, address string) (Page, error) {
+	if err := CheckAddress(address); err != nil {
+		return Page{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return "", err
+		return Page{}, err
 	}
 	req.Header.Set("Accept", "text/markdown, text/html;q=0.9, text/*;q=0.8, application/json;q=0.8, */*;q=0.1")
 	req.Header.Set("User-Agent", "yaaf-web-fetch/1")
@@ -101,7 +128,7 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 	}}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return Page{}, err
 	}
 	defer resp.Body.Close()
 	refused := func(text string) error {
@@ -109,7 +136,7 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 		if said := []rune(strings.TrimSpace(text)); len(said) > 0 {
 			msg += "\n\n" + string(said[:min(len(said), 2000)])
 		}
-		return errors.New(msg)
+		return &Refused{Status: resp.StatusCode, Text: msg}
 	}
 	failed := resp.StatusCode >= 400
 	var from io.Reader = resp.Body
@@ -117,21 +144,21 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 	case "", "identity":
 	case "gzip", "x-gzip": // although it wasn't asked for
 		if from, err = gzip.NewReader(resp.Body); err != nil && failed {
-			return "", refused("")
+			return Page{}, refused("")
 		} else if err != nil {
-			return "", fmt.Errorf("unpack it: %w", err)
+			return Page{}, fmt.Errorf("unpack it: %w", err)
 		}
 	default:
 		if failed {
-			return "", refused("")
+			return Page{}, refused("")
 		}
-		return "", fmt.Errorf("it is compressed as %.40q, which this tool can't read", enc)
+		return Page{}, fmt.Errorf("it is compressed as %.40q, which this tool can't read", enc)
 	}
 	body, err := io.ReadAll(io.LimitReader(from, maxBody+1))
 	if err != nil && failed {
-		return "", refused("")
+		return Page{}, refused("")
 	} else if err != nil {
-		return "", err
+		return Page{}, err
 	}
 	cut := len(body) > maxBody
 	if cut {
@@ -143,21 +170,29 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 		if err != nil {
 			text = ""
 		}
-		return "", refused(text)
+		return Page{}, refused(text)
 	}
+	if err != nil {
+		return Page{}, err
+	}
+
+	return Page{URL: resp.Request.URL.String(), Title: title, Text: text, Cut: cut}, nil
+}
+
+func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int) (string, error) {
+	page, err := Get(ctx, rt, address)
 	if err != nil {
 		return "", err
 	}
-
 	var b strings.Builder
-	fmt.Fprintf(&b, "Address: %s\n", resp.Request.URL)
-	if title != "" {
-		fmt.Fprintf(&b, "Title: %s\n", title)
+	fmt.Fprintf(&b, "Address: %s\n", page.URL)
+	if page.Title != "" {
+		fmt.Fprintf(&b, "Title: %s\n", page.Title)
 	}
 	b.WriteByte('\n')
-	rest := []rune(text)
+	rest := []rune(page.Text)
 	switch {
-	case len(rest) == 0 && cut:
+	case len(rest) == 0 && page.Cut:
 		return "", errors.New("the page is too long to read")
 	case len(rest) == 0:
 		b.WriteString("(The page has no text. It may need a browser to show it.)")
@@ -169,7 +204,7 @@ func fetch(ctx context.Context, rt http.RoundTripper, address string, offset int
 	b.WriteString(string(part))
 	if end := offset + len(part); end < len(rest) {
 		fmt.Fprintf(&b, "\n\n(These are the characters %d to %d of %d. To go on, call the tool again with offset %d.)", offset, end, len(rest), end)
-	} else if cut {
+	} else if page.Cut {
 		b.WriteString("\n\n(The page goes on, but it is too long to read the rest.)")
 	}
 	return b.String(), nil

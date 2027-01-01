@@ -29,7 +29,8 @@ type localDocument struct {
 // localFile is a document with the field that the API leaves out.
 type localFile struct {
 	Document
-	Hash string `json:"hash"`
+	Hash     string `json:"hash"`
+	FileHash string `json:"fileHash,omitempty"`
 }
 
 func NewLocal(dir string) (*Local, error) {
@@ -53,7 +54,7 @@ func NewLocal(dir string) (*Local, error) {
 		if err := json.Unmarshal(b, &d); err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
-		d.Document.Hash = d.Hash
+		d.Document.Hash, d.Document.FileHash = d.Hash, d.FileHash
 		l.docs[d.ID] = localDocument{d.Document, passages(d.Document)}
 	}
 	return l, nil
@@ -66,7 +67,7 @@ func (l *Local) Put(_ context.Context, d Document) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.dir != "" {
-		b, err := json.Marshal(localFile{d, d.Hash})
+		b, err := json.Marshal(localFile{d, d.Hash, d.FileHash})
 		if err != nil {
 			return err
 		}

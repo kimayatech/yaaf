@@ -1,7 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/protocol"
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
@@ -34,6 +38,7 @@ func (s *Server) knowledgeRoutes() {
 	s.mux.HandleFunc("POST /v1/knowledge/{id}/search", s.handleKnowledgeSearch)
 	s.mux.HandleFunc("POST /v1/knowledge/{id}/sources", s.handleSourceCreate)
 	s.mux.HandleFunc("DELETE /v1/knowledge/{id}/sources/{source}", s.handleSourceDelete)
+	s.mux.HandleFunc("POST /v1/knowledge/{id}/sources/{source}/refresh", s.handleSourceRefresh)
 	s.mux.HandleFunc("GET /v1/knowledge/{id}/sources/{source}/documents", s.handleDocuments)
 	s.mux.HandleFunc("PUT /v1/knowledge/{id}/sources/{source}/documents", s.handleDocumentPut)
 	s.mux.HandleFunc("GET /v1/knowledge/{id}/sources/{source}/documents/{document}", s.handleDocument)
@@ -88,7 +93,8 @@ func (s *Server) sourceFor(w http.ResponseWriter, r *http.Request, role enterpri
 
 type sourceView struct {
 	knowledge.Source
-	Documents int `json:"documents"`
+	Documents int       `json:"documents"`
+	Sync      *syncView `json:"sync,omitempty"` // of a source with documents from elsewhere
 }
 
 type collectionView struct {
@@ -103,10 +109,23 @@ func (s *Server) viewCollection(ctx context.Context, c knowledge.Collection) (co
 		return out, err
 	}
 	counts, err := s.Knowledge.Counts(ctx, sourceIDs(all))
-	for _, src := range all {
-		out.Sources = append(out.Sources, sourceView{src, counts[src.ID]})
+	if err != nil {
+		return out, err
 	}
-	return out, err
+	syncs := map[string]*syncView{}
+	if slices.ContainsFunc(all, func(src knowledge.Source) bool { return src.Kind != knowledge.KindFiles }) {
+		list, err := s.Governance.KnowledgeSyncs(c.TenantID)
+		if err != nil {
+			return out, err
+		}
+		for _, y := range list {
+			syncs[y.SourceID] = viewSync(y)
+		}
+	}
+	for _, src := range all {
+		out.Sources = append(out.Sources, sourceView{src, counts[src.ID], syncs[src.ID]})
+	}
+	return out, nil
 }
 
 func sourceIDs(all []knowledge.Source) []string {
@@ -240,28 +259,32 @@ func (s *Server) handleSourceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name       string `json:"name"`
-		Kind       string `json:"kind"`
-		AccountID  string `json:"accountId"`
-		Repository string `json:"repository"`
+		Name       string               `json:"name"`
+		Kind       string               `json:"kind"`
+		AccountID  string               `json:"accountId"`
+		Repository string               `json:"repository"`
+		Git        *knowledge.GitOrigin `json:"git"`
+		Pages      []string             `json:"pages"`
 	}
 	if !readWorkBody(w, r, &in) {
-		return
-	}
-	if in.Kind != "" && in.Kind != knowledge.KindFiles {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("kind must be %q", knowledge.KindFiles))
 		return
 	}
 	if in.AccountID != "" && !s.knownAccount(w, c.TenantID, in.AccountID) {
 		return
 	}
-	src := knowledge.Source{TenantID: c.TenantID, CollectionID: c.ID, Kind: knowledge.KindFiles, Name: noNUL(in.Name), AccountID: in.AccountID, Repository: in.Repository}
+	src := knowledge.Source{TenantID: c.TenantID, CollectionID: c.ID, Kind: cmp.Or(in.Kind, knowledge.KindFiles), Name: noNUL(in.Name),
+		AccountID: in.AccountID, Repository: in.Repository, Git: in.Git, Pages: in.Pages}
 	if err := s.Governance.AddSource(&src); err != nil {
 		s.refuseKnowledge(w, err)
 		return
 	}
-	s.Governance.RecordAudit(p, "knowledge.source.create", src.ID, map[string]any{"collectionId": c.ID, "accountId": src.AccountID, "repository": src.Repository})
-	writeJSON(w, http.StatusCreated, sourceView{Source: src})
+	s.Governance.RecordAudit(p, "knowledge.source.create", src.ID, map[string]any{"collectionId": c.ID, "kind": src.Kind, "accountId": src.AccountID, "repository": src.Repository})
+	out := sourceView{Source: src}
+	if src.Kind != knowledge.KindFiles {
+		out.Sync = &syncView{Running: true}
+		s.syncSoon()
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 // knownAccount records a customer account that a request names, unless it is being deleted.
@@ -327,7 +350,7 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) {
 // handleDocumentPut saves the body as the document that ?name= names.
 func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 	src, p, ok := s.sourceFor(w, r, enterprise.RoleDeveloper)
-	if !ok {
+	if !ok || !takesFiles(w, src) {
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, knowledge.MaxFile))
@@ -340,7 +363,7 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	title, text, err := fileText(r.Context(), q.Get("name"), q.Get("url"), r.Header.Get("Content-Type"), body)
+	title, text, err := s.fileText(r.Context(), q.Get("name"), q.Get("url"), r.Header.Get("Content-Type"), body)
 	if err != nil {
 		writeErr(w, http.StatusUnsupportedMediaType, err.Error())
 		return
@@ -349,6 +372,7 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 		title = t
 	}
 	d, err := knowledge.NewDocument(src, q.Get("name"), title, q.Get("url"), text, time.Now().UTC())
+	d.FileHash = fileHash(d.Name, body)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -358,8 +382,21 @@ func (s *Server) handleDocumentPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Governance.RecordAudit(p, "knowledge.document.save", d.ID, map[string]any{"sourceId": src.ID, "name": d.Name})
+	if saved, err := s.Knowledge.Get(r.Context(), d.ID); err == nil {
+		d = saved // it says if a search finds only its words
+	}
 	d.Text = ""
 	writeJSON(w, http.StatusOK, d)
+}
+
+// takesFiles refuses changes to documents that come from elsewhere: the next look there would
+// undo them.
+func takesFiles(w http.ResponseWriter, src knowledge.Source) bool {
+	if src.Kind != knowledge.KindFiles {
+		writeErr(w, http.StatusConflict, "the documents of this source come from elsewhere. Change them there")
+		return false
+	}
+	return true
 }
 
 // saveDocument saves a document unless it is there already or the workspace is full.
@@ -369,7 +406,7 @@ func (s *Server) saveDocument(ctx context.Context, d knowledge.Document) error {
 	if err != nil && !errors.Is(err, knowledge.ErrNotFound) {
 		return err
 	}
-	if exists && old.Hash == d.Hash {
+	if exists && old.Hash == d.Hash && old.FileHash == d.FileHash {
 		return nil
 	}
 	n, bytes, err := s.Knowledge.Usage(ctx, d.TenantID)
@@ -397,7 +434,7 @@ func (s *Server) handleDocument(w http.ResponseWriter, r *http.Request) {
 		role = enterprise.RoleDeveloper
 	}
 	src, p, ok := s.sourceFor(w, r, role)
-	if !ok {
+	if !ok || (r.Method == http.MethodDelete && !takesFiles(w, src)) {
 		return
 	}
 	d, err := s.Knowledge.Get(r.Context(), r.PathValue("document"))
@@ -418,9 +455,19 @@ func (s *Server) handleDocument(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// fileHash tells whether a file that takes long to read changed. The number goes up when yaaf
+// reads such files in another way.
+func fileHash(name string, body []byte) string {
+	if filetext.Kind(name, body) == "" {
+		return ""
+	}
+	sum := sha256.Sum256(body)
+	return "1:" + hex.EncodeToString(sum[:])
+}
+
 // fileText returns the text of a file, and its title if the file has one. Links in it start from
 // address, if it has one.
-func fileText(ctx context.Context, name, address, contentType string, body []byte) (title, text string, err error) {
+func (s *Server) fileText(ctx context.Context, name, address, contentType string, body []byte) (title, text string, err error) {
 	kind, _, _ := mime.ParseMediaType(contentType)
 	switch ext := strings.ToLower(path.Ext(name)); {
 	case ext == ".html" || ext == ".htm" || (ext == "" && kind == "text/html"):
@@ -433,10 +480,24 @@ func fileText(ctx context.Context, name, address, contentType string, body []byt
 			err = errors.New("the page is too long")
 		}
 		return title, strings.ReplaceAll(text, "https://file.invalid/", "/"), err
+	case filetext.Kind(name, body) != "":
+		title, text, err := s.Files.Read(ctx, filetext.Kind(name, body), body)
+		if problem := filetext.Problem(""); err != nil && !errors.As(err, &problem) {
+			log.Printf("knowledge: read a file: %v", err)
+			err = errFileReader
+		}
+		return title, text, err
 	case !utf8.Valid(body) || slices.Contains(body, 0):
-		return "", "", errors.New("this isn't a text file in UTF-8. yaaf reads Markdown, text, HTML, CSV and JSON")
+		return "", "", errors.New("this isn't a text file in UTF-8. yaaf reads PDF, Word (.docx), Markdown, text, HTML, CSV and JSON")
 	}
 	return "", strings.TrimPrefix(string(body), "\ufeff"), nil
+}
+
+var errFileReader = errors.New("yaaf couldn't read the file")
+
+// readLater says whether fileText could do better with the same file later.
+func readLater(err error) bool {
+	return errors.Is(err, errFileReader) || errors.Is(err, filetext.TooSlow)
 }
 
 const (

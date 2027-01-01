@@ -157,7 +157,7 @@ func (s *Server) handleRunCancel(w http.ResponseWriter, r *http.Request, runID s
 		return
 	}
 	if rec.Status != "running" {
-		writeJSON(w, http.StatusOK, rec)
+		writeJSON(w, http.StatusOK, runFor(r, rec))
 		return
 	}
 	if err := s.requestStop(r.Context(), runID); err != nil {
@@ -183,13 +183,13 @@ func (s *Server) handleRunCancel(w http.ResponseWriter, r *http.Request, runID s
 		if now, ok := s.getRun(runID); ok && now.Status != "running" {
 			// The run may have ended before the request was written down.
 			s.forgetStop(runID)
-			writeJSON(w, http.StatusOK, now)
+			writeJSON(w, http.StatusOK, runFor(r, now))
 			return
 		}
 		select {
 		case <-tick.C:
 		case <-deadline.C:
-			writeJSON(w, http.StatusAccepted, rec)
+			writeJSON(w, http.StatusAccepted, runFor(r, rec))
 			return
 		case <-r.Context().Done():
 			return

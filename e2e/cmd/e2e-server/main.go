@@ -13,6 +13,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/broker"
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/control-plane/server"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
@@ -22,6 +23,7 @@ import (
 )
 
 func main() {
+	filetext.Main() // if the server started this process to read a file
 	addr := flag.String("addr", "127.0.0.1:18080", "Listen address for E2E server")
 	repoRoot := flag.String("repo-root", ".", "Repository root")
 	flag.Parse()
@@ -143,10 +145,15 @@ func main() {
 	}
 
 	cp := server.New(st, v, br, dp, "browser-e2e-jwt")
+	if cp.Files.Program, err = os.Executable(); err != nil {
+		log.Fatal(err)
+	}
+	defer cp.Files.Close()
 	vertex := simulators.StartVertex(absRepo)
 	defer vertex.Close()
 	cp.Fleet.VertexAPIBase = vertex.URL
 	cp.AllowPrivateProbes = true // MCP and model provider simulators listen on 127.0.0.1
+	cp.WatchKnowledge(context.Background())
 	// Seed the live GitHub MCP simulator into the workspace MCP catalog in opt-in mode,
 	// explicitly opted in only for the seeded ops-copilot agent.
 	_, _ = cp.Governance.UpsertMCPServer(enterprise.MCPServerRecord{

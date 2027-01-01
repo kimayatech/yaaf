@@ -30,6 +30,7 @@ import (
 	"github.com/kimayatech/yaaf/control-plane/fleet"
 	"github.com/kimayatech/yaaf/control-plane/jobs"
 	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/control-plane/store"
 	"github.com/kimayatech/yaaf/control-plane/vault"
 	"github.com/kimayatech/yaaf/protocol"
@@ -101,6 +102,12 @@ type Server struct {
 	Governance       *enterprise.Governance
 	// Knowledge has the documents that agents search.
 	Knowledge knowledge.Index
+	// Files reads PDF and Word files.
+	Files *filetext.Reader
+	// Program is this server's own, which calls filetext.Main. Git runs through it with a limit
+	// for its memory.
+	Program   string
+	syncNow   chan struct{} // see syncSoon
 	announced announced
 	Jobs      *jobs.Queue
 	Scheduler *jobs.Scheduler
@@ -237,6 +244,8 @@ func New(st store.Repository, v *vault.Vault, br *broker.Broker, dp *dataplane.A
 
 		Store:      st,
 		Knowledge:  local,
+		Files:      &filetext.Reader{MaxText: knowledge.MaxText},
+		syncNow:    make(chan struct{}, 1),
 		Vault:      v,
 		Broker:     br,
 		DataPlane:  dp,
@@ -2336,10 +2345,7 @@ func (s *Server) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if endUserToken(r, false) != "" { // where an agent looks is for the team
-			rec.Knowledge, rec.Repositories = nil, nil
-		}
-		writeJSON(w, http.StatusOK, rec)
+		writeJSON(w, http.StatusOK, runFor(r, rec))
 		return
 	}
 	// GET /v1/runs/{runId}/events
