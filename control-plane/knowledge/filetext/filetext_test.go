@@ -143,7 +143,7 @@ func TestWord(t *testing.T) {
 func TestNoAnswer(t *testing.T) {
 	r := &Reader{Program: "false"}
 	defer r.Close()
-	if _, _, err := r.Read(t.Context(), Word, nil); err != tooSlow {
+	if _, _, err := r.Read(t.Context(), Word, nil); err != TooSlow {
 		t.Errorf("%v", err)
 	}
 }

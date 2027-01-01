@@ -55,7 +55,8 @@ func (p Problem) Error() string { return string(p) }
 const (
 	damaged = Problem("the file is damaged, or isn't what its name says")
 	tooLong = Problem("the file has too much text")
-	tooSlow = Problem("the file is too large or too complicated to read")
+	// TooSlow may be about the server instead, when that is short of time or memory.
+	TooSlow = Problem("the file is too large or too complicated to read")
 )
 
 type answer struct {
@@ -83,7 +84,7 @@ func (r *Reader) Read(ctx context.Context, kind string, body []byte) (title, tex
 	case <-ctx.Done():
 		return "", "", ctx.Err()
 	}
-	limited, cancel := context.WithTimeoutCause(ctx, timeLimit, tooSlow)
+	limited, cancel := context.WithTimeoutCause(ctx, timeLimit, TooSlow)
 	defer cancel()
 	cache, err := r.cacheDir()
 	if err != nil {
@@ -99,7 +100,7 @@ func (r *Reader) Read(ctx context.Context, kind string, body []byte) (title, tex
 		return "", "", ctx.Err()
 	}
 	if limited.Err() != nil {
-		return "", "", tooSlow
+		return "", "", TooSlow
 	}
 	if err != nil {
 		return "", "", err
@@ -124,7 +125,7 @@ func (r *Reader) start(ctx context.Context, kind, cache string, body []byte) (an
 		if errors.As(err, &exit) { // it ran out of memory, or found a bug of ours
 			first, _, _ := strings.Cut(said.String(), "\n")
 			fmt.Fprintf(os.Stderr, "knowledge: a %s file ended its reader: %v: %.300s\n", kind, err, first)
-			return answer{}, tooSlow
+			return answer{}, TooSlow
 		}
 		return answer{}, err
 	}

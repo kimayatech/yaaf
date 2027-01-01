@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -223,11 +224,22 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	doc := e.want(t, 200, "GET", source+"/documents", nil)["documents"].([]any)[0].(map[string]any)["id"].(string)
 	e.want(t, 409, "DELETE", source+"/documents/"+doc, nil)
 
-	// Nothing has changed, so nothing is downloaded.
+	// Nothing has changed, so nothing is downloaded, unless someone asks for it.
 	host.mu.Lock()
 	posts := host.posts
 	host.mu.Unlock()
-	if y := refresh(); y["skipped"] != 1.0 || y["error"] != nil {
+	due := func(source string) map[string]any {
+		t.Helper()
+		if _, err := e.srv.Governance.ChangeSync(source[strings.LastIndex(source, "/")+1:], func(y *knowledge.Sync) error {
+			y.Next = time.Now()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.srv.syncDue(ctx)
+		return e.syncOf(t, source)
+	}
+	if y := due(source); y["skipped"] != 1.0 || y["error"] != nil {
 		t.Errorf("%v", y)
 	}
 	host.mu.Lock()
@@ -280,7 +292,29 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	if d, err := e.srv.Knowledge.Get(ctx, id); err != nil || strings.TrimSpace(d.Text) != "A new wombat lamp" {
 		t.Errorf("%+v %v", d, err)
 	}
-	e.want(t, 204, "DELETE", c+"/sources/"+filed, nil)
+
+	// A reader that fails for now loses nothing, and the next sync of the same commit tries again.
+	files := c + "/sources/" + filed
+	for name, refreshed := range map[string]bool{"by itself": false, "refreshed": true} {
+		e.srv.Files = &filetext.Reader{Program: "false"}
+		before, _ := e.srv.Knowledge.Get(ctx, id)
+		host.commit(map[string]string{"docs/lamps.docx": word("A lamp " + name)})
+		if y := due(files); y["skipped"] != 1.0 || y["error"] != nil {
+			t.Errorf("%s: %v", name, y)
+		}
+		if d, err := e.srv.Knowledge.Get(ctx, id); err != nil || d.Text != before.Text {
+			t.Errorf("%s: the document is lost: %+v %v", name, d, err)
+		}
+		e.srv.Files = reader
+		if refreshed {
+			e.want(t, 202, "POST", files+"/refresh", nil)
+		}
+		y := due(files)
+		if d, err := e.srv.Knowledge.Get(ctx, id); err != nil || strings.TrimSpace(d.Text) != "A lamp "+name || y["skipped"] != nil {
+			t.Errorf("%s: %+v %v %v", name, d, err, y)
+		}
+	}
+	e.want(t, 204, "DELETE", files, nil)
 
 	// While a part of a document isn't saved, each sync reads the same commit again.
 	index := &partialIndex{Index: e.srv.Knowledge}
@@ -539,6 +573,65 @@ func TestKnowledgeFromWebPages(t *testing.T) {
 	hits := e.want(t, 200, "POST", c+"/search", map[string]any{"query": "grass"})["hits"].([]any)
 	if len(hits) != 2 || hits[0].(map[string]any)["url"] != site.URL+"/food" {
 		t.Errorf("%v", hits)
+	}
+}
+
+// The pages of a source can be too much to hold at once.
+func TestKnowledgePagesAreSavedAsTheyArrive(t *testing.T) {
+	e := newTestEnv(t)
+	e.persistIn(enterprise.NewMemoryPersistence())
+	e.srv.AllowPrivateProbes = true
+	e.srv.Knowledge = fullIndex{e.srv.Knowledge, 20}
+	var mu sync.Mutex
+	asked, gone, source := 0, "", ""
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked++
+		if saved := len(strings.Fields(e.names(t, source))); gone == "" && asked-saved > pagesAtOnce {
+			t.Errorf("%d pages asked for, but %d saved", asked, saved)
+		}
+		if gone != "" && strings.HasSuffix(r.URL.Path, gone) {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, "<p>Page %s", r.URL.Path)
+	}))
+	defer site.Close()
+	var pages []string
+	for i := range 20 {
+		pages = append(pages, fmt.Sprintf("%s/%d", site.URL, i))
+	}
+	c := "/v1/knowledge/" + e.want(t, 201, "POST", "/v1/knowledge", map[string]any{"name": "Site"})["id"].(string)
+	add := func(pages []string) string {
+		return c + "/sources/" + e.want(t, 201, "POST", c+"/sources", map[string]any{"name": pages[0], "kind": "pages", "pages": pages})["id"].(string)
+	}
+	source = add(pages)
+	e.srv.syncDue(context.Background())
+	if y := e.syncOf(t, source); y["error"] != nil || asked != 20 || len(strings.Fields(e.names(t, source))) != 20 {
+		t.Errorf("%v, %d asked", y, asked)
+	}
+
+	// The workspace is full. Another page fits only once one is gone, wherever that is in the list.
+	mu.Lock()
+	gone = "/19"
+	mu.Unlock()
+	src, err := e.srv.Governance.KnowledgeSourceByID(source[strings.LastIndex(source, "/")+1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &syncResult{kept: map[string]bool{}}
+	src.Pages = append([]string{site.URL + "/new"}, pages...)
+	if err := e.srv.syncPages(context.Background(), src, r); err != nil || r.Skipped != 1 {
+		t.Errorf("%v %v", err, r.SkippedWhy)
+	}
+	if got := e.names(t, source); !strings.Contains(got, "/new") || strings.Contains(got, "/19") {
+		t.Errorf("%s", got)
+	}
+	r = &syncResult{kept: map[string]bool{}}
+	src.Pages = append([]string{site.URL + "/newer"}, src.Pages...)
+	if err := e.srv.syncPages(context.Background(), src, r); !errors.Is(err, enterprise.ErrConflict) {
+		t.Errorf("a full workspace: %v", err)
 	}
 }
 

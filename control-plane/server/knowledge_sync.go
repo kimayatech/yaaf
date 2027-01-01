@@ -67,8 +67,8 @@ func (s *Server) handleSourceRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	y, err := s.Governance.ChangeSync(src.ID, func(y *knowledge.Sync) error {
 		y.Next = time.Now().UTC()
-		if !y.RepairAt.IsZero() {
-			y.RepairAt = y.Next
+		if !y.RepairAt.IsZero() || y.Skipped > 0 {
+			y.RepairAt = y.Next // also if there is no new commit
 		}
 		return nil
 	})
@@ -194,9 +194,9 @@ func (s *Server) syncSource(ctx context.Context, src knowledge.Source, y knowled
 		res.Skipped, res.SkippedWhy, err = y.Skipped, y.SkippedWhy, nil
 	} else if err == nil {
 		var whole bool
-		if whole, err = s.dropOthers(limited, src.ID, res.kept); !whole {
-			// The service may only have been away. A text that it never takes isn't worth a download
-			// every hour.
+		if whole, err = s.dropOthers(limited, src.ID, res.kept); !whole || res.unread {
+			// The server or a service may only have been short of something. What never works isn't
+			// worth a download every hour.
 			res.RepairAt = time.Now().UTC()
 			if res.Repairs++; res.Repairs > 1 {
 				res.RepairAt = res.RepairAt.Add(repairEvery)
@@ -262,7 +262,8 @@ var errKnowledgeStore = errors.New("the documents' store failed")
 
 type syncResult struct {
 	knowledge.Sync
-	kept map[string]bool // ids of the documents that the source has now
+	kept   map[string]bool // ids of the documents that the source has now
+	unread bool            // a file wasn't read, but may be the next time
 }
 
 func (r *syncResult) skip(what string, why error) {
@@ -362,7 +363,9 @@ func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResul
 		}
 		title, text, err := s.fileText(ctx, file, address, "", body)
 		if err != nil {
-			r.skip(file, err)
+			if r.skip(file, err); readLater(err) { // the text from before is better than none
+				r.unread, r.kept[knowledge.DocumentID(src.ID, file)] = true, true
+			}
 			return ctx.Err()
 		}
 		return s.take(ctx, src, r, file, title, address, text, hash)
@@ -427,59 +430,87 @@ func (s *Server) knowledgeHearsPush(a enterprise.GitAccess, name string, event a
 
 const pagesAtOnce = 4
 
+// syncPages saves each page as it arrives, because all of them can be too much to hold.
 func (s *Server) syncPages(ctx context.Context, src knowledge.Source, r *syncResult) error {
-	type got struct {
-		page webfetch.Page
-		err  error
+	there := map[string]bool{}
+	for _, address := range src.Pages {
+		there[knowledge.DocumentID(src.ID, address)] = true
 	}
-	pages := make([]got, len(src.Pages))
+	if _, err := s.dropOthers(ctx, src.ID, there); err != nil {
+		return err
+	}
+	// In a full workspace, a page may only fit once others are gone or got shorter. So those that
+	// don't fit get a second try.
+	full, err := s.takePages(ctx, src, r, src.Pages, true)
+	if err == nil && len(full) > 0 {
+		_, err = s.takePages(ctx, src, r, full, false)
+	}
+	return err
+}
+
+// takePages reads pages and saves them. With again, it returns those that the workspace has no
+// room for, and otherwise ends with the error.
+func (s *Server) takePages(ctx context.Context, src knowledge.Source, r *syncResult, pages []string, again bool) (full []string, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	why := make([]error, len(pages))
 	slots := make(chan struct{}, pagesAtOnce)
+	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for i, address := range src.Pages {
+	for i, address := range pages {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			pages[i].page, pages[i].err = webfetch.Get(ctx, s.probeClient(false).Transport, address)
+			if ctx.Err() != nil {
+				return
+			}
+			p, err := webfetch.Get(ctx, s.probeClient(false).Transport, address)
+			mu.Lock()
+			defer mu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			if err = s.takePage(ctx, src, r, address, p, err, &why[i]); again && errors.Is(err, enterprise.ErrConflict) {
+				full = append(full, address)
+			} else if err != nil {
+				cancel(err)
+			}
 		})
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
-	gone := func(err error) bool {
-		var refused *webfetch.Refused
-		return errors.As(err, &refused) && (refused.Status == http.StatusNotFound || refused.Status == http.StatusGone)
-	}
-	there := map[string]bool{}
-	for i, address := range src.Pages {
-		if !gone(pages[i].err) {
-			there[knowledge.DocumentID(src.ID, address)] = true
+	for i, err := range why {
+		if err != nil {
+			r.skip(pages[i], err)
 		}
 	}
-	if _, err := s.dropOthers(ctx, src.ID, there); err != nil { // it makes room for the others
-		return err
+	return full, nil
+}
+
+// takePage saves a page, or notes why not.
+func (s *Server) takePage(ctx context.Context, src knowledge.Source, r *syncResult, address string, p webfetch.Page, err error, why *error) error {
+	if err == nil && p.Cut {
+		err = errors.New("the page is too long")
+	} else if err == nil && strings.TrimSpace(p.Text) == "" {
+		err = errors.New("the page has no text. It may need a browser to show it")
 	}
-	for i, address := range src.Pages {
-		p, err := pages[i].page, pages[i].err
-		if err == nil && p.Cut {
-			err = errors.New("the page is too long")
-		} else if err == nil && strings.TrimSpace(p.Text) == "" {
-			err = errors.New("the page has no text. It may need a browser to show it")
-		}
-		if err == nil {
-			if err := s.take(ctx, src, r, address, p.Title, p.URL, p.Text, ""); err != nil {
-				return err
-			}
-			continue
-		}
-		var refused *webfetch.Refused
-		if errors.As(err, &refused) {
-			err = fmt.Errorf("the server answered %d", refused.Status)
-		}
-		r.skip(address, webfetch.Explain(err))
-		if !gone(pages[i].err) { // the site may only be down
-			r.kept[knowledge.DocumentID(src.ID, address)] = true
-		}
+	if err == nil {
+		return s.take(ctx, src, r, address, p.Title, p.URL, p.Text, "")
+	}
+	id := knowledge.DocumentID(src.ID, address)
+	var refused *webfetch.Refused
+	if errors.As(err, &refused) {
+		err = fmt.Errorf("the server answered %d", refused.Status)
+	}
+	*why = webfetch.Explain(err)
+	if refused == nil || (refused.Status != http.StatusNotFound && refused.Status != http.StatusGone) {
+		r.kept[id] = true // the site may only be down
+		return nil
+	}
+	if err := s.Knowledge.Delete(ctx, id); err != nil && !errors.Is(err, knowledge.ErrNotFound) {
+		return fmt.Errorf("%w: %w", errKnowledgeStore, err)
 	}
 	return nil
 }

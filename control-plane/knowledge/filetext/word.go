@@ -94,7 +94,7 @@ func walk(z *zip.Reader, name string, each func(xml.Token) error) error {
 		if err == io.EOF {
 			return nil
 		} else if limited.N <= 0 {
-			return tooSlow
+			return TooSlow
 		} else if err != nil {
 			return damaged
 		}

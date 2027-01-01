@@ -484,13 +484,20 @@ func (s *Server) fileText(ctx context.Context, name, address, contentType string
 		title, text, err := s.Files.Read(ctx, filetext.Kind(name, body), body)
 		if problem := filetext.Problem(""); err != nil && !errors.As(err, &problem) {
 			log.Printf("knowledge: read a file: %v", err)
-			err = errors.New("yaaf couldn't read the file")
+			err = errFileReader
 		}
 		return title, text, err
 	case !utf8.Valid(body) || slices.Contains(body, 0):
 		return "", "", errors.New("this isn't a text file in UTF-8. yaaf reads PDF, Word (.docx), Markdown, text, HTML, CSV and JSON")
 	}
 	return "", strings.TrimPrefix(string(body), "\ufeff"), nil
+}
+
+var errFileReader = errors.New("yaaf couldn't read the file")
+
+// readLater says whether fileText could do better with the same file later.
+func readLater(err error) bool {
+	return errors.Is(err, errFileReader) || errors.Is(err, filetext.TooSlow)
 }
 
 const (
