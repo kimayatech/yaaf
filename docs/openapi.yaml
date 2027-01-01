@@ -2615,6 +2615,7 @@ components:
         result: { type: string, description: What the agent said at the end }
         error: { type: string }
         startedBy: { type: string, description: The step of the lead agent that started it }
+        after: { type: string, description: "An earlier task of the same agent that this one goes on from, in its thread and on its branch" }
         toldIn: { type: string, description: The step in which the lead agent got the result }
         settled: { type: boolean, description: "Whether a failed task was dealt with: the lead agent started another one, or a person went on without it" }
         createdAt: { type: string, format: date-time }

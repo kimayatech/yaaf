@@ -343,7 +343,7 @@
                 "type": "string"
               },
               "pullRequests": {
-                "description": "Set by the control plane in a run, from the workspace's Git access. Values in a stored spec are ignored.",
+                "description": "With `readOnly`: the agent can't push, and still gets GitHub's tools for pull requests, if the workspace's Git access allows them. Without `readOnly` the Git access decides, and the control plane sets this in a run.",
                 "type": "boolean"
               },
               "push": {
@@ -355,7 +355,7 @@
               },
               "readOnly": {
                 "default": false,
-                "description": "The agent can't push to the repository, or work with its pull requests.",
+                "description": "The agent can't push to the repository, or work with its pull requests unless `pullRequests` is set.",
                 "type": "boolean"
               },
               "url": {

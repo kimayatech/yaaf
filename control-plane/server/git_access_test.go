@@ -523,6 +523,16 @@ func TestWhoMayWorkWithPullRequests(t *testing.T) {
 	if got := may(); !slices.Equal(got, []bool{true, false, false}) {
 		t.Error("with it", got)
 	}
+	// An agent that may only read a repository gets the tools if it asks for them, and
+	// still can't push.
+	repos = append(repos, spec.Repository{URL: "https://github.com/acme/site", ReadOnly: true, PullRequests: true})
+	if got := may(); !slices.Equal(got, []bool{true, false, false, true}) {
+		t.Error("read-only with pull requests", got)
+	}
+	if got, _ := e.srv.withPushBranches(defaultTenant, repos); len(got[3].Push) != 0 {
+		t.Errorf("a read-only repository can push %v", got[3].Push)
+	}
+	repos = repos[:3]
 }
 
 func TestReplacingAGitCredentialThatCannotBeRead(t *testing.T) {

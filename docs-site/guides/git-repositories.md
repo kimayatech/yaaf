@@ -65,7 +65,7 @@ In Studio, add them to the agent's **Harness & model** settings. In the spec:
 }
 ```
 
-The [agent spec](../../docs/agent-spec.md) lists all settings. With `push` you can narrow the branches further, for example to `yaaf/docs-*`. An empty list means none, like `readOnly`. Naming a branch that the Git access doesn't allow is an error.
+The [agent spec](../../docs/agent-spec.md) lists all settings. With `push` you can narrow the branches further, for example to `yaaf/docs-*`. An empty list means none, like `readOnly`. An agent with `"readOnly": true, "pullRequests": true` can't push and still gets the [tools for pull requests](#pull-requests), for example to review. Naming a branch that the Git access doesn't allow is an error.
 
 To choose the repositories for each task, send them when you start a thread or a run with a developer key. They take the place of the agent's:
 
@@ -105,11 +105,11 @@ Turn on **Let agents open pull requests** in the Git access, or set `pullRequest
 | `github__list_pull_requests`, `github__pull_request_read` | Read pull requests, with their changes, reviews and checks |
 | `github__add_issue_comment`, `github__add_reply_to_pull_request_comment` | Comment, and answer review comments |
 
-None of them merges or approves a pull request, or writes to a branch. With a GitHub App, yaaf uses a separate token for these tools that can't push. The tools only work on the run's repositories.
+None of them merges or approves a pull request, or writes to a branch. With a GitHub App, yaaf uses a separate token for these tools that can't push. GitHub takes a comment on an issue that isn't a pull request only if the app has the repository permission **Issues** set to **Read and write**. yaaf's token includes it when the app has it. The tools only work on the run's repositories.
 
 Your [tool rules](tool-rules.mdx) apply. For example, a rule that asks for approval of `github:create_pull_request` lets a person look first. The run's trace has the address of each pull request that the agent opened, in the event [`repository.pull_request_opened`](../../docs/events.md).
 
-An agent that has a tool server of its own named `github` gets that one's tools, not these. If an agent's repository is set to read only, it has no pull request tools there. A run can't use these tools for two repositories with the same owner and name on different hosts.
+An agent that has a tool server of its own named `github` gets that one's tools, not these. If an agent's repository is set to read only, it has no pull request tools there, unless the repository also sets `pullRequests`. A run can't use these tools for two repositories with the same owner and name on different hosts.
 
 For a GitHub Enterprise Server, run GitHub's tool server yourself and [give the agent plane its address](../../docs/self-hosting.md#git-repositories).
 
