@@ -46,7 +46,7 @@ ARG TARGETARCH=amd64
 ARG KUBECTL_VERSION=v1.32.2
 ARG HELM_VERSION=v3.19.0
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 ca-certificates tini curl \
+ && apt-get install -y --no-install-recommends python3 ca-certificates tini git curl \
  && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" -o /usr/local/bin/kubectl \
  && curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl.sha256" -o /tmp/kubectl.sha256 \
  && echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum -c - \

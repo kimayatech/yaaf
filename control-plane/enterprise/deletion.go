@@ -378,6 +378,9 @@ func (g *Governance) RemoveAccess(orgID, tenant string) error {
 		if err := DeleteStateWhere(p, StateKnowledgeSource, "tenantId", tenant); err != nil {
 			return err
 		}
+		if err := DeleteStateWhere(p, StateKnowledgeSync, "tenantId", tenant); err != nil {
+			return err
+		}
 		if err := DeleteStateWhere(p, StateCollection, "tenantId", tenant); err != nil {
 			return err
 		}

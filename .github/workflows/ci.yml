@@ -117,7 +117,10 @@ jobs:
           make build-go
       - name: go test (race), all but e2e
         if: matrix.part == 'unit'
-        run: go test -race -count=1 $(go list ./... | grep -v '/yaaf/e2e$')
+        run: |
+          go test -race -count=1 $(go list ./... | grep -v -e '/yaaf/e2e$' -e '/filetext$')
+          # PDFium takes minutes with the race detector, and runs in a process of its own.
+          go test -count=1 ./control-plane/knowledge/filetext
       - name: go test (race), part of e2e
         if: startsWith(matrix.part, 'e2e-')
         env:

@@ -15,6 +15,7 @@ import (
 const (
 	StateCollection      = "knowledge_collection"
 	StateKnowledgeSource = "knowledge_source"
+	StateKnowledgeSync   = "knowledge_sync" // by the source's id
 )
 
 // Collections lists a workspace's collections by name.
@@ -143,6 +144,26 @@ func (g *Governance) AddSource(s *knowledge.Source) error {
 		}
 		s.Repository = strings.TrimPrefix(p, "https://")
 	}
+	switch s.Kind {
+	case knowledge.KindFiles:
+		s.Git, s.Pages = nil, nil
+	case knowledge.KindGit:
+		if s.Pages = nil; s.Git == nil {
+			return errors.New("a source of the kind git needs git.url")
+		}
+		if err := s.Git.Check(); err != nil {
+			return err
+		}
+	case knowledge.KindPages:
+		s.Git = nil
+		pages, err := knowledge.CheckPages(s.Pages)
+		if err != nil {
+			return err
+		}
+		s.Pages = pages
+	default:
+		return fmt.Errorf("kind must be %s, %s or %s", knowledge.KindFiles, knowledge.KindGit, knowledge.KindPages)
+	}
 	all, err := g.KnowledgeSources(s.CollectionID)
 	if err != nil {
 		return err
@@ -152,6 +173,12 @@ func (g *Governance) AddSource(s *knowledge.Source) error {
 	}
 	s.ID, s.CreatedAt = newGovID("ks"), time.Now().UTC()
 	s.UpdatedAt = s.CreatedAt
+	if s.Kind != knowledge.KindFiles {
+		// First, so that no source is without one. One without a source is dropped later.
+		if err := g.saveKnowledge(StateKnowledgeSync, s.ID, knowledge.Sync{SourceID: s.ID, TenantID: s.TenantID, Next: s.CreatedAt}); err != nil {
+			return err
+		}
+	}
 	return g.saveKnowledge(StateKnowledgeSource, s.ID, s)
 }
 
@@ -171,7 +198,72 @@ func (g *Governance) DeleteCollection(id string) error {
 }
 
 func (g *Governance) DeleteKnowledgeSource(id string) error {
-	return g.appStore().DeleteState(StateKnowledgeSource, id)
+	if err := g.appStore().DeleteState(StateKnowledgeSource, id); err != nil {
+		return err
+	}
+	return g.appStore().DeleteState(StateKnowledgeSync, id)
+}
+
+// GitSources lists a workspace's sources that take documents from repositories.
+func (g *Governance) GitSources(tenant string) ([]knowledge.Source, error) {
+	all, err := listKnowledge[knowledge.Source](g, StateKnowledgeSource, "tenantId", tenant)
+	return slices.DeleteFunc(all, func(s knowledge.Source) bool { return s.Git == nil }), err
+}
+
+// KnowledgeSyncs says of all sources with documents from elsewhere how they are kept up to
+// date, or of one workspace's.
+func (g *Governance) KnowledgeSyncs(tenant string) ([]knowledge.Sync, error) {
+	if tenant != "" {
+		return listKnowledge[knowledge.Sync](g, StateKnowledgeSync, "tenantId", tenant)
+	}
+	all, err := g.appStore().ListState(StateKnowledgeSync)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]knowledge.Sync, 0, len(all))
+	for id, raw := range all {
+		var v knowledge.Sync
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, fmt.Errorf("reading %s: %w", id, err)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// ChangeSync changes how a source is kept up to date, unless the source is gone. Of several
+// instances that change it at once, each sees what the others did. change can return
+// ErrUnchanged.
+func (g *Governance) ChangeSync(source string, change func(*knowledge.Sync) error) (knowledge.Sync, error) {
+	var v knowledge.Sync
+	store, ok := g.appStore().(StateCreator)
+	if !ok {
+		return v, errors.New("this store can't change it safely")
+	}
+	for range 50 {
+		raw, found, err := g.appStore().GetState(StateKnowledgeSync, source)
+		if err != nil {
+			return v, fmt.Errorf("reading the state of %s: %w", source, err)
+		}
+		if !found {
+			return v, ErrNotFound
+		}
+		v = knowledge.Sync{}
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return v, err
+		}
+		if err := change(&v); err != nil {
+			return v, err
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return v, err
+		}
+		if saved, err := store.ReplaceState(StateKnowledgeSync, source, raw, b); err != nil || saved {
+			return v, err
+		}
+	}
+	return v, fmt.Errorf("%w: the source changes too often; try again", ErrConflict)
 }
 
 // VisibleSources returns the sources of some collections that a run may search: those

@@ -203,6 +203,14 @@ func (s *Server) authorizeRun(w http.ResponseWriter, r *http.Request, runID stri
 	return rec, true
 }
 
+// runFor leaves out what is only for the team, where an agent looks, if an end user asks.
+func runFor(r *http.Request, rec RunRecord) RunRecord {
+	if endUserToken(r, false) != "" {
+		rec.Knowledge, rec.Repositories = nil, nil
+	}
+	return rec
+}
+
 // runVisible reports whether p may see a run.
 func (s *Server) runVisible(p enterprise.Principal, rec RunRecord) bool {
 	if s.isOperator(p) {

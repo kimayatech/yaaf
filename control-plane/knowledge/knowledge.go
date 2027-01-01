@@ -11,10 +11,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kimayatech/yaaf/runtime/webfetch"
+	"github.com/kimayatech/yaaf/spec"
 )
 
 const (
@@ -36,8 +42,120 @@ type Collection struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
-// KindFiles is a source whose documents are uploaded.
-const KindFiles = "files"
+// Kinds of sources, by where their documents come from.
+const (
+	KindFiles = "files" // someone uploads them
+	KindGit   = "git"   // a Git repository
+	KindPages = "pages" // web pages
+)
+
+const (
+	MaxPages    = 100   // of a source
+	MaxGitFiles = 5_000 // of a source
+	maxPatterns = 20
+)
+
+// GitOrigin is what a source takes from a repository.
+type GitOrigin struct {
+	URL    string `json:"url"`
+	Branch string `json:"branch,omitempty"` // empty means the repository's main one
+	Folder string `json:"folder,omitempty"` // empty means all
+	// Files are patterns for file names, such as *.md.
+	Files []string `json:"files,omitempty"`
+}
+
+// textFiles are the files that a source takes unless it says others.
+var textFiles = []string{"*.md", "*.mdx", "*.markdown", "*.txt", "*.rst", "*.adoc", "*.html"}
+
+// Check fills in the parts of an origin and says what is wrong with it.
+func (o *GitOrigin) Check() error {
+	repo := spec.Repository{URL: strings.TrimSpace(o.URL)}
+	if !strings.Contains(repo.URL, "://") {
+		repo.URL = "https://" + repo.URL
+	}
+	if err := repo.Validate(); err != nil {
+		return err
+	}
+	o.URL, o.Branch, o.Folder = repo.URL, strings.TrimSpace(o.Branch), strings.Trim(strings.TrimSpace(o.Folder), "/")
+	if o.Branch != "" && (len(o.Branch) > 250 || !branchName.MatchString(o.Branch) || strings.Contains(o.Branch, "..")) {
+		return fmt.Errorf("%q isn't the name of a branch", o.Branch)
+	}
+	if len(o.Folder) > 500 || hasControl(o.Folder) || (o.Folder != "" && path.Clean(o.Folder) != o.Folder) || o.Folder == ".." || strings.HasPrefix(o.Folder, "../") {
+		return fmt.Errorf("%q isn't a folder in a repository, such as docs/guides", o.Folder)
+	}
+	if len(o.Files) > maxPatterns {
+		return fmt.Errorf("a source can have at most %d patterns for files", maxPatterns)
+	}
+	for i, p := range o.Files {
+		p = strings.TrimSpace(p)
+		if _, err := path.Match(p, "x"); err != nil || p == "" || len(p) > 100 || strings.Contains(p, "/") {
+			return fmt.Errorf("%q isn't a pattern for file names, such as *.md", p)
+		}
+		o.Files[i] = p
+	}
+	return nil
+}
+
+var branchName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/+@#-]*$`)
+
+// Takes says whether a file of the repository belongs to the source.
+func (o GitOrigin) Takes(file string) bool {
+	if o.Folder != "" && !strings.HasPrefix(file, o.Folder+"/") {
+		return false
+	}
+	files := o.Files
+	if len(files) == 0 {
+		files = textFiles
+	}
+	name := path.Base(file)
+	return slices.ContainsFunc(files, func(p string) bool { ok, _ := path.Match(p, name); return ok })
+}
+
+// CheckPages tidies a list of addresses and says what is wrong with it.
+func CheckPages(pages []string) ([]string, error) {
+	var out []string
+	for _, p := range pages {
+		if p = strings.TrimSpace(p); p == "" || slices.Contains(out, p) {
+			continue
+		}
+		if err := webfetch.CheckAddress(p); err != nil {
+			return nil, fmt.Errorf("%.200q: %w", p, err)
+		}
+		if len(p) > 500 {
+			return nil, errors.New("an address can have at most 500 characters")
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 || len(out) > MaxPages {
+		return nil, fmt.Errorf("a source of web pages needs between 1 and %d addresses", MaxPages)
+	}
+	return out, nil
+}
+
+// Sync is how a source with documents from elsewhere is kept up to date.
+type Sync struct {
+	SourceID string    `json:"sourceId"`
+	TenantID string    `json:"tenantId"`
+	Next     time.Time `json:"next"`           // when to look again
+	Until    time.Time `json:"until,omitzero"` // an instance is at it, for no longer than this
+	At       time.Time `json:"at,omitzero"`    // when it last ended
+	Commit   string    `json:"commit,omitempty"`
+	Branch   string    `json:"branch,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	// Skipped is how many files or pages couldn't be read, and SkippedWhy says why for a few.
+	Skipped    int      `json:"skipped,omitempty"`
+	SkippedWhy []string `json:"skippedWhy,omitempty"`
+	// RepairAt is when to read the same commit again, because documents lack a part. Repairs
+	// counts the times that this didn't help.
+	RepairAt time.Time `json:"repairAt,omitzero"`
+	Repairs  int       `json:"repairs,omitempty"`
+	// Slow counts how often a file took too long to read, by the file's hash. One that did so twice
+	// is left out until the day after SlowAt. Unfinished says that files weren't tried yet,
+	// because such files used up the time.
+	Slow       map[string]int `json:"slow,omitempty"`
+	SlowAt     time.Time      `json:"slowAt,omitzero"`
+	Unfinished bool           `json:"unfinished,omitempty"`
+}
 
 type Source struct {
 	ID           string `json:"id"`
@@ -49,9 +167,12 @@ type Source struct {
 	AccountID string `json:"accountId,omitempty"`
 	// Repository, if set, limits it to runs that work in such a repository. It is an address
 	// without https://, or a pattern such as github.com/acme/*.
-	Repository string    `json:"repository,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	Repository string `json:"repository,omitempty"`
+	// Git or Pages says where the documents of such a source come from.
+	Git       *GitOrigin `json:"git,omitempty"`
+	Pages     []string   `json:"pages,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
 // Document is a text with its place in a source.
@@ -66,8 +187,12 @@ type Document struct {
 	// Hash changes with the text. An index returns none for a document that it should get again,
 	// because a part of it couldn't be saved.
 	Hash      string    `json:"-"`
+	FileHash  string    `json:"-"` // of a file that takes long to read, such as a PDF
 	Bytes     int64     `json:"bytes"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// WordsOnly is set if the embeddings service failed, so that a search finds the document only
+	// by its words. The index sets it.
+	WordsOnly bool `json:"wordsOnly,omitempty"`
 }
 
 // Hit is a passage that a search found.
@@ -114,9 +239,11 @@ func NewDocument(s Source, name, title, url, text string, now time.Time) (Docume
 	switch {
 	case name == "" || len(name) > 500 || hasControl(name):
 		return Document{}, errors.New("a document needs a name of at most 500 characters, such as guides/refunds.md")
+	case !utf8.ValidString(name):
+		return Document{}, errors.New("the name isn't in UTF-8")
 	case len(text) > MaxText:
 		return Document{}, fmt.Errorf("a document can have at most %d MB of text", MaxText>>20)
-	case len(url) > 2000 || hasControl(url):
+	case len(url) > 2000 || hasControl(url) || !utf8.ValidString(url):
 		return Document{}, errors.New("the address is too long or has control characters")
 	}
 	text = strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
@@ -139,8 +266,9 @@ func NewDocument(s Source, name, title, url, text string, now time.Time) (Docume
 
 func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
 
+// oneLine also drops what Postgres refuses, since titles come out of files.
 func oneLine(s string, most int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(s, ""), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	if utf8.RuneCountInString(s) > most {
 		s = string([]rune(s)[:most]) + "…"
 	}

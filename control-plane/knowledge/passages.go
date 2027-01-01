@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"path"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,14 +28,13 @@ func heading(line string) (level int, title string) {
 }
 
 // hasHeadings says whether a line with a # in front is a heading in a document of this name. In
-// other files, such as YAML, it is a comment.
+// files such as YAML, it is a comment.
 func hasHeadings(name string) bool {
-	switch strings.ToLower(path.Ext(name)) {
-	case "", ".md", ".mdx", ".markdown", ".html", ".htm", ".pdf", ".docx": // yaaf writes Markdown for the last four
-		return true
-	}
-	return strings.Contains(name, "://") // a web page
+	return strings.Contains(name, "://") || !slices.Contains(plainFiles, strings.ToLower(path.Ext(name)))
 }
+
+var plainFiles = []string{".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties", ".log",
+	".xml", ".sql", ".sh", ".bash", ".zsh", ".ps1", ".py", ".rb", ".pl", ".r", ".tf", ".ex", ".exs", ".nix", ".mk", ".rst", ".adoc"}
 
 const maxHeading = 200 // characters. A longer one is text
 

@@ -15,7 +15,7 @@ import (
 	"github.com/kimayatech/yaaf/runtime/mcpproxy"
 )
 
-// Postgres is an Index in the tables of migration 017.
+// Postgres is an Index in the tables of migrations 017 and 018.
 type Postgres struct {
 	DB *sql.DB
 	// Embedder, if set, lets a search find passages by their meaning too.
@@ -39,16 +39,14 @@ func (p *Postgres) embed(ctx context.Context, texts []string) (out [][]float32, 
 	if paused {
 		return nil, errors.New("the embeddings service failed a moment ago")
 	}
+	var status mcpproxy.EmbeddingsStatus
 	for i := 0; ; i++ {
 		out, err = p.Embedder.EmbedAll(ctx, texts)
-		var status mcpproxy.EmbeddingsStatus
-		if err == nil {
-			for _, v := range out {
-				if len(v) != mcpproxy.EmbeddingDim {
-					return nil, fmt.Errorf("the embeddings service sent %d dimensions, not %d", len(v), mcpproxy.EmbeddingDim)
-				}
-			}
+		status = 0
+		if err == nil && len(out[0]) == mcpproxy.EmbeddingDim {
 			return out, nil
+		} else if err == nil {
+			err = fmt.Errorf("the embeddings service sent %d dimensions, not %d", len(out[0]), mcpproxy.EmbeddingDim)
 		}
 		if again := errors.As(err, &status) && (status == http.StatusTooManyRequests || status >= 500); !again || i == len(embedWaits) {
 			break
@@ -59,7 +57,8 @@ func (p *Postgres) embed(ctx context.Context, texts []string) (out [][]float32, 
 		case <-time.After(embedWaits[i]):
 		}
 	}
-	if ctx.Err() == nil {
+	aboutTheText := status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity
+	if ctx.Err() == nil && !aboutTheText {
 		p.mu.Lock()
 		p.down = time.Now().Add(embedPause)
 		p.mu.Unlock()
@@ -117,10 +116,10 @@ func (p *Postgres) Put(ctx context.Context, d Document) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO knowledge_documents (id, tenant_id, source_id, name, title, url, body, hash, bytes, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-		ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title, url=EXCLUDED.url, body=EXCLUDED.body, hash=EXCLUDED.hash, bytes=EXCLUDED.bytes, updated_at=EXCLUDED.updated_at`,
-		d.ID, d.TenantID, d.SourceID, d.Name, d.Title, d.URL, d.Text, d.Hash, d.Bytes, d.UpdatedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO knowledge_documents (id, tenant_id, source_id, name, title, url, body, hash, bytes, updated_at, file_hash)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title, url=EXCLUDED.url, body=EXCLUDED.body, hash=EXCLUDED.hash, bytes=EXCLUDED.bytes, updated_at=EXCLUDED.updated_at, file_hash=EXCLUDED.file_hash`,
+		d.ID, d.TenantID, d.SourceID, d.Name, d.Title, d.URL, d.Text, d.Hash, d.Bytes, d.UpdatedAt, d.FileHash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_passages WHERE document_id=$1`, d.ID); err != nil {
@@ -137,11 +136,12 @@ func (p *Postgres) Put(ctx context.Context, d Document) error {
 }
 
 func (p *Postgres) Get(ctx context.Context, id string) (d Document, err error) {
-	err = p.DB.QueryRowContext(ctx, `SELECT id, tenant_id, source_id, name, title, url, body, `+p.hashColumn()+`, bytes, updated_at FROM knowledge_documents WHERE id=$1`, id).
-		Scan(&d.ID, &d.TenantID, &d.SourceID, &d.Name, &d.Title, &d.URL, &d.Text, &d.Hash, &d.Bytes, &d.UpdatedAt)
+	err = p.DB.QueryRowContext(ctx, `SELECT id, tenant_id, source_id, name, title, url, body, `+p.hashColumn()+`, bytes, updated_at, file_hash FROM knowledge_documents WHERE id=$1`, id).
+		Scan(&d.ID, &d.TenantID, &d.SourceID, &d.Name, &d.Title, &d.URL, &d.Text, &d.Hash, &d.Bytes, &d.UpdatedAt, &d.FileHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
+	d.WordsOnly = err == nil && d.Hash == ""
 	return d, err
 }
 
@@ -158,6 +158,7 @@ func (p *Postgres) List(ctx context.Context, source, after string, limit int) ([
 		if err := rows.Scan(&d.ID, &d.TenantID, &d.SourceID, &d.Name, &d.Title, &d.URL, &d.Hash, &d.Bytes, &d.UpdatedAt); err != nil {
 			return nil, err
 		}
+		d.WordsOnly = d.Hash == ""
 		out = append(out, d)
 	}
 	return out, rows.Err()

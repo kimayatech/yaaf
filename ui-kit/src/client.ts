@@ -1189,7 +1189,12 @@ export interface KnowledgeSource {
   id: string;
   tenantId: string;
   collectionId: string;
-  kind: "files";
+  /** Where the documents come from: uploads, a Git repository or web pages. */
+  kind: "files" | "git" | "pages";
+  git?: KnowledgeGitOrigin;
+  pages?: string[];
+  /** For `git` and `pages`: how the documents are kept up to date. */
+  sync?: KnowledgeSync;
   name: string;
   /** The only customer account whose runs see it. */
   accountId?: string;
@@ -1199,6 +1204,40 @@ export interface KnowledgeSource {
   documents: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface KnowledgeGitOrigin {
+  url: string;
+  /** By default the repository's main one. */
+  branch?: string;
+  /** Only files in this folder. */
+  folder?: string;
+  /** Patterns for file names, such as `*.md`. */
+  files?: string[];
+}
+
+export interface KnowledgeSync {
+  /** yaaf is reading it, or starts in a moment. */
+  running: boolean;
+  /** When yaaf last finished reading it. */
+  at?: string;
+  next?: string;
+  commit?: string;
+  branch?: string;
+  /** Why the last try failed. The documents from before stay. */
+  error?: string;
+  /** How many files or pages couldn't be read, and why for a few of them. */
+  skipped?: number;
+  skippedWhy?: string[];
+}
+
+export interface KnowledgeSourceInput {
+  name: string;
+  kind?: KnowledgeSource["kind"];
+  git?: KnowledgeGitOrigin;
+  pages?: string[];
+  accountId?: string;
+  repository?: string;
 }
 
 export interface KnowledgeDocument {
@@ -1213,6 +1252,8 @@ export interface KnowledgeDocument {
   text?: string;
   bytes: number;
   updatedAt: string;
+  /** The embeddings service failed, so a search finds the document only by its words. */
+  wordsOnly?: boolean;
 }
 
 export interface KnowledgeHit {
@@ -2208,9 +2249,14 @@ export class YaafClient {
     await this.json<void>(`/v1/knowledge/${encodeURIComponent(id)}`, "DELETE");
   }
 
-  /** The limits can't be changed later. */
-  async createKnowledgeSource(collection: string, input: { name: string; accountId?: string; repository?: string }): Promise<KnowledgeSource> {
+  /** It can't be changed later. */
+  async createKnowledgeSource(collection: string, input: KnowledgeSourceInput): Promise<KnowledgeSource> {
     return this.json(`/v1/knowledge/${encodeURIComponent(collection)}/sources`, "POST", input);
+  }
+
+  /** Looks for changes in a repository or on web pages now. */
+  async refreshKnowledgeSource(collection: string, source: string): Promise<KnowledgeSync> {
+    return this.json(`${sourcePath(collection, source)}/refresh`, "POST");
   }
 
   async deleteKnowledgeSource(collection: string, source: string): Promise<void> {

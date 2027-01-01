@@ -58,6 +58,7 @@ func TestKnowledge(t *testing.T) {
 	e.uploadDocument(t, 200, shop, "notes.md", "text/markdown", "# Notes\nThe zebra module needs Go.")
 	e.uploadDocument(t, 200, inside, "salaries.md", "text/markdown", "# Salaries\nThe zebra keeper earns 5.")
 	e.uploadDocument(t, 415, all, "x.pdf", "application/pdf", "%PDF\x00\xff")
+	e.uploadDocument(t, 415, all, "x.zip", "application/zip", "PK\x00\xff")
 	e.uploadDocument(t, 400, all, "", "text/plain", "x")
 	e.uploadDocument(t, 400, all, "empty.md", "text/plain", " ")
 	e.uploadDocument(t, 413, all, "big.txt", "text/plain", strings.Repeat("a", knowledge.MaxFile+1))
@@ -202,6 +203,9 @@ func TestEndUsersDontSeeWhereAnAgentLooks(t *testing.T) {
 	if got := e.want(t, 200, "GET", "/v1/runs/run_1", nil, "Authorization", auth); got["id"] != "run_1" || got["repositories"] != nil || got["knowledge"] != nil {
 		t.Errorf("%v", got)
 	}
+	if got := e.want(t, 200, "POST", "/v1/runs/run_1/cancel", nil, "Authorization", auth); got["id"] != "run_1" || got["repositories"] != nil || got["knowledge"] != nil {
+		t.Errorf("%v", got)
+	}
 	if got := e.want(t, 200, "GET", "/v1/runs/run_1", nil); got["repositories"] == nil || got["knowledge"] == nil {
 		t.Errorf("the team: %v", got)
 	}
@@ -213,7 +217,7 @@ func TestLinksOfAnUploadedPage(t *testing.T) {
 		"https://help.example.com/help/returns.html": "https://help.example.com/help/faq.html https://help.example.com/terms",
 		"": "/faq.html /terms", "help/returns": "/faq.html /terms",
 	} {
-		_, text, err := fileText(context.Background(), "returns.html", address, "text/html", page)
+		_, text, err := (&Server{}).fileText(context.Background(), "returns.html", address, "text/html", page)
 		for _, link := range strings.Fields(want) {
 			if err != nil || !strings.Contains(text, "]("+link+")") {
 				t.Errorf("%q: %s %v", address, text, err)
