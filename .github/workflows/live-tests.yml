@@ -32,6 +32,10 @@ on:
       github_factory:
         type: boolean
         description: With github_repository, test the software factory template on it, from an issue to a reviewed pull request. Someone has to put the label yaaf-live on the issue that it opens
+      github_factory_task:
+        description: With github_factory, what the issue asks for
+        type: choice
+        options: [file, module]
       github_work_branch:
         description: With github_repository, test that three agents work in it at once. Their pull requests go to this branch, which needs a check that fails at first
 
@@ -128,6 +132,7 @@ jobs:
           YAAF_LIVE_GITHUB_REPOSITORY: ${{ inputs.github_repository }}
           YAAF_LIVE_GITHUB_EVENTS: ${{ inputs.github_events && '1' || '' }}
           YAAF_LIVE_GITHUB_FACTORY: ${{ inputs.github_factory && '1' || '' }}
+          YAAF_LIVE_GITHUB_FACTORY_TASK: ${{ inputs.github_factory_task }}
           YAAF_LIVE_GITHUB_WORK_BRANCH: ${{ inputs.github_work_branch }}
           LIVE_TEST: ${{ inputs.github_factory && 'TestE2E_LiveSoftwareFactory' || inputs.github_work_branch && 'TestE2E_LiveWork' || inputs.github_events && 'TestE2E_LiveGitHubEvent' || 'TestE2E_LiveRepository' }}
         run: |

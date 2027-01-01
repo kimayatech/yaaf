@@ -2,7 +2,7 @@
   "name": "hr-ops",
   "version": "1.0.0",
   "title": "HR desk",
-  "description": "Four agents for your employees. A policy desk answers from your handbook and hands over to agents for leave, onboarding and letters. They look up the employee's own record without asking. Everything else waits for your HR team: a leave request, a change to a record, a letter that goes out. Nothing with payroll in its name runs at all.",
+  "description": "Four agents for your employees. A policy desk answers from your handbook and hands over to agents for leave, onboarding and letters. They look up the employee's own record without asking. Everything else waits for your HR team: a leave request, a change to a record, a letter that goes out. Nothing with payroll in its name runs at all. Don't link these agents to Slack or Teams: an answer in a channel could show a balance or a letter to others, and yaaf doesn't stop the link.",
   "questions": [
     {
       "key": "company",

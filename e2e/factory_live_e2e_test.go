@@ -48,12 +48,28 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		t.Fatal("the server has no software-factory template")
 	}
 	for _, a := range factory["agents"].([]any) {
-		a.(map[string]any)["spec"].(map[string]any)["runtime"] = map[string]any{"harness": "claude-agent-sdk", "model": claude.model, "clusterId": "vpc"}
+		sp := a.(map[string]any)["spec"].(map[string]any)
+		runtime, _ := sp["runtime"].(map[string]any) // which names the agent's repository
+		if runtime == nil {
+			t.Fatalf("%v names no repository", a.(map[string]any)["name"])
+		}
+		runtime["harness"], runtime["model"], runtime["clusterId"] = "claude-agent-sdk", claude.model, "vpc"
 	}
 	name := fmt.Sprintf("factory%d", time.Now().Unix())
+	// The usual task is one file. YAAF_LIVE_GITHUB_FACTORY_TASK=module asks for code with
+	// tests and rules that are easy to get half right, so that the reviewer has work to do.
+	title, body, check, files := "Add "+name+".txt", "Add a file "+name+".txt to the main folder, with the one word hello in it. Nothing else should change.", "test -s "+name+".txt", 1.0
+	if os.Getenv("YAAF_LIVE_GITHUB_FACTORY_TASK") == "module" {
+		title, check, files = "Add a slugify function in "+name+".js", "node --test "+name+".test.js", 2.0
+		body = "Add a module " + name + ".js to the main folder. It exports one function, slugify(text), in CommonJS, with no dependencies.\n\n" +
+			"Rules:\n- lower case;\n- letters with accents lose them (é becomes e, ü becomes u);\n- every run of other characters becomes one hyphen;\n" +
+			"- no hyphen at the start or the end;\n- at most 40 characters, cut at a hyphen where there is one, and never ending in a hyphen;\n" +
+			"- a text with nothing left gives \"untitled\";\n- something that isn't a string throws a TypeError.\n\n" +
+			"Put tests for every rule in " + name + ".test.js, with node:test. Nothing else should change."
+	}
 	applied := in.postJSON("/v1/bundles/apply", map[string]any{"bundle": factory, "answers": map[string]string{
 		"repository": "github.com/" + app.repo, "git_access": access, "label": label,
-		"test_command": "test -s " + name + ".txt",
+		"test_command": check,
 	}}, http.StatusOK)
 	agents, trigger := map[string]string{}, ""
 	for _, raw := range applied["steps"].([]any) {
@@ -77,8 +93,7 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 	}
 	in.putJSON("/v1/triggers/"+trigger, on, http.StatusOK)
 
-	issue := app.api("POST", "/issues", map[string]any{"title": "Add " + name + ".txt",
-		"body": "Add a file " + name + ".txt to the main folder, with the one word hello in it. Nothing else should change."})
+	issue := app.api("POST", "/issues", map[string]any{"title": title, "body": body})
 	number := issue["number"].(float64)
 	defer app.api("PATCH", fmt.Sprintf("/issues/%.0f", number), map[string]any{"state": "closed"})
 	fmt.Printf("::notice::Waiting for a person to put the label %s on issue %.0f\n", label, number)
@@ -121,7 +136,7 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		}
 		return false
 	}
-	seen, approved := map[int64]bool{}, 0
+	seen, approved, idle := map[int64]bool{}, 0, 0
 	app.deliveries(seen) // those from before
 	for deadline := time.Now().Add(22 * time.Minute); ; time.Sleep(10 * time.Second) {
 		for _, d := range app.deliveries(seen, "check_suite", "pull_request") {
@@ -140,7 +155,15 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 		if did("coder") && did("reviewer") && len(r.PullRequests) > 0 && r.Status != work.StatusWorking {
 			break
 		}
-		if time.Now().After(deadline) {
+		// Nothing runs, nothing waits for the team and there is no pull request, three times
+		// in a row: the planner gave up, or a run failed. A call that waits for approval
+		// also makes the work need someone, so that alone doesn't count.
+		if r.Status != work.StatusWorking && len(r.PullRequests) == 0 && len(waiting.Approvals) == 0 {
+			idle++
+		} else {
+			idle = 0
+		}
+		if idle == 3 || time.Now().After(deadline) {
 			b, _ := json.MarshalIndent(r, "", " ")
 			t.Fatalf("the factory didn't get to a reviewed pull request: %s", b)
 		}
@@ -157,7 +180,7 @@ func TestE2E_LiveSoftwareFactory(t *testing.T) {
 	}
 	url := r.PullRequests[0].URL
 	got := app.api("GET", "/pulls/"+url[strings.LastIndex(url, "/")+1:], nil)
-	if got["changed_files"] != 1.0 {
+	if got["changed_files"] != files {
 		t.Errorf("%s changes %v files", url, got["changed_files"])
 	}
 	if got["comments"] == 0.0 && got["review_comments"] == 0.0 {
