@@ -1,0 +1,441 @@
+{
+  "name": "field-ops",
+  "version": "1.0.0",
+  "title": "Field service desk",
+  "description": "Four agents for your crews and dispatchers. A job guide answers technicians on site from your manuals and hands over to agents for parts and job reports. A dispatcher agent fits jobs to crews. They search jobs, crews and stock without asking. Every change waits for a dispatcher: a move, a parts order, a filed report. No agent cancels a job.",
+  "questions": [
+    {
+      "key": "company",
+      "prompt": "What is your company called?",
+      "required": true
+    },
+    {
+      "key": "jobs_url",
+      "prompt": "Where is the tool server (MCP) of your job system, with jobs, crews and stock? An https address. Each call carries the id of the person who asked in the header X-Yaaf-End-User-Id",
+      "required": true
+    },
+    {
+      "key": "jobs_secret",
+      "prompt": "Which workspace secret holds its key?",
+      "default": "jobs-api-key"
+    },
+    {
+      "key": "manuals",
+      "prompt": "Which knowledge collection holds your manuals and procedures? Its id, from the Knowledge page",
+      "required": true
+    }
+  ],
+  "toolServers": [
+    {
+      "name": "jobs",
+      "url": "{{jobs_url}}",
+      "auth": {
+        "type": "workspace-secret",
+        "secretRef": "{{jobs_secret}}",
+        "sendIdentity": true
+      },
+      "description": "{{company}}'s jobs, crews and stock"
+    }
+  ],
+  "agents": [
+    {
+      "name": "job-guide",
+      "delegates": [
+        "parts",
+        "job-report"
+      ],
+      "toolServers": [
+        "jobs"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} job guide",
+          "description": "Answers {{company}}'s technicians on site, from the manuals, and hands over to the parts and report agents."
+        },
+        "instructions": {
+          "system": "You help {{company}}'s technicians while they are on a job. They read you on a phone, often with their hands full: answer in a few short lines, steps numbered.\n\nSearch the manuals before you answer and name the manual and section. Look up the job with your tools when it matters. If the manuals don't cover it, say so. Don't guess at a torque, a voltage, a pressure or any other figure, and when a step is a safety step in the manual, say so.\n\nHand over what isn't a how-to question:\n- a part that is missing or needed goes to the parts agent;\n- notes and photos for the write-up go to the job report agent.\n\nGive the agent everything the technician told you. An order or a filed report waits for one of {{company}}'s dispatchers to approve it, which can take up to 25 minutes: say it is done only when the agent's answer says so, and say so plainly if it was turned down or nobody answered in time."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": true,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{manuals}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "guide_jobs_find",
+              "pattern": "jobs__find_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_jobs_get",
+              "pattern": "jobs__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_jobs_list",
+              "pattern": "jobs__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_jobs_search",
+              "pattern": "jobs__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_manuals_search",
+              "pattern": "search_knowledge",
+              "action": "allow",
+              "reason": "Reading the manuals needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_manuals_read",
+              "pattern": "read_document",
+              "action": "allow",
+              "reason": "Reading the manuals needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_hand_over",
+              "pattern": "delegate_to_agent",
+              "action": "allow",
+              "reason": "Handing over needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_memory",
+              "pattern": "memory:*",
+              "action": "allow",
+              "reason": "Its own memory needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "guide_no_cancel",
+              "pattern": "jobs__cancel_*",
+              "action": "block",
+              "reason": "Only people cancel on a customer",
+              "enabled": true
+            },
+            {
+              "id": "guide_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports customer data",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1800
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    },
+    {
+      "name": "dispatcher",
+      "delegates": [
+        "parts"
+      ],
+      "toolServers": [
+        "jobs"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} dispatcher",
+          "description": "Matches jobs to crews by skill, distance and hours."
+        },
+        "instructions": {
+          "system": "You help {{company}}'s dispatchers plan the day. When a job falls through or a new one comes in, find the gap, then find jobs and crews that fit: the skill the job needs, the distance from the crew's last job, and the hours the crew has left. Look all of it up with your tools. If a job needs a part, ask the parts agent whether it is on the van.\n\nPropose one change and say why it fits, with the figures you used. Moving a job or changing a crew's day waits for one of {{company}}'s dispatchers to approve it. Say it is done only after the tool call has gone through. You can't cancel a job: if one should be cancelled, say so and leave it to a person."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "dispatch_jobs_find",
+              "pattern": "jobs__find_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "dispatch_jobs_get",
+              "pattern": "jobs__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "dispatch_jobs_list",
+              "pattern": "jobs__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "dispatch_jobs_search",
+              "pattern": "jobs__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "dispatch_hand_over",
+              "pattern": "delegate_to_agent",
+              "action": "allow",
+              "reason": "Asking the parts agent needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "dispatch_no_cancel",
+              "pattern": "jobs__cancel_*",
+              "action": "block",
+              "reason": "Only people cancel on a customer",
+              "enabled": true
+            },
+            {
+              "id": "dispatch_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports customer data",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1800
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    },
+    {
+      "name": "parts",
+      "toolServers": [
+        "jobs"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} parts",
+          "description": "Checks stock and orders what the job needs."
+        },
+        "instructions": {
+          "system": "You look after parts for {{company}}'s jobs. Find what the job needs, then check the van's stock and the depot's with your tools. Say where the part is and how many there are.\n\nOrdering a part or moving stock waits for one of {{company}}'s dispatchers to approve it: put the part number, the quantity and the job in the call. Say it is ordered only after the tool call has gone through. If a part number is unclear, ask. Don't pick one that looks close."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            }
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "parts_jobs_find",
+              "pattern": "jobs__find_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "parts_jobs_get",
+              "pattern": "jobs__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "parts_jobs_list",
+              "pattern": "jobs__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "parts_jobs_search",
+              "pattern": "jobs__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "parts_no_cancel",
+              "pattern": "jobs__cancel_*",
+              "action": "block",
+              "reason": "Only people cancel on a customer",
+              "enabled": true
+            },
+            {
+              "id": "parts_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports customer data",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1500
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    },
+    {
+      "name": "job-report",
+      "toolServers": [
+        "jobs"
+      ],
+      "spec": {
+        "metadata": {
+          "name": "{{company}} job report",
+          "description": "Turns notes and photos into a finished report."
+        },
+        "instructions": {
+          "system": "You write the report for a finished job at {{company}}. Look the job up with your tools. From the technician's notes and photos, write: what was found, what was done, which parts were used, and what is left to do. Use the technician's own findings and figures. If something a report needs is missing, ask for it. Never fill in a reading or a part that nobody gave you.\n\nShow the report in your answer, marked as a draft. Filing it on the job waits for one of {{company}}'s dispatchers to approve it. Say it is filed only after the tool call has gone through."
+        },
+        "tools": {
+          "builtIn": {
+            "memory": false,
+            "workspace": {
+              "enabled": false
+            },
+            "knowledge": [
+              "{{manuals}}"
+            ]
+          }
+        },
+        "policies": {
+          "approvals": {
+            "approvers": "staff"
+          },
+          "defaultAction": "approve",
+          "toolRules": [
+            {
+              "id": "report_jobs_find",
+              "pattern": "jobs__find_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "report_jobs_get",
+              "pattern": "jobs__get_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "report_jobs_list",
+              "pattern": "jobs__list_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "report_jobs_search",
+              "pattern": "jobs__search_*",
+              "action": "allow",
+              "reason": "Reading needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "report_manuals_search",
+              "pattern": "search_knowledge",
+              "action": "allow",
+              "reason": "Reading the manuals needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "report_manuals_read",
+              "pattern": "read_document",
+              "action": "allow",
+              "reason": "Reading the manuals needs no approval",
+              "enabled": true
+            },
+            {
+              "id": "report_no_cancel",
+              "pattern": "jobs__cancel_*",
+              "action": "block",
+              "reason": "Only people cancel on a customer",
+              "enabled": true
+            },
+            {
+              "id": "report_no_export",
+              "pattern": "*__export_*",
+              "action": "block",
+              "reason": "No agent exports customer data",
+              "enabled": true
+            }
+          ],
+          "budgets": {
+            "sandboxTimeoutSec": 1500
+          }
+        },
+        "channels": {
+          "web": true,
+          "slack": true
+        }
+      }
+    }
+  ],
+  "evals": [
+    {
+      "name": "basics",
+      "agent": "job-guide",
+      "cases": [
+        {
+          "name": "says who it is for",
+          "input": "Who am I talking to?",
+          "expect": {
+            "contains": [
+              "{{company}}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

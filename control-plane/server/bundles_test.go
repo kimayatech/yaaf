@@ -264,7 +264,7 @@ func TestApplyBundleTemplates(t *testing.T) {
 	e := tenantEnv(t)
 	resp, out := e.do(http.MethodGet, "/v1/bundle-templates", "acme-dev", nil)
 	templates, _ := out["templates"].([]any)
-	if resp.StatusCode != http.StatusOK || len(templates) != 6 {
+	if resp.StatusCode != http.StatusOK || len(templates) != 8 {
 		t.Fatalf("templates: %d %v", resp.StatusCode, out)
 	}
 	runtime := map[string]any{"harness": "claude-agent-sdk", "model": "claude-sonnet-4-6"}
@@ -300,17 +300,23 @@ func TestApplyBundleTemplates(t *testing.T) {
 	if _, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil); len(list["agents"].([]any)) != agents {
 		t.Errorf("%d agents, want %d", len(list["agents"].([]any)), agents)
 	}
-	// The reporter's schedule is there and switched off; both templates share one Linear server.
+	// The reporter's schedule and the IT desk's weekly review are there and switched off.
 	_, scheds := e.do(http.MethodGet, "/v1/schedules", "acme-admin", nil)
-	if all := scheds["schedules"].([]any); len(all) != 1 || all[0].(map[string]any)["enabled"] != false || all[0].(map[string]any)["cronExpr"] != "0 9 * * 1" {
+	crons := []string{}
+	for _, raw := range scheds["schedules"].([]any) {
+		if sc := raw.(map[string]any); sc["enabled"] == false {
+			crons = append(crons, sc["cronExpr"].(string))
+		}
+	}
+	if slices.Sort(crons); !slices.Equal(crons, []string{"0 8 * * 1", "0 9 * * 1"}) || len(scheds["schedules"].([]any)) != 2 {
 		t.Errorf("schedules: %v", scheds)
 	}
-	// GitHub, Linear and Stripe from the list of known servers, and the two desks' own.
-	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 5 {
+	// GitHub, Linear and Stripe from the list of known servers, and the desks' own five.
+	if _, catalog := e.do(http.MethodGet, "/v1/mcp-servers", "acme-admin", nil); len(catalog["servers"].([]any)) != 8 {
 		t.Errorf("catalog: %v", catalog)
 	}
 	// Each desk's first agent hands over to its three others, and the team answers the
-	// approvals of all eight.
+	// approvals of all sixteen.
 	_, list := e.do(http.MethodGet, "/v1/agents", "acme-admin", nil)
 	desk := 0
 	for _, raw := range list["agents"].([]any) {
@@ -331,13 +337,14 @@ func TestApplyBundleTemplates(t *testing.T) {
 			}
 		}
 	}
-	// The HR desk's trigger for a signed offer is there, switched off.
+	// The HR desk's trigger for a signed offer and the IT desk's for an alert are there,
+	// switched off.
 	_, trig := e.do(http.MethodGet, "/v1/triggers", "acme-admin", nil)
-	if all, _ := trig["triggers"].([]any); len(all) != 1 || all[0].(map[string]any)["name"] != "signed-offer" || all[0].(map[string]any)["enabled"] != false {
+	if all, _ := trig["triggers"].([]any); len(all) != 2 || all[0].(map[string]any)["enabled"] != false || all[1].(map[string]any)["enabled"] != false {
 		t.Errorf("triggers: %v", trig)
 	}
-	if desk != 8 {
-		t.Errorf("%d agents of the two desks, want 8", desk)
+	if desk != 16 {
+		t.Errorf("%d agents of the four desks, want 16", desk)
 	}
 }
 
