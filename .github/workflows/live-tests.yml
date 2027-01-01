@@ -104,6 +104,7 @@ jobs:
     # Each run registers its own webhook secret with the app, which ends the events of the last.
     concurrency:
       group: live-github-app
+      queue: max # else a third run cancels the one that waits
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
