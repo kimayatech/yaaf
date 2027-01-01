@@ -16,6 +16,7 @@ import (
 
 	"github.com/kimayatech/yaaf/control-plane/enterprise"
 	"github.com/kimayatech/yaaf/control-plane/knowledge"
+	"github.com/kimayatech/yaaf/control-plane/knowledge/filetext"
 	"github.com/kimayatech/yaaf/control-plane/triggers"
 	"github.com/kimayatech/yaaf/runtime/gitproxy"
 	"github.com/kimayatech/yaaf/runtime/webfetch"
@@ -34,6 +35,10 @@ const (
 	// repairEvery is how often documents that lack a part are read again after the first time.
 	repairEvery = 24 * time.Hour
 	skippedMax  = 5
+	// slowFiles is how many files that take too long a sync tries. Each uses up a minute, in which
+	// no other file of its kind is read. The source remembers slowMax of them.
+	slowFiles = 3
+	slowMax   = 200
 )
 
 // syncView is what people see of a source with documents from elsewhere.
@@ -197,12 +202,18 @@ func (s *Server) syncSource(ctx context.Context, src knowledge.Source, y knowled
 		if whole, err = s.dropOthers(limited, src.ID, res.kept); !whole || res.unread {
 			// The server or a service may only have been short of something. What never works isn't
 			// worth a download every hour.
-			res.RepairAt = time.Now().UTC()
-			if res.Repairs++; res.Repairs > 1 {
+			res.RepairAt, res.Unfinished = time.Now().UTC(), res.untried
+			if res.Commit != y.Commit {
+				res.Repairs = 0
+			}
+			if !res.untried {
+				res.Repairs++
+			}
+			if res.Repairs > 1 && !res.untried {
 				res.RepairAt = res.RepairAt.Add(repairEvery)
 			}
 		} else {
-			res.RepairAt, res.Repairs = time.Time{}, 0
+			res.RepairAt, res.Repairs, res.Slow, res.Unfinished = time.Time{}, 0, nil, false
 		}
 	}
 	res.Error = ""
@@ -217,7 +228,7 @@ func (s *Server) syncSource(ctx context.Context, src knowledge.Source, y knowled
 		}
 		log.Printf("knowledge: source %s: %v", src.ID, err)
 		res.Error = syncError(err)
-		res.Commit = "" // read it all again
+		res.Commit, res.Unfinished = "", true // read it all again, but not what was too slow
 	}
 	_, err = s.Governance.ChangeSync(src.ID, func(now *knowledge.Sync) error {
 		next := now.Next
@@ -264,6 +275,9 @@ type syncResult struct {
 	knowledge.Sync
 	kept   map[string]bool // ids of the documents that the source has now
 	unread bool            // a file wasn't read, but may be the next time
+	slow   int             // files that took too long, this time
+	// untried says that files were left for the next sync.
+	untried bool
 }
 
 func (r *syncResult) skip(what string, why error) {
@@ -348,6 +362,14 @@ func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResul
 	last := r.Commit
 	if !r.RepairAt.IsZero() && !time.Now().Before(r.RepairAt) {
 		last = ""
+		if !r.Unfinished {
+			r.Slow = nil // the server may have been slow, not the files
+		}
+	}
+	// later keeps the text from before, which is better than none.
+	later := func(file string, why error) {
+		r.skip(file, why)
+		r.unread, r.kept[knowledge.DocumentID(src.ID, file)] = true, true
 	}
 	found, err := reader.Read(ctx, *src.Git, last, func(at knowledge.Commit, file string, body []byte) error {
 		if len(body) > knowledge.MaxFile {
@@ -361,12 +383,30 @@ func (s *Server) syncGit(ctx context.Context, src knowledge.Source, r *syncResul
 				return nil
 			}
 		}
+		if hash != "" && slices.Contains(r.Slow, hash) {
+			later(file, filetext.TooSlow)
+			return nil
+		}
+		if hash != "" && r.slow >= slowFiles && len(r.Slow) < slowMax {
+			r.untried = true
+			later(file, errors.New("other files took too long, so this one has to wait for the next time"))
+			return nil
+		}
 		title, text, err := s.fileText(ctx, file, address, "", body)
-		if err != nil {
-			if r.skip(file, err); readLater(err) { // the text from before is better than none
-				r.unread, r.kept[knowledge.DocumentID(src.ID, file)] = true, true
-			}
+		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, filetext.TooSlow) {
+			if r.slow++; len(r.Slow) < slowMax {
+				r.Slow = append(slices.Clip(r.Slow), hash)
+			}
+		}
+		if err != nil && readLater(err) {
+			later(file, err)
+			return nil
+		} else if err != nil {
+			r.skip(file, err)
+			return nil
 		}
 		return s.take(ctx, src, r, file, title, address, text, hash)
 	})

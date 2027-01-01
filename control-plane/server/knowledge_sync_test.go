@@ -316,6 +316,60 @@ func knowledgeFromARepository(t *testing.T, plain bool) {
 	}
 	e.want(t, 204, "DELETE", files, nil)
 
+	// Files that take too long don't keep the others out, however many they are. Each is tried
+	// once, and once more at the repair.
+	tried := filepath.Join(t.TempDir(), "tried")
+	slow := filepath.Join(t.TempDir(), "slow")
+	// Files with WAIT in them fail, as if they took too long. This program reads the others.
+	script := "#!/bin/sh\nf=$(mktemp)\ncat > $f\nif grep -aq WAIT $f; then echo >> " + tried + "; exit 1; fi\nexec " + os.Args[0] + " \"$@\" < $f\n"
+	if err := os.WriteFile(slow, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stored := func(text string) string { // not compressed, for the script
+		var b bytes.Buffer
+		z := zip.NewWriter(&b)
+		w, _ := z.CreateHeader(&zip.FileHeader{Name: "word/document.xml", Method: zip.Store})
+		_, _ = io.WriteString(w, `<w:document><w:body><w:p><w:r><w:t>`+text+`</w:t></w:r></w:p></w:body></w:document>`)
+		_ = z.Close()
+		return b.String()
+	}
+	count := func() int {
+		b, _ := os.ReadFile(tried)
+		return len(b)
+	}
+	e.srv.Files = &filetext.Reader{Program: slow, MaxText: knowledge.MaxText}
+	many := map[string]string{"slow/z.docx": stored("A good file"), "slow/z.md": "Good too"}
+	for i := range 7 {
+		many[fmt.Sprintf("slow/a%d.docx", i)] = stored(fmt.Sprint("WAIT ", i))
+	}
+	host.commit(many)
+	files = c + "/sources/" + e.want(t, 201, "POST", c+"/sources", map[string]any{"name": "Slow", "kind": "git", "git": map[string]any{"url": host.url, "folder": "slow", "files": []string{"*.docx", "*.md"}}})["id"].(string)
+	// The repair tries them in turns too, and then it waits for a day.
+	for i, want := range []struct {
+		tried int
+		names string
+	}{{3, "slow/z.md"}, {6, "slow/z.md"}, {7, "slow/z.docx slow/z.md"}, {10, "slow/z.docx slow/z.md"}, {13, "slow/z.docx slow/z.md"}, {14, "slow/z.docx slow/z.md"}, {14, "slow/z.docx slow/z.md"}} {
+		if y := due(files); y["error"] != nil || count() != want.tried || e.names(t, files) != want.names {
+			t.Errorf("sync %d: %d tried, %q, %v", i, count(), e.names(t, files), y)
+		}
+	}
+	// A new commit doesn't try them again at once, and the next sync makes up for a failure.
+	e.srv.Files = &filetext.Reader{Program: "false"}
+	host.commit(map[string]string{"slow/new.docx": stored("New")})
+	due(files)
+	if count() != 14 {
+		t.Errorf("%d tried", count())
+	}
+	e.srv.Files = &filetext.Reader{Program: slow, MaxText: knowledge.MaxText}
+	for range 3 {
+		due(files)
+	}
+	if got := e.names(t, files); got != "slow/new.docx slow/z.docx slow/z.md" {
+		t.Errorf("%q", got)
+	}
+	e.srv.Files = reader
+	e.want(t, 204, "DELETE", files, nil)
+
 	// While a part of a document isn't saved, each sync reads the same commit again.
 	index := &partialIndex{Index: e.srv.Knowledge}
 	e.srv.Knowledge = index
