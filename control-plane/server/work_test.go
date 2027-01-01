@@ -456,6 +456,19 @@ func TestEachTaskHasABranch(t *testing.T) {
 	if len(want) != 1 || len(want[0].Push) != 1 || !strings.HasPrefix(want[0].Push[0], "yaaf/") {
 		t.Errorf("%+v", want)
 	}
+	// A helper of a task that goes on from that one gets the first task's branch, which is
+	// the one the pull request is on.
+	if _, err := e.srv.Governance.ChangeWork(r.ID, func(r *work.Record) error {
+		r.Tasks = append(r.Tasks, work.Task{ID: "task_next", AgentID: "agt_1", After: task.ID, Status: work.Running})
+		r.Steps = append(r.Steps, work.Step{ID: "task_next-1", TaskID: "task_next", Status: work.Running})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.putRun(&RunRecord{ID: "run_next", WorkID: r.ID, WorkStep: "task_next-1"})
+	if got, err := e.srv.helperRepositories("run_next", works); err != nil || toJSON(got) != toJSON(want) {
+		t.Errorf("a helper of the task that goes on: %s %v, want %s", toJSON(got), err, toJSON(want))
+	}
 
 	rec.Repositories = []spec.Repository{{URL: "https://github.com/acme/shop", Push: []string{"main"}}}
 	if _, _, err := e.srv.taskRepositories(rec, "task_1", spec.AgentSpec{}); err == nil {

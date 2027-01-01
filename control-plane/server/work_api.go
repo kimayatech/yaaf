@@ -588,7 +588,8 @@ func (s *Server) helperRepositories(parentRun string, sp spec.AgentSpec) ([]spec
 	if st == nil || st.TaskID == "" {
 		return rec.Repositories, nil
 	}
-	repos, _, err := s.taskRepositories(rec, st.TaskID, sp)
+	// A task that goes on from another has that one's branch.
+	repos, _, err := s.taskRepositories(rec, rec.FirstTask(st.TaskID), sp)
 	return repos, err
 }
 
