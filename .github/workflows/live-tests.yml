@@ -21,6 +21,9 @@ on:
         description: The harness of that agent
         type: choice
         options: [claude, openai, pi, python]
+      long_run_fill:
+        type: boolean
+        description: With long_run_minutes, have the agent read more than fits into the model's context (20 minutes do), on Docker only. Costs tens of dollars with a large model
       github_repository:
         description: Only test an agent that opens a pull request in this repository on GitHub, such as acme/yaaf-test
       github_events:
@@ -139,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: [docker, kubernetes]
+        driver: ${{ fromJSON(inputs.long_run_fill && '["docker"]' || '["docker","kubernetes"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -181,6 +184,7 @@ jobs:
           YAAF_LIVE_LONG_HARNESS: ${{ inputs.long_run_harness }}
           YAAF_LIVE_LONG_MINUTES: ${{ inputs.long_run_minutes }}
           YAAF_LIVE_LONG_DRIVER: ${{ matrix.driver }}
+          YAAF_LIVE_LONG_FILL: ${{ inputs.long_run_fill && '1' || '' }}
           YAAF_SANDBOX_IMAGE_CLAUDE: yaaf-worker:ci
           YAAF_SANDBOX_IMAGE_OPENAI: yaaf-worker:ci
           YAAF_SANDBOX_IMAGE_PI: yaaf-worker:ci

@@ -203,7 +203,8 @@ func TestE2E_LongHaulOnKubernetes(t *testing.T) {
 }
 
 // The same with a real model, for as many minutes as YAAF_LIVE_LONG_MINUTES says, on the
-// driver that YAAF_LIVE_LONG_DRIVER names.
+// driver that YAAF_LIVE_LONG_DRIVER names. With YAAF_LIVE_LONG_FILL=1 the commands print so much
+// that 20 minutes of them don't fit into the model's context.
 func TestE2E_LiveLongRun(t *testing.T) {
 	requireLive(t)
 	minutes, _ := strconv.Atoi(os.Getenv("YAAF_LIVE_LONG_MINUTES"))
@@ -216,7 +217,12 @@ func TestE2E_LiveLongRun(t *testing.T) {
 			return liveHarness{harness: spec.HarnessGoogleADK, model: livePi(t).model, env: map[string]string{"GEMINI_API_KEY": livePi(t).env["PI_API_KEY"]}}
 		},
 	}[os.Getenv("YAAF_LIVE_LONG_HARNESS")](t)
-	const pause = 100 // seconds
+	pause, output := 100, "" // seconds, and what a batch prints before its line
+	if os.Getenv("YAAF_LIVE_LONG_FILL") == "1" {
+		// About 19,000 tokens that nothing can shorten. Twenty minutes' worth is more than a model
+		// holds, so the harness has to make room, and the agent still has to know its orders.
+		pause, output = 20, "head -c 20000 /dev/urandom | base64 -w 100; "
+	}
 	h := haul{
 		driver: os.Getenv("YAAF_LIVE_LONG_DRIVER"), harness: live.harness, model: live.model,
 		steps: minutes*60/pause + 1, took: time.Duration(minutes) * time.Minute,
@@ -230,8 +236,8 @@ func TestE2E_LiveLongRun(t *testing.T) {
 	h.kills = [3]time.Duration{h.took / 4, h.took / 2, h.took * 3 / 4}
 	h.prompt = fmt.Sprintf(`Work through batches 1 to %d, in order. Each batch is a separate call of your shell tool with exactly this command, with N replaced by the batch's number:
 
-sleep %d; echo "batch N" >> log; tail -n 1 log
+sleep %d; %secho "batch N" >> log; tail -n 1 log
 
-Wait for each command to end before you start the next one. Never put several batches into one command, never change the pause, and don't run anything in the background. If a command is interrupted or you aren't sure where you were, look at the end of the file log and go on with the first batch that isn't in it. Don't stop and don't ask questions before batch %d is in the file. Then reply with the number of batches in it.`, h.steps, pause, h.steps)
+Wait for each command to end before you start the next one. Never put several batches into one command, never change the pause, and don't run anything in the background. If a command is interrupted or you aren't sure where you were, look at the end of the file log and go on with the first batch that isn't in it. Don't stop and don't ask questions before batch %d is in the file. Then reply with the number of batches in it.`, h.steps, pause, output, h.steps)
 	h.run(t)
 }
