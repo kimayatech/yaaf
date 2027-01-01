@@ -698,6 +698,11 @@ func (r *Record) PullFailed(url, commit string, suite int64, report string, now 
 	return true
 }
 
+// sharesThread reports whether another task works in t's thread and is as is says.
+func (r *Record) sharesThread(t *Task, is func(Task) bool) bool {
+	return t.ThreadID != "" && slices.ContainsFunc(r.Tasks, func(o Task) bool { return o.ID != t.ID && o.ThreadID == t.ThreadID && is(o) })
+}
+
 // stopped reports whether someone stopped the last run of a task's agent, or of the lead agent
 // for "".
 func (r *Record) stopped(task string) bool {
@@ -726,6 +731,11 @@ func (r *Record) sendBack(now time.Time) (held bool) {
 		}
 		t := r.Task(p.TaskID)
 		if p.Failed == "" || busy || r.Closed != "" || (t != nil && (!t.ended() || working >= r.Limits.MaxParallel)) {
+			continue
+		}
+		// A task that goes on from this one works in the same thread and on the same
+		// branch. The failure waits until it has ended.
+		if t != nil && r.sharesThread(t, func(o Task) bool { return !o.ended() }) {
 			continue
 		}
 		if r.stopped(p.TaskID) {
@@ -868,6 +878,11 @@ func (r *Record) next(now time.Time) {
 	for i := range r.Tasks {
 		t := &r.Tasks[i]
 		if t.Status != Queued {
+			continue
+		}
+		// One that goes on from another waits while that one's agent is back at work.
+		if r.sharesThread(t, func(o Task) bool { return o.Status == Running }) {
+			queued++
 			continue
 		}
 		if r.Closed == "" && !atCost && working < r.Limits.MaxParallel {
